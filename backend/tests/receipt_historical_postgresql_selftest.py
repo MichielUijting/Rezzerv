@@ -546,6 +546,100 @@ def _prove_pr732_verified_gtin_recovery(conn, *, cutoff):
 
 
 
+def _prove_pr732_phase3_calendar(conn):
+    """Actual persisted receipt lines, confirmed synonyms and current events."""
+    from app.services.global_product_service import get_or_create_global_product
+    from app.services.historical_household_stock_writer import refresh_automatic_historical_stock
+    from app.services.historical_household_purchase_cadence import read_historical_household_purchase_cadence
+
+    home, other = _seed_household(conn), _seed_household(conn)
+    assert activate_cutover_for_new_onboarding(conn, household_id=home)
+    cutoff = read_household_cutover(conn, home)
+    provider, connection = _seed_provider_and_connection(conn, home)
+    products = sorted([
+        get_or_create_global_product(conn, gtin=None, name="CI phase3 melk " + _id(),
+                                     size_value=1, size_unit="l", source="ci")
+        for _ in range(2)
+    ])
+    a, b, foreign = _id(), _id(), _id()
+    for article, owner, product, consumable in (
+        (a, home, products[0], 1), (b, home, products[1], 0),
+        (foreign, other, products[1], 1),
+    ):
+        conn.execute(text("""
+            INSERT INTO household_articles (id, household_id, naam, consumable, global_product_id, status)
+            VALUES (:id,:home,'CI fase 3 melk',:consumable,:product,'active')
+        """), {"id": article, "home": owner, "product": product, "consumable": consumable})
+    conn.execute(text("""
+        INSERT INTO article_synonym_links
+            (left_product_id,right_product_id,confirmed_by,source_fingerprint,method,score)
+        VALUES (:a,:b,'ci',:fingerprint,'manual_catalog_review_v1',1)
+    """), {"a": products[0], "b": products[1], "fingerprint": "a"*64})
+    conn.execute(text("""
+        INSERT INTO household_settings (id,household_id,setting_key,setting_value)
+        VALUES (:id,:home,'consumable_auto_deduction_mode','consume_all_existing_before_purchase')
+    """), {"id": _id(), "home": home})
+
+    def receipt(offset, store, code, article, product):
+        rid, _ = _seed_receipt(conn, household_id=home, provider_id=provider,
+            connection_id=connection, store=store, purchase_date=cutoff+timedelta(days=offset),
+            approved=False, with_line=True)
+        conn.execute(text("""
+            UPDATE receipt_sources rs SET source_path=:code
+            FROM raw_receipts rr JOIN receipt_tables rt ON rt.raw_receipt_id=rr.id
+            WHERE rt.id=:rid AND rr.source_id=rs.id AND rs.household_id=:home
+              AND rr.household_id=:home
+        """), {"code": code, "rid": rid, "home": home})
+        conn.execute(text("""
+            UPDATE receipt_table_lines SET matched_article_id=:article,
+                matched_global_product_id=:product, article_match_status='matched',
+                line_role='product', inventory_eligible=1
+            WHERE receipt_table_id=:rid
+        """), {"article": article, "product": product, "rid": rid})
+
+    def read(article):
+        return read_historical_household_purchase_cadence(conn, household_id=home,
+                                                          household_article_id=article)
+
+    receipt(-21, "Albert Heijn", "ah", a, products[0])
+    refresh_automatic_historical_stock(conn, household_id=home)
+    assert read(a) is None and read(b) is None
+    receipt(-14, "Lidl", "lidl", b, products[1])
+    refresh_automatic_historical_stock(conn, household_id=home)
+    assert read(a) == read(b)
+    assert read(a)["average_repurchase_interval_days"] == 7
+    assert read(a)["purchase_day_count"] == 2
+    receipt(-4, "Jumbo", "jumbo", a, products[0])
+    receipt(-4, "Lidl", "lidl", b, products[1])
+    refresh_automatic_historical_stock(conn, household_id=home)
+    assert read(a)["average_repurchase_interval_days"] == 8.5
+    assert read(a)["purchase_day_count"] == 3
+
+    # Actual current purchase event (not a baseline or auto-deduction).
+    conn.execute(text("""
+        INSERT INTO inventory_events (
+            id,household_id,article_id,household_article_id,article_name,
+            location_id,location_label,event_type,quantity,old_quantity,new_quantity,
+            source,note,purchase_date,effective_at,recorded_at,effective_at_precision,event_priority,created_at
+        ) VALUES (
+            :id,:home,:article,:article,'CI fase 3 melk',NULL,NULL,'purchase',1,0,1,
+            'ci_purchase','current',:day,:moment,CURRENT_TIMESTAMP,'date',10,CURRENT_TIMESTAMP
+        )
+    """), {"id": _id(), "home": home, "article": b, "day": cutoff.isoformat(),
+           "moment": cutoff.isoformat()+"T00:00:00+00:00"})
+    refresh_automatic_historical_stock(conn, household_id=home)
+    assert read(a) == read(b)
+    assert read(a)["purchase_day_count"] == 4
+    assert read(a)["average_repurchase_interval_days"] == 7
+    assert set(read(a)["matched_and_synonyms"]) == {a,b}
+    assert read(foreign) is None
+    assert read_historical_household_purchase_cadence(conn, household_id=other,
+                                                       household_article_id=b) is None
+    again = refresh_automatic_historical_stock(conn, household_id=home)
+    assert again["cadences_written"] == 0 and again["created"] == again["revised"] == 0, again
+    print("PR732_PHASE3_CONFIRMED_CROSS_STORE_CALENDAR_GREEN")
+
+
 def main() -> None:
     if os.environ.get("GITHUB_ACTIONS") != "true":
         raise RuntimeError("Deze DML-test mag uitsluitend in de geïsoleerde GitHub CI draaien")
@@ -1099,6 +1193,9 @@ def main() -> None:
                 with conn.begin_nested() as gtin_savepoint:
                     _prove_pr732_verified_gtin_recovery(conn, cutoff=first_current)
                     gtin_savepoint.rollback()
+                with conn.begin_nested() as cadence_savepoint:
+                    _prove_pr732_phase3_calendar(conn)
+                    cadence_savepoint.rollback()
 
 
 
