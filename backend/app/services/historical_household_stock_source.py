@@ -102,20 +102,16 @@ def _setting_modes(conn, owner):
           )
     """), {"household_id": owner}).mappings().all()
     options = {str(row["setting_key"]): row.get("setting_value") for row in rows}
-    raw = str(options.get("consumable_auto_deduction_mode") or "").strip().lower()
-    if raw.startswith('"') and raw.endswith('"'):
-        raw = raw[1:-1]
-    if raw in {"true", "1", "yes", "on", "aan", "waar"}:
-        raw = AUTO_CONSUME_PURCHASED_QUANTITY
-    household_mode = raw if raw in _CANONICAL_MODE else AUTO_CONSUME_NONE
+    from app import main as legacy
+    household_mode = legacy.normalize_household_auto_consume_mode(
+        options.get("consumable_auto_deduction_mode")
+    )
     raw_overrides = options.get("article_auto_consume_overrides")
     try:
         overrides = json.loads(raw_overrides) if raw_overrides else {}
     except (TypeError, ValueError):
         overrides = {}
-    if not isinstance(overrides, dict):
-        overrides = {}
-    return household_mode, overrides
+    return household_mode, legacy.normalize_article_auto_consume_overrides_map(overrides)
 
 
 def _effective_mode(article: dict, household_mode: str, overrides: dict) -> str:
@@ -126,7 +122,7 @@ def _effective_mode(article: dict, household_mode: str, overrides: dict) -> str:
     consumable = article.get("consumable")
     if consumable is not None and not bool(consumable):
         return AUTO_CONSUME_NONE
-    override = str(overrides.get(str(article["id"])) or "follow_household").lower()
+    override = str(overrides.get(str(article["id"])) or "follow_household").strip().lower()
     if override == "always_on":
         override = AUTO_CONSUME_PURCHASED_QUANTITY
     elif override == "always_off":

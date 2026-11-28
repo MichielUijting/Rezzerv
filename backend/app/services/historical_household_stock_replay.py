@@ -18,6 +18,7 @@ from app.services.product_day_auto_consume_service import (
     AUTO_CONSUME_NONE,
     AUTO_CONSUME_PURCHASED_QUANTITY,
     AUTO_CONSUME_ALL_EXISTING,
+    desired_product_day_deduction,
 )
 
 MODES = frozenset((AUTO_CONSUME_NONE, AUTO_CONSUME_PURCHASED_QUANTITY,
@@ -192,9 +193,12 @@ def replay_historical_stock(
                 for member in members:
                     quantities[member] = 0
             elif mode == AUTO_CONSUME_PURCHASED_QUANTITY:
-                requested = sum(
-                    Decimal(amount) * sizes[member]
-                    for member, amount in buying.items()
+                requested = desired_product_day_deduction(
+                    mode,
+                    sum((Decimal(quantities[member]) * sizes[member]
+                         for member in members), Decimal(0)),
+                    sum((Decimal(amount) * sizes[member]
+                         for member, amount in buying.items()), Decimal(0)),
                 )
                 # Existing synonym deduction prioritizes other variants.
                 non_purchased = sorted(m for m in members if m not in buying)

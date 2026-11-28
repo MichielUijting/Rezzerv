@@ -57,6 +57,15 @@ def _legacy_requested_deduction(
     return 0
 
 
+def desired_product_day_deduction(mode, day_start_stock, cumulative_purchased):
+    """Shared pure policy, also for exact Decimal synonym package contents."""
+    if mode == AUTO_CONSUME_PURCHASED_QUANTITY:
+        return min(day_start_stock, cumulative_purchased)
+    if mode == AUTO_CONSUME_ALL_EXISTING and cumulative_purchased > 0:
+        return day_start_stock
+    return 0
+
+
 def _fallback_result(
     *,
     requested: int,
@@ -212,17 +221,9 @@ def compute_product_day_auto_deduction(
     )
     cumulative_day_purchased = prior_purchased + purchased_quantity_int
 
-    if normalized_mode == AUTO_CONSUME_PURCHASED_QUANTITY:
-        desired_total_auto_consumed = min(
-            day_start_stock,
-            cumulative_day_purchased,
-        )
-    elif normalized_mode == AUTO_CONSUME_ALL_EXISTING:
-        desired_total_auto_consumed = (
-            day_start_stock if cumulative_day_purchased > 0 else 0
-        )
-    else:
-        desired_total_auto_consumed = 0
+    desired_total_auto_consumed = desired_product_day_deduction(
+        normalized_mode, day_start_stock, cumulative_day_purchased,
+    )
 
     incremental = max(
         0,

@@ -909,6 +909,38 @@ def main() -> None:
                     assert count == 1, (table, count)
                 print("RECEIPT_HISTORY_POSTGRESQL_AUTO_STOCK_CADENCE_GREEN")
 
+                # Phase 2: a late-arriving older purchase cannot replace the
+                # newest product day; another receipt on that newest day adds.
+                with conn.begin_nested() as phase2_savepoint:
+                    for age, amount, store in ((50, 9, "Lidl"), (2, 3, "Jumbo")):
+                        rid, _ = _seed_receipt(
+                            conn, household_id=new_household, provider_id=provider,
+                            connection_id=connection, store=store,
+                            purchase_date=first_current - timedelta(days=age),
+                            approved=False, with_line=True,
+                        )
+                        conn.execute(text("""
+                            UPDATE receipt_table_lines
+                            SET line_role='product', inventory_eligible=1,
+                                matched_article_id=:article_id, article_match_status='matched',
+                                quantity=:amount
+                            WHERE receipt_table_id=:receipt_id
+                        """), {"article_id": article_id, "receipt_id": rid, "amount": amount})
+                    report = refresh_automatic_historical_stock(conn, household_id=new_household)
+                    assert report["revised"] == 1, report
+                    def stored_quantity():
+                        return conn.execute(text("""
+                            SELECT aantal FROM inventory
+                            WHERE household_id=:home AND household_article_id=:article
+                        """), {"home": new_household, "article": article_id}).scalar_one()
+                    assert int(stored_quantity()) == 4
+                    retry = refresh_automatic_historical_stock(conn, household_id=new_household)
+                    assert retry["created"] == retry["revised"] == 0, retry
+                    assert int(stored_quantity()) == 4
+                    phase2_savepoint.rollback()
+                print("PR732_PHASE2_LATE_AND_SAME_DAY_STOCK_GREEN")
+
+
                 # PR3: one historical purchase followed by one *current*
                 # purchase suffices for a saved cadence; subsequent purchases
                 # recompute it without changing any established stock.

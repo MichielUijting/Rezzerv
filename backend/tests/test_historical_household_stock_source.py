@@ -219,3 +219,12 @@ def test_lidl_valid_package_count_replays_not_a_weight_conversion():
     result = source.load_automatic_historical_stock(Conn([row]), household_id="home")
     assert result["source_line_count"] == 1
     assert result["quantities"]["ha-1"] == 2
+
+
+def test_historical_settings_reuse_live_normalization_for_quoted_values_and_overrides():
+    rows = [line("2026-11-01", "a", 5), line("2026-11-15", "b", 2)]
+    conn = Conn(rows, mode='"consume_all_existing_before_purchase"')
+    assert source.load_automatic_historical_stock(conn, household_id="home")["quantities"] == {"ha-1": 2}
+    conn = Conn(rows, mode="consume_all_existing_before_purchase",
+                overrides={" ha-1 ": " ALWAYS_OFF "})
+    assert source.load_automatic_historical_stock(conn, household_id="home")["quantities"] == {"ha-1": 7}
