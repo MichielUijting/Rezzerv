@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 import re
+import json
 from typing import Any
 
 from sqlalchemy import text
@@ -10,6 +11,55 @@ from sqlalchemy import text
 AUTO_CONSUME_NONE = "none"
 AUTO_CONSUME_PURCHASED_QUANTITY = "consume_purchased_quantity"
 AUTO_CONSUME_ALL_EXISTING = "consume_all_existing_before_purchase"
+AUTO_CONSUME_FOLLOW_HOUSEHOLD = "follow_household"
+AUTO_CONSUME_ALWAYS_ON = "always_on"
+AUTO_CONSUME_ALWAYS_OFF = "always_off"
+HOUSEHOLD_AUTO_CONSUME_ALLOWED = {
+    AUTO_CONSUME_NONE, AUTO_CONSUME_PURCHASED_QUANTITY, AUTO_CONSUME_ALL_EXISTING,
+}
+
+
+def normalize_household_auto_consume_mode(value) -> str:
+    if isinstance(value, bool):
+        return AUTO_CONSUME_PURCHASED_QUANTITY if value else AUTO_CONSUME_NONE
+    normalized = str(value or "").strip().lower()
+    if normalized.startswith('"') and normalized.endswith('"'):
+        normalized = normalized[1:-1].strip().lower()
+    try:
+        parsed = json.loads(str(value)) if isinstance(value, str) else None
+    except (TypeError, ValueError, json.JSONDecodeError):
+        parsed = None
+    if parsed is not None and parsed != value:
+        return normalize_household_auto_consume_mode(parsed)
+    if normalized in {"true", "1", "yes", "on", "aan", "waar"}:
+        return AUTO_CONSUME_PURCHASED_QUANTITY
+    if normalized in HOUSEHOLD_AUTO_CONSUME_ALLOWED:
+        return normalized
+    return AUTO_CONSUME_NONE
+
+
+def normalize_article_auto_consume_mode(value: str | None) -> str:
+    normalized = str(value or "").strip().lower()
+    if normalized == AUTO_CONSUME_ALWAYS_ON:
+        return AUTO_CONSUME_PURCHASED_QUANTITY
+    if normalized == AUTO_CONSUME_ALWAYS_OFF:
+        return AUTO_CONSUME_NONE
+    if normalized in {AUTO_CONSUME_NONE, AUTO_CONSUME_PURCHASED_QUANTITY, AUTO_CONSUME_ALL_EXISTING}:
+        return normalized
+    return AUTO_CONSUME_FOLLOW_HOUSEHOLD
+
+
+def normalize_article_auto_consume_overrides_map(value) -> dict:
+    if not isinstance(value, dict):
+        return {}
+    normalized = {}
+    for article_id, mode in value.items():
+        if not isinstance(article_id, str) or not article_id.strip():
+            continue
+        normalized[article_id.strip()] = normalize_article_auto_consume_mode(mode)
+    return normalized
+
+
 
 
 def _as_non_negative_int(value: Any) -> int:

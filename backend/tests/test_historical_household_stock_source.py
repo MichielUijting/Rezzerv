@@ -228,3 +228,19 @@ def test_historical_settings_reuse_live_normalization_for_quoted_values_and_over
     conn = Conn(rows, mode="consume_all_existing_before_purchase",
                 overrides={" ha-1 ": " ALWAYS_OFF "})
     assert source.load_automatic_historical_stock(conn, household_id="home")["quantities"] == {"ha-1": 7}
+
+
+def test_historical_stock_settings_do_not_import_application(monkeypatch):
+    import builtins
+    original_import = builtins.__import__
+
+    def guarded_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "app.main" or (name == "app" and "main" in (fromlist or ())):
+            raise AssertionError("Read-only replay must not start the application")
+        return original_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", guarded_import)
+    assert source._setting_modes(Conn([], mode='"consume_all_existing_before_purchase"',
+                                      overrides={" ha-1 ": " ALWAYS_OFF "}), "home") == (
+        "consume_all_existing_before_purchase", {"ha-1": "none"},
+    )

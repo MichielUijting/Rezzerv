@@ -26,6 +26,8 @@ from app.services.receipt_historical_import_policy import (
 from app.services.product_day_auto_consume_service import (
     AUTO_CONSUME_NONE, AUTO_CONSUME_PURCHASED_QUANTITY,
     AUTO_CONSUME_ALL_EXISTING,
+    normalize_household_auto_consume_mode,
+    normalize_article_auto_consume_overrides_map,
 )
 from app.services.synonym_auto_consume_identity import (
     confirmed_household_synonym_group,
@@ -102,8 +104,7 @@ def _setting_modes(conn, owner):
           )
     """), {"household_id": owner}).mappings().all()
     options = {str(row["setting_key"]): row.get("setting_value") for row in rows}
-    from app import main as legacy
-    household_mode = legacy.normalize_household_auto_consume_mode(
+    household_mode = normalize_household_auto_consume_mode(
         options.get("consumable_auto_deduction_mode")
     )
     raw_overrides = options.get("article_auto_consume_overrides")
@@ -111,7 +112,7 @@ def _setting_modes(conn, owner):
         overrides = json.loads(raw_overrides) if raw_overrides else {}
     except (TypeError, ValueError):
         overrides = {}
-    return household_mode, legacy.normalize_article_auto_consume_overrides_map(overrides)
+    return household_mode, normalize_article_auto_consume_overrides_map(overrides)
 
 
 def _effective_mode(article: dict, household_mode: str, overrides: dict) -> str:

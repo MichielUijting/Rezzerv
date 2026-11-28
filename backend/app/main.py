@@ -68,7 +68,12 @@ from app.services.canonical_inventory_identity_service import (
     apply_inventory_purchase_by_identity,
     get_inventory_total_by_household_article,
 )
-from app.services.product_day_auto_consume_service import compute_product_day_auto_deduction
+from app.services.product_day_auto_consume_service import (
+    compute_product_day_auto_deduction,
+    normalize_household_auto_consume_mode,
+    normalize_article_auto_consume_mode,
+    normalize_article_auto_consume_overrides_map,
+)
 from app.services.synonym_auto_consume_service import (
     plan_confirmed_synonym_deduction,
     apply_confirmed_synonym_deduction,
@@ -1857,47 +1862,6 @@ def normalize_bool_setting(value) -> bool:
         return bool(value)
     normalized = str(value or "").strip().lower()
     return normalized in {"1", "true", "yes", "on", "aan", "waar"}
-
-
-def normalize_household_auto_consume_mode(value) -> str:
-    if isinstance(value, bool):
-        return ARTICLE_AUTO_CONSUME_PURCHASED_QUANTITY if value else ARTICLE_AUTO_CONSUME_NONE
-    normalized = str(value or "").strip().lower()
-    if normalized.startswith(""") and normalized.endswith("""):
-        normalized = normalized[1:-1].strip().lower()
-    try:
-        parsed = json.loads(str(value)) if isinstance(value, str) else None
-    except (TypeError, ValueError, json.JSONDecodeError):
-        parsed = None
-    if parsed is not None and parsed != value:
-        return normalize_household_auto_consume_mode(parsed)
-    if normalized in {"true", "1", "yes", "on", "aan", "waar"}:
-        return ARTICLE_AUTO_CONSUME_PURCHASED_QUANTITY
-    if normalized in HOUSEHOLD_AUTO_CONSUME_ALLOWED:
-        return normalized
-    return ARTICLE_AUTO_CONSUME_NONE
-
-
-def normalize_article_auto_consume_mode(value: str | None) -> str:
-    normalized = str(value or "").strip().lower()
-    if normalized == ARTICLE_AUTO_CONSUME_ALWAYS_ON:
-        return ARTICLE_AUTO_CONSUME_PURCHASED_QUANTITY
-    if normalized == ARTICLE_AUTO_CONSUME_ALWAYS_OFF:
-        return ARTICLE_AUTO_CONSUME_NONE
-    if normalized in {ARTICLE_AUTO_CONSUME_NONE, ARTICLE_AUTO_CONSUME_PURCHASED_QUANTITY, ARTICLE_AUTO_CONSUME_ALL_EXISTING}:
-        return normalized
-    return ARTICLE_AUTO_CONSUME_FOLLOW_HOUSEHOLD
-
-
-def normalize_article_auto_consume_overrides_map(value) -> dict:
-    if not isinstance(value, dict):
-        return {}
-    normalized = {}
-    for article_id, mode in value.items():
-        if not isinstance(article_id, str) or not article_id.strip():
-            continue
-        normalized[article_id.strip()] = normalize_article_auto_consume_mode(mode)
-    return normalized
 
 
 def infer_consumable_from_name(article_name: str | None) -> bool:
