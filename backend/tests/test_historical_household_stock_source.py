@@ -244,3 +244,16 @@ def test_historical_stock_settings_do_not_import_application(monkeypatch):
                                       overrides={" ha-1 ": " ALWAYS_OFF "}), "home") == (
         "consume_all_existing_before_purchase", {"ha-1": "none"},
     )
+
+
+def test_unknown_non_food_and_explicit_false_are_protected_by_shared_policy():
+    from app.services.product_day_auto_consume_service import resolve_auto_consume_effective_mode
+    reset = "consume_all_existing_before_purchase"
+    for article, expected in (
+        ({"id": "a", "naam": "Hamer", "consumable": None}, "none"),
+        ({"id": "a", "naam": "Melk", "consumable": 0}, "none"),
+        ({"id": "a", "naam": "Melk", "consumable": None}, reset),
+        ({"id": "a", "naam": "Hamer", "consumable": 1}, reset),
+    ):
+        assert source._effective_mode(article, reset, {}) == expected
+        assert resolve_auto_consume_effective_mode(reset, "follow_household", expected == reset) == expected

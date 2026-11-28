@@ -70,6 +70,9 @@ from app.services.canonical_inventory_identity_service import (
 )
 from app.services.product_day_auto_consume_service import (
     compute_product_day_auto_deduction,
+    KNOWN_CONSUMABLE_ARTICLE_NAMES,
+    infer_consumable_from_name,
+    resolve_auto_consume_effective_mode,
     normalize_household_auto_consume_mode,
     normalize_article_auto_consume_mode,
     normalize_article_auto_consume_overrides_map,
@@ -1181,22 +1184,6 @@ MOCK_ARTICLE_OPTIONS = [
     {"id": "6", "name": "Volkoren pasta", "brand": "Barilla", "consumable": True},
 ]
 
-KNOWN_CONSUMABLE_ARTICLE_NAMES = {
-    "tomaten",
-    "spaghetti",
-    "koffie",
-    "melk",
-    "banaan",
-    "volkoren pasta",
-    "mosterd",
-    "halfvolle melk",
-    "appelsap",
-    "pindakaas",
-    "tomatenblokjes",
-    "pasta",
-}
-
-
 MOCK_ARTICLE_LOOKUP = {item["id"]: item for item in MOCK_ARTICLE_OPTIONS}
 
 
@@ -1862,24 +1849,6 @@ def normalize_bool_setting(value) -> bool:
         return bool(value)
     normalized = str(value or "").strip().lower()
     return normalized in {"1", "true", "yes", "on", "aan", "waar"}
-
-
-def infer_consumable_from_name(article_name: str | None) -> bool:
-    normalized = normalize_household_article_name(article_name).lower()
-    if not normalized:
-        return False
-    if normalized in KNOWN_CONSUMABLE_ARTICLE_NAMES:
-        return True
-    # Reuse verified product taxonomy instead of assuming that an unfamiliar
-    # receipt label is non-food. The source-only helper does no DB mutations.
-    from app.services.product_taxonomy_store import infer_food_consumable_from_seed
-    if infer_food_consumable_from_seed(normalized) is True:
-        return True
-    keywords = [
-        "melk", "pasta", "koffie", "mosterd", "sap", "saus", "soep", "rijst", "banaan", "tomaat", "brood",
-        "kaas", "yoghurt", "thee", "pindakaas", "jam", "suiker", "zout", "bloem", "eieren", "water",
-    ]
-    return any(keyword in normalized for keyword in keywords)
 
 
 def get_household_auto_consume_setting_row(conn, household_id: str):
@@ -9104,19 +9073,6 @@ def create_auto_repurchase_event(
         note=f'Automatisch {quantity_label} afgeboekt bij herhaalaankoop.',
         purchase_date=purchase_date,
     )
-
-
-def resolve_auto_consume_effective_mode(household_mode: str, article_override: str, consumable: bool) -> str:
-    effective_mode = household_mode
-    if article_override == ARTICLE_AUTO_CONSUME_PURCHASED_QUANTITY:
-        effective_mode = ARTICLE_AUTO_CONSUME_PURCHASED_QUANTITY
-    elif article_override == ARTICLE_AUTO_CONSUME_ALL_EXISTING:
-        effective_mode = ARTICLE_AUTO_CONSUME_ALL_EXISTING
-    elif article_override == ARTICLE_AUTO_CONSUME_NONE:
-        effective_mode = ARTICLE_AUTO_CONSUME_NONE
-    if not consumable:
-        return ARTICLE_AUTO_CONSUME_NONE
-    return effective_mode if effective_mode in HOUSEHOLD_AUTO_CONSUME_ALLOWED else ARTICLE_AUTO_CONSUME_NONE
 
 
 def compute_auto_deduction_quantity(mode: str, pre_purchase_total: float, purchased_quantity: float) -> int:

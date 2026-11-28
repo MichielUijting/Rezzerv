@@ -27,6 +27,9 @@ from app.services.product_day_auto_consume_service import (
     AUTO_CONSUME_NONE, AUTO_CONSUME_PURCHASED_QUANTITY,
     AUTO_CONSUME_ALL_EXISTING,
     normalize_household_auto_consume_mode,
+    normalize_article_auto_consume_mode,
+    infer_consumable_from_name,
+    resolve_auto_consume_effective_mode,
     normalize_article_auto_consume_overrides_map,
 )
 from app.services.synonym_auto_consume_identity import (
@@ -116,19 +119,11 @@ def _setting_modes(conn, owner):
 
 
 def _effective_mode(article: dict, household_mode: str, overrides: dict) -> str:
-    # A newly matched household article may have no explicit consumable
-    # classification yet. A NULL is not a user choice to disable repurchase;
-    # trusted physical matches follow the household policy. Explicit False/0
-    # remains the canonical prohibition, as for the live receipt path.
-    consumable = article.get("consumable")
-    if consumable is not None and not bool(consumable):
-        return AUTO_CONSUME_NONE
-    override = str(overrides.get(str(article["id"])) or "follow_household").strip().lower()
-    if override == "always_on":
-        override = AUTO_CONSUME_PURCHASED_QUANTITY
-    elif override == "always_off":
-        override = AUTO_CONSUME_NONE
-    return override if override in _CANONICAL_MODE else household_mode
+    # Use the same classification decision as the live path, without writes.
+    stored = article.get("consumable")
+    consumable = bool(stored) if stored is not None else infer_consumable_from_name(article.get("naam"))
+    override = normalize_article_auto_consume_mode(overrides.get(str(article["id"])))
+    return resolve_auto_consume_effective_mode(household_mode, override, consumable)
 
 
 def _owned_articles(conn, owner: str) -> dict:
