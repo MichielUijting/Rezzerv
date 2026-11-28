@@ -178,3 +178,31 @@ def test_two_current_synonym_variants_have_one_shared_cadence():
     assert {row["interval"] for row in conn.upserts} == {9.0}
     assert {row["day_count"] for row in conn.upserts} == {2}
     assert {row["article_id"] for row in conn.upserts} == {"ha-1", "ha-2"}
+
+
+def test_direct_calendar_combines_confirmed_synonyms_despite_distinct_stock_modes():
+    projection = _projection([])
+    projection["direct_purchase_days_by_article"] = {
+        "ha-1": ["2026-11-01", "2026-11-08"],
+        "ha-2": ["2026-11-08", "2026-11-18"],
+    }
+    # No stock synonym group: different settings or package-size evidence.
+    conn = _CadenceOnlyConn([_event("current", "ha-2", "2026-11-22")])
+    with patch("app.services.historical_household_stock_writer.confirmed_household_synonym_group",
+               return_value=("ha-1", "ha-2")):
+        _sync_historical_purchase_cadences(conn, owner="home1", calculated=projection)
+    assert {row["article_id"] for row in conn.upserts} == {"ha-1", "ha-2"}
+    assert {row["interval"] for row in conn.upserts} == {7.0}
+    assert {row["day_count"] for row in conn.upserts} == {4}
+
+
+def test_direct_calendar_does_not_reuse_dates_after_synonym_unlink():
+    projection = _projection(["2026-11-01", "2026-11-08"], group=("ha-1", "ha-2"))
+    projection["direct_purchase_days_by_article"] = {
+        "ha-1": ["2026-11-01"], "ha-2": ["2026-11-08"],
+    }
+    conn = _CadenceOnlyConn()
+    with patch("app.services.historical_household_stock_writer.confirmed_household_synonym_group",
+               side_effect=lambda conn, owner, article_id: (article_id,)):
+        _sync_historical_purchase_cadences(conn, owner="home1", calculated=projection)
+    assert conn.upserts == []

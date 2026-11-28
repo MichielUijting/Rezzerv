@@ -294,3 +294,16 @@ def test_duplicate_imported_receipt_sha_does_not_inflate_replayed_stock():
     result = replay([original, duplicate], {"h-a": NONE})
     assert result["quantities"] == {"h-a": 2}
     assert result["excluded_duplicate_receipt_lines"] == 1
+
+
+def test_direct_purchase_calendar_retains_only_observed_article_dates():
+    group = {"h-a": ("h-a", "h-b"), "h-b": ("h-a", "h-b")}
+    result = replay([
+        receipt("2026-11-01", 2, line="a", article="h-a"),
+        receipt("2026-11-08", 1, line="b", article="h-b"),
+        receipt("2026-11-08", 1, line="copy", article="h-b", sha="sha-b", receipt_id="zz-copy"),
+    ], {"h-a": RESET, "h-b": RESET}, group, {"h-a": 1, "h-b": 1})
+    assert result["direct_purchase_days_by_article"] == {
+        "h-a": ["2026-11-01"], "h-b": ["2026-11-08"],
+    }
+    assert result["purchase_days_by_article"]["h-a"] == ["2026-11-01", "2026-11-08"]

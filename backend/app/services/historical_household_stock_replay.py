@@ -149,6 +149,10 @@ def replay_historical_stock(
         source_evidence.append((day.isoformat(), article, quantity, rid, lid, sha))
         source_count += 1
 
+    # Preserve actual purchase dates before stock-policy synonym propagation.
+    direct_days = defaultdict(set)
+    for day, article, *_ in source_evidence:
+        direct_days[article].add(day)
     quantities = defaultdict(int)
     last_date = {}
     purchase_cadences = {}
@@ -228,6 +232,7 @@ def replay_historical_stock(
         "last_purchase_dates": last_date,
         "purchase_cadences": dict(sorted(purchase_cadences.items())),
         "purchase_days_by_article": dict(sorted(purchase_days_by_article.items())),
+        "direct_purchase_days_by_article": {aid: sorted(days) for aid, days in sorted(direct_days.items())},
         "writes_inventory": False,
         "policy_modes": {
             article_id: modes[article_id]

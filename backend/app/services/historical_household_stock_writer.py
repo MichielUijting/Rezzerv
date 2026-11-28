@@ -321,7 +321,11 @@ def _sync_historical_purchase_cadences(conn, *, owner: str, calculated: dict) ->
     # events. The existing private worker runs on receipt commits and its
     # periodic 15-minute recovery scan, so each subsequent repeat improves
     # the average without a user decision or any additional stock booking.
-    historical_days = calculated.get("purchase_days_by_article") or {}
+    # Stock deduction requires compatible package sizes and settings; purchase
+    # dates do not. Use the original proven dates, not stock-group projections.
+    has_direct_calendar = "direct_purchase_days_by_article" in calculated
+    historical_days = (calculated.get("direct_purchase_days_by_article") if has_direct_calendar
+                       else calculated.get("purchase_days_by_article")) or {}
     cutoff = str(calculated.get("first_current_purchase_date") or "")[:10]
     source_fingerprint = str(calculated.get("source_fingerprint") or "").strip()
     if len(source_fingerprint) != 64 or not cutoff:
@@ -387,7 +391,9 @@ def _sync_historical_purchase_cadences(conn, *, owner: str, calculated: dict) ->
         # Historical groups already passed exact product/unit proof. For
         # current-only activity use the same persisted confirmed-edge
         # resolver; never infer synonymity from a name or a receipt label.
-        if article_id in groups:
+        if has_direct_calendar:
+            members = tuple(sorted(set(confirmed_household_synonym_group(conn, owner, article_id))))
+        elif article_id in groups:
             members = tuple(sorted(set(groups[article_id])))
         elif article_id in historical_days:
             # This singleton was already evaluated by the same confirmed
@@ -397,6 +403,8 @@ def _sync_historical_purchase_cadences(conn, *, owner: str, calculated: dict) ->
             members = tuple(sorted(set(
                 confirmed_household_synonym_group(conn, owner, article_id)
             )))
+        if article_id not in members or handled.intersection(members):
+            raise ValueError("Conflicterende bevestigde koopritmegroep")
         handled.update(members)
         days = sorted({
             date_text
