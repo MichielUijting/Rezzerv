@@ -142,3 +142,11 @@ def test_uncataloged_source_with_valid_and_invalid_gtin_is_not_merge_proof():
     assert verified_uncataloged_groups(
         Conn(), household_id="home-1", cutoff="2026-11-28", articles=articles,
     ) == []
+
+
+def test_confirmed_catalog_tuple_can_reconcile_unlinked_owner_but_preserves_preferences():
+    anchor = make_record()
+    unlinked = make_record(global_product_id=None)
+    assert _comparable(anchor, unlinked, confirmed_catalog=True)
+    assert not _comparable(anchor, {**unlinked, "favorite_store": "Lidl"}, confirmed_catalog=True)
+    assert not _comparable(anchor, {**unlinked, "consumable": False}, confirmed_catalog=True)

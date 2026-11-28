@@ -48,7 +48,8 @@ _HANDLED_REFERENCES = {
 }
 
 
-def _comparable(a: dict, b: dict, *, trusted_gtin: str | None = None) -> bool:
+def _comparable(a: dict, b: dict, *, trusted_gtin: str | None = None,
+                confirmed_catalog: bool = False) -> bool:
     """Product variants and manual household choices must not be conflated."""
     if trusted_gtin is not None:
         if a.get("global_product_id") or b.get("global_product_id"):
@@ -59,7 +60,7 @@ def _comparable(a: dict, b: dict, *, trusted_gtin: str | None = None) -> bool:
                 verified = _checked_gtin_key(stored)
                 if not verified or verified.zfill(14) != trusted_gtin:
                     return False
-    elif not a.get("global_product_id") or a.get("global_product_id") != b.get("global_product_id"):
+    elif not confirmed_catalog and (not a.get("global_product_id") or a.get("global_product_id") != b.get("global_product_id")):
         return False
     # A validated GTIN with independent AH/Jumbo source evidence may have been
     # copied into one household article but not the other. After validating
@@ -67,7 +68,7 @@ def _comparable(a: dict, b: dict, *, trusted_gtin: str | None = None) -> bool:
     # preference conflict. Catalog matches retain the original strict rule.
     keys = (
         "custom_name", "article_group_id", "default_inventory_handling",
-        "consumable", "min_stock", "ideal_stock",
+        "consumable", "min_stock", "ideal_stock", "favorite_store", "brand_or_maker", "category",
     )
     if trusted_gtin is None:
         keys = ("barcode",) + keys
@@ -234,6 +235,76 @@ def _rewrite_verified_references(conn, owner, old_id, winner_id):
     return counts
 
 
+def _confirmed_catalog_candidates(conn, owner, cutoff, originals):
+    """Every receipt reference of a retiring unlinked owner needs exact proof."""
+    from app.services.historical_household_stock_source import (
+        _HISTORICAL_AUTO_SOURCE_SQL, _is_digital_purchase, _stock_units,
+        MAX_HISTORICAL_PURCHASE_LINES,
+    )
+    from app.services.receipt_historical_import_policy import historical_history_start_date
+    from app.services.receipt_stock_review_service import _confirmed_catalog_product_for_receipt
+    from app.receipt_ingestion.receipt_line_semantics import derive_receipt_line_semantics
+    unlinked = {str(row["id"]): dict(row) for row in originals if not row.get("global_product_id")}
+    anchors = defaultdict(list)
+    for row in originals:
+        if row.get("global_product_id"):
+            anchors[str(row["global_product_id"])].append(dict(row))
+    if not unlinked or not anchors:
+        return []
+    rows = conn.execute(text(_HISTORICAL_AUTO_SOURCE_SQL), {
+        "household_id": owner, "earliest_date": historical_history_start_date(cutoff),
+        "row_limit": MAX_HISTORICAL_PURCHASE_LINES + 1,
+    }).mappings().all()
+    if len(rows) > MAX_HISTORICAL_PURCHASE_LINES:
+        return []
+    evidence, line_ids = defaultdict(set), defaultdict(set)
+    blocked, cache = set(), {}
+    for row in rows:
+        aid = str(row.get("matched_article_id") or "")
+        if aid not in unlinked:
+            continue
+        semantics = derive_receipt_line_semantics(dict(row))
+        if (not _is_digital_purchase(row) or not row.get("sha256_hash")
+                or semantics.get("line_role") != "product"
+                or not semantics.get("inventory_eligible")
+                or not _stock_units(row.get("quantity"), row.get("unit"), digital_receipt=True)
+                or not row.get("external_article_code")):
+            blocked.add(aid)
+            continue
+        key = (row["source_provider"], str(row["external_article_code"]),
+               str(row.get("corrected_raw_label") or row.get("raw_label") or ""),
+               str(row.get("barcode") or ""))
+        if key not in cache:
+            cache[key] = _confirmed_catalog_product_for_receipt(
+                conn, store=key[0], sku=key[1], name=key[2], barcode=key[3],
+            )
+        pid = cache[key]
+        if not pid or (row.get("matched_global_product_id") and row["matched_global_product_id"] != pid):
+            blocked.add(aid)
+            continue
+        evidence[aid].add(pid)
+        line_ids[aid].add(str(row["line_id"]))
+    groups = defaultdict(list)
+    for aid, products in evidence.items():
+        if aid in blocked or len(products) != 1:
+            continue
+        pid = next(iter(products))
+        if len(anchors[pid]) != 1:
+            continue
+        # Include deleted, current, unparsed and out-of-window references in
+        # this veto. The limited historical projection cannot authorize them.
+        all_refs = conn.execute(text("""
+            SELECT rtl.id FROM receipt_table_lines rtl
+            JOIN receipt_tables rt ON rt.id=rtl.receipt_table_id
+            WHERE rt.household_id=:household_id AND rtl.matched_article_id=:article_id
+        """), {"household_id": owner, "article_id": aid}).scalars().all()
+        if set(map(str, all_refs)) != line_ids[aid]:
+            continue
+        groups[pid].append(unlinked[aid])
+    return [([anchors[pid][0], *members], "confirmed_catalog_tuple", pid)
+            for pid, members in groups.items()]
+
+
 def repair_proven_historical_household_duplicates(conn, *, household_id: str,
                                                    cutoff: str) -> dict:
     """Within the caller's maintenance transaction, merge only zero-risk owners.
@@ -272,6 +343,10 @@ def repair_proven_historical_household_duplicates(conn, *, household_id: str,
             conn, household_id=owner, cutoff=cutoff, articles=originals,
         )
     )
+    tuple_candidates = _confirmed_catalog_candidates(conn, owner, cutoff, originals)
+    tuple_ids = {str(item["id"]) for items, _, _ in tuple_candidates for item in items}
+    candidates = [entry for entry in candidates if not any(str(item["id"]) in tuple_ids for item in entry[0])]
+    candidates.extend(tuple_candidates)
     if not candidates:
         return {"confirmed_groups": 0, "merged": 0, "blocked": 0, "rebound_receipt_lines": 0}
 
@@ -280,10 +355,11 @@ def repair_proven_historical_household_duplicates(conn, *, household_id: str,
     merged = blocked = rebound = 0
     for items, proof_kind, proof_id in candidates:
         winner, *losers = items
-        product_id = proof_id if proof_kind == "catalog" else None
+        product_id = proof_id if proof_kind in {"catalog", "confirmed_catalog_tuple"} else None
         checked_gtin = proof_id if proof_kind == "checked_gtin" else None
         # Preserve manual choices of any group member, including the target.
-        if any(not _comparable(winner, loser, trusted_gtin=checked_gtin)
+        if any(not _comparable(winner, loser, trusted_gtin=checked_gtin,
+                               confirmed_catalog=proof_kind == "confirmed_catalog_tuple")
                for loser in losers):
             blocked += 1
             continue
@@ -324,7 +400,7 @@ def repair_proven_historical_household_duplicates(conn, *, household_id: str,
                     )
                     identity_guard = (
                         "global_product_id IS NULL"
-                        if proof_kind == "checked_gtin"
+                        if proof_kind in {"checked_gtin", "confirmed_catalog_tuple"}
                         else "global_product_id=:product_id"
                     )
                     inactive = conn.execute(text("""
@@ -358,6 +434,8 @@ def repair_proven_historical_household_duplicates(conn, *, household_id: str,
                             "source": (
                                 "historical_catalog_identity_repair"
                                 if proof_kind == "catalog"
+                                else "historical_confirmed_catalog_tuple_repair"
+                                if proof_kind == "confirmed_catalog_tuple"
                                 else "historical_verified_receipt_gtin_repair"
                             ),
                         }, sort_keys=True),
