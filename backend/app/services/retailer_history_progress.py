@@ -74,14 +74,14 @@ _RECEIPT_EVIDENCE_SQL = text("""
              WHERE rtl.receipt_table_id = rt.id
                AND COALESCE(rtl.is_deleted, FALSE) = FALSE
                AND rtl.line_role = 'product'
-               AND COALESCE(rtl.inventory_eligible, FALSE) = TRUE
+               AND COALESCE(rtl.inventory_eligible, 0) = 1
                AND rtl.matched_article_id IS NULL) AS unlinked_product_line_count,
            (SELECT COUNT(*)
               FROM receipt_table_lines rtl
              WHERE rtl.receipt_table_id = rt.id
                AND COALESCE(rtl.is_deleted, FALSE) = FALSE
                AND (rtl.line_role IS NULL OR rtl.line_role = 'unknown'
-                 OR (rtl.line_role = 'product' AND COALESCE(rtl.inventory_eligible, FALSE) = FALSE))) AS uncertain_line_count
+                 OR (rtl.line_role = 'product' AND COALESCE(rtl.inventory_eligible, 0) = 0))) AS uncertain_line_count
     FROM raw_receipts rr
     JOIN receipt_tables rt
       ON rt.raw_receipt_id = rr.id
@@ -105,23 +105,23 @@ _HISTORICAL_LINE_COUNTS_SQL = text("""
            COUNT(rtl.id) AS historical_line_count,
            COUNT(rtl.id) FILTER (
              WHERE rtl.line_role = 'product'
-               AND COALESCE(rtl.inventory_eligible, FALSE) = TRUE
+               AND COALESCE(rtl.inventory_eligible, 0) = 1
            ) AS physical_candidate_line_count,
            COUNT(rtl.id) FILTER (
              WHERE rtl.line_role = 'product'
-               AND COALESCE(rtl.inventory_eligible, FALSE) = TRUE
+               AND COALESCE(rtl.inventory_eligible, 0) = 1
                AND ha.id IS NOT NULL
            ) AS directly_linked_line_count,
            COUNT(rtl.id) FILTER (
              WHERE rtl.line_role = 'product'
-               AND COALESCE(rtl.inventory_eligible, FALSE) = TRUE
+               AND COALESCE(rtl.inventory_eligible, 0) = 1
                AND ha.id IS NULL
            ) AS unlinked_physical_line_count,
            COUNT(rtl.id) FILTER (
              WHERE rtl.line_role IS NULL
                 OR rtl.line_role = 'unknown'
                 OR (rtl.line_role = 'product'
-                    AND COALESCE(rtl.inventory_eligible, FALSE) = FALSE)
+                    AND COALESCE(rtl.inventory_eligible, 0) = 0)
            ) AS uncertain_line_count
     FROM raw_receipts rr
     JOIN receipt_tables rt

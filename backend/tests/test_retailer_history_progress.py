@@ -232,3 +232,20 @@ def test_recalculation_route_requires_owned_admin_session_and_only_wakes_worker(
         "refresh_automatic_historical_stock(", "import_retailer_receipt(",
         "DELETE FROM", "UPDATE inventory", "INSERT INTO",
     ))
+
+
+@pytest.mark.parametrize("query_name,eligible_count,ineligible_count", [
+    ("_HISTORICAL_LINE_COUNTS_SQL", 3, 1),
+    ("_RECEIPT_EVIDENCE_SQL", 1, 1),
+])
+def test_progress_queries_use_postgresql_integer_inventory_eligibility(
+    query_name, eligible_count, ineligible_count,
+):
+    """The canonical inventory_eligible column is INTEGER, not BOOLEAN."""
+    from app.services import retailer_history_progress as progress
+    sql = str(getattr(progress, query_name))
+    assert sql.count("COALESCE(rtl.inventory_eligible, 0) = 1") == eligible_count
+    assert sql.count("COALESCE(rtl.inventory_eligible, 0) = 0") == ineligible_count
+    assert "COALESCE(rtl.inventory_eligible, FALSE)" not in sql
+    # is_deleted is a different, boolean column; its guard stays unchanged.
+    assert "COALESCE(rtl.is_deleted, FALSE) = FALSE" in sql
