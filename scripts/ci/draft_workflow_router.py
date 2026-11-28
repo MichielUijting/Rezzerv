@@ -327,7 +327,10 @@ def cancel_superseded(repo: str, token: str, number: int, branch: str, old_sha: 
             cause = exc.__cause__
             if not isinstance(cause, urllib.error.HTTPError) or cause.code != 409:
                 raise
-            if "Cannot cancel a workflow run that is completed." not in str(exc):
+            if not any(message in str(exc) for message in (
+                "Cannot cancel a workflow run that is completed.",
+                "Cannot cancel a workflow run that is not in progress.",
+            )):
                 raise
             finished = api_json(repo, f"actions/runs/{run['id']}", token)
             if (finished.get("id") != run["id"]
@@ -554,30 +557,35 @@ jobs:
     # Reproduce the GET/POST race and verify that only a confirmed terminal
     # state is harmless. Unexpected HTTP errors or stale/mismatched evidence
     # must still fail the router; never report an unperformed cancellation.
-    def cancellation_conflict(*args, **kwargs):
-        try:
-            raise urllib.error.HTTPError("https://api.github.com/test", 409, "Conflict", {}, None)
-        except urllib.error.HTTPError as cause:
-            raise RuntimeError('dispatch faalde: HTTP 409: {"message":"Cannot cancel a workflow run that is completed."}') from cause
-
-    for finished, harmless in (
-        (dict(run, status="completed", conclusion="success"), True),
-        (dict(run, status="in_progress"), False),
-        (dict(run, status="completed", head_sha="new"), False),
-        (dict(run, status="completed", id=999), False),
+    for message in (
+        "Cannot cancel a workflow run that is completed.",
+        "Cannot cancel a workflow run that is not in progress.",
+        "Unexpected cancellation conflict.",
     ):
-        with patch.object(module, "current_draft", return_value=True), \
-             patch.object(module, "routed_workflows", return_value=[workflow]), \
-             patch.object(module, "latest_runs_by_name", return_value={"Demo": replacement}), \
-             patch.object(module, "runs_for_sha", return_value=[run]), \
-             patch.object(module, "api_json", side_effect=[{"status": "ahead"}, [{"number": 1}], run, replacement, finished]), \
-             patch.object(module, "api_post", side_effect=cancellation_conflict):
+        def cancellation_conflict(*args, **kwargs):
             try:
-                result = cancel_superseded("owner/repo", "test", 1, "task", "old", "new", {})
-            except RuntimeError:
-                assert not harmless
-            else:
-                assert harmless and result == [], result
+                raise urllib.error.HTTPError("https://api.github.com/test", 409, "Conflict", {}, None)
+            except urllib.error.HTTPError as cause:
+                raise RuntimeError("dispatch faalde: HTTP 409: " + json.dumps({"message": message})) from cause
+
+        for finished, harmless in (
+            (dict(run, status="completed", conclusion="success"), True),
+            (dict(run, status="in_progress"), False),
+            (dict(run, status="completed", head_sha="new"), False),
+            (dict(run, status="completed", id=999), False),
+        ):
+            with patch.object(module, "current_draft", return_value=True), \
+                 patch.object(module, "routed_workflows", return_value=[workflow]), \
+                 patch.object(module, "latest_runs_by_name", return_value={"Demo": replacement}), \
+                 patch.object(module, "runs_for_sha", return_value=[run]), \
+                 patch.object(module, "api_json", side_effect=[{"status": "ahead"}, [{"number": 1}], run, replacement, finished]), \
+                 patch.object(module, "api_post", side_effect=cancellation_conflict):
+                try:
+                    result = cancel_superseded("owner/repo", "test", 1, "task", "old", "new", {})
+                except RuntimeError:
+                    assert not harmless or message == "Unexpected cancellation conflict."
+                else:
+                    assert harmless and message != "Unexpected cancellation conflict." and result == [], result
     with patch.object(module, "current_draft", return_value=True), \
          patch.object(module, "routed_workflows", return_value=[workflow]), \
          patch.object(module, "latest_runs_by_name", return_value={"Demo": replacement}), \

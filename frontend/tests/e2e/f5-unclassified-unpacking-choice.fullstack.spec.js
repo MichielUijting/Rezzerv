@@ -32,8 +32,12 @@ async function registerLocationsOnHousehold(page, accountEmail, accountPassword,
   expect(registration.onboarding?.household_name).toBe(expectedHouseholdName)
   expect(registration.onboarding?.product_configuration?.inventory_tracking_level).toBe('quantity')
   await expect(page).toHaveURL(/\/onboarding\/winkels$/)
-  await expect(page.getByTestId('onboarding-stores-step')).toBeVisible()
-  await page.getByTestId('onboarding-stores-later').click()
+  const storeSelection = page.getByTestId('store-onboarding-selection')
+  await expect(storeSelection).toBeVisible()
+  for (const retailer of ['ah', 'jumbo', 'lidl']) {
+    await expect(storeSelection.getByTestId('onboarding-select-' + retailer)).not.toBeChecked()
+  }
+  await storeSelection.getByTestId('onboarding-stores-later').click()
   await expect(page).toHaveURL(/\/home$/)
 
   // This dedicated Uitpakken authority deliberately adds Waar Inhuis afterwards

@@ -163,14 +163,14 @@ jobs:
           set -euo pipefail
           python -c 'from app.testing.postgresql_onboarding_selftest_fixture import reset_postgresql_test_database; reset_postgresql_test_database()'
 
-      - name: Validate temporary all-articles consumable policy in PostgreSQL
+      - name: Validate non-consumable stock protection in PostgreSQL
         shell: bash
         run: |
           set -euo pipefail
           python backend/tests/temporary_all_articles_consumable_postgresql_selftest.py | tee temporary-all-articles-consumable.log
           grep -F 'PASS temporary_policy_keeps_persistent_consumable_false' temporary-all-articles-consumable.log
-          grep -F 'PASS existing_2_is_auto_consumed_before_repurchase_10' temporary-all-articles-consumable.log
-          grep -F 'PASS repurchase_finishes_with_inventory_10' temporary-all-articles-consumable.log
+          grep -F 'PASS existing_2_is_protected_before_repurchase_10' temporary-all-articles-consumable.log
+          grep -F 'PASS repurchase_finishes_with_inventory_12' temporary-all-articles-consumable.log
           grep -F 'TEMPORARY_ALL_ARTICLES_CONSUMABLE_POSTGRESQL_GREEN' temporary-all-articles-consumable.log
 
       - name: Upload F3-04 evidence
