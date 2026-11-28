@@ -4364,15 +4364,15 @@ def evaluate_household_article_almost_out(conn, household_id: str, article_row: 
     if group_projection and group_projection.get('member_data_inconsistent'):
         data_state = ALMOST_OUT_DATA_STATE_INCONSISTENT
         data_state_message = 'Voorraad en mutaties van een onderliggend artikel komen niet overeen.'
-    elif min_stock is None:
-        data_state = ALMOST_OUT_DATA_STATE_NO_MIN_STOCK
-        data_state_message = 'Artikel heeft geen minimumvoorraad en valt daarom buiten almost-out signalering.'
     elif current_quantity < 0:
         data_state = ALMOST_OUT_DATA_STATE_INCONSISTENT
         data_state_message = 'Actuele voorraad is negatief en daarom inconsistent.'
     elif has_event_history and abs(current_quantity - event_net_quantity) > 1e-9:
         data_state = ALMOST_OUT_DATA_STATE_INCONSISTENT
         data_state_message = 'Actuele voorraad wijkt af van netto inventory-events.'
+    elif min_stock is None:
+        data_state = ALMOST_OUT_DATA_STATE_NO_MIN_STOCK
+        data_state_message = 'Geen minimumvoorraad ingesteld; voorspelling gebruikt fysieke uitputting.'
 
     stock_triggered = (data_state == ALMOST_OUT_DATA_STATE_OK and min_stock is not None and current_quantity <= float(min_stock))
 
@@ -4410,15 +4410,19 @@ def evaluate_household_article_almost_out(conn, household_id: str, article_row: 
                 event_rows, effective_prediction_days, current_quantity=current_quantity,
                 minimum_stock=prediction_minimum,
             )
-        # PR6: when the ordinary purchase-volume forecast is unavailable,
-        # use the PR3-confirmed cadence only with a real latest-day purchase
-        # quantity and the same exact household-article/synonym identities.
-        # The purchase calendar alone is never consumption proof.
+        # The persisted calendar includes historical and current occasions.
+        # Prefer it when it demonstrably covers more dates than the ordinary
+        # purchase-volume forecast. Keep the established volume model when
+        # its coverage is equally complete, and never invent consumption.
         cadence_members = (
             group_projection.get('member_article_ids', [])
             if group_projection else [household_article_id]
         )
-        if prediction_payload is None and purchase_cadence is not None:
+        ordinary_prediction = prediction_payload
+        if purchase_cadence is not None and (
+                ordinary_prediction is None
+                or int(purchase_cadence.get('purchase_day_count') or 0)
+                   > int(ordinary_prediction.get('purchase_event_count') or 0)):
             from app.services.almost_out_historical_cadence import prediction_from_confirmed_cadence
             source_purchases = (
                 event_rows if group_projection else
@@ -4455,6 +4459,9 @@ def evaluate_household_article_almost_out(conn, household_id: str, article_row: 
                     ),
                     'current_quantity_at_evaluation': float(round(current_quantity, 6)),
                 }
+            else:
+                # A stale/incomplete cadence must not replace valid live evidence.
+                prediction_payload = ordinary_prediction
         # The historical purchase calendar alone must never produce a Bijna op
         # signal. Only stock projected at the horizon below the household
         # minimum provides actionable forecast evidence.

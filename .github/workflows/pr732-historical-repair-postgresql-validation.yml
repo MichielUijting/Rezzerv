@@ -101,6 +101,7 @@ jobs:
           grep -F 'PR732_PHASE3_CONFIRMED_CROSS_STORE_CALENDAR_GREEN' pr732-postgresql-evidence.log
           grep -F 'PR732_POSTGRESQL_CATALOG_UNIQUE_GUARD_GREEN' pr732-postgresql-evidence.log
           grep -F 'PR732_POSTGRESQL_VERIFIED_GTIN_RECOVERY_GREEN' pr732-postgresql-evidence.log
+          grep -F 'PR732_PHASE4_HORIZONS_AND_DISABLED_POLICY_GREEN' pr732-postgresql-evidence.log
           grep -F 'PR732_POSTGRESQL_100_DAY_BIJNA_OP_GREEN' pr732-postgresql-evidence.log
           grep -F 'PR732_POSTGRESQL_CONSUMABLE_REVIEW_GREEN' pr732-postgresql-evidence.log
           grep -F 'PR732_POSTGRESQL_REPEAT_NO_NEW_STOCK_EVENTS_GREEN' pr732-postgresql-evidence.log

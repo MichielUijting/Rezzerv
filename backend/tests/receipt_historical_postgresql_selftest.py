@@ -530,6 +530,28 @@ def _prove_pr732_verified_gtin_recovery(conn, *, cutoff):
     from app.main import build_almost_out_items
     near = build_almost_out_items(conn, home)
     assert winner in {str(item["household_article_id"]) for item in near}, near
+    # Verify the actual settings reader and evaluator, not just a helper.
+    # The historical purchase interval is 15 days; last purchase was 20 days
+    # before cutover, so the untouched replacement baseline is already due.
+    from app.main import set_household_almost_out_settings
+    for horizon in (3, 7, 30, 100):
+        set_household_almost_out_settings(conn, home, prediction_enabled=True,
+            prediction_days=horizon, policy_mode="advisory", shopping_days=0)
+        signals = build_almost_out_items(conn, home)
+        item = next(row for row in signals if str(row["household_article_id"]) == winner)
+        assert item["prediction_threshold_days"] == horizon, item
+        assert item["historical_repurchase_interval_days"] == 15, item
+    set_household_almost_out_settings(conn, home, prediction_enabled=False,
+        prediction_days=100, policy_mode="advisory", shopping_days=0)
+    assert winner not in {str(row["household_article_id"]) for row in build_almost_out_items(conn, home)}
+    refresh_automatic_historical_stock(conn, household_id=home)
+    assert conn.execute(text("""
+        SELECT setting_value FROM household_settings
+        WHERE household_id=:home AND setting_key='almost_out_prediction_enabled'
+    """), {"home": home}).scalar_one() == "false"
+    set_household_almost_out_settings(conn, home, prediction_enabled=True,
+        prediction_days=100, policy_mode="advisory", shopping_days=0)
+    print("PR732_PHASE4_HORIZONS_AND_DISABLED_POLICY_GREEN")
     print("PR732_POSTGRESQL_100_DAY_BIJNA_OP_GREEN")
 
     before = conn.execute(text("""
