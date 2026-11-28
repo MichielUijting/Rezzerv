@@ -154,6 +154,16 @@ test('L4-01 one-screen registration -> Wat Inhuis defaults -> stores -> usable a
     expect(row.historical_receipts).toBe(0)
     expect(row.queue_pending).toBe(0)
     expect(row.queue_processing).toBe(0)
+    expect(row.historical_line_count).toBe(0)
+    expect(row.physical_candidate_line_count).toBe(0)
+    expect(row.directly_linked_line_count).toBe(0)
+    expect(row.unlinked_physical_line_count).toBe(0)
+    expect(row.uncertain_line_count).toBe(0)
+    const evidenceResponse = await page.request.get(
+      '/api/receipts/retailers/history-evidence?provider=' + row.code,
+    )
+    expect(evidenceResponse.status()).toBe(200)
+    expect(await evidenceResponse.json()).toMatchObject({ provider: row.code, items: [] })
   }
   // Later never blocks Home, even when stores remain selected.
   await page.getByTestId('onboarding-stores-later').click()

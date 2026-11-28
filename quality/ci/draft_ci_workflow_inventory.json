@@ -2,11 +2,11 @@
   "schema_version": 1,
   "baseline_pr": 734,
   "baseline_head": "2f7466633601b668a68113c417193bd8c983126b",
-  "workflow_count": 191,
+  "workflow_count": 193,
   "counts": {
     "already_routed": 118,
     "migrated_in_pr734": 24,
-    "mandatory_direct": 17,
+    "mandatory_direct": 19,
     "other_exception": 32
   },
   "workflows": [
@@ -19,6 +19,11 @@
       "file": "almost-out-api-projection-validation.yml",
       "category": "already_routed",
       "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+    },
+    {
+      "file": "android-inhuis-testapp.yml",
+      "category": "mandatory_direct",
+      "reason": "PR #732: bestaande zelfstandige native Android protocol-, beveiligings- en APK-buildcontrole; behoud directe PR-trigger en handmatige exacte kandidaatbuild."
     },
     {
       "file": "archived-receipt-purge-platform-authorization.yml",
@@ -730,6 +735,11 @@
       "file": "pr671-catalog-identity-postgresql.yml",
       "category": "already_routed",
       "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+    },
+    {
+      "file": "pr732-historical-repair-postgresql-validation.yml",
+      "category": "mandatory_direct",
+      "reason": "PR #732: zelfstandige historische herstelketen op echte PostgreSQL met DML-only runtime; behoud directe PR-trigger en bestaande testdekking."
     },
     {
       "file": "product-day-auto-consume-validation.yml",
