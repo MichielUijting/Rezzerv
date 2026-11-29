@@ -7,12 +7,11 @@ receipt date and household cutover. No on-screen or per-item confirmation.
 from __future__ import annotations
 
 from collections import defaultdict
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 import json
-import re
 
 from sqlalchemy import text
-from app.services.receipt_weight_party import WEIGHT_UNITS, is_weight_party
+from app.services.receipt_weight_party import is_weight_party, stock_units_for_receipt
 
 from app.receipt_ingestion.receipt_line_semantics import derive_receipt_line_semantics
 from app.services.historical_household_stock_replay import (
@@ -65,39 +64,15 @@ _HISTORICAL_AUTO_SOURCE_SQL = _HISTORICAL_PRODUCT_LINES_SQL.replace(
 _CANONICAL_MODE = {
     AUTO_CONSUME_NONE, AUTO_CONSUME_PURCHASED_QUANTITY, AUTO_CONSUME_ALL_EXISTING,
 }
-_UNITS_PIECES = frozenset(("stuk", "stuks", "st", "pcs", "piece", "pieces"))
-# A digital line may describe the size of ONE package rather than a count
-# unit, e.g. "1.5 l" or "500 g". This never converts weighted kilograms
-# into piece counts; the separately recorded purchase quantity must still be
-# an exact positive whole number of packages.
-_PACKAGE_SIZE_LABEL = re.compile(
-    r"^(?:[0-9]+(?:[.,][0-9]+)?)\s*(?:kg|g|gram|l|liter|ml|cl|dl|st|stuk|stuks)$"
-)
-
-
 def _is_weight_party(value, unit, *, digital_receipt=False):
-    normalized = str(unit or "").strip().lower()
-    return (digital_receipt or normalized in WEIGHT_UNITS) and is_weight_party(value, unit)
+    # One shared authority for the same physical purchase across all sources.
+    return is_weight_party(value, unit)
 
 
 def _stock_units(value, unit, *, digital_receipt=False) -> int | None:
-    if _is_weight_party(value, unit, digital_receipt=digital_receipt):
-        return 1
-    normalized = str(unit or "").strip().lower()
-    if normalized not in _UNITS_PIECES:
-        if not (digital_receipt and (
-            not normalized or (len(normalized) <= 32 and _PACKAGE_SIZE_LABEL.fullmatch(normalized))
-        )):
-            return None
-    if isinstance(value, bool):
-        return None
-    try:
-        amount = Decimal(str(value))
-    except (InvalidOperation, ValueError, TypeError):
-        return None
-    if not amount.is_finite() or amount < 1 or amount > 10000 or amount != amount.to_integral_value():
-        return None
-    return int(amount)
+    return stock_units_for_receipt(
+        value, unit, historical=True, digital_receipt=digital_receipt,
+    )
 
 
 def _is_digital_purchase(row):
