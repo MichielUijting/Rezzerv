@@ -325,3 +325,13 @@ def test_unknown_weight_units_or_negative_rows_never_become_stock():
     assert source._stock_units(None, "kg", digital_receipt=True) is None
     assert source._stock_units("1.250", "kg", digital_receipt=True) == 1
     assert source._stock_units("2", "500 g", digital_receipt=True) == 2
+
+
+def test_weight_corrected_on_same_receipt_line_changes_replay_proof_not_party_count():
+    original = line("2025-06-01", "weight-a", "0.350", unit="kg")
+    original.update(source_type="retailer_api", source_provider="lidl")
+    corrected = dict(original, quantity="0.360")
+    left = source.load_automatic_historical_stock(Conn([original]), household_id="home")
+    right = source.load_automatic_historical_stock(Conn([corrected]), household_id="home")
+    assert left["quantities"] == right["quantities"] == {"ha-1": 1}
+    assert left["source_fingerprint"] != right["source_fingerprint"]
