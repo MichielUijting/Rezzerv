@@ -6,6 +6,7 @@ cd "$GITHUB_WORKSPACE"
 umask 077
 export IOS_CI_TMP
 IOS_CI_TMP=$(mktemp -d "$RUNNER_TEMP/inhuis-ios-runtime.XXXXXX")
+IOS_CI_TMP=$(cd "$IOS_CI_TMP" && pwd -P)
 export IOS_CI_EVIDENCE="$RUNNER_TEMP/inhuis-ios-fullstack-evidence"
 mkdir -p "$IOS_CI_EVIDENCE"
 probe="$GITHUB_WORKSPACE/packaging/ios-inhuis-probe"
@@ -56,7 +57,18 @@ export REZZERV_ENV=test REZZERV_SESSION_COOKIE_SECURE=true REZZERV_PROVISION_TES
 export REZZERV_EMAIL_ENABLED=false REZZERV_RESEND_API_KEY="" REZZERV_GMAIL_CLIENT_ID="" REZZERV_GMAIL_CLIENT_SECRET=""
 export REZZERV_APP_BASE_URL=https://127.0.0.1:18443
 export REZZERV_RECEIPT_STARTUP_REMBG_WARMUP=false REZZERV_RECEIPT_STARTUP_PADDLE_WARMUP=false REZZERV_RECEIPT_STARTUP_OCR_WARMUP=false
-export RECEIPT_STORAGE_ROOT="$IOS_CI_TMP/receipts" RETAILER_RECEIPT_STORAGE_ROOT="$IOS_CI_TMP/retailer-receipts"
+# Mirror the canonical independent raw/sources/debug storage trees.
+export RECEIPT_STORAGE_ROOT="$IOS_CI_TMP/receipts/raw"
+export RETAILER_RECEIPT_STORAGE_ROOT="$IOS_CI_TMP/retailer-receipts/raw"
+mkdir -p "$RECEIPT_STORAGE_ROOT" "$RETAILER_RECEIPT_STORAGE_ROOT"
+# Check the actual application storage authority before starting the backend.
+python - <<'PY'
+from app.services.consumer_account_file_deletion_service import _root, _category_roots
+roots = [path for _, path in _category_roots(_root())]
+assert len(roots) == 6 and len(set(roots)) == 6
+assert all(a not in b.parents for a in roots for b in roots if a != b)
+print("INHUIS_IOS_RECEIPT_STORAGE_BOUNDARY_GREEN")
+PY
 export REZZERV_RETAILER_ACCOUNT_KEY_PATH="$IOS_CI_TMP/retailer.key"
 export REZZERV_RETAILER_ACCOUNT_KEY="" REZZERV_GS1_MPM_SHARE_API_KEY="" REZZERV_IN_HUIS_DEMO_SCANNER_API_KEY=""
 export REZZERV_SUPERGEBRUIKER_PASSWORD
