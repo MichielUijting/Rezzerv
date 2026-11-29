@@ -1,4 +1,5 @@
 import { useMemo } from "react"
+import { getOriginalPurchaseWeight } from "../lib/articleHistoryPresentation.js"
 
 function formatDateTime(value) {
   if (!value) return "Onbekend moment"
@@ -89,6 +90,12 @@ export default function ArticleHistoryTab({ articleData = {}, isLoading = false,
                   <span className="rz-history-meta-label">Bron</span>
                   <span className={`rz-history-meta-value ${entry.source === 'auto_repurchase' ? 'rz-history-meta-value--auto' : ''}`}>{formatSource(entry.source)}</span>
                 </div>
+                {getOriginalPurchaseWeight(entry) ? (
+                  <div className="rz-history-meta-row" data-testid="original-purchase-weight">
+                    <span className="rz-history-meta-label">Oorspronkelijk aankoopgewicht</span>
+                    <span className="rz-history-meta-value">{getOriginalPurchaseWeight(entry)} · 1 partij bij aankoop, geen resterend gewicht</span>
+                  </div>
+                ) : null}
                 <div className="rz-history-meta-row">
                   <span className="rz-history-meta-label">Opmerking</span>
                   <span className="rz-history-meta-value">{formatNote(entry)}</span>
