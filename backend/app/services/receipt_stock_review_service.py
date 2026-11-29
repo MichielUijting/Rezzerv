@@ -9,7 +9,7 @@ from __future__ import annotations
 from decimal import Decimal, InvalidOperation
 from sqlalchemy import text
 
-from app.services.barcode_identity_service import validate_barcode
+from app.services.barcode_identity_service import strict_receipt_gtin_key
 
 COUNT_UNITS = frozenset({"", "stuk", "stuks", "pcs", "piece", "pieces"})
 PACKAGE_UNITS = frozenset({
@@ -89,19 +89,8 @@ def find_confirmed_household_article_id(
 
 
 def _checked_gtin_key(value) -> str | None:
-    """Reuse the Catalogus GTIN authority; keep the strict receipt-source input rule.
-
-    Retailer SKUs and loosely formatted receipt codes are never promoted to a
-    GTIN. The historical comparison key preserves the existing leading-zero
-    GTIN-14 equivalence without duplicating GS1 check-digit calculations.
-    """
-    raw = str(value or "").strip()
-    if not raw.isdigit() or len(raw) not in {8, 12, 13, 14}:
-        return None
-    checked = validate_barcode(raw, "gtin")
-    if not checked["valid"]:
-        return None
-    return raw[1:] if len(raw) == 14 and raw[0] == "0" else raw
+    """Compatibility alias for the shared Catalogus receipt-GTIN evidence rule."""
+    return strict_receipt_gtin_key(value)
 
 
 def find_proven_store_sku_household_article_id(
@@ -176,35 +165,14 @@ def find_proven_store_sku_household_article_id(
 
 
 def _confirmed_catalog_product_for_receipt(conn, *, store, sku, name, barcode):
-    """Read existing Artikelbeheer decisions; never create a central match."""
-    from app.services.external_article_product_link_service import (
-        get_confirmed_external_article_product_link,
-        normalize_external_link_article_code,
-        normalize_external_link_receipt_text,
+    """Compatibility entry: Artikelbeheer's exact proof is resolved in Catalogus."""
+    from app.services.catalog_identity_resolution_service import (
+        resolve_strict_confirmed_receipt_identity,
     )
-    from app.integrations.retailer_receipts.normalizer import clean_lidl_transaction_label
-
-    label = clean_lidl_transaction_label(name)[0] if store == "lidl" else name
-    label_key = normalize_external_link_receipt_text(label)
-    code_key = normalize_external_link_article_code(sku)
-    if store not in {"ah", "jumbo", "lidl"} or not label_key or not code_key:
-        return None
-    link = get_confirmed_external_article_product_link(
-        conn, retailer_code=store, receipt_text=label, external_article_code=sku,
+    return resolve_strict_confirmed_receipt_identity(
+        conn, retailer_code=store, external_article_code=sku,
+        receipt_text=name, gtin=barcode,
     )
-    if not link or link.get("status") != "confirmed" or not link.get("confirmed_by"):
-        return None
-    # The older central reader may return a code-only match. Do not inherit
-    # that decision for another receipt description.
-    if (link.get("receipt_text_normalized") != label_key
-            or link.get("external_article_code") != code_key):
-        return None
-    if str(barcode or "").strip():
-        actual = _checked_gtin_key(barcode)
-        expected = _checked_gtin_key(link.get("primary_gtin"))
-        if not actual or actual != expected:
-            return None
-    return str(link.get("global_product_id") or "").strip() or None
 
 
 def resolve_stock_household_article(
