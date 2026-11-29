@@ -38,7 +38,9 @@ def resolve_strict_confirmed_receipt_identity(
         clean_lidl_transaction_label,
     )
 
-    store = str(retailer_code or "").strip().lower()
+    # Retain the Kassa reader's exact provider contract, without accepting
+    # a new retailer alias by accident.
+    store = retailer_code
     name = str(receipt_text or "")
     sku = external_article_code
     label = clean_lidl_transaction_label(name)[0] if store == "lidl" else name
