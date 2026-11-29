@@ -44,6 +44,20 @@ MULTIPACK_DESCRIPTION = re.compile(
     r"^[0-9]+\s*(?:st|stuk|stuks|x)\s*[0-9]+(?:[.,][0-9]+)?\s*(?:ml|cl|dl|l|liter|g|kg)$"
 )
 
+# Source unit-size descriptions such as '24 cm', '4 rol', '80x30 cm',
+# '4 x 1.5 L' prove an integral number of purchased packages, not an
+# arbitrary conversion of the descriptive dimensions into stock units.
+SOURCE_PACKAGE_DESCRIPTION = re.compile(r"^[0-9][0-9a-z .,x×/%+_-]{0,63}$")
+UNTRUSTED_DESCRIPTION_WORDS = frozenset({
+    "onbekend", "unknown", "nvt", "korting", "retour", "statiegeld", "totaal",
+})
+
+
+def _source_package_descriptor(unit: str) -> bool:
+    return bool(SOURCE_PACKAGE_DESCRIPTION.fullmatch(unit)
+                and any(char.isalpha() for char in unit)
+                and not any(word in unit for word in UNTRUSTED_DESCRIPTION_WORDS))
+
 
 def stock_units_for_receipt(quantity_raw, unit_raw, *, historical=False,
                             digital_receipt=False) -> int | None:
@@ -76,7 +90,8 @@ def stock_units_for_receipt(quantity_raw, unit_raw, *, historical=False,
         # Existing live contract: volume is a package, not a stock volume.
         return 1
     elif not (unit in COUNT_UNITS or PACKAGE_SIZE_LABEL.fullmatch(unit)
-              or MULTIPACK_DESCRIPTION.fullmatch(unit)):
+              or MULTIPACK_DESCRIPTION.fullmatch(unit)
+              or _source_package_descriptor(unit)):
         return None
     if amount != amount.to_integral_value():
         return None
@@ -93,4 +108,30 @@ def original_weight_label(quantity_raw, unit_raw) -> str | None:
     if unit in WEIGHT_UNITS:
         return f"{value} {unit}"
     # A source label like '0.122 kg' is itself independently verified.
+    return unit
+
+
+def source_mass_description(quantity_raw, unit_raw) -> str | None:
+    """A source mass descriptor for a one-item line, not proven loose weight.
+
+    This separately exposes e.g. Lidl '1,224 kg' without treating a fixed
+    package label as a variable-weight party. No stock arithmetic uses it.
+    """
+    if original_weight_label(quantity_raw, unit_raw) is not None:
+        return None
+    try:
+        quantity = Decimal(str(quantity_raw).replace(",", "."))
+    except (InvalidOperation, ValueError, TypeError):
+        return None
+    if quantity != 1:
+        return None
+    unit = str(unit_raw or "").strip().lower()
+    match = _WEIGHT_LABEL.fullmatch(unit)
+    if not match:
+        return None
+    described_mass = Decimal(match.group(1).replace(",", "."))
+    if not described_mass.is_finite() or described_mass <= 0:
+        return None
+    if described_mass == described_mass.to_integral_value():
+        return None  # Standard one-kilogram package is not purchase-mass proof.
     return unit
