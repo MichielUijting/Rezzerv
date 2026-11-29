@@ -161,3 +161,17 @@ staan bij de historische ontdubbelingstest.
 De PR732 PostgreSQL-workflow heeft voortaan expliciete padtriggers voor
 deze bronautoriteiten en tests; wijziging van hun broncode alleen mag
 de gespecialiseerde regressie niet stilzwijgend overslaan.
+
+
+### Herstel van de bestaande publieke importinterface
+
+De bestaande `main.py` importeert nog de naam
+`product_day_auto_consume_service.KNOWN_CONSUMABLE_ARTICLE_NAMES`.
+De eerste nieuwe PostgreSQL- en kassabonketen-CI stopten daardoor al bij
+Python module-import, vóór uitvoering van de regressietests. De naam
+blijft als **zuivere compatibiliteitsalias** naar de ene verzameling
+`product_taxonomy_store._CONSUMABLE_EXACT_LEGACY_NAMES` beschikbaar.
+Het doel is hetzelfde bestaande API-contract zonder tweede
+trefwoorden- of besluitautoriteit. Een regressietest bewaakt de
+objectidentieke alias. Dit is geen aanpassing van testverwachtingen
+om een foutieve beslissing groen te maken.

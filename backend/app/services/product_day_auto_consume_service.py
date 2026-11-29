@@ -6,6 +6,11 @@ import json
 from typing import Any
 
 from sqlalchemy import text
+# Public legacy import remains a thin alias to the central food-hint authority.
+# main.py and older extensions import this symbol; no independent name set.
+from app.services.product_taxonomy_store import (
+    _CONSUMABLE_EXACT_LEGACY_NAMES as KNOWN_CONSUMABLE_ARTICLE_NAMES,
+)
 
 
 AUTO_CONSUME_NONE = "none"
