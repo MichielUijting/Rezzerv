@@ -200,7 +200,8 @@ class Handler(BaseHTTPRequestHandler):
         if "</body>" not in html:
             self.json(500, {"detail": "Frontend entry missing"})
             return
-        html = html.replace("</body>", '<script type="module" src="/__ios_probe/driver.js"></script></body>', 1)
+        if not (TMP / "native-ui-mode").exists():
+            html = html.replace("</body>", '<script type="module" src="/__ios_probe/driver.js"></script></body>', 1)
         self.reply(200, html.encode(), "text/html; charset=utf-8")
 
     do_GET = do_HEAD = do_POST = do_PUT = do_PATCH = do_DELETE = handle_request

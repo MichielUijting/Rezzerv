@@ -262,4 +262,19 @@ with engine.begin() as conn:
 print('INHUIS_IOS_ALMOST_OUT_CANONICAL_POSTGRESQL_GREEN')
 PY
 grep -F INHUIS_IOS_ALMOST_OUT_CANONICAL_POSTGRESQL_GREEN "$IOS_CI_EVIDENCE/almost-out-proof.txt"
+# Now switch off the JavaScript driver in this temporary server and exercise
+# native UI controls with XCTest against the SAME isolated, authenticated app.
+touch "$IOS_CI_TMP/native-ui-mode"
+gem list --installed --exact xcodeproj --version 1.28.1 >/dev/null ||
+  gem install --user-install xcodeproj --version 1.28.1 --no-document
+ruby "$probe/fullstack/generate-xcuitest.rb"
+xcodebuild test -project "$probe/ios/App/App.xcodeproj" -scheme InhuisNativeUITests \
+  -destination "platform=iOS Simulator,id=$IOS_CI_DEVICE" \
+  -derivedDataPath "$IOS_CI_TMP/native" \
+  -resultBundlePath "$IOS_CI_EVIDENCE/native-physical-keyboard.xcresult" \
+  CODE_SIGNING_ALLOWED=NO -parallel-testing-enabled NO \
+  -only-testing:InhuisNativeUITests/InhuisNativeUITests/testNativeKeyboardAndSessionResume \
+  | tee "$IOS_CI_EVIDENCE/native-xcuitest-output.txt"
+grep -F '** TEST SUCCEEDED **' "$IOS_CI_EVIDENCE/native-xcuitest-output.txt"
+echo INHUIS_IOS_NATIVE_XCUITEST_KEYBOARD_LIFECYCLE_GREEN
 echo INHUIS_IOS_NATIVE_FULLSTACK_GREEN

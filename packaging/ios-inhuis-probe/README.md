@@ -97,3 +97,14 @@ Kassa is beperkt tot precies twee testbonnen; een nieuwe bonregel is uitsluitend
 synthetisch. Bijna op controleert de drempelovergang (1 naar 4) en historisch
 herberekende mutatievolgorde. Externe winkelintegraties blijven ontoegankelijk.
 Deze DOM-driver is géén native toetsenbordtest.
+
+## Native toetsenbord- en sessiecontrole met XCUITest
+
+De geïsoleerde macOS-CI kan na de WebView-test een aparte native XCUITest-bundel
+genereren voor het al gebouwde Inhuis iOS-project. Deze gebruikt echte
+tik- en typehandelingen via Apple's toegankelijkheidslaag: zoeken,
+numerieke/decimale voorraad invoeren, zichtbaarheid ten opzichte van het
+iOS-toetsenbord en terugkeer naar de bestaande sessie na onderbreken en hervatten.
+De test mag niet worden verward met simulatorbewijs voordat de native XCTest
+op de definitieve kandidaat aantoonbaar slaagt. De bundel krijgt geen signing,
+retailerrechten of toegang tot een andere backend dan de bestaande tijdelijke CI.
