@@ -107,7 +107,7 @@ def test_weighted_party_baseline_reconciles_against_stock_as_a_party_not_grams()
     assert _baseline_only_verdict(expected_baseline=qty, stored_baseline=1, stock_snapshot="350") == "CONDITIONAL_MISMATCH_BASELINE_ONLY"
 
 
-def _signed_ledger_case(events, **overrides):
+def _signed_ledger_case(additional_events, **overrides):
     base_event = {
         "id": "baseline-id", "event_type": "baseline",
         "source": "historical_auto_stock", "quantity": 3,
@@ -115,7 +115,7 @@ def _signed_ledger_case(events, **overrides):
     options = {
         "expected_baseline": 3, "stored_baseline": 3,
         "baseline_event_consistent": True, "baseline_event_id": "baseline-id",
-        "events": [base_event] + events, "current_snapshot": 3,
+        "events": [base_event] + additional_events, "current_snapshot": 3,
     }
     options.update(overrides)
     return replay_independent_signed_stock_events(**options)
