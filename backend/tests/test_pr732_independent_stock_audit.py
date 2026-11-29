@@ -4,13 +4,20 @@ from app.maintenance.pr732_independent_stock_audit import (
 )
 
 
-def test_weight_is_not_invented_package_count():
+def test_proven_weight_is_one_party_not_mass_or_package_count():
     for quantity, unit in (
-        ("0.404", "kg"), ("122", "g"), ("0.5", "l"), ("2", "kg"),
-        ("0.122", "0.122 kg"), ("2.5", "stuk"),
+        ("0.404", "kg"), ("122", "g"), ("2", "kg"),
+        ("0.122", "0.122 kg"),
     ):
-        amount, reason = classify_package_count(quantity, unit, digital=True)
-        assert amount is None, (quantity, unit, amount, reason)
+        assert classify_package_count(quantity, unit, digital=True) == (
+            1, "proven_weight_party",
+        )
+    for quantity, unit in (
+        ("0.5", "l"), ("2.5", "stuk"), ("0", "kg"),
+        ("0.123", "0.122 kg"), ("1", "unknown"),
+    ):
+        assert classify_package_count(quantity, unit, digital=True)[0] is None
+
 
 
 def test_explicit_packages_are_integers_even_with_size_labels():
