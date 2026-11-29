@@ -7,7 +7,7 @@ from app.maintenance.pr732_independent_stock_audit import (
 def test_proven_weight_is_one_party_not_mass_or_package_count():
     for quantity, unit in (
         ("0.404", "kg"), ("122", "g"), ("2", "kg"),
-        ("0.122", "0.122 kg"),
+        ("0.122", "0.122 kg"), ("122", "122 g"),
     ):
         assert classify_package_count(quantity, unit, digital=True) == (
             1, "proven_weight_party",
@@ -51,3 +51,10 @@ def test_stored_consumable_false_never_overridden_by_food_name():
         {"consumable": True, "default_inventory_handling": "DIRECT_CONSUMPTION"},
         "consume_all_existing_before_purchase",
     ) == "direct_consumption"
+
+
+def test_independent_audit_accepts_matching_integral_mass_without_digital_flag():
+    assert classify_package_count("122", "122 g", digital=False) == (
+        1, "proven_weight_party",
+    )
+    assert classify_package_count("3", "500 g", digital=False)[0] is None
