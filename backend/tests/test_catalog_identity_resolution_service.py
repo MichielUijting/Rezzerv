@@ -421,3 +421,67 @@ def test_operational_reader_reuses_exact_barcode_free_receipt_without_fabricated
         conn.rollback()
         conn.close()
         engine.dispose()
+
+
+@pytest.mark.parametrize(("link_change", "barcode", "expected"), [
+    ({}, None, "catalog-milk"),
+    ({"primary_gtin": "8712345678906"}, "8712345678906", "catalog-milk"),
+    ({"primary_gtin": "8712345678906"}, "8712345678913", None),
+    ({"primary_gtin": "8712345678906"}, "not-a-gtin", None),
+    ({"receipt_text_normalized": "volle melk"}, None, None),
+    ({"external_article_code": "999"}, None, None),
+    ({"confirmed_by": None}, None, None),
+    ({"status": "classification_pending"}, None, None),
+])
+def test_strict_receipt_catalog_authority_never_inherits_just_a_store_code(
+    monkeypatch, link_change, barcode, expected,
+):
+    from unittest.mock import ANY, Mock
+    from app.services.catalog_identity_resolution_service import (
+        resolve_strict_confirmed_receipt_identity,
+    )
+
+    recorded = {
+        "status": "confirmed",
+        "confirmed_by": "authorized",
+        "receipt_text_normalized": "verse halfvolle melk",
+        "external_article_code": "213",
+        "global_product_id": "catalog-milk",
+        "primary_gtin": "",
+    }
+    recorded.update(link_change)
+    reader = Mock(return_value=recorded)
+    monkeypatch.setattr(
+        "app.services.external_article_product_link_service.get_confirmed_external_article_product_link",
+        reader,
+    )
+    actual = resolve_strict_confirmed_receipt_identity(
+        object(), retailer_code="lidl", external_article_code="213",
+        receipt_text="Verse halfvolle melk 0,99 B", gtin=barcode,
+    )
+    assert actual == expected
+    reader.assert_called_once_with(
+        ANY, retailer_code="lidl",
+        receipt_text="Verse halfvolle melk", external_article_code="213",
+    )
+
+
+def test_strict_receipt_catalog_authority_rejects_missing_context(monkeypatch):
+    from unittest.mock import Mock
+    from app.services.catalog_identity_resolution_service import (
+        resolve_strict_confirmed_receipt_identity,
+    )
+    reader = Mock()
+    monkeypatch.setattr(
+        "app.services.external_article_product_link_service.get_confirmed_external_article_product_link",
+        reader,
+    )
+    for store, code, name in (
+        ("unknown", "213", "Melk"), ("lidl", "", "Melk"),
+        ("lidl", "213", ""),
+    ):
+        assert resolve_strict_confirmed_receipt_identity(
+            object(), retailer_code=store, external_article_code=code,
+            receipt_text=name,
+        ) is None
+    reader.assert_not_called()
