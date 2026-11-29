@@ -10,6 +10,8 @@ if (db.hostname, db.port, db.path, db.username) != (
     "127.0.0.1", 15432, "/inhuis_ios_ci", "rezzerv_app"
 ):
     raise SystemExit("Unexpected database; refuse to start")
+if os.environ.get("REZZERV_ENV") != "test" or os.environ.get("REZZERV_PROVISION_TEST_HOUSEHOLD_ZERO") != "true":
+    raise SystemExit("Disposable CI system household provisioning must be explicitly enabled")
 if os.environ.get("MIGRATION_DATABASE_URL"):
     raise SystemExit("Migration credentials must not enter the runtime")
 install_python_egress_guard()

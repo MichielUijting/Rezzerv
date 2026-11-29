@@ -50,7 +50,9 @@ PGHOST="$IOS_CI_TMP" PGPORT=15432 sh docker/postgresql/init-roles.sh
 export DATABASE_URL="postgresql://rezzerv_app:$REZZERV_POSTGRES_RUNTIME_PASSWORD@127.0.0.1:15432/inhuis_ios_ci"
 export MIGRATION_DATABASE_URL="postgresql://rezzerv_migrator:$REZZERV_POSTGRES_MIGRATION_PASSWORD@127.0.0.1:15432/inhuis_ios_ci"
 export DATABASE_SSLMODE=disable MIGRATION_DATABASE_SSLMODE=disable REZZERV_DATASTORE_POLICY=postgresql-only
-export REZZERV_ENV=test REZZERV_SESSION_COOKIE_SECURE=true REZZERV_PROVISION_TEST_HOUSEHOLD_ZERO=false
+# The canonical session entrypoint requires household 0 on a fresh CI database.
+# Only this disposable GitHub test runner may enable the existing fixture switch.
+export REZZERV_ENV=test REZZERV_SESSION_COOKIE_SECURE=true REZZERV_PROVISION_TEST_HOUSEHOLD_ZERO=true
 export REZZERV_EMAIL_ENABLED=false REZZERV_RESEND_API_KEY="" REZZERV_GMAIL_CLIENT_ID="" REZZERV_GMAIL_CLIENT_SECRET=""
 export REZZERV_APP_BASE_URL=https://127.0.0.1:18443
 export REZZERV_RECEIPT_STARTUP_REMBG_WARMUP=false REZZERV_RECEIPT_STARTUP_PADDLE_WARMUP=false REZZERV_RECEIPT_STARTUP_OCR_WARMUP=false
