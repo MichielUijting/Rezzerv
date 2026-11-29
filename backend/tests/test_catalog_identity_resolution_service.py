@@ -457,7 +457,7 @@ def test_strict_receipt_catalog_authority_never_inherits_just_a_store_code(
     )
     actual = resolve_strict_confirmed_receipt_identity(
         object(), retailer_code="lidl", external_article_code="213",
-        receipt_text="Verse halfvolle melk 0,99 B", gtin=barcode,
+        receipt_text="Verse halfvolle melk", gtin=barcode,
     )
     assert actual == expected
     reader.assert_called_once_with(
