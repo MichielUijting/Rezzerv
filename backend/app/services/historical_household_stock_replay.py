@@ -146,7 +146,13 @@ def replay_historical_stock(
                 _factor(factors[member])
         group_key = tuple(group)
         grouped[group_key][day][article] += quantity
-        source_evidence.append((day.isoformat(), article, quantity, rid, lid, sha))
+        # Preserve raw mass solely as source proof for replay fingerprinting.
+        # It is never multiplied into physical inventory quantities.
+        weight_proof = str(item.get("original_weight") or "").strip()
+        source_evidence.append(
+            (day.isoformat(), article, quantity, rid, lid, sha)
+            + ((weight_proof,) if weight_proof else ())
+        )
         source_count += 1
 
     # Preserve actual purchase dates before stock-policy synonym propagation.
