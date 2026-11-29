@@ -16,7 +16,6 @@ import json
 import os
 from pathlib import Path
 import re
-import sys
 
 from sqlalchemy import text
 from app.db import DATASTORE_KIND, engine, get_runtime_datastore_info
@@ -56,7 +55,9 @@ def _receipt_file_proof(filename, stored_sha):
     """Only read files from their stored path; never modify or relocate them."""
     if not filename:
         return "no_source_file_path"
-    path = Path(str(filename))
+    path = Path(str(filename)).resolve()
+    if not path.is_relative_to(Path("/app/data")):
+        return "path_outside_backend_receipt_storage"
     if not path.is_file():
         return "source_file_not_readable_in_backend"
     try:
@@ -135,6 +136,7 @@ def audit(conn):
         FROM household_receipt_history_cutovers
         WHERE household_id=:owner
     """), {"owner": owner}).scalar_one()
+    history_start = f"{date.fromisoformat(str(cutoff)[:10]).year - 1}-01-01"
     article_rows = conn.execute(text("""
         SELECT id, naam, global_product_id, consumable, status,
                default_inventory_handling
@@ -173,8 +175,9 @@ def audit(conn):
         WHERE rt.household_id=:owner
           AND rt.purchase_at IS NOT NULL
           AND CAST(rt.purchase_at AS DATE) < CAST(:cutoff AS DATE)
+          AND CAST(rt.purchase_at AS DATE) >= CAST(:history_start AS DATE)
         ORDER BY rt.purchase_at, rt.id, rtl.line_index, rtl.id
-    """), {"owner": owner, "cutoff": cutoff}).mappings().all()
+    """), {"owner": owner, "cutoff": cutoff, "history_start": history_start}).mappings().all()
 
     baselines = conn.execute(text("""
         SELECT b.household_article_id, b.quantity AS baseline_quantity,
@@ -207,7 +210,7 @@ def audit(conn):
     purchases = defaultdict(list)
     uncertainties = defaultdict(list)
     files = {}
-    fingerprints = defaultdict(set)
+    seen_source_hash = {}
     for raw in rows:
         r = dict(raw)
         rid = str(r["receipt_id"])
@@ -230,9 +233,11 @@ def audit(conn):
             r.get("corrected_unit") or r.get("unit"), digital=digital,
         )
         reason = None
+        source_hash = str(r.get("sha256_hash") or "").lower()
+        prior_receipt = seen_source_hash.setdefault(source_hash, rid) if source_hash else rid
         if r.get("deleted_receipt") or r.get("deleted_raw") or r.get("is_deleted"):
             reason = "deleted_source_line"
-        elif r.get("duplicate_of_raw_receipt_id"):
+        elif r.get("duplicate_of_raw_receipt_id") or (source_hash and prior_receipt != rid):
             reason = "duplicate_original_receipt"
         elif str(r.get("workflow_state") or "active").lower() != "active":
             reason = "inactive_receipt_workflow"
@@ -259,7 +264,6 @@ def audit(conn):
         if aid and reason not in {"nonphysical_or_nonstock_line", "deleted_source_line", "duplicate_original_receipt", "explicit_direct_consumption"}:
             if reason:
                 uncertainties[aid].append(reason)
-        fingerprints[(rid, str(r.get("sha256_hash") or ""))].add(line_id)
         outcomes.append({
             "receipt_id": rid, "line_id": line_id, "purchase_date": day,
             "original_text": r.get("raw_label"), "corrected_text": r.get("corrected_raw_label"),
@@ -323,7 +327,8 @@ def audit(conn):
         "household_id": owner,
         "historical_household_count": total_historical_households,
         "cutover": str(cutoff),
-        "first_historical_line_count": len(rows),
+        "history_start": history_start,
+        "historical_line_count": len(rows),
         "source_file_proofs": {key: value for key, value in sorted(files.items())},
         "unresolved_source_files": sum(value != "source_sha256_verified" for value in files.values()),
         "line_count_unverified_or_excluded": sum(bool(x["reason"]) for x in outcomes),
