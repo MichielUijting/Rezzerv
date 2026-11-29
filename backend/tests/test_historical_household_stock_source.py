@@ -207,7 +207,12 @@ def test_digital_package_description_is_a_count_of_proven_packages_only():
     assert source._stock_units("2", "1.5 l", digital_receipt=True) == 2
     assert source._stock_units("3", "500 g", digital_receipt=True) == 3
     assert source._stock_units("2", "pcs", digital_receipt=True) == 2
-    assert source._stock_units("0.122", "0.122 kg", digital_receipt=True) is None
+    assert source._stock_units("0.122", "0.122 kg", digital_receipt=True) == 1
+    assert source._stock_units("122", "g") == 1
+    assert source._stock_units("1.250", "kg") == 1
+    assert source._stock_units("2.5", "stuk") is None
+    assert source._stock_units("0.123", "0.122 kg", digital_receipt=True) is None
+    assert source._stock_units("0", "kg") is None
     assert source._stock_units("1", "unknown", digital_receipt=True) is None
     assert source._stock_units("2", "1.5 l", digital_receipt=False) is None
     assert source._stock_units("0", "500 g", digital_receipt=True) is None
