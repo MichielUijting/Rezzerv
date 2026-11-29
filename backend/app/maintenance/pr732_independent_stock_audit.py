@@ -190,6 +190,13 @@ def audit(conn):
         WHERE b.household_id=:owner
     """), {"owner": owner}).mappings().all()
     baseline_by_article = {str(r["household_article_id"]): dict(r) for r in baselines}
+    synonym_articles = set(str(x) for x in conn.execute(text("""
+        SELECT DISTINCT ha.id FROM household_articles ha
+        JOIN article_synonym_links sl
+          ON sl.left_product_id=ha.global_product_id
+          OR sl.right_product_id=ha.global_product_id
+        WHERE ha.household_id=:owner AND sl.confirmed_by IS NOT NULL
+    """), {"owner": owner}).scalars().all())
     manual_history = set(str(x) for x in conn.execute(text("""
         SELECT DISTINCT e.household_article_id
         FROM inventory_events e
@@ -255,6 +262,8 @@ def audit(conn):
             reason = "explicit_direct_consumption"
         elif aid in manual_history:
             reason = "current_or_manual_inventory_history_protected"
+        elif aid in synonym_articles:
+            reason = "confirmed_synonym_component_unverified"
         elif has_overrides:
             reason = "article_auto_consume_overrides_require_separate_verification"
         elif _mode_for_article(article, household_mode) is None:
@@ -300,6 +309,21 @@ def audit(conn):
         )
         days = sorted({x for x, _ in purchases.get(aid, [])})
         cadence = cadence_by_article.get(aid)
+        cadence_expected = None
+        cadence_matches = None
+        if len(days) >= 2 and expected is not None and aid not in synonym_articles:
+            first = date.fromisoformat(days[0])
+            last = date.fromisoformat(days[-1])
+            cadence_expected = round((last - first).days / (len(days) - 1), 3)
+            if cadence:
+                cadence_matches = (
+                    int(cadence["purchase_day_count"]) == len(days)
+                    and str(cadence["first_purchase_date"])[:10] == days[0]
+                    and str(cadence["last_purchase_date"])[:10] == days[-1]
+                    and abs(float(cadence["average_repurchase_interval_days"]) - cadence_expected) < 0.0005
+                )
+            else:
+                cadence_matches = False
         comparison_status = (
             "NOT_INDEPENDENTLY_PROVEN" if expected is None
             else "MATCH" if expected == (recorded if recorded is not None else 0)
@@ -317,6 +341,8 @@ def audit(conn):
             "historical_cadence_stored": {
                 key: str(value) for key, value in cadence.items()
             } if cadence else None,
+            "conditional_expected_cadence_days": cadence_expected,
+            "conditional_cadence_matches": cadence_matches,
             "note": "Conditional replay only; confirmed synonyms, consumption provenance, current cadence and original barcode proof require further independent evidence.",
         })
 
@@ -333,6 +359,7 @@ def audit(conn):
         "unresolved_source_files": sum(value != "source_sha256_verified" for value in files.values()),
         "line_count_unverified_or_excluded": sum(bool(x["reason"]) for x in outcomes),
         "conditional_baseline_mismatches": sum(x["comparison_status"] == "MISMATCH" for x in comparisons),
+        "conditional_cadence_mismatches": sum(x["conditional_cadence_matches"] is False for x in comparisons),
         "conditional_baselines_unverified": sum(x["comparison_status"] == "NOT_INDEPENDENTLY_PROVEN" for x in comparisons),
         "explicit_prediction_enabled": settings.get("almost_out_prediction_enabled", ""),
         "prediction_window_days": settings.get("almost_out_prediction_days", ""),
