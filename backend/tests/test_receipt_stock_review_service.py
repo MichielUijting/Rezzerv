@@ -97,6 +97,12 @@ def main():
     (3, "onbekend", 0),
     (6, "10 st 5 l", 6),
     (3, "pot", 3),
+    (1, "24 cm", 1),
+    (1, "4 rol", 1),
+    (1, "80x30 cm", 1),
+    (1, "4 x 1.5 L", 1),
+    (1, "1,224 kg", 1),
+    (1, "99 korting", 0),
     (3, "500 g", 3),
     ("0.350", "kg", 1),
     ("1.250", "kg", 1),
@@ -452,3 +458,13 @@ def test_purchase_weight_provenance_is_informational_not_remaining_weight():
     assert original_weight_label("3", "500 g") is None
     assert original_weight_label("-3", "g") is None
     assert original_weight_label("3", "onbekend") is None
+
+
+def test_explicit_source_mass_description_is_not_unproven_fixed_party():
+    from app.services.receipt_weight_party import source_mass_description, original_weight_label
+    assert source_mass_description(1, "1,224 kg") == "1,224 kg"
+    assert source_mass_description(1, "500 g") is None
+    assert source_mass_description(3, "500 g") is None
+    assert source_mass_description(1, "1 kg") is None
+    assert source_mass_description(1, "onbekend") is None
+    assert original_weight_label(1, "1,224 kg") is None
