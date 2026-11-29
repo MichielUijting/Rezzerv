@@ -88,6 +88,13 @@ tests/gates. Deze audit is geen toestemming om productiegegevens te wijzigen.
 | Voorraad, synoniemafboeking en koopritme | `product_day_auto_consume_service.compute_product_day_auto_deduction`, `synonym_auto_consume_service.plan_confirmed_synonym_deduction`, `historical_household_stock_replay.replay_historical_stock`, bestaande `temporal_inventory_service.reconcile_inventory_total` | `historical_household_stock_writer.refresh_automatic_historical_stock` is één transactionele historische onderhoudsschrijver met koopritme-`_sync_historical_purchase_cadences`, geen algemene tweede live-aankoopwriter | Historisch berekende beginsituatie en live voorraadboekingen gescheiden, maar dezelfde modus-/synoniemautoriteiten; bestaande handmatige en actuele events beschermen |
 | Artikelbeheer-Werkvoorraad | `article_workqueue_service.load_identification_workqueue` / `load_classification_workqueue` als centrale read-only projectie, bestaande Artikelbeheer-werkgebieden voor bevoegde writes | Historische audit `historical_onboarding_repair_audit` is huishoudgebonden **diagnostisch** en geen tweede centraal takenregister; `retailer_history_progress` toont importvoortgang en geen matchautoriteit | Geen tweede werkvoorraad of automatische privilege-escalatie vanuit huishouden/onboarding |
 
+### Bronbewijs en herhaalaankopen: extra begrenzing (29 november 2026)
+
+- `find_proven_store_sku_household_article_id` leest uitsluitend eerder als `matched` of `product_matched` opgeslagen bronregels van hetzelfde huishouden en dezelfde retailer. De retailer-SKU bewijst niets zelfstandig. Conflicterende oorspronkelijke omschrijvingen, geverifieerde GTIN's of doel-huishoudartikel-ID's blokkeren hergebruik.
+- Identieke, eerder bevestigde brontupels worden in de SQL **vóór** de veiligheidslimiet gegroepeerd. Meer dan honderd bonnen van exact hetzelfde product zijn geen honderdeen verschillende identiteitsbewijzen; meer dan honderd verschillende bewijstupels blijven fail-closed.
+- Ook voor een privé-huishoudartikel zonder gekoppeld Catalogusproduct vereist historische voorraadprojectie een expliciet opgeslagen `matched` of `product_matched` status. Alleen een ingevulde `matched_article_id` is geen bewijs van een bevestigde bonmatch.
+- Deze codewijzigingen repareren geen oude gegevens of gewichtsconversies en vervangen geen onafhankelijke controle tegen de oorspronkelijke bonnen. Het werkelijke PostgreSQL-/CI- en PO-praktijkbewijs blijft een aparte acceptatiepoort.
+
 ### Drie verschillende soorten doublures
 
 1. **Programmalogica:** herstel door een beslisalgoritme bij zijn bestaande
