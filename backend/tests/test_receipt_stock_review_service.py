@@ -7,6 +7,7 @@ from fastapi import HTTPException
 
 from app.services.receipt_stock_review_service import (
     checked_stock_quantity,
+    _checked_gtin_key,
     find_confirmed_household_article_id,
     find_proven_store_sku_household_article_id,
     get_confirmed_store_memory,
@@ -90,6 +91,29 @@ def main():
 ])
 def test_single_shared_quantity_authority(quantity, unit, expected):
     assert checked_stock_quantity(quantity, unit) == expected
+
+
+@pytest.mark.parametrize(("raw", "expected"), [
+    ("4006381333931", "4006381333931"),
+    ("04006381333931", "4006381333931"),
+    ("5901234123457", "5901234123457"),
+    ("4006381333930", None),  # same digits, invalid check digit
+    ("400-6381333931", None),  # receipt codes cannot be silently reformatted
+    ("4006 381333931", None),
+    ("lidl-213", None),  # retailer SKU is never a GTIN
+    ("", None),
+])
+def test_receipt_gtin_key_preserves_strict_source_evidence(raw, expected):
+    assert _checked_gtin_key(raw) == expected
+
+
+def test_receipt_gtin_key_delegates_checksum_to_catalogus_authority(monkeypatch):
+    validated = Mock(return_value={"valid": False})
+    monkeypatch.setattr(
+        "app.services.receipt_stock_review_service.validate_barcode", validated,
+    )
+    assert _checked_gtin_key("4006381333931") is None
+    validated.assert_called_once_with("4006381333931", "gtin")
 
 
 def test_confirmed_memory_is_scoped_and_reused_by_both_flows():
