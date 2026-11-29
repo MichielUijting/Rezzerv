@@ -1,0 +1,362 @@
+"""PR732 local read-only original-line and stock reconciliation.
+
+Not a stock repair or a second business authority. No application replay,
+stock writer, matcher, or receipt normalization service is imported.
+Reports source facts and separately recomputed *conditional* package counts.
+All unknown units/identities and manual histories remain visibly unverifiable.
+Reads the running backend's configured PostgreSQL, never a substitute DB.
+"""
+from __future__ import annotations
+
+from collections import defaultdict
+from datetime import date
+from decimal import Decimal, InvalidOperation
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sys
+
+from sqlalchemy import text
+from app.db import DATASTORE_KIND, engine, get_runtime_datastore_info
+
+_PACK_LABEL = re.compile(
+    r"^\d+(?:[.,]\d+)?\s*(?:kg|g|gram|l|liter|ml|cl|dl|st|stuk|stuks)$",
+    re.I,
+)
+_PIECES = {"st", "stuk", "stuks", "pcs", "piece", "pieces"}
+_MODES = {
+    "none", "consume_purchased_quantity", "consume_all_existing_before_purchase",
+}
+
+
+def classify_package_count(quantity, unit, *, digital):
+    """Independent dimensional check: never turn weight into one package."""
+    try:
+        if quantity is None or isinstance(quantity, bool):
+            return None, "missing_or_boolean_quantity"
+        amount = Decimal(str(quantity).replace(",", "."))
+    except (InvalidOperation, ValueError, TypeError):
+        return None, "invalid_quantity"
+    if not amount.is_finite() or amount <= 0 or amount > 10000:
+        return None, "invalid_quantity"
+    label = str(unit or "").strip().lower()
+    permitted = label in _PIECES or (
+        digital and (not label or bool(_PACK_LABEL.fullmatch(label)))
+    )
+    if not permitted:
+        return None, "weight_volume_or_unknown_stock_unit"
+    if amount != amount.to_integral_value():
+        return None, "fractional_count_without_package_evidence"
+    return int(amount), "proven_count_of_packages"
+
+
+def _receipt_file_proof(filename, stored_sha):
+    """Only read files from their stored path; never modify or relocate them."""
+    if not filename:
+        return "no_source_file_path"
+    path = Path(str(filename))
+    if not path.is_file():
+        return "source_file_not_readable_in_backend"
+    try:
+        digest = hashlib.sha256()
+        with path.open("rb") as stream:
+            while True:
+                block = stream.read(1024 * 1024)
+                if not block:
+                    break
+                digest.update(block)
+        return "source_sha256_verified" if digest.hexdigest().lower() == str(stored_sha or "").lower() else "source_sha256_mismatch"
+    except OSError:
+        return "source_file_read_failed"
+
+
+def _mode_for_article(article, household_mode):
+    """Only the independently observable explicit state is conclusive."""
+    if not article:
+        return None
+    if str(article.get("default_inventory_handling") or "STOCK").upper() == "DIRECT_CONSUMPTION":
+        return "direct_consumption"
+    stored = article.get("consumable")
+    if stored is False or stored == 0:
+        return "none"
+    if stored is None:
+        return None
+    return household_mode if household_mode in _MODES else None
+
+
+def _simple_daily_projection(purchases, mode):
+    """Reference calculation, not the application's historical replay."""
+    stock = 0
+    calendar = defaultdict(int)
+    for day, quantity in purchases:
+        calendar[day] += quantity
+    for day in sorted(calendar):
+        quantity = calendar[day]
+        if mode == "consume_all_existing_before_purchase":
+            stock = quantity
+        elif mode == "consume_purchased_quantity":
+            stock = max(0, stock - quantity) + quantity
+        elif mode == "none":
+            stock += quantity
+        else:
+            return None
+    return stock
+
+
+def _household(conn):
+    chosen = str(os.environ.get("REZZERV_AUDIT_HOUSEHOLD_ID") or "").strip()
+    possible = [str(value) for value in conn.execute(text("""
+        SELECT hrc.household_id FROM household_receipt_history_cutovers hrc
+        JOIN household_registry hr ON hr.id=hrc.household_id
+        ORDER BY hrc.household_id
+    """)).scalars().all()]
+    if chosen:
+        if chosen not in possible:
+            raise ValueError("Requested household does not have a cutover in this runtime")
+        return chosen, len(possible)
+    if len(possible) != 1:
+        raise ValueError(
+            "Unique household cannot be inferred safely: "
+            f"{len(possible)} historical households; set REZZERV_AUDIT_HOUSEHOLD_ID"
+        )
+    return possible[0], 1
+
+
+def audit(conn):
+    database = conn.execute(text("""
+        SELECT current_database() AS database,
+               current_user AS runtime_role
+    """)).mappings().one()
+    owner, total_historical_households = _household(conn)
+    cutoff = conn.execute(text("""
+        SELECT first_current_purchase_date
+        FROM household_receipt_history_cutovers
+        WHERE household_id=:owner
+    """), {"owner": owner}).scalar_one()
+    article_rows = conn.execute(text("""
+        SELECT id, naam, global_product_id, consumable, status,
+               default_inventory_handling
+        FROM household_articles
+        WHERE household_id=:owner
+    """), {"owner": owner}).mappings().all()
+    articles = {str(r["id"]): dict(r) for r in article_rows}
+    settings_rows = conn.execute(text("""
+        SELECT setting_key, setting_value
+        FROM household_settings WHERE household_id=:owner AND setting_key IN
+        ('consumable_auto_deduction_mode', 'article_auto_consume_overrides',
+         'almost_out_prediction_enabled', 'almost_out_prediction_days')
+    """), {"owner": owner}).mappings().all()
+    settings = {str(r["setting_key"]): str(r["setting_value"] or "") for r in settings_rows}
+    household_mode = settings.get("consumable_auto_deduction_mode", "").strip('"').lower()
+    has_overrides = bool(settings.get("article_auto_consume_overrides", "").strip("{} \t\r\n"))
+    rows = conn.execute(text("""
+        SELECT rtl.id AS line_id, rt.id AS receipt_id,
+               rt.purchase_at, rt.purchase_at_source, rt.parse_status,
+               rt.deleted_at AS deleted_receipt, rt.workflow_state,
+               rr.sha256_hash, rr.storage_path, rr.deleted_at AS deleted_raw,
+               rr.duplicate_of_raw_receipt_id,
+               rs.type AS source_type, rs.source_path AS retailer_code,
+               rtl.line_index, rtl.raw_label, rtl.corrected_raw_label,
+               rtl.line_role, rtl.inventory_eligible, rtl.is_deleted,
+               rtl.article_match_status, rtl.matched_article_id,
+               rtl.matched_global_product_id, rtl.external_article_code,
+               rtl.barcode, rtl.quantity, rtl.corrected_quantity,
+               rtl.unit, rtl.corrected_unit
+        FROM receipt_table_lines rtl
+        JOIN receipt_tables rt ON rt.id=rtl.receipt_table_id
+        JOIN raw_receipts rr ON rr.id=rt.raw_receipt_id
+             AND rr.household_id=rt.household_id
+        LEFT JOIN receipt_sources rs ON rs.id=rr.source_id
+             AND rs.household_id=rt.household_id
+        WHERE rt.household_id=:owner
+          AND rt.purchase_at IS NOT NULL
+          AND CAST(rt.purchase_at AS DATE) < CAST(:cutoff AS DATE)
+        ORDER BY rt.purchase_at, rt.id, rtl.line_index, rtl.id
+    """), {"owner": owner, "cutoff": cutoff}).mappings().all()
+
+    baselines = conn.execute(text("""
+        SELECT b.household_article_id, b.quantity AS baseline_quantity,
+               b.inventory_event_id,
+               e.quantity AS event_quantity, e.event_type, e.source
+        FROM household_historical_auto_stock_baselines b
+        LEFT JOIN inventory_events e ON e.id=b.inventory_event_id
+           AND e.household_id=b.household_id
+           AND e.household_article_id=b.household_article_id
+        WHERE b.household_id=:owner
+    """), {"owner": owner}).mappings().all()
+    baseline_by_article = {str(r["household_article_id"]): dict(r) for r in baselines}
+    manual_history = set(str(x) for x in conn.execute(text("""
+        SELECT DISTINCT e.household_article_id
+        FROM inventory_events e
+        WHERE e.household_id=:owner
+          AND e.household_article_id IS NOT NULL
+          AND NOT (
+            e.event_type='baseline' AND e.source='historical_auto_stock'
+          )
+    """), {"owner": owner}).scalars().all())
+    cadence_rows = conn.execute(text("""
+        SELECT household_article_id, purchase_day_count,
+               average_repurchase_interval_days, first_purchase_date, last_purchase_date
+        FROM household_historical_purchase_cadences
+        WHERE household_id=:owner
+    """), {"owner": owner}).mappings().all()
+    cadence_by_article = {str(r["household_article_id"]): dict(r) for r in cadence_rows}
+    outcomes = []
+    purchases = defaultdict(list)
+    uncertainties = defaultdict(list)
+    files = {}
+    fingerprints = defaultdict(set)
+    for raw in rows:
+        r = dict(raw)
+        rid = str(r["receipt_id"])
+        line_id = str(r["line_id"])
+        if rid not in files:
+            files[rid] = _receipt_file_proof(r.get("storage_path"), r.get("sha256_hash"))
+        day = str(r.get("purchase_at") or "")[:10]
+        aid = str(r.get("matched_article_id") or "")
+        article = articles.get(aid)
+        product = str(r.get("matched_global_product_id") or "")
+        proven_identity = (
+            bool(article)
+            and str(article.get("status") or "active").lower() == "active"
+            and str(r.get("article_match_status") or "").lower() in {"matched", "product_matched"}
+            and (not product or str(article.get("global_product_id") or "") == product)
+        )
+        digital = r.get("source_type") == "retailer_api" and r.get("retailer_code") in ("ah", "jumbo", "lidl")
+        qty, dimension = classify_package_count(
+            r.get("corrected_quantity") if r.get("corrected_quantity") is not None else r.get("quantity"),
+            r.get("corrected_unit") or r.get("unit"), digital=digital,
+        )
+        reason = None
+        if r.get("deleted_receipt") or r.get("deleted_raw") or r.get("is_deleted"):
+            reason = "deleted_source_line"
+        elif r.get("duplicate_of_raw_receipt_id"):
+            reason = "duplicate_original_receipt"
+        elif str(r.get("workflow_state") or "active").lower() != "active":
+            reason = "inactive_receipt_workflow"
+        elif str(r.get("purchase_at_source") or "").lower() == "import_default":
+            reason = "unverified_purchase_date"
+        elif str(r.get("line_role") or "").lower() != "product" or not r.get("inventory_eligible"):
+            reason = "nonphysical_or_nonstock_line"
+        elif not r.get("sha256_hash"):
+            reason = "missing_original_source_hash"
+        elif not proven_identity:
+            reason = "unverified_household_or_catalog_identity"
+        elif qty is None:
+            reason = dimension
+        elif _mode_for_article(article, household_mode) == "direct_consumption":
+            reason = "explicit_direct_consumption"
+        elif aid in manual_history:
+            reason = "current_or_manual_inventory_history_protected"
+        elif has_overrides:
+            reason = "article_auto_consume_overrides_require_separate_verification"
+        elif _mode_for_article(article, household_mode) is None:
+            reason = "classification_or_auto_mode_not_independently_verifiable"
+        else:
+            purchases[aid].append((day, qty))
+        if aid and reason not in {"nonphysical_or_nonstock_line", "deleted_source_line", "duplicate_original_receipt", "explicit_direct_consumption"}:
+            if reason:
+                uncertainties[aid].append(reason)
+        fingerprints[(rid, str(r.get("sha256_hash") or ""))].add(line_id)
+        outcomes.append({
+            "receipt_id": rid, "line_id": line_id, "purchase_date": day,
+            "original_text": r.get("raw_label"), "corrected_text": r.get("corrected_raw_label"),
+            "retailer": r.get("retailer_code"), "retailer_sku": r.get("external_article_code"),
+            "source_sha256": r.get("sha256_hash"), "source_file_check": files[rid],
+            "household_article_id": aid or None,
+            "linked_catalog_product": product or None,
+            "identity_proof": "persisted_match_not_independent_confirmation" if proven_identity else "unverified",
+            "quantity_original": str(r.get("quantity")), "unit_original": r.get("unit"),
+            "quantity_corrected": str(r.get("corrected_quantity")) if r.get("corrected_quantity") is not None else None,
+            "unit_corrected": r.get("corrected_unit"),
+            "package_quantity": qty, "quantity_reason": dimension,
+            "classification_stored": str(article.get("consumable")) if article else None,
+            "expected_stock_effect": "excluded_or_unverified" if reason else "candidate_package_purchase",
+            "reason": reason,
+        })
+
+    comparisons = []
+    for aid in sorted(set(purchases) | set(baseline_by_article)):
+        article = articles.get(aid)
+        mode = _mode_for_article(article, household_mode)
+        expected = (
+            _simple_daily_projection(purchases.get(aid, []), mode)
+            if aid not in uncertainties and aid not in manual_history and not has_overrides
+            else None
+        )
+        stored = baseline_by_article.get(aid)
+        recorded = int(stored["baseline_quantity"]) if stored else None
+        baseline_event_consistent = bool(
+            stored and stored.get("event_type") == "baseline"
+            and stored.get("source") == "historical_auto_stock"
+            and stored.get("event_quantity") is not None
+            and Decimal(str(stored["event_quantity"])) == Decimal(str(stored["baseline_quantity"]))
+        )
+        days = sorted({x for x, _ in purchases.get(aid, [])})
+        cadence = cadence_by_article.get(aid)
+        comparison_status = (
+            "NOT_INDEPENDENTLY_PROVEN" if expected is None
+            else "MATCH" if expected == (recorded if recorded is not None else 0)
+            else "MISMATCH"
+        )
+        comparisons.append({
+            "household_article_id": aid,
+            "conditional_expected_baseline": expected,
+            "stored_baseline": recorded,
+            "baseline_event_integrity": baseline_event_consistent if stored else None,
+            "comparison_status": comparison_status,
+            "uncertainties": sorted(set(uncertainties.get(aid, []))),
+            "protected_current_or_manual_events": aid in manual_history,
+            "observed_historical_purchase_dates": days,
+            "historical_cadence_stored": {
+                key: str(value) for key, value in cadence.items()
+            } if cadence else None,
+            "note": "Conditional replay only; confirmed synonyms, consumption provenance, current cadence and original barcode proof require further independent evidence.",
+        })
+
+    return {
+        "status": "READ_ONLY_DIAGNOSTIC_NOT_FINAL_ACCEPTANCE",
+        "database_name": database["database"],
+        "database_role": database["runtime_role"],
+        "household_id": owner,
+        "historical_household_count": total_historical_households,
+        "cutover": str(cutoff),
+        "first_historical_line_count": len(rows),
+        "source_file_proofs": {key: value for key, value in sorted(files.items())},
+        "unresolved_source_files": sum(value != "source_sha256_verified" for value in files.values()),
+        "line_count_unverified_or_excluded": sum(bool(x["reason"]) for x in outcomes),
+        "conditional_baseline_mismatches": sum(x["comparison_status"] == "MISMATCH" for x in comparisons),
+        "conditional_baselines_unverified": sum(x["comparison_status"] == "NOT_INDEPENDENTLY_PROVEN" for x in comparisons),
+        "explicit_prediction_enabled": settings.get("almost_out_prediction_enabled", ""),
+        "prediction_window_days": settings.get("almost_out_prediction_days", ""),
+        "limitations": [
+            "A persisted match is not independent Catalogus/GTIN identity proof.",
+            "Source-file mismatches, missing files, weighted units, synonyms, explicit overrides, live stock and historical cutoffs require further cross-check.",
+            "No inventory, receipt, article, setting or product was modified.",
+        ],
+        "lines": outcomes,
+        "comparisons": comparisons,
+    }
+
+
+def main():
+    if DATASTORE_KIND != "postgresql":
+        raise SystemExit("STOP: runtime is not PostgreSQL")
+    configured = get_runtime_datastore_info()
+    if configured.get("policy") != "postgresql-only":
+        raise SystemExit("STOP: backend does not enforce postgresql-only runtime")
+    try:
+        with engine.connect() as conn:
+            conn.exec_driver_sql("SET TRANSACTION READ ONLY")
+            report = audit(conn)
+            conn.rollback()
+    except Exception as exc:
+        print(json.dumps({"status": "BLOCKED", "reason": str(exc)}, ensure_ascii=False))
+        raise SystemExit(2) from None
+    print(json.dumps(report, ensure_ascii=False, indent=2, default=str))
+
+
+if __name__ == "__main__":
+    main()
