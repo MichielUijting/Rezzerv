@@ -69,3 +69,7 @@ Er wordt geen echte winkelintegratie, productieomgeving of publicatie geactiveer
 ## Derde increment: native iOS veilige schermranden
 
 De gedeelde frontend activeert viewport-fit=cover uitsluitend in de native iOS Capacitor WebView. De bestaande centrale mobiele header en actiebalk gebruiken de WebKit safe-area-insets; registratie, login en horizontale padding zijn aanvullend afgeschermd. De native checkpoints controleren positieve insets en de positie van header- en navigatiebediening. Geen vaste notch-afmetingen en geen Android- of desktopoverride. Fysieke touch, toetsenbord en overige modules blijven afzonderlijk te testen.
+
+## Vierde increment (deel 1): functionele native testuitbreiding
+
+De acht bestaande checkpoints blijven behouden. De native driver voegt boodschappen handmatig toe, wijzigt hoeveelheid en winkelwagenstatus, leest de serverstatus terug en slaat een Bijna-op-instelling op. Meer wordt geopend en gesloten. De bestaande P0 Uitpakken-fixture levert een afzonderlijk synthetisch huishouden, gevulde Voorraad en een canonieke dagartikelbon; de native UI verwerkt de bon en de bestaande P0 PostgreSQL-verifier controleert de eindtoestand. De proxy staat uitsluitend de noodzakelijke testwrites toe. Geen echte winkelaccounts of externe verbinding. DOM-focus en invoer zijn geen bewijs van fysieke iOS-toetsenbordinteractie. Kassa, voorraadcorrectie, gevulde Bijna op en fysieke toetsenbordinteractie blijven afzonderlijke uitbreidingen.

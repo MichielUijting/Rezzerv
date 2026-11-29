@@ -39,6 +39,13 @@ def allowed_api(method, target, body=b""):
             return json.loads(body) == {"selected": []}
         except (ValueError, UnicodeError):
             return False
+    if not u.query:
+        if (method, path) in {("POST", "/api/shopping-list/items"),
+                              ("PUT", "/api/household/almost-out-settings"),
+                              ("POST", "/api/purchase-import-batches/p0-unpacking-day-article-batch/process")}:
+            return True
+        if method == "PUT" and re.fullmatch(r"/api/shopping-list/items/[A-Za-z0-9_-]+", path):
+            return True
     if method != "GET":
         return False
     if path.startswith("/api/receipts/retailers/"):

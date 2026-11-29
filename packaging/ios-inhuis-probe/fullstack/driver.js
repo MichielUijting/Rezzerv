@@ -22,7 +22,9 @@ async function click(name) {
   node.click()
 }
 async function fill(name, value) {
-  const node = await element(name)
+  return fillNode(await element(name), value)
+}
+async function fillNode(node, value) {
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(node, value)
   node.dispatchEvent(new Event('input', { bubbles: true }))
   node.dispatchEvent(new Event('change', { bubbles: true }))
@@ -97,6 +99,14 @@ async function afterOnboarding() {
   move('logout','/instellingen/mijn-account')
 }
 
+async function articleDetail(fixture) {
+  checkpointName = '13-artikeldetail'
+  await authenticated(fixture.unpack.email)
+  await element('mobile-article-detail-page')
+  await waitFor(()=>document.querySelector('.rz-mobile-article-name')?.textContent.includes(fixture.unpack.article_name),'article detail name')
+  await checkpoint('13-artikeldetail')
+  move('unpacking','/kassabonnen/batch/'+encodeURIComponent(fixture.unpack.batch_id))
+}
 async function run() {
   if (location.origin !== 'https://127.0.0.1:18443') throw Error('Wrong origin')
   const stage = sessionStorage.getItem('ios-ci-stage') || 'initial'
@@ -187,6 +197,97 @@ async function run() {
       throw Error('A real store connection was selected')
     }
     await checkpoint('08-instellingen')
+    move('shopping','/winkelen')
+  } else if (stage === 'shopping') {
+    checkpointName = '09-winkelen'
+    await authenticated(fixture.email)
+    await element('mobile-shopping-page')
+    const name = 'Inhuis iOS proefboodschap'
+    const input = await waitFor(() => document.querySelector('input[aria-label="Artikel toevoegen"]:not(:disabled)'), 'shopping input')
+    input.focus()
+    if (document.activeElement !== input) throw Error('Input focus failed')
+    await fillNode(input,name)
+    const candidate = await waitFor(() => Array.from(document.querySelectorAll('#mobile-shopping-candidate-list button, [data-testid="mobile-shopping-candidate-list"] button, [data-testid="mobile-shopping-candidate-list"] [role="option"]')).find(x=>visible(x)&&x.textContent.includes('Toevoegen: '+name)), 'manual shopping candidate')
+    candidate.click()
+    const row = await waitFor(() => Array.from(document.querySelectorAll('[data-testid^="mobile-shopping-item-"]')).find(x=>visible(x)&&x.textContent.includes(name)), 'persisted shopping row')
+    const itemId = row.dataset.testid.slice('mobile-shopping-item-'.length)
+    await click('mobile-shopping-quantity-'+itemId+'-increase')
+    await waitFor(() => id('mobile-shopping-quantity-'+itemId+'-value')?.textContent.trim()==='2','shopping quantity')
+    row.click()
+    await waitFor(() => id('mobile-shopping-cart')?.textContent.includes(name),'checked shopping item')
+    const list = await json('/api/shopping-list')
+    if (!list.items.some(x=>x.article_name===name && Number(x.quantity)===2 && x.checked)) throw Error('Shopping persistence failed')
+    await checkpoint('09-winkelen')
+    move('settings-save','/instellingen/bijna-op-voorspelling')
+  } else if (stage === 'settings-save') {
+    checkpointName = '10-instellingen-opslaan'
+    await authenticated(fixture.email)
+    await element('settings-almost-out-page')
+    await waitFor(() => visible(id('almost-out-settings-save')) && !id('almost-out-settings-save').disabled,'settings loaded')
+    const before = await json('/api/household/almost-out-settings')
+    const target = Number(before.shopping_days)===12 ? 13 : 12
+    await fill('almost-out-shopping-days',String(target))
+    await click('almost-out-settings-save')
+    await waitFor(() => !id('almost-out-settings-save').disabled,'settings saved')
+    const after = await json('/api/household/almost-out-settings')
+    if (Number(after.shopping_days)!==target) throw Error('Settings persistence failed')
+    await checkpoint('10-instellingen-opslaan')
+    move('more','/home')
+  } else if (stage === 'more') {
+    checkpointName = '11-meer'
+    await element('mobile-home-page')
+    await click('mobile-global-bottom-nav-meer')
+    await element('mobile-more-dialog')
+    await checkpoint('11-meer')
+    const close = await waitFor(()=>document.querySelector('button[aria-label="Sluit Meer"]'),'close more')
+    close.click()
+    await waitFor(()=>!visible(id('mobile-more-dialog')),'more closed')
+    move('fixture-logout','/instellingen/mijn-account')
+  } else if (stage === 'fixture-logout') {
+    checkpointName = '12-gevulde-voorraad'
+    await element('settings-my-account-page')
+    sessionStorage.setItem('ios-ci-stage','fixture-login')
+    await click('my-account-logout')
+  } else if (stage === 'fixture-login') {
+    checkpointName = '12-gevulde-voorraad'
+    await element('login-page')
+    if ((await fetch('/api/session',{cache:'no-store'})).status !== 401) throw Error('Fixture login not anonymous')
+    await fill('login-email',fixture.unpack.email)
+    await fill('login-password',fixture.unpack.password)
+    await click('login-submit')
+    await waitFor(()=>location.pathname==='/home','fixture login')
+    await authenticated(fixture.unpack.email)
+    move('filled-inventory','/voorraad')
+  } else if (stage === 'filled-inventory') {
+    checkpointName = '12-gevulde-voorraad'
+    await authenticated(fixture.unpack.email)
+    await element('mobile-inventory-page')
+    const article = fixture.unpack.article_id
+    const search = await waitFor(()=>document.querySelector('[data-testid="mobile-inventory-page"] input[type="search"]'),'inventory search')
+    await fillNode(search,fixture.unpack.article_name)
+    const row = await element('mobile-inventory-open-detail-'+article)
+    if (!row.textContent.includes(fixture.unpack.article_name)) throw Error('Fixture stock missing')
+    await checkpoint('12-gevulde-voorraad')
+    sessionStorage.setItem('ios-ci-stage','article-detail')
+    await row.click()
+    await articleDetail(fixture)
+  } else if (stage === 'article-detail') {
+    await articleDetail(fixture)
+  } else if (stage === 'unpacking') {
+    checkpointName = '14-uitpakken'
+    await authenticated(fixture.unpack.email)
+    await element('mobile-unpack-detail-page')
+    const line = fixture.unpack.line_id
+    await element('receipt-line-'+line)
+    await checkpoint('14-uitpakken')
+    const selection = await element('receipt-line-select-'+line)
+    if (!selection.checked) selection.click()
+    await click('receipt-process-button')
+    const dialog = await waitFor(()=>Array.from(document.querySelectorAll('[role="dialog"]')).find(x=>visible(x)&&/Verwerking afgerond|Geselecteerde artikelen verwerkt/.test(x.textContent)),'unpack confirmation')
+    const ok = Array.from(dialog.querySelectorAll('button')).find(x=>x.textContent.trim()==='OK')
+    if (!ok) throw Error('Unpack confirmation missing')
+    ok.click()
+    await checkpoint('15-uitpakken-verwerkt')
     sessionStorage.setItem('ios-ci-stage','complete')
   } else if (stage !== 'complete') {
     throw Error('Unknown CI stage')

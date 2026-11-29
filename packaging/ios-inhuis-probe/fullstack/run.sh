@@ -105,8 +105,13 @@ curl --silent --fail http://127.0.0.1:18000/api/health | python -c 'import json,
 python - <<'PY'
 import json, os, secrets
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(os.environ["GITHUB_WORKSPACE"])/"backend"/"tests"))
+from p0_unpacking_fixture import prepare
+unpack = prepare()
+print("::add-mask::"+unpack["password"])
 f={"email":"ios-probe-"+os.environ["GITHUB_RUN_ID"]+"-"+os.environ["GITHUB_RUN_ATTEMPT"]+"@example.com",
-   "password":"Ios-"+secrets.token_urlsafe(24)+"!9", "household":"Inhuis iOS CI test"}
+   "password":"Ios-"+secrets.token_urlsafe(24)+"!9", "household":"Inhuis iOS CI test", "unpack":unpack}
 (Path(os.environ["IOS_CI_TMP"])/"fixture.json").write_text(json.dumps(f))
 print("::add-mask::"+f["password"])
 PY
@@ -172,7 +177,7 @@ for i in $(seq 1 240); do
     sleep 2
 done
 cat "$IOS_CI_TMP/proxy.log"
-for name in 01-login 02-registration 03-onboarding 04-login-after-logout 05-dashboard 06-voorraad 07-bijna-op 08-instellingen; do
+for name in 01-login 02-registration 03-onboarding 04-login-after-logout 05-dashboard 06-voorraad 07-bijna-op 08-instellingen 09-winkelen 10-instellingen-opslaan 11-meer 12-gevulde-voorraad 13-artikeldetail 14-uitpakken 15-uitpakken-verwerkt; do
     test -s "$IOS_CI_EVIDENCE/$name.png"
 done
 # Reuse the existing real PostgreSQL authority to prove persisted onboarding.
@@ -190,4 +195,6 @@ with engine.begin() as conn:
     assert not is_platform_feature_enabled(conn, "external_product_search")
 print("INHUIS_IOS_EXTERNAL_FEATURES_REMAIN_DISABLED_GREEN")
 PY
+python tests/p0_unpacking_fixture.py verify | tee "$IOS_CI_EVIDENCE/unpacking-proof.txt"
+grep -F P0_UNPACKING_POSTGRESQL_GREEN "$IOS_CI_EVIDENCE/unpacking-proof.txt"
 echo INHUIS_IOS_NATIVE_FULLSTACK_GREEN

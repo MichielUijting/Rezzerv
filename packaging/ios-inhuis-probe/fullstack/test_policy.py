@@ -11,6 +11,14 @@ class PolicyTest(unittest.TestCase):
         self.assertTrue(allowed_api("GET", "/api/receipts/retailers/history-progress"))
         self.assertTrue(allowed_api("PUT", "/api/onboarding/stores/selection", b'{"selected":[]}'))
 
+    def test_scoped_functional_writes(self):
+        self.assertTrue(allowed_api("POST", "/api/shopping-list/items"))
+        self.assertTrue(allowed_api("PUT", "/api/shopping-list/items/synthetic-id"))
+        self.assertTrue(allowed_api("PUT", "/api/household/almost-out-settings"))
+        self.assertTrue(allowed_api("POST", "/api/purchase-import-batches/p0-unpacking-day-article-batch/process"))
+        self.assertFalse(allowed_api("POST", "/api/purchase-import-batches/other/process"))
+        self.assertFalse(allowed_api("DELETE", "/api/shopping-list/items/synthetic-id"))
+
     def test_retailer_writes_and_launch_denied(self):
         for method, path, body in [
             ("POST", "/api/receipts/retailers/ah/connect", b""),
