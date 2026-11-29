@@ -29,9 +29,23 @@ if errorlevel 1 goto NO_BACKEND
 docker compose %COMPOSE_ENV% %COMPOSE_ARGS% ps --status running --services 2>nul | findstr /X /C:"backend" >nul
 if errorlevel 1 goto NO_BACKEND
 
+CLS
+echo ============================================================
+echo INHUIS - KIES UW HUISHOUDEN VOOR READ-ONLY CONTROLE
+echo ============================================================
+echo.
+docker compose %COMPOSE_ENV% %COMPOSE_ARGS% exec -T backend python -m app.maintenance.pr732_independent_stock_audit --list-households
+if errorlevel 1 goto NO_HOUSEHOLDS
+echo.
+set "SELECTED="
+set /p "SELECTED=Typ het nummer van uw huishouden en druk Enter: "
+if not defined SELECTED goto BAD_SELECTION
+echo(!SELECTED! | findstr /R "^[1-9][0-9]*$" >nul
+if errorlevel 1 goto BAD_SELECTION
+
 rem Running backend supplies its own DATABASE_URL. This command contains no
 rem SQL writes; the Python diagnostic sets the PostgreSQL transaction READ ONLY.
-docker compose %COMPOSE_ENV% %COMPOSE_ARGS% exec -T backend python -m app.maintenance.pr732_independent_stock_audit > "%REPORT%"
+docker compose %COMPOSE_ENV% %COMPOSE_ARGS% exec -T backend python -m app.maintenance.pr732_independent_stock_audit "--household-index=!SELECTED!" > "%REPORT%"
 set "RESULT=!errorlevel!"
 CLS
 echo ============================================================
@@ -66,6 +80,19 @@ CLS
 echo VEILIG GESTOPT: de bestaande PostgreSQL backend draait niet.
 echo Dit controlebestand start of wijzigt de Docker-omgeving niet.
 echo Open eerst de officieel gevalideerde Inhuis testversie.
+pause
+exit /b 1
+
+:BAD_SELECTION
+CLS
+echo VEILIG GESTOPT: ongeldige huishoudkeuze. De database is niet gewijzigd.
+pause
+exit /b 1
+
+:NO_HOUSEHOLDS
+CLS
+echo VEILIG GESTOPT: er is geen geschikte huishoudlijst gevonden.
+echo De database is niet gewijzigd.
 pause
 exit /b 1
 
