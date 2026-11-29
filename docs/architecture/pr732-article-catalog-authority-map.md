@@ -12,7 +12,7 @@ Een functionaliteit heeft één autoritatieve **beslissing** en één canonieke 
 
 | Beslissing | Bestaande autoriteit | Rol van PR #732 |
 | --- | --- | --- |
-| GTIN-syntaxis en controlecijfer | `barcode_identity_service.validate_barcode`, scope via `barcode_scope_service.classify_barcode_scope` | Roept de validator aan; oorspronkelijke winkelcode blijft aparte retailer-SKU |
+| GTIN-syntaxis en controlecijfer | Eén GS1-modulo-10 in `gtin_validation_service.calculate_gtin_check_digit`; `barcode_identity_service.validate_barcode` voor GTIN-beoordeling; `barcode_scope_service.classify_barcode_scope` voor codebereik | Roept dezelfde validator aan; oorspronkelijke winkelcode blijft aparte retailer-SKU |
 | Bewezen centrale Catalogusidentiteit | `catalog_identity_resolution_service.resolve_catalog_identity`, bevestigde Articlebeheer-besluiten in `external_article_product_link_service` | Hergebruikt *bewezen* relaties; een nieuwe historische bon maakt geen centrale match aan |
 | Bonregel naar huishoudartikel | `receipt_stock_review_service.resolve_stock_household_article`, de bestaande canonieke `household_articles.id`-schrijfroute | Roept dezelfde resolver aan voor historische én actuele regels |
 | Catalogus-product-synoniemen | `article_synonym_service`, aantoonbaar bevestigde relaties; huishoudaggregatie via `synonym_auto_consume_identity` en `synonym_auto_consume_service` | Leest bevestigde relaties/verpakkingsfactoren; maakt geen synoniem |
@@ -50,7 +50,7 @@ Een functionaliteit heeft één autoritatieve **beslissing** en één canonieke 
 
 ## Volgende veilige consolidatie
 
-De enige hier aangetoonde **identieke** berekening was de zelfstandige GTIN-modulo-10-berekening in `receipt_stock_review_service._checked_gtin_key`. PR #732 roept daarvoor nu de canonieke `validate_barcode` aan; de strenge broninvoer en bestaande GTIN-14-vergelijking blijven behouden.
+De audit toonde **drie** onafhankelijke GTIN-controlecijferimplementaties: in `gtin_validation_service`, `barcode_identity_service` en de kassabon-/voorraadservice. In PR #732 is het GS1-modulo-10-algoritme nu alleen aanwezig in `gtin_validation_service.calculate_gtin_check_digit`. De publieke Catalogusfunctie delegeert daaraan, terwijl de kassabon-/historielezer de bestaande `barcode_identity_service.validate_barcode` aanroept. Strenge broninvoer, codebereikcontrole, GTIN-14-vergelijking en bestaande publieke interfaces blijven gehandhaafd. Een gerichte regressietest en de PR732-PostgreSQL-gate bewaken dit.
 
 Vervolgonderzoek: zet `_confirmed_catalog_product_for_receipt` en `resolve_catalog_identity` naast elkaar in een *verschilcontract* met echte synthetische gevallen (exact tuple, code-only, restrictiebarcode, onjuiste checkdigit, conflicterende GTIN, ander winkelbedrijf, classification_pending). Pas na gegarandeerde fail-closed bewijspariteit mag de kassabonlezer op een centraal geëxporteerde strikte resolver worden omgezet. Geen speculatieve functionele wijziging op PR #732.
 
