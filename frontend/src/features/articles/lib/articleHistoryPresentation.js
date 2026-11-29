@@ -44,3 +44,12 @@ export function getOriginalPurchaseWeight(entry) {
   const match = note.match(/;purchase_weight=([0-9]+(?:[.,][0-9]+)?\s*(?:kg|kilogram|kilograms|g|gram|grams))$/i)
   return match?.[1] || null
 }
+
+
+/** Raw receipt description, not independent proof of a loose weighted party. */
+export function getSourceMassDescription(entry) {
+  if (entry?.source !== 'store_import' || entry?.event_type !== 'purchase') return null
+  const note = String(entry?.note || '')
+  const match = note.match(/;source_mass=([0-9]+(?:[.,][0-9]+)?\s*(?:kg|kilogram|kilograms|g|gram|grams))$/i)
+  return match?.[1] || null
+}
