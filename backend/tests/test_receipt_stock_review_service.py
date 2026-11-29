@@ -357,3 +357,50 @@ def test_regular_import_uses_existing_articlebeheer_code_without_treating_it_as_
         store_provider_code="lidl", allow_new_receipt_article=True,
     ) == "article-catalog"
     assert module.ensure_household_article_for_global_product.call_args.kwargs["barcode"] is None
+
+
+@pytest.mark.parametrize("historical", [False, True])
+@pytest.mark.parametrize("retailer_code", ["213", "8712345678906"])
+def test_prelinked_catalog_never_promotes_retailer_code_to_gtin(historical, retailer_code):
+    """Neither a private SKU nor checksum-valid SKU is a source barcode."""
+    conn = FakeConn()
+    module = main()
+    module.find_household_article_for_global_product.return_value = None
+    assert resolve_stock_household_article(
+        conn, main_module=module, household_id="house-1",
+        line={"matched_global_product_id": "g-milk",
+              "external_article_code": retailer_code,
+              "article_name_raw": "Melk"},
+        store_provider_code="lidl", allow_historical_bootstrap=historical,
+        allow_new_receipt_article=not historical,
+    ) == "article-catalog"
+    assert module.ensure_household_article_for_global_product.call_args.kwargs["barcode"] is None
+    module.ensure_household_article.assert_not_called()
+
+
+@pytest.mark.parametrize("historical", [False, True])
+def test_prelinked_catalog_allows_only_checked_global_source_gtin(historical):
+    from app.services.gtin_validation_service import calculate_gtin_check_digit
+    conn = FakeConn()
+    module = main()
+    module.find_household_article_for_global_product.return_value = None
+    restricted_body = "02" + "0" * 10
+    restricted = restricted_body + str(calculate_gtin_check_digit(restricted_body))
+    for source_barcode, expected in (
+        (None, None),
+        ("123", None),
+        ("not-a-gtin", None),
+        (restricted, None),
+        ("8712345678906", "8712345678906"),
+    ):
+        module.ensure_household_article_for_global_product.reset_mock()
+        assert resolve_stock_household_article(
+            conn, main_module=module, household_id="house-1",
+            line={"matched_global_product_id": "g-milk",
+                  "external_article_code": "8712345678906",
+                  "barcode": source_barcode,
+                  "article_name_raw": "Melk"},
+            store_provider_code="ah", allow_historical_bootstrap=historical,
+            allow_new_receipt_article=not historical,
+        ) == "article-catalog"
+        assert module.ensure_household_article_for_global_product.call_args.kwargs["barcode"] == expected

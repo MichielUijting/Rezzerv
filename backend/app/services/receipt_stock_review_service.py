@@ -10,6 +10,7 @@ from decimal import Decimal, InvalidOperation
 from sqlalchemy import text
 
 from app.services.barcode_identity_service import strict_receipt_gtin_key
+from app.services.barcode_scope_service import classify_barcode_scope
 
 COUNT_UNITS = frozenset({"", "stuk", "stuks", "pcs", "piece", "pieces"})
 PACKAGE_UNITS = frozenset({
@@ -238,10 +239,16 @@ def resolve_stock_household_article(
         """), {"household_id": household_id, "name": catalog_name}).first()
         if same_name:
             return None
+        # An external retailer SKU is NEVER a GTIN, even if its digits happen
+        # to pass a GS1 checksum. Only an independently supplied checked,
+        # non-restricted source barcode may reach the product identity writer.
+        receipt_gtin = _checked_gtin_key(line.get("barcode"))
+        if receipt_gtin and classify_barcode_scope(receipt_gtin)["scope"] != "global_candidate":
+            receipt_gtin = None
         return main_module.ensure_household_article_for_global_product(
             conn, household_id, global_id,
             article_name_hint=line.get("article_name_raw"),
-            barcode=line.get("barcode") if (allow_historical_bootstrap or confirmed_sku) else line.get("external_article_code"),
+            barcode=receipt_gtin,
             brand=line.get("brand_raw"),
         )
 

@@ -217,3 +217,28 @@ mogen er niets zelf aan toevoegen.
 Deze aanvullende matrix is gebaseerd op actuele bronfuncties en de specifieke
 schrijfqueries. Een onafhankelijke controle van daadwerkelijk voorkomende
 dataduplicaten in live huishoudens blijft buiten deze niet-destructieve code-PR.
+
+
+### Herstel bonregel → canonieke GTIN-schrijfgrens
+
+Tijdens de afsluitende callsite-audit is een resterende echte vermenging
+gevonden in `receipt_stock_review_service.resolve_stock_household_article`:
+bij een al bekende `matched_global_product_id` kon
+`line.external_article_code` als parameter `barcode` aan
+`main.ensure_household_article_for_global_product` worden doorgegeven.
+De laatste writer kon die waarde als `product_identities.identity_type='gtin'`
+persistenteren. Dit is **geen** toegestane compatibiliteitsadapter.
+
+De gecorrigeerde gemeenschappelijke resolver gebruikt uitsluitend het
+afzonderlijke bronveld `barcode`, laat de bestaande
+`barcode_identity_service.strict_receipt_gtin_key` de checksum en structuur
+controleren en raadpleegt daarna `barcode_scope_service.classify_barcode_scope`.
+Een retailer-SKU, ongeldige barcode of restricted-circulationcode mag niet
+als GTIN naar de centrale writer. Een echte valide mondiale barcode wordt
+ongewijzigd doorgegeven, zodat bestaande conflictchecks intact blijven.
+Het contract geldt **zowel voor Kassa als voor historische verwerking**.
+Negatieve tests staan in `test_receipt_stock_review_service.py`, met
+en zonder historische onboarding. De correctie verandert geen bestaande
+`global_products`, `household_articles` of voorraadrecords; bestaand
+onjuiste database-identiteiten vereisen een afzonderlijk bewijsgericht
+datacorrectieproces en mogen niet blind worden samengevoegd.
