@@ -702,7 +702,7 @@ def _prove_pr732_repeated_store_sku_identity(conn):
             UPDATE receipt_table_lines
             SET matched_article_id=:article,
                 article_match_status='matched',
-                line_role='product', inventory_eligible=TRUE,
+                line_role='product', inventory_eligible=1,
                 raw_label='Crème fraîche 30% 0,99 B',
                 corrected_raw_label=NULL, external_article_code='sku-123'
             WHERE receipt_table_id=:receipt_id
