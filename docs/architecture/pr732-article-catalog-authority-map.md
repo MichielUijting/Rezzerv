@@ -175,3 +175,45 @@ Het doel is hetzelfde bestaande API-contract zonder tweede
 trefwoorden- of besluitautoriteit. Een regressietest bewaakt de
 objectidentieke alias. Dit is geen aanpassing van testverwachtingen
 om een foutieve beslissing groen te maken.
+
+
+## Aanvullende autoriteitsgrenzen voor centrale bewijsovername
+
+De code-audit omvat eveneens de reeds bestaande specialistische
+*Artikelbeheer-schrijfprocessen*. Dit zijn geen onafhankelijke waarheid van
+winkelonboarding: ze creëren uitsluitend **gecontroleerde centrale
+bevestigingen**. De Catalogusresolver leest het resultaat, en Kassa/historisch
+mogen er niets zelf aan toevoegen.
+
+| Bestaande gespecialiseerde interface | Gezag, schrijfgrens en afnemers | Waarom afzonderlijk / toekomstige regel |
+| --- | --- | --- |
+| `external_article_confirmation_service.resolve_external_article_identity` en `confirm_external_article_for_receipt_item` | Bepaalt de aantoonbare bron van het bonitem, delegeert opslag naar `external_article_product_link_domain_service.confirm_global_external_article_product_link` | Een tijdelijk bonitem-ID is géén Catalogus-ID; alleen de bevoegde centrale bevestiging mag een stabiele externe artikelrelatie schrijven |
+| `purchase_import_store_identity.retailer_from_purchase_import_payload` | Bronadapter voor de winkelidentiteit uit originele importmetadata, afnemers onder meer bronconfirmatie en UI-overzicht | Winkelnaam wordt niet uit merk, producttekst of invoer door een willekeurige huishoudsessie geraden |
+| `proven_exact_receipt_name_service._proven_name_targets`, `_candidate_plan` en `automatically_match_proven_exact_names` | Alleen Artikelbeheer: herleidt een *uniek onafhankelijk bevestigd* productanker uit eerdere code-/GTIN-bron en controleert betwiste naamgroepen, volledige bronprojectie, actor, schrijf-lock en savepoints. `_persist_exact_name_match` schrijft uitsluitend een exacte, controleerbare `ed2_receipt_family_links`-bevestiging | **Niet** hetzelfde als product-synoniem of automatische huishoudmatch. Nieuwe naambevestigingen alleen binnen het bestaande beveiligde centrale Artikelbeheerproces; de naam alléén mag niet rechtstreeks in Kassa/historische import als identiteit worden gebruikt |
+| `proven_exact_receipt_name_service.confirm_bonnaam_alias` en `load_confirmed_bonnaam_aliases` | Bestaande bevoegd bevestigde, richtinggebonden alias van één exact bonlabel naar een bewezen bonlabel. Alleen bronbewijs voor de centrale exact-name-review, niet voor huishoudartikelen | Bonnaamalias is geen `article_synonym_links`-productsynoniem en geen vrij toepasbare naamgelijkheid. Geen aparte alias- of synoniemopslag in PR #732 |
+| `ed2_receipt_family_link_service.confirm_courgette_receipt` en `automatic_curated_identity_matching_service.automatically_match_curated_receipts` | Bestaande beperkte familieflow, actor- en tuplebevestiging via gedeelde `ed2_receipt_family_links` en centrale Catalogusuitlezing | Er is géén generieke vrije productfamilieheuristiek: alleen expliciet geteste familie, strikte conflictafhandeling en geautoriseerde centrale schrijftaak; huishoudelijke resolver volgt pas de bevestigde uitkomst |
+| `receipt_semantic_matching.normalize_semantic_receipt_label` en `semantic_labels_match` | Technische vergelijkings-/suggestiehulp voor bontekst, géén persistente bewezen productidentiteit; bronautoriteit blijft `external_article_product_link_service.normalize_external_link_receipt_text` voor bevestigde bewijsvelden | Verschillende niveaus: normalisatie voor suggesties mag nooit bevestigde Catalogusmatcher of verplichte strikte winkeltuple vervangen |
+| `external_product_identity_policy.assert_external_product_identity_compatible` | Defensieve retailermarkering/merkcompatibiliteit bij externe verrijkingsvoorstellen | Een merkconflict weigert onveilige overname; deze policy creëert zelf geen GTIN, centrale match of huishoudartikel |
+| `canonical_inventory_identity_service.apply_inventory_purchase_by_identity` en `get_inventory_total_by_household_article` | Centrale voorraad-ID `(household_id, household_article_id, location)`; zowel actuele `main.py` als `historical_household_stock_writer` roepen de aankoopautoriteit aan | Een bonimport is niet gelijk aan voorraad en historisch herberekenen heeft andere transactieregels. Nieuw voorraad-algoritme in een bon-/onboardingadapter is verboden |
+
+### Bevestigd aanroeppad voor nieuwe en historische bonnen
+
+- De actuele Kassa-aanroep in `backend/app/main.py` gebruikt
+  `resolve_stock_household_article`; de historische
+  `historical_household_stock_writer._prepare_historical_article_links`
+  gebruikt **dezelfde functie** uit
+  `receipt_stock_review_service` en creëert geen nieuwe resolver.
+- Beide voorraadschrijfpaden gebruiken
+  `canonical_inventory_identity_service.apply_inventory_purchase_by_identity`
+  en de bestaande event-/projectiebewaking.
+- Bonnaam- en productfamiliebevestiging vormen beveiligde
+  **centrale Artikelbeheer-acceptatiepaden**, geen naam- of code-only
+  productidentiteitsregel voor huishoudens.
+- Het bewijzen van één canonieke productidentiteit, het corrigeren van
+  dubbele centrale `global_products` en het voorzichtig herstellen van
+  dubbele `household_articles` zijn drie verschillende operationele
+  procedures. Dit contract autoriseert geen van de twee datamerges.
+
+Deze aanvullende matrix is gebaseerd op actuele bronfuncties en de specifieke
+schrijfqueries. Een onafhankelijke controle van daadwerkelijk voorkomende
+dataduplicaten in live huishoudens blijft buiten deze niet-destructieve code-PR.
