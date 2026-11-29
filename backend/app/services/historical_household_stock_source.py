@@ -12,7 +12,7 @@ import json
 import re
 
 from sqlalchemy import text
-from app.services.receipt_stock_review_service import is_weight_party
+from app.services.receipt_weight_party import WEIGHT_UNITS, is_weight_party
 
 from app.receipt_ingestion.receipt_line_semantics import derive_receipt_line_semantics
 from app.services.historical_household_stock_replay import (
@@ -77,7 +77,7 @@ _PACKAGE_SIZE_LABEL = re.compile(
 
 def _is_weight_party(value, unit, *, digital_receipt=False):
     normalized = str(unit or "").strip().lower()
-    return (digital_receipt or normalized in {"kg", "kilogram", "kilograms", "g", "gram", "grams"}) and is_weight_party(value, unit)
+    return (digital_receipt or normalized in WEIGHT_UNITS) and is_weight_party(value, unit)
 
 
 def _stock_units(value, unit, *, digital_receipt=False) -> int | None:
