@@ -117,3 +117,13 @@ De iPhone-simulator bedient vervolgens de echte paginering 1/2 → 2/2 → 1/2,
 zoekt naar een artikel op pagina 2 via de serverzoekfunctie en opent het dagartikel.
 Het opzetten van de fixture is fail-closed bij elke andere database/CI-omgeving.
 De werking geldt pas als bewezen wanneer de bijbehorende native fullstack-job groen is.
+
+## Veilige simulatie van een tijdelijke netwerkonderbreking
+
+De tijdelijke CI-HTTPS-proxy kan voor dezelfde geïsoleerde, ingelogde
+iOS-simulator kort een 503-afwezigheid van de backend simuleren. De test gaat
+daarna **via de mobiele navigatie** naar Voorraad en controleert een
+begrijpelijke foutmelding. Nadat de proxy hersteld is, wordt dezelfde
+sessie opnieuw gecontroleerd en moet Voorraad op de echte PostgreSQL-data
+herladen. De toggler is uitsluitend toegankelijk via de lokale testorigin en
+de CI-code; hij wijzigt geen server, databank, ATS of TLS-configuratie.

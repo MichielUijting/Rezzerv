@@ -189,7 +189,7 @@ for i in $(seq 1 240); do
     sleep 2
 done
 cat "$IOS_CI_TMP/proxy.log"
-for name in 01-login 02-registration 03-onboarding 04-login-after-logout 05-dashboard 06-voorraad 07-bijna-op 08-instellingen 09-winkelen 10-instellingen-opslaan 11-meer 12-gevulde-voorraad 13-artikeldetail 14-uitpakken 15-uitpakken-verwerkt 16-kassa-bonnen 17-kassa-regel 18-kassa-goedgekeurd 19-bijna-op-gevuld 20-bijna-op-herberekend; do
+for name in 01-login 02-registration 03-onboarding 04-login-after-logout 05-dashboard 06-voorraad 07-bijna-op 08-instellingen 09-winkelen 10-instellingen-opslaan 11-meer 12-gevulde-voorraad 13-artikeldetail 14-uitpakken 15-uitpakken-verwerkt 16-kassa-bonnen 17-kassa-regel 18-kassa-goedgekeurd 19-bijna-op-gevuld 20-bijna-op-herberekend 21-netwerk-herstel; do
     test -s "$IOS_CI_EVIDENCE/$name.png"
 done
 # Reuse the existing real PostgreSQL authority to prove persisted onboarding.

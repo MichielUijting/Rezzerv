@@ -530,6 +530,38 @@ async function run() {
     await element('mobile-almost-out-page')
     await waitFor(() => !visible(id('mobile-almost-out-open-detail-'+fixture.almost_out.article_id)), 'Almost-out article disappears')
     await checkpoint('20-bijna-op-herberekend')
+    move('network-offline','/bijna-op')
+  } else if (stage === 'network-offline') {
+    checkpointName = '21-netwerk-herstel'
+    await authenticated(fixture.almost_out.email)
+    await element('mobile-almost-out-page')
+    const network = async (offline) => fetch('/__ios_probe/network', {
+      method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({offline}),
+    })
+    const disconnected = await network(true)
+    if (!disconnected.ok) throw Error('Failed to enable isolated simulated network outage')
+    const down = await fetch('/api/session',{cache:'no-store'})
+    if (down.status !== 503) throw Error('Network outage did not block the real API')
+    const inventoryNav = id('mobile-global-bottom-nav-voorraad')
+    if (visible(inventoryNav)) inventoryNav.click()
+    else {
+      await click('mobile-global-bottom-nav-meer')
+      await click('mobile-more-dialog-voorraad')
+    }
+    await element('mobile-inventory-page')
+    await waitFor(() => document.body.textContent.includes('Testserver tijdelijk niet bereikbaar'),
+      'Understandable inventory failure on network outage')
+    const recovered = await network(false)
+    if (!recovered.ok) throw Error('Failed to restore isolated test network')
+    await authenticated(fixture.almost_out.email)
+    move('network-recovered','/voorraad')
+  } else if (stage === 'network-recovered') {
+    checkpointName = '21-netwerk-herstel'
+    await authenticated(fixture.almost_out.email)
+    await element('mobile-inventory-page')
+    await element('mobile-inventory-open-detail-'+fixture.almost_out.article_id)
+    await checkpoint('21-netwerk-herstel')
     sessionStorage.setItem('ios-ci-stage','complete')
   } else if (stage !== 'complete') {
     throw Error('Unknown CI stage')

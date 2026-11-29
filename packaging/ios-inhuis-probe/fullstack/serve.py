@@ -28,11 +28,12 @@ STEPS = [
     "05-dashboard", "06-voorraad", "07-bijna-op", "08-instellingen",
     "09-winkelen", "10-instellingen-opslaan", "11-meer", "12-gevulde-voorraad", "13-artikeldetail", "14-uitpakken", "15-uitpakken-verwerkt",
     "16-kassa-bonnen", "17-kassa-regel", "18-kassa-goedgekeurd",
-    "19-bijna-op-gevuld", "20-bijna-op-herberekend",
+    "19-bijna-op-gevuld", "20-bijna-op-herberekend", "21-netwerk-herstel",
 ]
 lock = threading.Lock()
 completed = []
 failed = False
+offline = False
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
        "connect-src 'self'; img-src 'self' data: blob:; font-src 'self' data:; "
        "worker-src 'self' blob:; media-src 'self' blob:; frame-src 'none'; "
@@ -99,7 +100,7 @@ class Handler(BaseHTTPRequestHandler):
             conn.close()
 
     def handle_request(self):
-        global failed
+        global failed, offline
         if self.headers.get("Host") != "127.0.0.1:18443":
             self.json(403, {"detail": "Invalid loopback origin"})
             return
@@ -107,6 +108,21 @@ class Handler(BaseHTTPRequestHandler):
         path = url.path
         if url.scheme or url.netloc or "%" in path or "\\" in path or ".." in path.split("/"):
             self.json(403, {"detail": "Invalid path"})
+            return
+        if path == "/__ios_probe/network" and self.command == "POST":
+            if self.headers.get("Origin") != ORIGIN:
+                self.json(403, {"detail": "Invalid network-control origin"})
+                return
+            try:
+                data = json.loads(self.read_body())
+                if type(data) is not dict or set(data) != {"offline"} or type(data["offline"]) is not bool:
+                    raise ValueError("Expected only offline:boolean")
+            except (ValueError, TypeError):
+                self.json(400, {"detail": "Invalid network-control payload"})
+                return
+            with lock:
+                offline = data["offline"]
+            self.json(200, {"ok": True})
             return
         if path == "/__ios_probe/health" and self.command == "GET":
             self.json(200, {"ready": True})
@@ -124,7 +140,8 @@ class Handler(BaseHTTPRequestHandler):
             stages = {"initial", "register", "after-onboarding", "logout",
                       "login-after-logout", "dashboard", "inventory", "almost-out", "settings", "complete",
                       "shopping", "settings-save", "settings-reopen", "more", "fixture-logout", "fixture-login", "filled-inventory", "article-detail", "unpacking", "kassa-logout", "kassa-login", "kassa-review",
-                      "almost-logout", "almost-login", "almost-inventory", "almost-article", "almost-before", "almost-after", "almost-confirm"}
+                      "almost-logout", "almost-login", "almost-inventory", "almost-article", "almost-before", "almost-after", "almost-confirm",
+                      "network-offline", "network-recovered"}
             try:
                 stage = json.loads(self.read_body())["stage"]
                 if not isinstance(stage, str) or stage not in stages:
@@ -178,6 +195,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.json(200, {"ok": True})
             return
         if path.startswith("/api/"):
+            with lock:
+                is_offline = offline
+            if is_offline:
+                self.json(503, {"detail": "Testserver tijdelijk niet bereikbaar"})
+                return
             try:
                 self.forward(self.read_body())
             except (ValueError, OSError, http.client.HTTPException):
