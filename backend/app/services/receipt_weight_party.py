@@ -39,10 +39,10 @@ VOLUME_UNITS = frozenset({
     "l", "liter", "liters",
 })
 PACKAGE_SIZE_LABEL = re.compile(
-    r"^(?:[0-9]+(?:[.,][0-9]+)?)\\s*(?:kg|g|gram|l|liter|ml|cl|dl|st|stuk|stuks)$"
+    r"^(?:[0-9]+(?:[.,][0-9]+)?)\s*(?:kg|g|gram|l|liter|ml|cl|dl|st|stuk|stuks)$"
 )
 MULTIPACK_DESCRIPTION = re.compile(
-    r"^[0-9]+\\s*(?:st|stuk|stuks|x)\\s*[0-9]+(?:[.,][0-9]+)?\\s*(?:ml|cl|dl|l|liter|g|kg)$"
+    r"^[0-9]+\s*(?:st|stuk|stuks|x)\s*[0-9]+(?:[.,][0-9]+)?\s*(?:ml|cl|dl|l|liter|g|kg)$"
 )
 
 
