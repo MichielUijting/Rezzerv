@@ -110,14 +110,17 @@ sys.path.insert(0, str(Path(os.environ["GITHUB_WORKSPACE"])/"backend"/"tests"))
 from p0_unpacking_fixture import prepare
 from p0_kassa_review_fixture import prepare as prepare_kassa
 from p0_almost_out_recalculation_fixture import prepare as prepare_almost_out
+sys.path.insert(0,str(Path(os.environ["GITHUB_WORKSPACE"])/"packaging"/"ios-inhuis-probe"/"fullstack"))
+from inventory_pages_fixture import prepare as prepare_inventory_pages
 unpack = prepare()
 kassa = prepare_kassa()
 almost_out = prepare_almost_out()
+paging = prepare_inventory_pages()
 print("::add-mask::"+unpack["password"])
 print("::add-mask::"+kassa["password"])
 print("::add-mask::"+almost_out["password"])
 f={"email":"ios-probe-"+os.environ["GITHUB_RUN_ID"]+"-"+os.environ["GITHUB_RUN_ATTEMPT"]+"@example.com",
-   "password":"Ios-"+secrets.token_urlsafe(24)+"!9", "household":"Inhuis iOS CI test", "unpack":unpack, "kassa":kassa, "almost_out":almost_out}
+   "password":"Ios-"+secrets.token_urlsafe(24)+"!9", "household":"Inhuis iOS CI test", "unpack":unpack, "kassa":kassa, "almost_out":almost_out, "paging":paging}
 (Path(os.environ["IOS_CI_TMP"])/"fixture.json").write_text(json.dumps(f))
 print("::add-mask::"+f["password"])
 PY

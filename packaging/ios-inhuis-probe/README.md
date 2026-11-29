@@ -108,3 +108,12 @@ iOS-toetsenbord en terugkeer naar de bestaande sessie na onderbreken en hervatte
 De test mag niet worden verward met simulatorbewijs voordat de native XCTest
 op de definitieve kandidaat aantoonbaar slaagt. De bundel krijgt geen signing,
 retailerrechten of toegang tot een andere backend dan de bestaande tijdelijke CI.
+
+## Native Voorraad — gevulde serverpaginering en zoeken
+
+Een apart, uitsluitend op tijdelijke macOS-CI toegelaten fixture maakt twaalf
+reguliere synthetische voorraadartikelen naast het bestaande canonieke dagartikel.
+De iPhone-simulator bedient vervolgens de echte paginering 1/2 → 2/2 → 1/2,
+zoekt naar een artikel op pagina 2 via de serverzoekfunctie en opent het dagartikel.
+Het opzetten van de fixture is fail-closed bij elke andere database/CI-omgeving.
+De werking geldt pas als bewezen wanneer de bijbehorende native fullstack-job groen is.
