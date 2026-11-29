@@ -27,6 +27,12 @@ async function fill(name, value) {
   node.dispatchEvent(new Event('input', { bubbles: true }))
   node.dispatchEvent(new Event('change', { bubbles: true }))
 }
+async function trace(stage) {
+  await fetch('/__ios_probe/trace', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({stage}), signal:AbortSignal.timeout(15000),
+  })
+}
 async function checkpoint(name) {
   checkpointName = name
   if (window.Capacitor?.getPlatform?.() !== 'ios' || !window.Capacitor?.isNativePlatform?.()) {
@@ -57,10 +63,18 @@ function move(stage, path) {
   location.assign(path)
 }
 
+async function afterOnboarding() {
+  checkpointName = '03-onboarding'
+  await waitFor(() => location.pathname === '/home','skip stores redirect')
+  await element('mobile-home-page')
+  move('logout','/instellingen/mijn-account')
+}
+
 async function run() {
   if (location.origin !== 'https://127.0.0.1:18443') throw Error('Wrong origin')
-  const fixture = await json('/__ios_probe/fixture')
   const stage = sessionStorage.getItem('ios-ci-stage') || 'initial'
+  await trace(stage)
+  const fixture = await json('/__ios_probe/fixture')
   if (stage === 'initial') {
     await element('login-page')
     const unauthenticated = await fetch('/api/session',{cache:'no-store'})
@@ -83,15 +97,25 @@ async function run() {
       throw Error('Store selection is not empty')
     }
     await checkpoint('03-onboarding')
+    // Persist the next stage BEFORE a real application navigation. A full
+    // document replacement must not restart registration or repeat checkpoints.
+    sessionStorage.setItem('ios-ci-stage','after-onboarding')
+    await trace('after-onboarding')
     await click('onboarding-stores-later')
-    await waitFor(() => location.pathname === '/home','skip stores redirect')
-    await element('mobile-home-page')
-    move('logout','/instellingen/mijn-account')
+    await afterOnboarding()
+  } else if (stage === 'after-onboarding') {
+    await afterOnboarding()
   } else if (stage === 'logout') {
     checkpointName = '04-login-after-logout'
     await element('settings-my-account-page')
+    // SettingsMyAccountPage deliberately calls window.location.replace('/login').
+    // The old JS context is destroyed, so resume on the new document.
+    sessionStorage.setItem('ios-ci-stage','login-after-logout')
+    await trace('login-after-logout')
     await click('my-account-logout')
     await waitFor(() => location.pathname === '/login','logout redirect')
+  } else if (stage === 'login-after-logout') {
+    checkpointName = '04-login-after-logout'
     await element('login-page')
     if ((await fetch('/api/session',{cache:'no-store'})).status !== 401) {
       throw Error('Server session remained active after logout')
@@ -146,6 +170,6 @@ run().catch(async error => {
   console.error('iOS CI driver failed at ' + checkpointName + ': ' + error.name)
   try {
     await fetch('/__ios_probe/error',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({step:checkpointName})})
+      body:JSON.stringify({step:checkpointName}),signal:AbortSignal.timeout(15000)})
   } catch { /* host timeout still fails closed */ }
 })

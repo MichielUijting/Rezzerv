@@ -29,6 +29,8 @@ cleanup() {
         python "$probe/fullstack/startup_diagnostics.py" "$IOS_CI_TMP/backend.log" "$IOS_CI_EVIDENCE/backend-startup-diagnostic.txt" || true
         echo "iOS full-stack proof stopped. Completed checkpoints:"
         cat "$IOS_CI_EVIDENCE/native-checkpoints.json" 2>/dev/null || true
+        echo "Native driver stage trace:"
+        cat "$IOS_CI_EVIDENCE/native-stage-trace.txt" 2>/dev/null || true
         if [[ -f "$IOS_CI_TMP/failed" ]]; then cat "$IOS_CI_TMP/failed"; fi
     fi
     exit "$rc"

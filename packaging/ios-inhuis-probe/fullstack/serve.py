@@ -114,6 +114,25 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/__ios_probe/driver.js" and self.command == "GET":
             self.reply(200, DRIVER, "text/javascript; charset=utf-8")
             return
+        if path == "/__ios_probe/trace" and self.command == "POST":
+            if self.headers.get("Origin") != ORIGIN:
+                self.json(403, {"detail": "Invalid trace origin"})
+                return
+            stages = {"initial", "register", "after-onboarding", "logout",
+                      "login-after-logout", "dashboard", "inventory", "almost-out", "settings", "complete"}
+            try:
+                stage = json.loads(self.read_body())["stage"]
+                if not isinstance(stage, str) or stage not in stages:
+                    raise ValueError("Invalid stage")
+            except (ValueError, KeyError, TypeError):
+                self.json(400, {"detail": "Invalid stage"})
+                return
+            with lock:
+                with (EVIDENCE / "native-stage-trace.txt").open("a") as trace:
+                    trace.write(stage + "\n")
+                print("INHUIS_IOS_NATIVE_STAGE=" + stage, flush=True)
+            self.json(200, {"ok": True})
+            return
         if path in ("/__ios_probe/checkpoint", "/__ios_probe/error") and self.command == "POST":
             if self.headers.get("Origin") != ORIGIN:
                 self.json(403, {"detail": "Invalid checkpoint origin"})
