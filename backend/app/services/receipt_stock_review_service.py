@@ -169,9 +169,13 @@ def _confirmed_catalog_product_for_receipt(conn, *, store, sku, name, barcode):
     from app.services.catalog_identity_resolution_service import (
         resolve_strict_confirmed_receipt_identity,
     )
+    from app.integrations.retailer_receipts.normalizer import clean_lidl_transaction_label
+
+    # Retailer-specific payment-tail parsing stays in the receipt adapter.
+    label = clean_lidl_transaction_label(name)[0] if store == "lidl" else name
     return resolve_strict_confirmed_receipt_identity(
         conn, retailer_code=store, external_article_code=sku,
-        receipt_text=name, gtin=barcode,
+        receipt_text=label, gtin=barcode,
     )
 
 
