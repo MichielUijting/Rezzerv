@@ -40,7 +40,9 @@ jobs:
       - name: Build unsigned iPhone simulator app
         run: |
           set -euo pipefail
-          xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/inhuis-ios" CODE_SIGNING_ALLOWED=NO build
+          APP_VERSION=$(node -p "require('./package.json').version")
+          test -n "$APP_VERSION"
+          xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/inhuis-ios" CODE_SIGNING_ALLOWED=NO MARKETING_VERSION="$APP_VERSION" CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER:-1}" build
           test -f "$RUNNER_TEMP/inhuis-ios/Build/Products/Debug-iphonesimulator/App.app/Info.plist"
       - name: Install and launch in an available iPhone simulator
         run: |
@@ -94,11 +96,15 @@ jobs:
       - name: Compile for physical iPhone without code signing
         run: |
           set -euo pipefail
-          xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/inhuis-ios-device" CODE_SIGNING_ALLOWED=NO build
+          APP_VERSION=$(node -p "require('./package.json').version")
+          test -n "$APP_VERSION"
+          xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/inhuis-ios-device" CODE_SIGNING_ALLOWED=NO MARKETING_VERSION="$APP_VERSION" CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER:-1}" build
           app="$RUNNER_TEMP/inhuis-ios-device/Build/Products/Release-iphoneos/App.app"
           test -f "$app/Info.plist"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = nl.inhuis.iosprobe
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$app/Info.plist")" = Inhuis
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")" = "$APP_VERSION"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist")" = "${GITHUB_RUN_NUMBER:-1}"
           mkdir -p "$RUNNER_TEMP/inhuis-ios-device-evidence"
           printf '%s\n' 'Unsigned iPhone compile only. NOT installable. Apple signing, device installation and TestFlight are NOT performed.' > "$RUNNER_TEMP/inhuis-ios-device-evidence/READ-ME.txt"
           ditto -c -k --sequesterRsrc --keepParent "$app" "$RUNNER_TEMP/inhuis-ios-device-evidence/Inhuis-unsigned-iphone-device.zip"

@@ -174,7 +174,9 @@ npm run build
 npx --no-install cap add ios --packagemanager SPM
 npx --no-install cap sync ios
 bash prepare-native-assets.sh
-xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$IOS_CI_TMP/native" CODE_SIGNING_ALLOWED=NO build
+APP_VERSION=$(node -p "require('./package.json').version")
+test -n "$APP_VERSION"
+xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$IOS_CI_TMP/native" CODE_SIGNING_ALLOWED=NO MARKETING_VERSION="$APP_VERSION" CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER:-1}" build
 app="$IOS_CI_TMP/native/Build/Products/Debug-iphonesimulator/App.app"
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = nl.inhuis.iosprobe
 xcrun simctl install "$IOS_CI_DEVICE" "$app"
