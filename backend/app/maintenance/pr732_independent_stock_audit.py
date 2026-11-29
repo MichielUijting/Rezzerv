@@ -114,6 +114,39 @@ def _simple_daily_projection(purchases, mode):
     return stock
 
 
+
+def reconcile_baseline_only_current_stock(
+    *, expected_baseline, stored_baseline, baseline_event_consistent,
+    baseline_event_id, stock_snapshot, events,
+):
+    """Independent *conditional* source-to-current check for baseline-only ledgers.
+
+    Never replay subsequent events using stored old/new balances as if those
+    balances were independent expectations. Unknown event semantics and missing
+    provenance remain unverified rather than falsely passing.
+    """
+    if expected_baseline is None:
+        return "NOT_PROVEN_SOURCE_IDENTITY_OR_MODE"
+    if stored_baseline is None or not baseline_event_consistent:
+        return "NOT_PROVEN_BASELINE_EVENT"
+    if Decimal(str(expected_baseline)) != Decimal(str(stored_baseline)):
+        return "NOT_PROVEN_BASELINE_MISMATCH"
+    if len(events) != 1:
+        return "NOT_PROVEN_SUBSEQUENT_OR_AMBIGUOUS_EVENTS"
+    event = events[0]
+    if not (
+        str(event.get("event_type") or "").lower() == "baseline"
+        and str(event.get("source") or "").lower() == "historical_auto_stock"
+        and str(event.get("id") or "") == str(baseline_event_id or "")
+    ):
+        return "NOT_PROVEN_SUBSEQUENT_OR_AMBIGUOUS_EVENTS"
+    return (
+        "CONDITIONAL_MATCH_BASELINE_ONLY"
+        if Decimal(str(stock_snapshot)) == Decimal(str(expected_baseline))
+        else "CONDITIONAL_MISMATCH_BASELINE_ONLY"
+    )
+
+
 def list_audit_households(conn):
     """Read-only stable ordinal choice for a local PO without technical UUID input."""
     rows = conn.execute(text("""
@@ -393,6 +426,14 @@ def audit(conn):
             Decimal(0),
         )
         evidence_events = events_by_article.get(aid, [])
+        stock_verdict = reconcile_baseline_only_current_stock(
+            expected_baseline=expected,
+            stored_baseline=recorded,
+            baseline_event_consistent=baseline_event_consistent,
+            baseline_event_id=stored.get("inventory_event_id") if stored else None,
+            stock_snapshot=active_stock,
+            events=evidence_events,
+        )
         comparisons.append({
             "household_article_id": aid,
             "current_stock_snapshot": str(active_stock),
@@ -406,7 +447,7 @@ def audit(conn):
                  for key, value in item.items()}
                 for item in evidence_events
             ],
-            "current_stock_reconciliation": "NOT_INDEPENDENTLY_PROVEN_WITHOUT_FULL_CHRONOLOGICAL_LEDGER",
+            "current_stock_reconciliation": stock_verdict,
             "conditional_expected_baseline": expected,
             "stored_baseline": recorded,
             "baseline_event_integrity": baseline_event_consistent if stored else None,
@@ -441,12 +482,16 @@ def audit(conn):
         "conditional_baseline_mismatches": sum(x["comparison_status"] == "MISMATCH" for x in comparisons),
         "conditional_cadence_mismatches": sum(x["conditional_cadence_matches"] is False for x in comparisons),
         "conditional_baselines_unverified": sum(x["comparison_status"] == "NOT_INDEPENDENTLY_PROVEN" for x in comparisons),
+        "conditional_current_stock_matches": sum(x["current_stock_reconciliation"] == "CONDITIONAL_MATCH_BASELINE_ONLY" for x in comparisons),
+        "conditional_current_stock_mismatches": sum(x["current_stock_reconciliation"] == "CONDITIONAL_MISMATCH_BASELINE_ONLY" for x in comparisons),
+        "current_stock_not_independently_proven": sum(x["current_stock_reconciliation"].startswith("NOT_PROVEN") for x in comparisons),
         "explicit_prediction_enabled": settings.get("almost_out_prediction_enabled", ""),
         "prediction_window_days": settings.get("almost_out_prediction_days", ""),
         "limitations": [
             "A persisted match is not independent Catalogus/GTIN identity proof.",
             "Source-file mismatches, missing files, weighted units, synonyms, explicit overrides and historical cutoffs require further cross-check.",
-            "Current stock snapshots and ALL inventory events are included as evidence; a full independent chronological current-stock ledger is not yet implemented.",
+            "Current stock is conditionally reconciled only for exactly one consistent historical baseline event and no later inventory events. Such matches are not independent Catalogus/classification acceptance proof.",
+            "Any subsequent, missing or ambiguous events require a separate independent chronological reconstruction; their stored old/new quantities are NOT reused as expected balances.",
             "No inventory, receipt, article, setting or product was modified.",
         ],
         "lines": outcomes,
