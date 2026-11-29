@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { mapLiveHistoryRows, getOriginalPurchaseWeight } from '../src/features/articles/lib/articleHistoryPresentation.js'
+import { mapLiveHistoryRows, getOriginalPurchaseWeight, getSourceMassDescription } from '../src/features/articles/lib/articleHistoryPresentation.js'
 
 const event = (weight, type = 'purchase') => ({
   id: 'event-1', event_type: type, source: 'store_import', quantity: 1,
@@ -22,3 +22,9 @@ assert.match(detail, /getOriginalPurchaseWeight/)
 assert.match(mobile, /ArticleHistoryTab/)
 assert.match(mobile, /mobile-article-tab-history/)
 console.log('PR732_ORIGINAL_WEIGHT_HISTORY_DESKTOP_MOBILE_GREEN')
+
+const sourceMass = { ...event('122 g'), note: 'store_import;source_mass=1,224 kg' }
+assert.equal(getSourceMassDescription(sourceMass), '1,224 kg')
+assert.equal(getOriginalPurchaseWeight(sourceMass), null)
+assert.equal(getSourceMassDescription({ ...sourceMass, event_type: 'consume' }), null)
+assert.equal(getSourceMassDescription({ ...sourceMass, note: 'store_import;source_mass=onbekend' }), null)
