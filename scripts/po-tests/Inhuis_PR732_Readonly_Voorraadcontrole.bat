@@ -1,0 +1,77 @@
+@echo off
+CLS
+setlocal EnableExtensions EnableDelayedExpansion
+rem PR732: ONLY read the existing running PostgreSQL backend. Never start, stop,
+rem migrate, repair, reinstall, reset, create containers, or modify user data.
+cd /d "%~dp0\..\.."
+if errorlevel 1 goto BAD_ROOT
+if not exist "start.bat" goto BAD_ROOT
+if not exist "docker-compose.postgresql.yml" goto BAD_ROOT
+if not exist "backend\app\maintenance\pr732_independent_stock_audit.py" goto BAD_ROOT
+
+git remote get-url origin 2>nul | findstr /I /C:"MichielUijting/Rezzerv" >nul
+if errorlevel 1 goto BAD_ROOT
+set "LOCAL_BRANCH="
+for /f "delims=" %%A in ('git branch --show-current 2^>nul') do set "LOCAL_BRANCH=%%A"
+if /I not "!LOCAL_BRANCH!"=="codex/store-onboarding-visual-fix-20261125" goto BAD_BRANCH
+set "LOCAL_SHA="
+for /f "delims=" %%A in ('git rev-parse HEAD 2^>nul') do set "LOCAL_SHA=%%A"
+if not defined LOCAL_SHA goto BAD_ROOT
+
+if not exist "%USERPROFILE%\Downloads" mkdir "%USERPROFILE%\Downloads" >nul 2>&1
+set "REPORT=%USERPROFILE%\Downloads\Inhuis_PR732_Readonly_Voorraadcontrole.json"
+set "COMPOSE_ENV="
+if exist ".env" set "COMPOSE_ENV=--env-file .env"
+set "COMPOSE_ARGS=-f docker-compose.yml -f docker-compose.postgresql.yml --profile postgresql"
+
+docker info >nul 2>&1
+if errorlevel 1 goto NO_BACKEND
+docker compose %COMPOSE_ENV% %COMPOSE_ARGS% ps --status running --services 2>nul | findstr /X /C:"backend" >nul
+if errorlevel 1 goto NO_BACKEND
+
+rem Running backend supplies its own DATABASE_URL. This command contains no
+rem SQL writes; the Python diagnostic sets the PostgreSQL transaction READ ONLY.
+docker compose %COMPOSE_ENV% %COMPOSE_ARGS% exec -T backend python -m app.maintenance.pr732_independent_stock_audit > "%REPORT%"
+set "RESULT=!errorlevel!"
+CLS
+echo ============================================================
+echo INHUIS - PR732 ONAFHANKELIJKE DATABASECONTROLE
+echo ============================================================
+echo Repository-SHA: !LOCAL_SHA!
+echo Rapport: %REPORT%
+if not "!RESULT!"=="0" (
+  echo NIET GESLAAGD: leescontrole kon niet volledig worden uitgevoerd.
+  echo Mogelijke blokkade of reden staat in het rapport.
+  echo Er is niets in de database gewijzigd.
+  pause
+  exit /b 1
+)
+echo Read-only rapport gegenereerd. Dit is een controle, geen PO-acceptatie.
+echo Controleer in het rapport de uitzonderingen en onbewezen gegevens.
+echo Er zijn geen bonnen, artikelen, instellingen of voorraad gewijzigd.
+pause
+exit /b 0
+
+:BAD_BRANCH
+CLS
+echo VEILIG GESTOPT: niet de vereiste PR732-branch.
+echo Huidige branch: !LOCAL_BRANCH!
+echo Verwacht: codex/store-onboarding-visual-fix-20261125
+echo De database is niet geopend.
+pause
+exit /b 1
+
+:NO_BACKEND
+CLS
+echo VEILIG GESTOPT: de bestaande PostgreSQL backend draait niet.
+echo Dit controlebestand start of wijzigt de Docker-omgeving niet.
+echo Open eerst de officieel gevalideerde Inhuis testversie.
+pause
+exit /b 1
+
+:BAD_ROOT
+CLS
+echo VEILIG GESTOPT: officiele Rezzerv-repository of benodigde bron ontbreekt.
+echo De database is niet geopend en er zijn geen wijzigingen uitgevoerd.
+pause
+exit /b 1
