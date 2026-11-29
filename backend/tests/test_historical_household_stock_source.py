@@ -268,3 +268,28 @@ def test_unidentified_hardware_names_do_not_auto_expire_historical_stock():
         assert source._effective_mode(manual_yes, AUTO_CONSUME_ALL_EXISTING, {}) == AUTO_CONSUME_ALL_EXISTING
         manual_no = {**unknown, "consumable": 0}
         assert source._effective_mode(manual_no, AUTO_CONSUME_ALL_EXISTING, {}) == "none"
+
+def test_private_historical_household_id_requires_proven_match_status():
+    """A stored article_id cannot promote an unmatched or pending receipt."""
+    unresolved = [
+        line("2025-06-01", "unmatched", 3, product=None, status="unmatched"),
+        line("2025-06-02", "pending", 4, product=None, status="classification_pending"),
+    ]
+    for row in unresolved:
+        row.update(source_type="retailer_api", source_provider="lidl")
+    result = source.load_automatic_historical_stock(
+        Conn(unresolved), household_id="home",
+    )
+    assert result["source_line_count"] == 0
+    assert result["excluded_untrusted_rows"] == 2
+    assert result["quantities"] == {}
+
+    proven = line("2025-06-03", "confirmed-private", 2,
+                  product=None, status="matched")
+    proven.update(source_type="retailer_api", source_provider="lidl")
+    accepted = source.load_automatic_historical_stock(
+        Conn([*unresolved, proven]), household_id="home",
+    )
+    assert accepted["source_line_count"] == 1
+    assert accepted["excluded_untrusted_rows"] == 2
+    assert accepted["quantities"] == {"ha-1": 2}
