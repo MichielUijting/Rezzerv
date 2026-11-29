@@ -34,14 +34,28 @@ echo ============================================================
 echo INHUIS - KIES UW HUISHOUDEN VOOR READ-ONLY CONTROLE
 echo ============================================================
 echo.
-docker compose %COMPOSE_ENV% %COMPOSE_ARGS% exec -T backend python -m app.maintenance.pr732_independent_stock_audit --list-households
-if errorlevel 1 goto NO_HOUSEHOLDS
-echo.
+rem Count only valid numbered records; no data is written or changed.
+set "HOUSEHOLD_COUNT=0"
+for /f "tokens=1 delims=." %%N in ('docker compose %COMPOSE_ENV% %COMPOSE_ARGS% exec -T backend python -m app.maintenance.pr732_independent_stock_audit --list-households 2^>nul') do (
+  echo %%N | findstr /R /X "[1-9][0-9]*" >nul
+  if not errorlevel 1 set /a HOUSEHOLD_COUNT+=1 >nul
+)
+if "!HOUSEHOLD_COUNT!"=="0" goto NO_HOUSEHOLDS
 set "SELECTED="
-set /p "SELECTED=Typ het nummer van uw huishouden en druk Enter: "
+if "!HOUSEHOLD_COUNT!"=="1" (
+  set "SELECTED=1"
+  echo Er is precies een historisch huishouden gevonden. Dit wordt automatisch geselecteerd.
+) else (
+  echo Er zijn !HOUSEHOLD_COUNT! historische huishoudens. Kies er een:
+  docker compose %COMPOSE_ENV% %COMPOSE_ARGS% exec -T backend python -m app.maintenance.pr732_independent_stock_audit --list-households
+  if errorlevel 1 goto NO_HOUSEHOLDS
+  echo.
+  set /p "SELECTED=Typ het nummer van uw huishouden en druk Enter: "
+)
 if not defined SELECTED goto BAD_SELECTION
 echo(!SELECTED! | findstr /R "^[1-9][0-9]*$" >nul
 if errorlevel 1 goto BAD_SELECTION
+if !SELECTED! GTR !HOUSEHOLD_COUNT! goto BAD_SELECTION
 
 rem Running backend supplies its own DATABASE_URL. This command contains no
 rem SQL writes; the Python diagnostic sets the PostgreSQL transaction READ ONLY.
