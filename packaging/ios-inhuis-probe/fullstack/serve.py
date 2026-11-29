@@ -27,6 +27,7 @@ STEPS = [
     "01-login", "02-registration", "03-onboarding", "04-login-after-logout",
     "05-dashboard", "06-voorraad", "07-bijna-op", "08-instellingen",
     "09-winkelen", "10-instellingen-opslaan", "11-meer", "12-gevulde-voorraad", "13-artikeldetail", "14-uitpakken", "15-uitpakken-verwerkt",
+    "16-kassa-bonnen", "17-kassa-regel", "18-kassa-goedgekeurd",
 ]
 lock = threading.Lock()
 completed = []
@@ -121,7 +122,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             stages = {"initial", "register", "after-onboarding", "logout",
                       "login-after-logout", "dashboard", "inventory", "almost-out", "settings", "complete",
-                      "shopping", "settings-save", "settings-reopen", "more", "fixture-logout", "fixture-login", "filled-inventory", "article-detail", "unpacking"
+                      "shopping", "settings-save", "settings-reopen", "more", "fixture-logout", "fixture-login", "filled-inventory", "article-detail", "unpacking", "kassa-logout", "kassa-login", "kassa-review"}
             try:
                 stage = json.loads(self.read_body())["stage"]
                 if not isinstance(stage, str) or stage not in stages:

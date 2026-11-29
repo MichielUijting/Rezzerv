@@ -359,6 +359,77 @@ async function run() {
     if (!ok) throw Error('Unpack confirmation missing')
     ok.click()
     await checkpoint('15-uitpakken-verwerkt')
+    move('kassa-logout','/instellingen/mijn-account')
+  } else if (stage === 'kassa-logout') {
+    checkpointName = '16-kassa-bonnen'
+    await element('settings-my-account-page')
+    sessionStorage.setItem('ios-ci-stage','kassa-login')
+    await click('my-account-logout')
+  } else if (stage === 'kassa-login') {
+    checkpointName = '16-kassa-bonnen'
+    await element('login-page')
+    if ((await fetch('/api/session',{cache:'no-store'})).status !== 401)
+      throw Error('Kassa fixture session not anonymous')
+    await fill('login-email',fixture.kassa.email)
+    await fill('login-password',fixture.kassa.password)
+    await click('login-submit')
+    await waitFor(() => location.pathname === '/home','Kassa login')
+    await authenticated(fixture.kassa.email)
+    move('kassa-review','/kassa')
+  } else if (stage === 'kassa-review') {
+    checkpointName = '16-kassa-bonnen'
+    await authenticated(fixture.kassa.email)
+    await element('mobile-kassa-list')
+    const {uncertain_receipt_id: uncertain, uncertain_line_id: lineId,
+      uncertain_product: original, financial_receipt_id: financial} = fixture.kassa
+    const firstCard = await element('mobile-kassa-receipt-'+uncertain)
+    await element('mobile-kassa-receipt-'+financial)
+    await checkpoint('16-kassa-bonnen')
+    firstCard.querySelector('button.rz-mobile-unpack-main').click()
+    await element('mobile-kassa-detail')
+    let input = null
+    for (let i = 0; i < 20 && !input; i++) {
+      input = Array.from(document.querySelectorAll('.rz-mobile-kassa-edit-line input[type="text"]'))
+        .find(x => x.value.trim().toLowerCase() === original.trim().toLowerCase())
+      if (input) break
+      const next = Array.from(document.querySelectorAll('[aria-label="Paginering Bonregels"] button'))
+        .find(x => x.textContent.trim() === '+' && !x.disabled)
+      if (!next) break
+      next.click()
+      await sleep(300)
+    }
+    if (!input) throw Error('Canonical Kassa review line not visible')
+    input.focus()
+    await fillNode(input, original+' - iOS gecontroleerd')
+    input.blur()
+    const receipt = async (id) => json('/api/receipts/'+encodeURIComponent(id))
+    await waitFor(async () => (await receipt(uncertain)).lines?.some(x =>
+      String(x.id || x.receipt_line_id) === lineId && x.is_validated === true), 'Kassa line PATCH')
+    await checkpoint('17-kassa-regel')
+    const button = (name) => Array.from(document.querySelectorAll('main button'))
+      .find(x => visible(x) && x.textContent.trim() === name)
+    if (!button('Bon goedkeuren')) throw Error('Kassa approval button missing')
+    button('Bon goedkeuren').click()
+    await waitFor(async () => (await receipt(uncertain)).parse_status === 'approved', 'Kassa first approval')
+    await element('mobile-kassa-list')
+    const secondCard = await element('mobile-kassa-receipt-'+financial)
+    secondCard.querySelector('button.rz-mobile-unpack-main').click()
+    await element('mobile-kassa-detail')
+    if (!button('Artikel toevoegen')) throw Error('Kassa add button missing')
+    button('Artikel toevoegen').click()
+    const save = button('Artikel opslaan')
+    if (!save) throw Error('Kassa add form missing')
+    const inputs = Array.from(save.parentElement.querySelectorAll('input'))
+    if (inputs.length !== 5) throw Error('Kassa add form shape changed')
+    for (const [i,value] of ['Inhuis iOS synthetische kassaregel','1','stuks','0','0'].entries())
+      await fillNode(inputs[i], value)
+    save.click()
+    await waitFor(async () => (await receipt(financial)).lines?.some(x =>
+      String(x.raw_label || x.article_name || '') === 'Inhuis iOS synthetische kassaregel'), 'Kassa added line')
+    if (!button('Bon goedkeuren')) throw Error('Kassa financial approval button missing')
+    button('Bon goedkeuren').click()
+    await waitFor(async () => (await receipt(financial)).parse_status === 'approved_override', 'Kassa financial approval')
+    await checkpoint('18-kassa-goedgekeurd')
     sessionStorage.setItem('ios-ci-stage','complete')
   } else if (stage !== 'complete') {
     throw Error('Unknown CI stage')

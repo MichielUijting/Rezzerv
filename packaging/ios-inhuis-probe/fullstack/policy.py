@@ -40,6 +40,33 @@ def allowed_api(method, target, body=b""):
         except (ValueError, UnicodeError):
             return False
     if not u.query:
+        if method == "POST" and path in {
+            "/api/receipts/f3-kassa-receipt-l4-review-uncertain/approve",
+            "/api/receipts/f3-kassa-receipt-l4-review-financial/approve",
+        }:
+            return not body
+        if method == "PATCH" and re.fullmatch(
+            r"/api/receipts/f3-kassa-receipt-l4-review-uncertain/lines/f3-kassa-line-l4-review-uncertain-[0-9]+", path):
+            import json
+            try:
+                data = json.loads(body)
+                return (set(data) == {"article_name", "is_validated"} and
+                        data["is_validated"] is True and
+                        isinstance(data["article_name"], str) and
+                        data["article_name"].endswith(" - iOS gecontroleerd") and
+                        len(data["article_name"]) <= 150)
+            except (ValueError, TypeError, AttributeError):
+                return False
+        if method == "POST" and path == "/api/receipts/f3-kassa-receipt-l4-review-financial/lines":
+            import json
+            try:
+                return json.loads(body) == {
+                    "article_name": "Inhuis iOS synthetische kassaregel",
+                    "quantity": 1, "unit": "stuks",
+                    "unit_price": 0, "line_total": 0, "is_validated": True,
+                }
+            except (ValueError, TypeError):
+                return False
         if method == "POST" and path == "/api/household-articles/canonical-day-bananas/inventory-events":
             import json
             try:

@@ -108,10 +108,13 @@ from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(os.environ["GITHUB_WORKSPACE"])/"backend"/"tests"))
 from p0_unpacking_fixture import prepare
+from p0_kassa_review_fixture import prepare as prepare_kassa
 unpack = prepare()
+kassa = prepare_kassa()
 print("::add-mask::"+unpack["password"])
+print("::add-mask::"+kassa["password"])
 f={"email":"ios-probe-"+os.environ["GITHUB_RUN_ID"]+"-"+os.environ["GITHUB_RUN_ATTEMPT"]+"@example.com",
-   "password":"Ios-"+secrets.token_urlsafe(24)+"!9", "household":"Inhuis iOS CI test", "unpack":unpack}
+   "password":"Ios-"+secrets.token_urlsafe(24)+"!9", "household":"Inhuis iOS CI test", "unpack":unpack, "kassa":kassa}
 (Path(os.environ["IOS_CI_TMP"])/"fixture.json").write_text(json.dumps(f))
 print("::add-mask::"+f["password"])
 PY
@@ -178,7 +181,7 @@ for i in $(seq 1 240); do
     sleep 2
 done
 cat "$IOS_CI_TMP/proxy.log"
-for name in 01-login 02-registration 03-onboarding 04-login-after-logout 05-dashboard 06-voorraad 07-bijna-op 08-instellingen 09-winkelen 10-instellingen-opslaan 11-meer 12-gevulde-voorraad 13-artikeldetail 14-uitpakken 15-uitpakken-verwerkt; do
+for name in 01-login 02-registration 03-onboarding 04-login-after-logout 05-dashboard 06-voorraad 07-bijna-op 08-instellingen 09-winkelen 10-instellingen-opslaan 11-meer 12-gevulde-voorraad 13-artikeldetail 14-uitpakken 15-uitpakken-verwerkt 16-kassa-bonnen 17-kassa-regel 18-kassa-goedgekeurd; do
     test -s "$IOS_CI_EVIDENCE/$name.png"
 done
 # Reuse the existing real PostgreSQL authority to prove persisted onboarding.
@@ -198,4 +201,22 @@ print("INHUIS_IOS_EXTERNAL_FEATURES_REMAIN_DISABLED_GREEN")
 PY
 python tests/p0_unpacking_fixture.py verify | tee "$IOS_CI_EVIDENCE/unpacking-proof.txt"
 grep -F P0_UNPACKING_POSTGRESQL_GREEN "$IOS_CI_EVIDENCE/unpacking-proof.txt"
+export P0_KASSA_REVIEW_UNCERTAIN_LINE_ID
+P0_KASSA_REVIEW_UNCERTAIN_LINE_ID=$(python -c 'import json,os; print(json.load(open(os.environ["IOS_CI_TMP"]+"/fixture.json"))["kassa"]["uncertain_line_id"])')
+python tests/p0_kassa_review_fixture.py verify | tee "$IOS_CI_EVIDENCE/kassa-proof.txt"
+grep -F P0_KASSA_REVIEW_POSTGRESQL_GREEN "$IOS_CI_EVIDENCE/kassa-proof.txt"
+python - <<'PY'
+from sqlalchemy import text
+from app.db import engine
+with engine.begin() as conn:
+    items = conn.execute(text("""
+        SELECT rtl.is_validated, rtl.quantity
+        FROM receipt_table_lines rtl
+        JOIN receipt_tables rt ON rt.id = rtl.receipt_table_id
+        WHERE rt.id = 'f3-kassa-receipt-l4-review-financial'
+          AND rtl.raw_label = 'Inhuis iOS synthetische kassaregel'
+    """)).mappings().all()
+    assert len(items) == 1 and bool(items[0]['is_validated']) and float(items[0]['quantity']) == 1, items
+print('INHUIS_IOS_KASSA_MANUAL_LINE_POSTGRESQL_GREEN')
+PY
 echo INHUIS_IOS_NATIVE_FULLSTACK_GREEN

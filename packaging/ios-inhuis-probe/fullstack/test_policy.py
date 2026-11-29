@@ -28,6 +28,18 @@ class PolicyTest(unittest.TestCase):
         self.assertFalse(allowed_api("POST", "/api/household-articles/canonical-day-bananas/inventory-events",
             b'{"inventory_id":"other","article_name":"Bananen","event_type":"adjustment","quantity":3.75}'))
 
+    def test_canonical_kassa_mutations(self):
+        self.assertTrue(allowed_api("POST", "/api/receipts/f3-kassa-receipt-l4-review-uncertain/approve"))
+        self.assertTrue(allowed_api("POST", "/api/receipts/f3-kassa-receipt-l4-review-financial/approve"))
+        self.assertTrue(allowed_api("PATCH",
+            "/api/receipts/f3-kassa-receipt-l4-review-uncertain/lines/f3-kassa-line-l4-review-uncertain-3",
+            b'{"article_name":"Test - iOS gecontroleerd","is_validated":true}'))
+        self.assertTrue(allowed_api("POST", "/api/receipts/f3-kassa-receipt-l4-review-financial/lines",
+            b'{"article_name":"Inhuis iOS synthetische kassaregel","quantity":1,"unit":"stuks","unit_price":0,"line_total":0,"is_validated":true}'))
+        self.assertFalse(allowed_api("POST", "/api/receipts/other/approve"))
+        self.assertFalse(allowed_api("PATCH", "/api/receipts/f3-kassa-receipt-l4-review-financial/lines/id",
+            b'{"article_name":"Test - iOS gecontroleerd","is_validated":true}'))
+
     def test_retailer_writes_and_launch_denied(self):
         for method, path, body in [
             ("POST", "/api/receipts/retailers/ah/connect", b""),
