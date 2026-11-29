@@ -125,6 +125,8 @@ def find_proven_store_sku_household_article_id(
         WHERE rt.household_id = :household_id
           AND rs.type = 'retailer_api' AND rs.source_path = :store
           AND rtl.external_article_code = :retailer_sku
+          AND LOWER(TRIM(COALESCE(rtl.article_match_status, '')))
+              IN ('matched', 'product_matched')
           AND rt.deleted_at IS NULL AND rr.deleted_at IS NULL
           AND rr.duplicate_of_raw_receipt_id IS NULL
           AND COALESCE(rtl.is_deleted, FALSE) = FALSE
