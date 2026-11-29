@@ -2166,3 +2166,8 @@ In **Mijn winkelkoppelingen** komt `Status` vóór `Laatst bijgewerkt` op deskto
 
 ### Mobiele winkelonboarding: minimale handelingen (25 november 2026)
 Na de bestaande winkelkeuze toont Inhuis alleen de noodzakelijke handeling. De mobiele bladwijzernaam wordt via de paginatitel voorbereid; bij de start wordt kopieren geprobeerd binnen de gebruikersklik. Bij weigering blijft handmatig kopieren beschikbaar. Een gecombineerde bladwijzer kiest uitsluitend de exacte Jumbo- of Lidl-origin en behoudt de bestaande importbevestiging. Een browsersessiehint mag installatie-instructies overslaan, maar is geen koppelbewijs. De Jumbo-periode blijft vooralsnog in de bladwijzer vastgelegd; bij een periodewijziging moet deze opnieuw worden ingesteld. Desktop blijft ongewijzigd.
+
+
+## Native iOS: veilige schermranden (29 november 2026)
+
+De bestaande mobiele header, onderste actiebalk en aanmeldschermen behouden hun kleur, typografie, navigatie en rol-/viewportregels. In de native iOS Capacitor WebView wordt `viewport-fit=cover` geactiveerd zodat de door WebKit geleverde `safe-area-inset-*` waarden de statusbalk, camera-uitsparing en systeemnavigatie vrijhouden. De centrale header reserveert de bovenste inset; de actiebalk en scrollruimte reserveren de onderste inset. De native login en registratie houden eveneens rekening met deze randen. Geen vaste device-afmetingen; geen wijziging van Android- of gewone browserweergave. De geïsoleerde iPhone-simulatortest controleert de gemeten insets en bedieningselementen. Dit is een technische uitwerking van de bestaande mobiele styleguide, geen nieuwe visuele identiteit.
