@@ -150,6 +150,11 @@ def _resolve_article_from_line(line: dict, articles: dict, unique_catalog: dict)
     status = str(line.get("article_match_status") or "").strip().lower()
     if requested and (requested != explicit or explicit not in articles):
         return None
+    # A stored household ID is not proof that Kassa actually matched this line.
+    # Validate the persisted match status even when no Catalogus product exists.
+    # Otherwise classification-pending/unmatched private articles acquire stock.
+    if requested and status not in {"matched", "product_matched"}:
+        return None
     if pid and (str(line.get("product_status") or "").lower() != "active"
                 or status not in {"matched", "product_matched"}):
         return None
