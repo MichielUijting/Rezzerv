@@ -108,8 +108,9 @@ def find_proven_store_sku_household_article_id(
     sku = str(retailer_sku or "").strip()
     if not owner or owner == "0" or store not in {"ah", "jumbo", "lidl"} or not sku:
         return None
-    # We only deduplicate confirmed original receipt links, not a global
-    # name lookup. Truncation is unsafe and is rejected below.
+    # Group identical persisted evidence before applying the bounded review.
+    # Otherwise an unchanged SKU purchased >100 times is incorrectly rejected,
+    # even though the 101 rows contain only one distinct proof tuple.
     rows = conn.execute(text("""
         SELECT rtl.matched_article_id, rtl.raw_label, rtl.corrected_raw_label,
                rtl.barcode, ha.global_product_id
@@ -128,7 +129,9 @@ def find_proven_store_sku_household_article_id(
           AND rr.duplicate_of_raw_receipt_id IS NULL
           AND COALESCE(rtl.is_deleted, FALSE) = FALSE
           AND COALESCE(ha.status, 'active') = 'active'
-        ORDER BY rt.purchase_at DESC, rtl.id
+        GROUP BY rtl.matched_article_id, rtl.raw_label,
+                 rtl.corrected_raw_label, rtl.barcode, ha.global_product_id
+        ORDER BY MAX(rt.purchase_at) DESC, MIN(rtl.id)
         LIMIT 101
     """), {"household_id": owner, "store": store, "retailer_sku": sku}).mappings().all()
     if not rows or len(rows) > 100:
