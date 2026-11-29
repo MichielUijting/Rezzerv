@@ -73,3 +73,17 @@ De gedeelde frontend activeert viewport-fit=cover uitsluitend in de native iOS C
 ## Vierde increment (deel 1): functionele native testuitbreiding
 
 De acht bestaande checkpoints blijven behouden. De native driver voegt boodschappen handmatig toe, wijzigt hoeveelheid en winkelwagenstatus, leest de serverstatus terug en slaat een Bijna-op-instelling op. Meer wordt geopend en gesloten. De bestaande P0 Uitpakken-fixture levert een afzonderlijk synthetisch huishouden, gevulde Voorraad en een canonieke dagartikelbon; de native UI verwerkt de bon en de bestaande P0 PostgreSQL-verifier controleert de eindtoestand. De proxy staat uitsluitend de noodzakelijke testwrites toe. Geen echte winkelaccounts of externe verbinding. DOM-focus en invoer zijn geen bewijs van fysieke iOS-toetsenbordinteractie. Kassa, voorraadcorrectie, gevulde Bijna op en fysieke toetsenbordinteractie blijven afzonderlijke uitbreidingen.
+
+## Vierde increment (deel 2): winkels en instellingen
+
+De CI-only native WKWebView-driver controleert voortaan naast toevoegen en ophogen
+ook het terugplaatsen van een winkelwagenartikel, opnieuw afvinken, een tweede
+synthetisch artikel verwijderen en de boodschappenlijst afronden. Na iedere
+mutatie wordt via de bestaande geauthenticeerde API de echte servertoestand
+gecontroleerd. De test staat alleen mutaties van de afgesloten boodschappenlijst
+toe; winkelaccounts en retailer-import blijven geblokkeerd.
+
+De Bijna-op-instelling wordt na opslaan ook na weg- en terugnavigeren opnieuw
+uit het bestaande invoerveld en van de server uitgelezen. Dit bewijst behoud
+van de gewijzigde waarde binnen de tijdelijke iOS-sessie. Native toetsenbord-
+en fysieke iPhone-bediening zijn hiermee nog niet bewezen.

@@ -217,6 +217,37 @@ async function run() {
     await waitFor(() => id('mobile-shopping-cart')?.textContent.includes(name),'checked shopping item')
     const list = await json('/api/shopping-list')
     if (!list.items.some(x=>x.article_name===name && Number(x.quantity)===2 && x.checked)) throw Error('Shopping persistence failed')
+    // Exercise both directions of the actual mobile cart interaction, and
+    // verify the backend after each change rather than trusting optimistic UI.
+    await click('mobile-shopping-item-'+itemId)
+    await waitFor(() => id('mobile-shopping-to-buy')?.textContent.includes(name), 'return shopping item')
+    if (!(await json('/api/shopping-list')).items.some(x => x.id === itemId && !x.checked)) {
+      throw Error('Returning shopping item was not persisted')
+    }
+    await click('mobile-shopping-item-'+itemId)
+    await waitFor(() => id('mobile-shopping-cart')?.textContent.includes(name), 'move item back into cart')
+    const temporary = 'Inhuis iOS verwijderproef'
+    await fillNode(input, temporary)
+    const second = await waitFor(() => Array.from(document.querySelectorAll('[data-testid="mobile-shopping-candidate-list"] button, [data-testid="mobile-shopping-candidate-list"] [role="option"]')).find(x => visible(x) && x.textContent.includes('Toevoegen: '+temporary)), 'second shopping candidate')
+    second.click()
+    const temporaryRow = await waitFor(() => Array.from(document.querySelectorAll('[data-testid^="mobile-shopping-item-"]')).find(x => visible(x) && x.textContent.includes(temporary)), 'temporary shopping row')
+    const temporaryId = temporaryRow.dataset.testid.slice('mobile-shopping-item-'.length)
+    await click('mobile-shopping-delete-'+temporaryId)
+    const deletion = await element('shopping-delete-confirmation')
+    const deleteConfirm = Array.from(deletion.querySelectorAll('button')).find(x => x.textContent.trim() === 'Verwijderen')
+    if (!deleteConfirm) throw Error('Shopping delete confirmation missing')
+    deleteConfirm.click()
+    await waitFor(() => !id('mobile-shopping-delete-'+temporaryId), 'shopping deletion')
+    if ((await json('/api/shopping-list')).items.some(x => x.id === temporaryId)) {
+      throw Error('Deleted shopping item remained in PostgreSQL')
+    }
+    await click('mobile-shopping-complete')
+    const completion = await element('shopping-complete-confirmation')
+    const finish = Array.from(completion.querySelectorAll('button')).find(x => x.textContent.trim() === 'Afronden')
+    if (!finish) throw Error('Shopping completion confirmation missing')
+    finish.click()
+    await waitFor(() => document.body.innerText.includes('Nog geen artikelen bij Boodschappen.'), 'shopping list cleared')
+    if ((await json('/api/shopping-list')).items.length !== 0) throw Error('Shopping completion was not persisted')
     await checkpoint('09-winkelen')
     move('settings-save','/instellingen/bijna-op-voorspelling')
   } else if (stage === 'settings-save') {
@@ -231,6 +262,7 @@ async function run() {
     await waitFor(() => !id('almost-out-settings-save').disabled,'settings saved')
     const after = await json('/api/household/almost-out-settings')
     if (Number(after.shopping_days)!==target) throw Error('Settings persistence failed')
+    sessionStorage.setItem('ios-ci-shopping-days', String(target))
     await checkpoint('10-instellingen-opslaan')
     move('more','/home')
   } else if (stage === 'more') {
@@ -242,6 +274,16 @@ async function run() {
     const close = await waitFor(()=>document.querySelector('button[aria-label="Sluit Meer"]'),'close more')
     close.click()
     await waitFor(()=>!visible(id('mobile-more-dialog')),'more closed')
+    move('settings-reopen','/instellingen/bijna-op-voorspelling')
+  } else if (stage === 'settings-reopen') {
+    checkpointName = '10-instellingen-opslaan'
+    await authenticated(fixture.email)
+    await element('settings-almost-out-page')
+    const saved = sessionStorage.getItem('ios-ci-shopping-days')
+    if (!saved) throw Error('Missing persisted settings expectation')
+    await waitFor(() => id('almost-out-shopping-days')?.value === saved, 'settings after reopening')
+    const confirmed = await json('/api/household/almost-out-settings')
+    if (String(confirmed.shopping_days) !== saved) throw Error('Reopened settings differ from server')
     move('fixture-logout','/instellingen/mijn-account')
   } else if (stage === 'fixture-logout') {
     checkpointName = '12-gevulde-voorraad'

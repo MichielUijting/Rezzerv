@@ -121,7 +121,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             stages = {"initial", "register", "after-onboarding", "logout",
                       "login-after-logout", "dashboard", "inventory", "almost-out", "settings", "complete",
-                      "shopping", "settings-save", "more", "fixture-logout", "fixture-login", "filled-inventory", "article-detail", "unpacking"}
+                      "shopping", "settings-save", "settings-reopen", "more", "fixture-logout", "fixture-login", "filled-inventory", "article-detail", "unpacking"
             try:
                 stage = json.loads(self.read_body())["stage"]
                 if not isinstance(stage, str) or stage not in stages:

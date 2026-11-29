@@ -41,10 +41,11 @@ def allowed_api(method, target, body=b""):
             return False
     if not u.query:
         if (method, path) in {("POST", "/api/shopping-list/items"),
+                              ("POST", "/api/shopping-list/complete"),
                               ("PUT", "/api/household/almost-out-settings"),
                               ("POST", "/api/purchase-import-batches/p0-unpacking-day-article-batch/process")}:
             return True
-        if method == "PUT" and re.fullmatch(r"/api/shopping-list/items/[A-Za-z0-9_-]+", path):
+        if method in ("PUT", "DELETE") and re.fullmatch(r"/api/shopping-list/items/[A-Za-z0-9_-]+", path):
             return True
     if method != "GET":
         return False
