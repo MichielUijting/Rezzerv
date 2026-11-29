@@ -155,6 +155,12 @@ class Handler(BaseHTTPRequestHandler):
                 if data.get("native") != "ios" or not 200 <= data.get("width", 0) <= 720:
                     self.json(409, {"detail": "Native mobile context not proven"})
                     return
+                area = data.get("safeArea", {})
+                if not isinstance(area, dict) or any(type(area.get(k)) not in (int, float) or not 0 < area[k] < 200 for k in ("top", "bottom")):
+                    self.json(409, {"detail": "Native safe area not proven"})
+                    return
+                with (EVIDENCE / "native-safe-area.jsonl").open("a") as evidence:
+                    evidence.write(json.dumps({"step": step, "top": area["top"], "bottom": area["bottom"]}) + "\n")
                 subprocess.run(
                     ["xcrun", "simctl", "io", DEVICE, "screenshot", str(EVIDENCE / (step + ".png"))],
                     check=True, timeout=30,

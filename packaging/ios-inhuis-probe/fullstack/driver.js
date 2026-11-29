@@ -33,6 +33,32 @@ async function trace(stage) {
     body:JSON.stringify({stage}), signal:AbortSignal.timeout(15000),
   })
 }
+function assertSafeArea(name) {
+  if (document.documentElement.dataset.nativeIos !== 'true') throw Error('Native safe-area mode missing')
+  const probe = document.createElement('div')
+  probe.style.cssText = 'position:fixed;visibility:hidden;padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom)'
+  document.body.appendChild(probe)
+  const top = parseFloat(getComputedStyle(probe).paddingTop)
+  const bottom = parseFloat(getComputedStyle(probe).paddingBottom)
+  probe.remove()
+  if (!(top > 0 && bottom > 0)) throw Error('Expected nonzero iPhone safe area')
+  const header = document.querySelector('.rz-mobile-app-header')
+  if (header && visible(header)) {
+    for (const node of header.querySelectorAll('.rz-mobile-module-header-leading, .rz-mobile-module-header-brand')) {
+      if (node.getBoundingClientRect().top < top - 1) throw Error('Header overlaps native status area')
+    }
+    const nav = id('mobile-global-bottom-nav')
+    if (!visible(nav)) throw Error('Global bottom navigation missing')
+    for (const node of nav.querySelectorAll('.rz-mobile-action-bar-item')) {
+      if (node.getBoundingClientRect().bottom > window.innerHeight - bottom + 1) throw Error('Action overlaps native home indicator')
+    }
+  }
+  if (name === '02-registration') {
+    const header = document.querySelector('[data-testid="register-page"] .rz-header')
+    if (header && visible(header) && parseFloat(getComputedStyle(header).paddingTop) < top) throw Error('Registration header overlaps status area')
+  }
+  return {top,bottom}
+}
 async function checkpoint(name) {
   checkpointName = name
   if (window.Capacitor?.getPlatform?.() !== 'ios' || !window.Capacitor?.isNativePlatform?.()) {
@@ -40,9 +66,10 @@ async function checkpoint(name) {
   }
   if (window.innerWidth > 720 || window.innerWidth < 200) throw Error('Not mobile')
   await sleep(750)
+  const safeArea = assertSafeArea(name)
   const response = await fetch('/__ios_probe/checkpoint', {
     method: 'POST', headers: {'Content-Type':'application/json'},
-    body: JSON.stringify({step:name, native:'ios', width:window.innerWidth}),
+    body: JSON.stringify({step:name, native:'ios', width:window.innerWidth,safeArea}),
   })
   if (!response.ok) throw Error('Checkpoint refused')
 }

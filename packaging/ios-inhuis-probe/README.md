@@ -65,3 +65,7 @@ MacOS-serverdependencycompatibiliteit, TLS-trust, de daadwerkelijke native
 schermtests en lock-checksum moeten op de nieuwe kandidaat nog groen worden.
 De lokale Tailscale-/fysieke iPhone-route en Apple-distributie blijven open.
 Er wordt geen echte winkelintegratie, productieomgeving of publicatie geactiveerd.
+
+## Derde increment: native iOS veilige schermranden
+
+De gedeelde frontend activeert viewport-fit=cover uitsluitend in de native iOS Capacitor WebView. De bestaande centrale mobiele header en actiebalk gebruiken de WebKit safe-area-insets; registratie, login en horizontale padding zijn aanvullend afgeschermd. De native checkpoints controleren positieve insets en de positie van header- en navigatiebediening. Geen vaste notch-afmetingen en geen Android- of desktopoverride. Fysieke touch, toetsenbord en overige modules blijven afzonderlijk te testen.

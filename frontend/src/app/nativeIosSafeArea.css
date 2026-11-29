@@ -1,0 +1,21 @@
+/* Native iOS only: use the WebKit-provided safe area, never a device-specific notch size.
+   The central authenticated header and bottom bar already reserve top/bottom insets. */
+html[data-native-ios="true"] .rz-mobile-app-chrome > .rz-mobile-app-header {
+  padding-left: max(8px, env(safe-area-inset-left));
+  padding-right: max(14px, env(safe-area-inset-right));
+}
+html[data-native-ios="true"] .rz-mobile-action-bar {
+  padding-left: max(4px, env(safe-area-inset-left));
+  padding-right: max(4px, env(safe-area-inset-right));
+}
+html[data-native-ios="true"] [data-testid="register-page"] > .rz-header {
+  padding-top: calc(7px + env(safe-area-inset-top));
+  min-height: calc(64px + env(safe-area-inset-top));
+}
+html[data-native-ios="true"] .rz-login-layout {
+  margin-top: env(safe-area-inset-top);
+  padding-bottom: calc(84px + env(safe-area-inset-bottom));
+}
+html[data-native-ios="true"] .rz-buildtag {
+  bottom: calc(16px + env(safe-area-inset-bottom));
+}
