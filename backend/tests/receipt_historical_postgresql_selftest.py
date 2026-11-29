@@ -662,6 +662,76 @@ def _prove_pr732_phase3_calendar(conn):
     print("PR732_PHASE3_CONFIRMED_CROSS_STORE_CALENDAR_GREEN")
 
 
+
+def _prove_pr732_repeated_store_sku_identity(conn):
+    """Real PostgreSQL: 125 confirmed purchases are one tuple, never a limit error.
+
+    DML runs only inside the existing transaction and nested savepoint. This
+    test also proves that pending rows cannot lend proof and name conflicts
+    fail closed. No schema DDL, no independent SQLite authority.
+    """
+    from app.services.receipt_stock_review_service import (
+        find_proven_store_sku_household_article_id,
+    )
+
+    household = _seed_household(conn)
+    provider, connection = _seed_provider_and_connection(conn, household)
+    article = _id()
+    conn.execute(text("""
+        INSERT INTO household_articles (id, household_id, naam, status)
+        VALUES (:id, :home, 'CI creme fraiche 30 percent', 'active')
+    """), {"id": article, "home": household})
+
+    receipt_ids = []
+    for count in range(125):
+        receipt_id, _ = _seed_receipt(
+            conn, household_id=household, provider_id=provider,
+            connection_id=connection, store="Lidl",
+            purchase_date=date(2026, 10, 1) + timedelta(days=count % 25),
+            approved=False, with_line=True,
+        )
+        receipt_ids.append(receipt_id)
+        conn.execute(text("""
+            UPDATE receipt_sources rs SET source_path='lidl'
+            FROM raw_receipts rr JOIN receipt_tables rt
+              ON rt.raw_receipt_id=rr.id
+            WHERE rt.id=:receipt_id AND rr.source_id=rs.id
+              AND rr.household_id=:home AND rs.household_id=:home
+        """), {"receipt_id": receipt_id, "home": household})
+        conn.execute(text("""
+            UPDATE receipt_table_lines
+            SET matched_article_id=:article,
+                article_match_status='matched',
+                line_role='product', inventory_eligible=TRUE,
+                raw_label='Crème fraîche 30% 0,99 B',
+                corrected_raw_label=NULL, external_article_code='sku-123'
+            WHERE receipt_table_id=:receipt_id
+        """), {"article": article, "receipt_id": receipt_id})
+
+    def resolved():
+        return find_proven_store_sku_household_article_id(
+            conn, household_id=household, store_provider_code="lidl",
+            retailer_sku="sku-123", article_name="Crème fraîche 30%",
+        )
+
+    assert resolved() == article, "125 identical receipts must not exceed 100 evidence tuples"
+    conn.execute(text("""
+        UPDATE receipt_table_lines SET article_match_status='classification_pending'
+        WHERE matched_article_id=:article
+    """), {"article": article})
+    assert resolved() is None, "Pending source records cannot serve as SKU proof"
+    conn.execute(text("""
+        UPDATE receipt_table_lines SET article_match_status='matched'
+        WHERE matched_article_id=:article
+    """), {"article": article})
+    assert resolved() == article
+    conn.execute(text("""
+        UPDATE receipt_table_lines SET raw_label='Crème fraîche 15% 0,99 B'
+        WHERE receipt_table_id=:receipt_id
+    """), {"receipt_id": receipt_ids[-1]})
+    assert resolved() is None, "Conflicting physical description must fail closed"
+    print("PR732_POSTGRESQL_125_STORE_SKU_PROOF_AND_CONFLICT_GREEN")
+
 def main() -> None:
     if os.environ.get("GITHUB_ACTIONS") != "true":
         raise RuntimeError("Deze DML-test mag uitsluitend in de geïsoleerde GitHub CI draaien")
@@ -1204,6 +1274,9 @@ def main() -> None:
                     current_only_savepoint.rollback()
                 print("RECEIPT_HISTORY_POSTGRESQL_CURRENT_ONLY_CADENCE_GREEN")
 
+                with conn.begin_nested() as sku_proof_savepoint:
+                    _prove_pr732_repeated_store_sku_identity(conn)
+                    sku_proof_savepoint.rollback()
                 with conn.begin_nested() as pr732_savepoint:
                     _prove_pr732_historical_identity_recovery(
                         conn, household_id=new_household,
