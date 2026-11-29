@@ -9,6 +9,8 @@ from __future__ import annotations
 from decimal import Decimal, InvalidOperation
 from sqlalchemy import text
 
+from app.services.barcode_identity_service import validate_barcode
+
 COUNT_UNITS = frozenset({"", "stuk", "stuks", "pcs", "piece", "pieces"})
 PACKAGE_UNITS = frozenset({
     "g", "gram", "grams", "kg", "kilogram", "kilograms",
@@ -87,15 +89,17 @@ def find_confirmed_household_article_id(
 
 
 def _checked_gtin_key(value) -> str | None:
+    """Reuse the Catalogus GTIN authority; keep the strict receipt-source input rule.
+
+    Retailer SKUs and loosely formatted receipt codes are never promoted to a
+    GTIN. The historical comparison key preserves the existing leading-zero
+    GTIN-14 equivalence without duplicating GS1 check-digit calculations.
+    """
     raw = str(value or "").strip()
     if not raw.isdigit() or len(raw) not in {8, 12, 13, 14}:
         return None
-    digits = [int(digit) for digit in raw]
-    checksum = (10 - sum(
-        digit * (3 if (len(digits) - 1 - index) % 2 else 1)
-        for index, digit in enumerate(digits[:-1])
-    ) % 10) % 10
-    if checksum != digits[-1]:
+    checked = validate_barcode(raw, "gtin")
+    if not checked["valid"]:
         return None
     return raw[1:] if len(raw) == 14 and raw[0] == "0" else raw
 
