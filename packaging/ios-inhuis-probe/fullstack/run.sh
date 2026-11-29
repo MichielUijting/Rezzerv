@@ -23,6 +23,9 @@ cleanup() {
         pg_ctl -D "$IOS_CI_TMP/pgdata" -m fast -w stop || true
     fi
     if (( rc != 0 )); then
+        # Extract only exception classes and source locations. Raw backend logs
+        # may contain credentials or session data and must not be uploaded.
+        python "$probe/fullstack/startup_diagnostics.py" "$IOS_CI_TMP/backend.log" "$IOS_CI_EVIDENCE/backend-startup-diagnostic.txt" || true
         echo "iOS full-stack proof stopped. Completed checkpoints:"
         cat "$IOS_CI_EVIDENCE/native-checkpoints.json" 2>/dev/null || true
         if [[ -f "$IOS_CI_TMP/failed" ]]; then cat "$IOS_CI_TMP/failed"; fi
