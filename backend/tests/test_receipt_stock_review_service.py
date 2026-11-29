@@ -404,3 +404,57 @@ def test_prelinked_catalog_allows_only_checked_global_source_gtin(historical):
             allow_new_receipt_article=not historical,
         ) == "article-catalog"
         assert module.ensure_household_article_for_global_product.call_args.kwargs["barcode"] == expected
+
+def test_repeated_identical_store_sku_evidence_is_not_truncated_by_receipt_count():
+    """Over 100 purchases of ONE proven tuple must not lose the article link.
+
+    The 101-tuple safety cap still guards ambiguous evidence, not how often
+    an unchanged physical product was purchased. This uses isolated SQLite
+    SQL execution only; PostgreSQL is covered by the PR732 CI authority.
+    """
+    from sqlalchemy import create_engine, text
+
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    with engine.begin() as conn:
+        for ddl in (
+            "CREATE TABLE household_articles (id TEXT, household_id TEXT, global_product_id TEXT, status TEXT)",
+            "CREATE TABLE receipt_sources (id TEXT, household_id TEXT, type TEXT, source_path TEXT)",
+            "CREATE TABLE raw_receipts (id TEXT, household_id TEXT, source_id TEXT, deleted_at TEXT, duplicate_of_raw_receipt_id TEXT)",
+            "CREATE TABLE receipt_tables (id TEXT, raw_receipt_id TEXT, household_id TEXT, deleted_at TEXT, purchase_at TEXT)",
+            "CREATE TABLE receipt_table_lines (id TEXT, receipt_table_id TEXT, matched_article_id TEXT, raw_label TEXT, corrected_raw_label TEXT, barcode TEXT, external_article_code TEXT, is_deleted BOOLEAN)",
+        ):
+            conn.execute(text(ddl))
+        conn.execute(text(
+            "INSERT INTO household_articles VALUES ('article-1', 'house-1', NULL, 'active')"
+        ))
+        conn.execute(text(
+            "INSERT INTO receipt_sources VALUES ('src', 'house-1', 'retailer_api', 'lidl')"
+        ))
+        receipts = [dict(id=str(i), owner="house-1") for i in range(125)]
+        conn.execute(text(
+            "INSERT INTO raw_receipts (id, household_id, source_id) VALUES (:id, :owner, 'src')"
+        ), receipts)
+        conn.execute(text(
+            "INSERT INTO receipt_tables (id, raw_receipt_id, household_id, purchase_at) "
+            "VALUES (:id, :id, :owner, '2026-10-01')"
+        ), receipts)
+        conn.execute(text(
+            "INSERT INTO receipt_table_lines "
+            "(id, receipt_table_id, matched_article_id, raw_label, external_article_code, is_deleted) "
+            "VALUES (:id, :id, 'article-1', 'Crème fraîche 30%', 'sku-123', 0)"
+        ), receipts)
+
+        def resolve():
+            return find_proven_store_sku_household_article_id(
+                conn, household_id="house-1", store_provider_code="lidl",
+                retailer_sku="sku-123", article_name="Crème fraîche 30%",
+            )
+
+        assert resolve() == "article-1"
+
+        # Any distinct contradictory original name must still prevent reuse.
+        conn.execute(text(
+            "UPDATE receipt_table_lines SET raw_label='Crème fraîche 15%' WHERE id='124'"
+        ))
+        assert resolve() is None
+    engine.dispose()
