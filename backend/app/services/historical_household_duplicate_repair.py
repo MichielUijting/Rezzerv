@@ -249,7 +249,7 @@ def _confirmed_catalog_candidates(conn, owner, cutoff, originals):
     for row in originals:
         if row.get("global_product_id"):
             anchors[str(row["global_product_id"])].append(dict(row))
-    if not unlinked or not anchors:
+    if not unlinked:
         return []
     rows = conn.execute(text(_HISTORICAL_AUTO_SOURCE_SQL), {
         "household_id": owner, "earliest_date": historical_history_start_date(cutoff),
@@ -289,7 +289,7 @@ def _confirmed_catalog_candidates(conn, owner, cutoff, originals):
         if aid in blocked or len(products) != 1:
             continue
         pid = next(iter(products))
-        if len(anchors[pid]) != 1:
+        if len(anchors[pid]) > 1:
             continue
         # Include deleted, current, unparsed and out-of-window references in
         # this veto. The limited historical projection cannot authorize them.
@@ -301,8 +301,27 @@ def _confirmed_catalog_candidates(conn, owner, cutoff, originals):
         if set(map(str, all_refs)) != line_ids[aid]:
             continue
         groups[pid].append(unlinked[aid])
-    return [([anchors[pid][0], *members], "confirmed_catalog_tuple", pid)
-            for pid, members in groups.items()]
+    return _catalog_tuple_groups(anchors, groups)
+
+
+def _catalog_tuple_groups(anchors, groups):
+    """Choose an existing anchor, or propose an entirely proven private group.
+
+    Without an anchor, do not adopt a stored barcode whose provenance is
+    unknown. All members already passed the exact source tuple authority.
+    The transaction still checks occupancy, manual settings and history.
+    """
+    result = []
+    for pid, members in sorted(groups.items()):
+        existing = anchors.get(pid, [])
+        if len(existing) == 1:
+            result.append(([existing[0], *members], "confirmed_catalog_tuple", pid))
+        elif not existing and members and not any(
+            str(member.get("barcode") or "").strip() for member in members
+        ):
+            result.append((sorted(members, key=lambda member: str(member["id"])),
+                           "confirmed_catalog_tuple_new_anchor", pid))
+    return result
 
 
 def repair_proven_historical_household_duplicates(conn, *, household_id: str,
@@ -348,18 +367,19 @@ def repair_proven_historical_household_duplicates(conn, *, household_id: str,
     candidates = [entry for entry in candidates if not any(str(item["id"]) in tuple_ids for item in entry[0])]
     candidates.extend(tuple_candidates)
     if not candidates:
-        return {"confirmed_groups": 0, "merged": 0, "blocked": 0, "rebound_receipt_lines": 0}
+        return {"confirmed_groups": 0, "merged": 0, "linked": 0, "blocked": 0, "rebound_receipt_lines": 0}
 
     unknown_columns = _unknown_reference_columns(conn)
     baseline = _owned_baselines(conn, owner)
-    merged = blocked = rebound = 0
+    merged = linked = blocked = rebound = 0
     for items, proof_kind, proof_id in candidates:
         winner, *losers = items
-        product_id = proof_id if proof_kind in {"catalog", "confirmed_catalog_tuple"} else None
+        new_anchor = proof_kind == "confirmed_catalog_tuple_new_anchor"
+        product_id = proof_id if proof_kind in {"catalog", "confirmed_catalog_tuple"} or new_anchor else None
         checked_gtin = proof_id if proof_kind == "checked_gtin" else None
         # Preserve manual choices of any group member, including the target.
         if any(not _comparable(winner, loser, trusted_gtin=checked_gtin,
-                               confirmed_catalog=proof_kind == "confirmed_catalog_tuple")
+                               confirmed_catalog=proof_kind == "confirmed_catalog_tuple" or new_anchor)
                for loser in losers):
             blocked += 1
             continue
@@ -371,7 +391,7 @@ def repair_proven_historical_household_duplicates(conn, *, household_id: str,
             blocked += 1
             continue
         safe = True
-        for loser in losers:
+        for loser in items if new_anchor else losers:
             old_id = str(loser["id"])
             if (not _no_manual_markers(conn, old_id)
                     or not _no_override(conn, owner, old_id)
@@ -385,8 +405,31 @@ def repair_proven_historical_household_duplicates(conn, *, household_id: str,
         # The whole group either succeeds or reverts. A stale auto-baseline is
         # not allowed to be forcibly dropped to make a merge pass.
         try:
-            group_rebound = group_merged = 0
+            group_rebound = group_merged = group_linked = 0
             with conn.begin_nested():
+                if new_anchor:
+                    # A retired or otherwise excluded owner is not permission
+                    # to create a second canonical household product claim.
+                    occupied = conn.execute(text("""
+                        SELECT 1 FROM household_articles
+                        WHERE household_id=:household_id AND global_product_id=:product_id
+                        LIMIT 1
+                    """), {"household_id": owner, "product_id": product_id}).first()
+                    if occupied:
+                        raise UnsafeHistoricalMerge("Catalogusidentiteit is al in gebruik")
+                    changed = conn.execute(text("""
+                        UPDATE household_articles
+                        SET global_product_id=:product_id, updated_at=CURRENT_TIMESTAMP
+                        WHERE household_id=:household_id AND id=:article_id
+                          AND global_product_id IS NULL
+                          AND COALESCE(status,'active')='active'
+                          AND EXISTS (SELECT 1 FROM global_products
+                                      WHERE id=:product_id AND status='active')
+                    """), {"household_id": owner, "article_id": str(winner["id"]),
+                           "product_id": product_id})
+                    if changed.rowcount != 1:
+                        raise UnsafeHistoricalMerge("Bevestigd Catalogusanker is gewijzigd")
+                    group_linked = 1
                 for loser in losers:
                     old_id = str(loser["id"])
                     old_baseline = baseline.get(old_id)
@@ -400,7 +443,7 @@ def repair_proven_historical_household_duplicates(conn, *, household_id: str,
                     )
                     identity_guard = (
                         "global_product_id IS NULL"
-                        if proof_kind in {"checked_gtin", "confirmed_catalog_tuple"}
+                        if proof_kind in {"checked_gtin", "confirmed_catalog_tuple"} or new_anchor
                         else "global_product_id=:product_id"
                     )
                     inactive = conn.execute(text("""
@@ -435,7 +478,7 @@ def repair_proven_historical_household_duplicates(conn, *, household_id: str,
                                 "historical_catalog_identity_repair"
                                 if proof_kind == "catalog"
                                 else "historical_confirmed_catalog_tuple_repair"
-                                if proof_kind == "confirmed_catalog_tuple"
+                                if proof_kind == "confirmed_catalog_tuple" or new_anchor
                                 else "historical_verified_receipt_gtin_repair"
                             ),
                         }, sort_keys=True),
@@ -445,11 +488,13 @@ def repair_proven_historical_household_duplicates(conn, *, household_id: str,
             # The counts must describe COMMITTED savepoints, never attempts.
             rebound += group_rebound
             merged += group_merged
+            linked += group_linked
         except (UnsafeHistoricalMerge, IntegrityError):
             blocked += 1
     return {
         "confirmed_groups": len(candidates),
         "merged": merged,
+        "linked": linked,
         "blocked": blocked,
         "rebound_receipt_lines": rebound,
     }

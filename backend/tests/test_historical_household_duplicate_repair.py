@@ -199,3 +199,24 @@ def test_restricted_circulation_gtin_never_merges_across_retailers():
                 Conn(restricted), household_id="own-household",
                 cutoff="2026-11-28", articles=articles,
             ) == []
+
+
+def test_confirmed_tuple_can_establish_missing_household_anchor():
+    from app.services.historical_household_duplicate_repair import _catalog_tuple_groups
+
+    first = make_record(id="a", global_product_id=None)
+    second = make_record(id="b", global_product_id=None)
+    assert _catalog_tuple_groups({}, {"catalog-1": [second, first]}) == [
+        ([first, second], "confirmed_catalog_tuple_new_anchor", "catalog-1")
+    ]
+    assert _catalog_tuple_groups({}, {"catalog-1": [first]}) == [
+        ([first], "confirmed_catalog_tuple_new_anchor", "catalog-1")
+    ]
+    assert _catalog_tuple_groups({}, {"catalog-1": [
+        first, {**second, "barcode": "4006381333931"}
+    ]}) == []
+    anchor = make_record(id="existing")
+    assert _catalog_tuple_groups({"catalog-1": [anchor]}, {"catalog-1": [first]}) == [
+        ([anchor, first], "confirmed_catalog_tuple", "catalog-1")
+    ]
+    assert _catalog_tuple_groups({"catalog-1": [anchor, anchor]}, {"catalog-1": [first]}) == []
