@@ -34,16 +34,11 @@ def resolve_strict_confirmed_receipt_identity(
     from app.services.external_article_product_link_service import (
         get_confirmed_external_article_product_link,
     )
-    from app.integrations.retailer_receipts.normalizer import (
-        clean_lidl_transaction_label,
-    )
-
-    # Retain the Kassa reader's exact provider contract, without accepting
-    # a new retailer alias by accident.
+    # The retailer-specific normalizer belongs to the receipt adapter.
+    # This central service only resolves the already normalized source claim.
     store = retailer_code
-    name = str(receipt_text or "")
     sku = external_article_code
-    label = clean_lidl_transaction_label(name)[0] if store == "lidl" else name
+    label = receipt_text
     label_key = normalize_external_link_receipt_text(label)
     code_key = normalize_external_link_article_code(sku)
     if store not in {"ah", "jumbo", "lidl"} or not label_key or not code_key:
