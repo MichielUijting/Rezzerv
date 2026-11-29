@@ -41,7 +41,7 @@ export function mapLiveHistoryRows(rows = []) {
 export function getOriginalPurchaseWeight(entry) {
   if (entry?.source !== 'store_import' || entry?.event_type !== 'purchase') return null
   const note = String(entry?.note || '')
-  const match = note.match(/;purchase_weight=([0-9]+(?:[.,][0-9]+)?\s*(?:kg|kilogram|kilograms|g|gram|grams))$/i)
+  const match = note.match(/;source_mass=;purchase_weight=([0-9]+(?:[.,][0-9]+)?\s*(?:kg|kilogram|kilograms|g|gram|grams))$/i)
   return match?.[1] || null
 }
 
@@ -50,6 +50,6 @@ export function getOriginalPurchaseWeight(entry) {
 export function getSourceMassDescription(entry) {
   if (entry?.source !== 'store_import' || entry?.event_type !== 'purchase') return null
   const note = String(entry?.note || '')
-  const match = note.match(/;source_mass=([0-9]+(?:[.,][0-9]+)?\s*(?:kg|kilogram|kilograms|g|gram|grams))$/i)
+  const match = note.match(/;source_mass=([0-9]+(?:[.,][0-9]+)?\s*(?:kg|kilogram|kilograms|g|gram|grams));purchase_weight=$/i)
   return match?.[1] || null
 }
