@@ -9487,10 +9487,15 @@ def sync_unpack_batch_lines_for_receipt(conn, batch_id: str, receipt, *, refresh
                     {'id': existing_line.get('id'), 'batch_id': batch_id},
                 )
             continue
+        # The import projection has a NOT NULL quantity column. Zero denotes
+        # an unresolved quantity, never a physical purchase; the original
+        # receipt line remains unchanged and can be explicitly corrected.
         try:
-            quantity_value = float(line.get('quantity')) if line.get('quantity') is not None else None
+            quantity_value = float(line.get('quantity')) if line.get('quantity') is not None else 0
         except (TypeError, ValueError, OverflowError):
-            quantity_value = None
+            quantity_value = 0
+        if not math.isfinite(quantity_value):
+            quantity_value = 0
         try:
             line_price_value = float(line.get('line_total')) if line.get('line_total') is not None else None
         except Exception:
