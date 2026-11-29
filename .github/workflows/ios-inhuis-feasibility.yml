@@ -24,9 +24,9 @@ jobs:
           node-version: '22'
       - name: Verify offline fixture contract
         run: npm test
-      - name: Resolve first probe dependency lock and audit
+      - name: Verify the captured dependency lock and audit
         run: |
-          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          echo '024d91b39541d49cbb9a4cd0722c949049a4e237cc757780fdc3661fd3b27512  package-lock.json' | shasum -a 256 -c -
           npm ci --no-audit --no-fund
           npm audit --audit-level=high
       - name: Generate native iOS project
@@ -64,4 +64,47 @@ jobs:
           name: inhuis-ios-simulator-${{ github.event.pull_request.head.sha || github.sha }}
           path: ${{ runner.temp }}/inhuis-ios-evidence/
           if-no-files-found: error
+          retention-days: 7
+
+  native-fullstack:
+    name: Real Inhuis on iPhone simulator (isolated HTTPS)
+    needs: simulator
+    runs-on: macos-26
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Verify CI isolation guard and script syntax
+        run: |
+          python -m unittest discover -s packaging/ios-inhuis-probe/fullstack -p 'test_*.py'
+          python -m py_compile packaging/ios-inhuis-probe/fullstack/*.py
+          node --check packaging/ios-inhuis-probe/fullstack/driver.js
+          bash -n packaging/ios-inhuis-probe/fullstack/run.sh
+      - name: Build the unchanged Inhuis frontend
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+      - name: Install native and server test dependencies
+        run: |
+          npm ci --prefix packaging/ios-inhuis-probe --no-audit --no-fund
+          python -m pip install --upgrade pip
+          python -m pip install -r backend/requirements.txt
+          if ! test -x "$(brew --prefix postgresql@17)/bin/initdb"; then brew install postgresql@17; fi
+      - name: Run real HTTPS registration, login and mobile screen proof
+        run: bash packaging/ios-inhuis-probe/fullstack/run.sh
+      - name: Preserve native screenshots and verified checkpoint evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: inhuis-ios-fullstack-${{ github.event.pull_request.head.sha || github.sha }}
+          path: ${{ runner.temp }}/inhuis-ios-fullstack-evidence/
+          if-no-files-found: warn
           retention-days: 7

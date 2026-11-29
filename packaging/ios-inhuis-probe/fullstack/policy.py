@@ -1,0 +1,71 @@
+"""CI-only boundary for the native simulator's isolated full-stack proof."""
+import ipaddress
+import re
+import socket
+import sys
+from urllib.parse import urlsplit
+
+ORIGIN = "https://127.0.0.1:18443"
+RETAILER_READS = frozenset({
+    "/api/receipts/retailers/history-progress",
+    "/api/receipts/retailers/ah/status",
+    "/api/receipts/retailers/last-updated",
+    "/api/receipts/retailers/lidl/import-window",
+    "/api/receipts/retailers/pending-summary",
+    "/api/receipts/retailers/import-queue",
+})
+AUTH_WRITES = frozenset({
+    ("POST", "/api/auth/register"), ("POST", "/api/auth/login"),
+    ("POST", "/api/auth/logout"), ("POST", "/api/session/heartbeat"),
+})
+SENSITIVE_PATH = re.compile(
+    r"(?:^|/)(?:oauth|connect|launch|sync|import|callback|refresh-token|"
+    r"bookmarklet|external-search|lookup|webhook|inbound)(?:/|$)", re.I
+)
+
+def allowed_api(method, target, body=b""):
+    """No integration mutations; unknown methods are denied, even on localhost."""
+    u = urlsplit(target)
+    path = u.path
+    if u.scheme or u.netloc or u.fragment or not path.startswith("/api/"):
+        return False
+    if "%" in path or "\\" in path or "//" in path or ".." in path.split("/"):
+        return False
+    if (method, path) in AUTH_WRITES and not u.query:
+        return True
+    if method == "PUT" and path == "/api/onboarding/stores/selection" and not u.query:
+        import json
+        try:
+            return json.loads(body) == {"selected": []}
+        except (ValueError, UnicodeError):
+            return False
+    if method != "GET":
+        return False
+    if path.startswith("/api/receipts/retailers/"):
+        return path in RETAILER_READS
+    if path.startswith("/api/auth/") or SENSITIVE_PATH.search(path):
+        return False
+    return True
+
+def loopback(host):
+    if host in (None, "", "localhost", b"localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except (ValueError, TypeError):
+        return False
+
+def install_python_egress_guard():
+    """Reject Python HTTP/DNS egress; libpq is separately fixed to loopback.
+    This is a scoped CI defence, not a general OS-level network sandbox.
+    """
+    def audit(event, args):
+        if event in ("socket.getaddrinfo", "socket.gethostbyname", "socket.gethostbyaddr"):
+            if not loopback(args[0]):
+                raise PermissionError("iOS CI: external DNS blocked")
+        elif event in ("socket.connect", "socket.sendto"):
+            sock, address = args[0], args[-1]
+            if getattr(sock, "family", None) in (socket.AF_INET, socket.AF_INET6):
+                if not isinstance(address, tuple) or not loopback(address[0]):
+                    raise PermissionError("iOS CI: external socket blocked")
+    sys.addaudithook(audit)

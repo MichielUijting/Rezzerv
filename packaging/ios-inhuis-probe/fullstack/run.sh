@@ -1,0 +1,174 @@
+#!/usr/bin/env bash
+# Disposable GitHub macOS runner only. No PO laptop, production or shared database.
+set -euo pipefail
+[[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_OS:-}" == macOS && -n "${RUNNER_TEMP:-}" ]]
+cd "$GITHUB_WORKSPACE"
+umask 077
+export IOS_CI_TMP
+IOS_CI_TMP=$(mktemp -d "$RUNNER_TEMP/inhuis-ios-runtime.XXXXXX")
+export IOS_CI_EVIDENCE="$RUNNER_TEMP/inhuis-ios-fullstack-evidence"
+mkdir -p "$IOS_CI_EVIDENCE"
+probe="$GITHUB_WORKSPACE/packaging/ios-inhuis-probe"
+export PYTHONPATH="$GITHUB_WORKSPACE/backend"
+export PATH="$(brew --prefix postgresql@17)/bin:$PATH"
+test -x "$(command -v initdb)"
+backend_pid=""
+proxy_pid=""
+cleanup() {
+    rc=$?
+    trap - EXIT
+    if [[ -n "$proxy_pid" ]]; then kill "$proxy_pid" 2>/dev/null || true; fi
+    if [[ -n "$backend_pid" ]]; then kill "$backend_pid" 2>/dev/null || true; fi
+    if [[ -f "$IOS_CI_TMP/pgdata/postmaster.pid" ]]; then
+        pg_ctl -D "$IOS_CI_TMP/pgdata" -m fast -w stop || true
+    fi
+    if (( rc != 0 )); then
+        echo "iOS full-stack proof stopped. Completed checkpoints:"
+        cat "$IOS_CI_EVIDENCE/native-checkpoints.json" 2>/dev/null || true
+        if [[ -f "$IOS_CI_TMP/failed" ]]; then cat "$IOS_CI_TMP/failed"; fi
+    fi
+    exit "$rc"
+}
+trap cleanup EXIT
+
+# Fresh, explicitly isolated local PostgreSQL with the official split-role initializer.
+export POSTGRES_USER=ios_ci_bootstrap POSTGRES_DB=inhuis_ios_ci
+export REZZERV_POSTGRES_MIGRATION_USER=rezzerv_migrator REZZERV_POSTGRES_RUNTIME_USER=rezzerv_app
+export REZZERV_POSTGRES_MIGRATION_PASSWORD REZZERV_POSTGRES_RUNTIME_PASSWORD
+REZZERV_POSTGRES_MIGRATION_PASSWORD=$(openssl rand -hex 24)
+REZZERV_POSTGRES_RUNTIME_PASSWORD=$(openssl rand -hex 24)
+bootstrap_password=$(openssl rand -hex 24)
+for value in "$bootstrap_password" "$REZZERV_POSTGRES_MIGRATION_PASSWORD" "$REZZERV_POSTGRES_RUNTIME_PASSWORD"; do echo "::add-mask::$value"; done
+printf '%s\n' "$bootstrap_password" > "$IOS_CI_TMP/bootstrap-password"
+initdb -D "$IOS_CI_TMP/pgdata" -U "$POSTGRES_USER" --auth-local=trust --auth-host=scram-sha-256 --pwfile="$IOS_CI_TMP/bootstrap-password"
+pg_ctl -D "$IOS_CI_TMP/pgdata" -l "$IOS_CI_TMP/postgres.log" -o "-h 127.0.0.1 -p 15432 -k $IOS_CI_TMP" -w start
+PGHOST="$IOS_CI_TMP" PGPORT=15432 createdb -U "$POSTGRES_USER" "$POSTGRES_DB"
+PGHOST="$IOS_CI_TMP" PGPORT=15432 sh docker/postgresql/init-roles.sh
+export DATABASE_URL="postgresql://rezzerv_app:$REZZERV_POSTGRES_RUNTIME_PASSWORD@127.0.0.1:15432/inhuis_ios_ci"
+export MIGRATION_DATABASE_URL="postgresql://rezzerv_migrator:$REZZERV_POSTGRES_MIGRATION_PASSWORD@127.0.0.1:15432/inhuis_ios_ci"
+export DATABASE_SSLMODE=disable MIGRATION_DATABASE_SSLMODE=disable REZZERV_DATASTORE_POLICY=postgresql-only
+export REZZERV_ENV=test REZZERV_SESSION_COOKIE_SECURE=true REZZERV_PROVISION_TEST_HOUSEHOLD_ZERO=false
+export REZZERV_EMAIL_ENABLED=false REZZERV_RESEND_API_KEY="" REZZERV_GMAIL_CLIENT_ID="" REZZERV_GMAIL_CLIENT_SECRET=""
+export REZZERV_APP_BASE_URL=https://127.0.0.1:18443
+export REZZERV_RECEIPT_STARTUP_REMBG_WARMUP=false REZZERV_RECEIPT_STARTUP_PADDLE_WARMUP=false REZZERV_RECEIPT_STARTUP_OCR_WARMUP=false
+export RECEIPT_STORAGE_ROOT="$IOS_CI_TMP/receipts" RETAILER_RECEIPT_STORAGE_ROOT="$IOS_CI_TMP/retailer-receipts"
+export REZZERV_RETAILER_ACCOUNT_KEY_PATH="$IOS_CI_TMP/retailer.key"
+export REZZERV_RETAILER_ACCOUNT_KEY="" REZZERV_GS1_MPM_SHARE_API_KEY="" REZZERV_IN_HUIS_DEMO_SCANNER_API_KEY=""
+export REZZERV_SUPERGEBRUIKER_PASSWORD
+REZZERV_SUPERGEBRUIKER_PASSWORD=$(openssl rand -hex 24)
+echo "::add-mask::$REZZERV_SUPERGEBRUIKER_PASSWORD"
+(
+    cd backend
+    python -m app.schema_migration_preflight
+    unset MIGRATION_DATABASE_URL REZZERV_POSTGRES_MIGRATION_PASSWORD
+    python tests/tp_ci_07_onboarding_verify.py boundary
+    python - <<'PY'
+from app.db import engine
+from app.services.platform_feature_flag_service import set_platform_feature_flag, is_platform_feature_enabled
+with engine.begin() as conn:
+    for flag in ("retailer_auto_import", "external_product_search"):
+        set_platform_feature_flag(conn, flag, enabled=False, updated_by="ios-ci")
+        assert not is_platform_feature_enabled(conn, flag)
+print("INHUIS_IOS_EXTERNAL_FEATURES_DISABLED_GREEN")
+PY
+)
+unset MIGRATION_DATABASE_URL REZZERV_POSTGRES_MIGRATION_PASSWORD REZZERV_POSTGRES_RUNTIME_PASSWORD bootstrap_password
+python "$probe/fullstack/run_backend.py" > "$IOS_CI_TMP/backend.log" 2>&1 &
+backend_pid=$!
+for i in $(seq 1 120); do
+    if curl --silent --fail http://127.0.0.1:18000/api/health >/dev/null; then break; fi
+    kill -0 "$backend_pid" 2>/dev/null || { echo 'Backend exited before health'; exit 1; }
+    if [[ "$i" == 120 ]]; then echo 'Backend health timeout'; exit 1; fi
+    sleep 2
+done
+curl --silent --fail http://127.0.0.1:18000/api/health | python -c 'import json,sys; d=json.load(sys.stdin); assert d.get("datastore") == "postgresql", d'
+# Fresh test fixture credentials only; no source or screenshot contains a real password.
+python - <<'PY'
+import json, os, secrets
+from pathlib import Path
+f={"email":"ios-probe-"+os.environ["GITHUB_RUN_ID"]+"-"+os.environ["GITHUB_RUN_ATTEMPT"]+"@example.com",
+   "password":"Ios-"+secrets.token_urlsafe(24)+"!9", "household":"Inhuis iOS CI test"}
+(Path(os.environ["IOS_CI_TMP"])/"fixture.json").write_text(json.dumps(f))
+print("::add-mask::"+f["password"])
+PY
+
+# Trust only a new temporary CA in this disposable simulator. No ATS bypass.
+cat > "$IOS_CI_TMP/ca.cnf" <<'CONF'
+[req]
+distinguished_name=dn
+[dn]
+[v3_ca]
+basicConstraints=critical,CA:TRUE
+keyUsage=critical,keyCertSign,cRLSign
+subjectKeyIdentifier=hash
+CONF
+cat > "$IOS_CI_TMP/leaf.cnf" <<'CONF'
+[req]
+distinguished_name=dn
+[dn]
+[server]
+basicConstraints=critical,CA:FALSE
+keyUsage=critical,digitalSignature,keyEncipherment
+extendedKeyUsage=serverAuth
+subjectAltName=IP:127.0.0.1,DNS:localhost
+CONF
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Inhuis ephemeral simulator CA' -config "$IOS_CI_TMP/ca.cnf" -extensions v3_ca -keyout "$IOS_CI_TMP/ca.key" -out "$IOS_CI_TMP/ca.crt"
+openssl req -newkey rsa:2048 -nodes -subj '/CN=127.0.0.1' -config "$IOS_CI_TMP/leaf.cnf" -keyout "$IOS_CI_TMP/server.key" -out "$IOS_CI_TMP/server.csr"
+openssl x509 -req -days 1 -in "$IOS_CI_TMP/server.csr" -CA "$IOS_CI_TMP/ca.crt" -CAkey "$IOS_CI_TMP/ca.key" -CAcreateserial -extfile "$IOS_CI_TMP/leaf.cnf" -extensions server -out "$IOS_CI_TMP/server.crt"
+
+export IOS_CI_DEVICE
+IOS_CI_DEVICE=$(xcrun simctl list devices available -j | node -e 'let s="";process.stdin.on("data",x=>s+=x);process.stdin.on("end",()=>{const d=Object.entries(JSON.parse(s).devices).filter(([k])=>k.includes("iOS-26")).flatMap(([,v])=>v).find(x=>x.isAvailable&&x.name.startsWith("iPhone"));if(!d)process.exit(1);console.log(d.udid)})')
+test -n "$IOS_CI_DEVICE"
+xcrun simctl boot "$IOS_CI_DEVICE"
+xcrun simctl bootstatus "$IOS_CI_DEVICE" -b
+xcrun simctl keychain "$IOS_CI_DEVICE" add-root-cert "$IOS_CI_TMP/ca.crt"
+python "$probe/fullstack/serve.py" > "$IOS_CI_TMP/proxy.log" 2>&1 &
+proxy_pid=$!
+for i in $(seq 1 30); do
+    if curl --silent --fail --cacert "$IOS_CI_TMP/ca.crt" https://127.0.0.1:18443/__ios_probe/health >/dev/null; then break; fi
+    if [[ "$i" == 30 ]]; then echo 'Trusted HTTPS test server unavailable'; exit 1; fi
+    sleep 1
+done
+# Assert that a live shop launch is denied before it reaches the backend.
+test "$(curl --silent --output /dev/null --write-out '%{http_code}' --cacert "$IOS_CI_TMP/ca.crt" https://127.0.0.1:18443/api/receipts/retailers/ah/connect)" = 403
+test "$(curl --silent --output /dev/null --write-out '%{http_code}' --cacert "$IOS_CI_TMP/ca.crt" -X POST https://127.0.0.1:18443/api/receipts/retailers/ah/connect)" = 403
+
+# Generate a CI-only config in the disposable checkout; the committed app
+# remains the offline probe. No remote host, arbitrary URL or retailer bridge.
+cd "$probe"
+node -e 'const fs=require("fs");const p="capacitor.config.json";const c=JSON.parse(fs.readFileSync(p));c.server={cleartext:false,url:"https://127.0.0.1:18443"};fs.writeFileSync(p,JSON.stringify(c,null,2)+"\n")'
+npm run build
+npx --no-install cap add ios --packagemanager SPM
+npx --no-install cap sync ios
+xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$IOS_CI_TMP/native" CODE_SIGNING_ALLOWED=NO build
+app="$IOS_CI_TMP/native/Build/Products/Debug-iphonesimulator/App.app"
+test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = nl.inhuis.iosprobe
+xcrun simctl install "$IOS_CI_DEVICE" "$app"
+xcrun simctl launch "$IOS_CI_DEVICE" nl.inhuis.iosprobe
+for i in $(seq 1 240); do
+    if [[ -f "$IOS_CI_TMP/failed" ]]; then echo 'Native test driver failed'; exit 1; fi
+    if [[ -f "$IOS_CI_TMP/done" ]]; then break; fi
+    kill -0 "$proxy_pid" 2>/dev/null || { echo 'HTTPS server stopped'; exit 1; }
+    if [[ "$i" == 240 ]]; then echo 'Native checkpoint timeout'; exit 1; fi
+    sleep 2
+done
+cat "$IOS_CI_TMP/proxy.log"
+for name in 01-login 02-registration 03-onboarding 04-login-after-logout 05-dashboard 06-voorraad 07-bijna-op 08-instellingen; do
+    test -s "$IOS_CI_EVIDENCE/$name.png"
+done
+# Reuse the existing real PostgreSQL authority to prove persisted onboarding.
+cd "$GITHUB_WORKSPACE/backend"
+export L4_EMAIL L4_HOUSEHOLD_NAME
+L4_EMAIL=$(python -c 'import json,os; print(json.load(open(os.environ["IOS_CI_TMP"]+"/fixture.json"))["email"])')
+L4_HOUSEHOLD_NAME='Inhuis iOS CI test'
+python tests/tp_ci_07_onboarding_verify.py verify | tee "$IOS_CI_EVIDENCE/postgresql-proof.txt"
+grep -F 'P0_L4_01_POSTGRESQL_END_STATE_GREEN' "$IOS_CI_EVIDENCE/postgresql-proof.txt"
+python - <<'PY'
+from app.db import engine
+from app.services.platform_feature_flag_service import is_platform_feature_enabled
+with engine.begin() as conn:
+    assert not is_platform_feature_enabled(conn, "retailer_auto_import")
+    assert not is_platform_feature_enabled(conn, "external_product_search")
+print("INHUIS_IOS_EXTERNAL_FEATURES_REMAIN_DISABLED_GREEN")
+PY
+echo INHUIS_IOS_NATIVE_FULLSTACK_GREEN

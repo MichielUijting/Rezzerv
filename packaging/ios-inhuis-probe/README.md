@@ -13,8 +13,9 @@ De macOS-workflow genereert het Xcode-project met Swift Package Manager, bouwt v
 iOS Simulator zonder distributieondertekening en probeert het resultaat te installeren
 en te starten in een beschikbare iPhone-simulator. Een launch bewijst nog niet de
 visuele of functionele werking. Het buildartifact is niet installeerbaar op een iPhone.
-Een eerste gegenereerde npm-lock wordt als bewijs bewaard; vóór definitieve oplevering
-moet deze worden beoordeeld en in de proef worden vastgelegd. Directe npm-versies
+De npm-lock uit de eerste geslaagde run is nu vastgelegd; CI controleert
+SHA-256 024d91b39541d49cbb9a4cd0722c949049a4e237cc757780fdc3661fd3b27512
+voordat npm ci draait. Directe npm-versies
 zijn exact gelijk aan de bestaande Android Capacitor-versies; geen Android-plugin
 wordt geïnstalleerd. De proef heeft eigen versie 0.1.0; de reguliere versie blijft
 ongewijzigd tijdens deze Draft-increment.
@@ -34,3 +35,33 @@ ongewijzigd tijdens deze Draft-increment.
 Camera/barcodes, volledige iPhone-functionele acceptatie en de gesimuleerde
 winkelbrowser volgen na deze basisproef. Echte winkelintegraties blijven uit
 tot de benodigde toestemming en technische toegangsvoorwaarden zijn bevestigd.
+
+## Tweede increment: echte Inhuis-schermen in een geïsoleerde simulator
+
+De bestaande offline proef blijft intact. Een afzonderlijke macOS CI-job bouwt
+de ongewijzigde gedeelde frontend en start de echte server-session backend
+op een nieuwe PostgreSQL 17 database in RUNNER_TEMP, met de bestaande
+split-role initializer, Alembic-preflight en onboarding-databaseverificatie.
+De migratorcredential wordt niet aan de backend meegegeven.
+
+De testomgeving is alleen bereikbaar op loopback. Een per run gegenereerde
+CA wordt alleen in de wegwerp-iPhone-simulator vertrouwd; ATS/TLS worden niet
+uitgeschakeld. De iOS server.url wordt uitsluitend in de tijdelijke checkout
+gegenereerd. De proxy blokkeert echte winkelmutaties en externe redirects.
+Automatische retailerimport en externe productzoekfuncties worden via de
+bestaande platformflags uitgeschakeld; Python DNS/socket-egress wordt geblokkeerd.
+Dit is geen algemene OS-netwerksandbox. Geen echte accounts of integratiekeys.
+
+Een CI-only DOM-driver in de echte native WKWebView bedient de bestaande
+registratie-, later-koppelen-, logout- en login-knoppen; controleert server-
+sessies, zichtbare mobiele pagina's en de bestaande PostgreSQL-authority;
+en legt acht screenshots vast. Het driver-script wordt alleen door de
+tijdelijke HTTPS-server toegevoegd; het komt niet in een productiebuild.
+De navigatie naar modules gebruikt de bestaande routes. Dit bewijst geen
+fysieke touch-/toetsenbordinteractie, camera, barcode, gevulde Voorraad of
+winkelbrowser. Een simulatorscreenshot is pas bewijs na een groene checkpoint.
+
+MacOS-serverdependencycompatibiliteit, TLS-trust, de daadwerkelijke native
+schermtests en lock-checksum moeten op de nieuwe kandidaat nog groen worden.
+De lokale Tailscale-/fysieke iPhone-route en Apple-distributie blijven open.
+Er wordt geen echte winkelintegratie, productieomgeving of publicatie geactiveerd.

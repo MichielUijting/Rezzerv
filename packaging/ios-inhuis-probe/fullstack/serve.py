@@ -1,0 +1,187 @@
+"""Temporary HTTPS frontend and evidence server. Never packaged or deployed.
+
+Serve the real built frontend and forward permitted API calls to the actual
+server-session backend; do not synthesize auth, session or inventory responses.
+The CI driver is injected only in this temporary server's HTML response.
+"""
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+import http.client
+import json
+import mimetypes
+import os
+from pathlib import Path
+import ssl
+import subprocess
+import sys
+import threading
+from urllib.parse import urlsplit
+from policy import ORIGIN, allowed_api
+
+ROOT = Path(os.environ["GITHUB_WORKSPACE"]) / "frontend" / "dist"
+TMP = Path(os.environ["IOS_CI_TMP"])
+EVIDENCE = Path(os.environ["IOS_CI_EVIDENCE"])
+DEVICE = os.environ["IOS_CI_DEVICE"]
+FIXTURE = json.loads((TMP / "fixture.json").read_text())
+DRIVER = Path(__file__).with_name("driver.js").read_bytes()
+STEPS = [
+    "01-login", "02-registration", "03-onboarding", "04-login-after-logout",
+    "05-dashboard", "06-voorraad", "07-bijna-op", "08-instellingen",
+]
+lock = threading.Lock()
+completed = []
+failed = False
+CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+       "connect-src 'self'; img-src 'self' data: blob:; font-src 'self' data:; "
+       "worker-src 'self' blob:; media-src 'self' blob:; frame-src 'none'; "
+       "object-src 'none'; base-uri 'self'; form-action 'self'")
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        # Do not log credentials, cookie headers, URLs or response bodies.
+        pass
+
+    def reply(self, status, data=b"", mime="application/json", headers=()):
+        self.send_response(status)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Security-Policy", CSP)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        for key, value in headers:
+            self.send_header(key, value)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(data)
+
+    def json(self, status, payload):
+        self.reply(status, json.dumps(payload).encode())
+
+    def read_body(self):
+        try:
+            count = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            raise ValueError("Invalid content length")
+        if not 0 <= count <= 65536 or self.headers.get("Transfer-Encoding"):
+            raise ValueError("Unsupported request body")
+        return self.rfile.read(count)
+
+    def forward(self, body):
+        if not allowed_api(self.command, self.path, body):
+            self.json(403, {"detail": "Buiten scope van geïsoleerde iOS-test"})
+            return
+        conn = http.client.HTTPConnection("127.0.0.1", 18000, timeout=45)
+        headers = {k: self.headers[k] for k in ("Cookie", "Content-Type", "Accept")
+                   if self.headers.get(k)}
+        headers["Host"] = "127.0.0.1:18443"
+        headers["X-Forwarded-Proto"] = "https"
+        try:
+            conn.request(self.command, self.path, body=body or None, headers=headers)
+            response = conn.getresponse()
+            payload = response.read()
+            # Never follow upstream redirects to stores or other external sites.
+            location = response.getheader("Location")
+            if 300 <= response.status < 400 and location and not location.startswith("/"):
+                self.json(403, {"detail": "Externe redirect geblokkeerd"})
+                return
+            if location and location.startswith("//"):
+                self.json(403, {"detail": "Externe redirect geblokkeerd"})
+                return
+            selected = []
+            for k, v in response.getheaders():
+                if k.lower() in ("set-cookie", "location"):
+                    selected.append((k, v))
+            self.reply(response.status, payload,
+                       response.getheader("Content-Type", "application/json"), selected)
+        finally:
+            conn.close()
+
+    def handle_request(self):
+        global failed
+        if self.headers.get("Host") != "127.0.0.1:18443":
+            self.json(403, {"detail": "Invalid loopback origin"})
+            return
+        url = urlsplit(self.path)
+        path = url.path
+        if url.scheme or url.netloc or "%" in path or "\\" in path or ".." in path.split("/"):
+            self.json(403, {"detail": "Invalid path"})
+            return
+        if path == "/__ios_probe/health" and self.command == "GET":
+            self.json(200, {"ready": True})
+            return
+        if path == "/__ios_probe/fixture" and self.command == "GET":
+            self.json(200, FIXTURE)
+            return
+        if path == "/__ios_probe/driver.js" and self.command == "GET":
+            self.reply(200, DRIVER, "text/javascript; charset=utf-8")
+            return
+        if path in ("/__ios_probe/checkpoint", "/__ios_probe/error") and self.command == "POST":
+            if self.headers.get("Origin") != ORIGIN:
+                self.json(403, {"detail": "Invalid checkpoint origin"})
+                return
+            try:
+                data = json.loads(self.read_body())
+                step = data["step"]
+            except (ValueError, KeyError, TypeError):
+                self.json(400, {"detail": "Invalid checkpoint"})
+                return
+            with lock:
+                if path.endswith("/error"):
+                    failed = True
+                    (TMP / "failed").write_text(str(step) if step in STEPS else "driver")
+                    self.json(200, {"ok": True})
+                    return
+                if failed or len(completed) >= len(STEPS) or step != STEPS[len(completed)]:
+                    self.json(409, {"detail": "Unexpected checkpoint"})
+                    return
+                if data.get("native") != "ios" or not 200 <= data.get("width", 0) <= 720:
+                    self.json(409, {"detail": "Native mobile context not proven"})
+                    return
+                subprocess.run(
+                    ["xcrun", "simctl", "io", DEVICE, "screenshot", str(EVIDENCE / (step + ".png"))],
+                    check=True, timeout=30,
+                )
+                completed.append(step)
+                (EVIDENCE / "native-checkpoints.json").write_text(json.dumps(completed, indent=2))
+                print("INHUIS_IOS_NATIVE_CHECKPOINT=" + step, flush=True)
+                if completed == STEPS:
+                    (TMP / "done").write_text("complete")
+                self.json(200, {"ok": True})
+            return
+        if path.startswith("/api/"):
+            try:
+                self.forward(self.read_body())
+            except (ValueError, OSError, http.client.HTTPException):
+                self.json(502, {"detail": "CI backend unavailable"})
+            return
+        if self.command not in ("GET", "HEAD") or path.startswith("/__ios_probe/"):
+            self.json(403, {"detail": "Unsupported request"})
+            return
+        target = (ROOT / path.lstrip("/")).resolve()
+        if not target.is_relative_to(ROOT.resolve()):
+            self.json(403, {"detail": "Outside frontend root"})
+            return
+        if target.is_file() and target.name != "index.html":
+            self.reply(200, target.read_bytes(), mimetypes.guess_type(target)[0] or "application/octet-stream")
+            return
+        if Path(path).suffix and path != "/index.html":
+            self.json(404, {"detail": "Asset not found"})
+            return
+        html = (ROOT / "index.html").read_text(encoding="utf-8")
+        if "</body>" not in html:
+            self.json(500, {"detail": "Frontend entry missing"})
+            return
+        html = html.replace("</body>", '<script type="module" src="/__ios_probe/driver.js"></script></body>', 1)
+        self.reply(200, html.encode(), "text/html; charset=utf-8")
+
+    do_GET = do_HEAD = do_POST = do_PUT = handle_request
+
+if __name__ == "__main__":
+    if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_OS") != "macOS":
+        sys.exit("CI-only HTTPS server")
+    EVIDENCE.mkdir(parents=True, exist_ok=True)
+    server = ThreadingHTTPServer(("127.0.0.1", 18443), Handler)
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.minimum_version = ssl.TLSVersion.TLSv1_2
+    tls.load_cert_chain(TMP / "server.crt", TMP / "server.key")
+    server.socket = tls.wrap_socket(server.socket, server_side=True)
+    server.serve_forever()
