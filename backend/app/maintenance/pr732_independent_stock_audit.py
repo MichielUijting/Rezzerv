@@ -165,6 +165,15 @@ def audit(conn):
          'almost_out_prediction_enabled', 'almost_out_prediction_days')
     """), {"owner": owner}).mappings().all()
     settings = {str(r["setting_key"]): str(r["setting_value"] or "") for r in settings_rows}
+    classification_origins = {
+        str(row["household_article_id"]): str(row["setting_value"] or "")
+        for row in conn.execute(text("""
+            SELECT hs.household_article_id, hs.setting_value
+            FROM household_article_settings hs
+            JOIN household_articles ha ON ha.id=hs.household_article_id
+            WHERE ha.household_id=:owner AND hs.setting_key='consumable_origin'
+        """), {"owner": owner}).mappings().all()
+    }
     household_mode = settings.get("consumable_auto_deduction_mode", "").strip('"').lower()
     has_overrides = bool(settings.get("article_auto_consume_overrides", "").strip("{} \t\r\n"))
     rows = conn.execute(text("""
@@ -211,6 +220,25 @@ def audit(conn):
           OR sl.right_product_id=ha.global_product_id
         WHERE ha.household_id=:owner AND sl.confirmed_by IS NOT NULL
     """), {"owner": owner}).scalars().all())
+    current_rows = conn.execute(text("""
+        SELECT id, household_article_id, aantal, status,
+               space_id, sublocation_id
+        FROM inventory WHERE household_id=:owner
+        ORDER BY household_article_id, id
+    """), {"owner": owner}).mappings().all()
+    current_by_article = defaultdict(list)
+    for item in current_rows:
+        current_by_article[str(item["household_article_id"])].append(dict(item))
+    event_rows = conn.execute(text("""
+        SELECT id, household_article_id, event_type, source, quantity,
+               old_quantity, new_quantity, purchase_date, effective_at,
+               source_reference, source_line_id, created_at
+        FROM inventory_events WHERE household_id=:owner
+        ORDER BY household_article_id, effective_at, id
+    """), {"owner": owner}).mappings().all()
+    events_by_article = defaultdict(list)
+    for item in event_rows:
+        events_by_article[str(item["household_article_id"])].append(dict(item))
     manual_history = set(str(x) for x in conn.execute(text("""
         SELECT DISTINCT e.household_article_id
         FROM inventory_events e
@@ -276,6 +304,8 @@ def audit(conn):
             reason = "explicit_direct_consumption"
         elif aid in manual_history:
             reason = "current_or_manual_inventory_history_protected"
+        elif article and (article.get("consumable") is False or article.get("consumable") == 0) and aid not in classification_origins:
+            reason = "legacy_false_consumable_provenance_unverified"
         elif aid in synonym_articles:
             reason = "confirmed_synonym_component_unverified"
         elif has_overrides:
@@ -300,12 +330,13 @@ def audit(conn):
             "unit_corrected": r.get("corrected_unit"),
             "package_quantity": qty, "quantity_reason": dimension,
             "classification_stored": str(article.get("consumable")) if article else None,
+            "classification_origin_stored": classification_origins.get(aid),
             "expected_stock_effect": "excluded_or_unverified" if reason else "candidate_package_purchase",
             "reason": reason,
         })
 
     comparisons = []
-    for aid in sorted(set(purchases) | set(baseline_by_article)):
+    for aid in sorted(set(purchases) | set(baseline_by_article) | set(current_by_article) | set(events_by_article)):
         article = articles.get(aid)
         mode = _mode_for_article(article, household_mode)
         expected = (
@@ -343,8 +374,27 @@ def audit(conn):
             else "MATCH" if expected == (recorded if recorded is not None else 0)
             else "MISMATCH"
         )
+        stock_rows = current_by_article.get(aid, [])
+        active_stock = sum(
+            (Decimal(str(item["aantal"] or 0)) for item in stock_rows
+             if str(item.get("status") or "active").lower() == "active"),
+            Decimal(0),
+        )
+        evidence_events = events_by_article.get(aid, [])
         comparisons.append({
             "household_article_id": aid,
+            "current_stock_snapshot": str(active_stock),
+            "current_stock_rows": [
+                {key: str(value) if value is not None else None
+                 for key, value in item.items()}
+                for item in stock_rows
+            ],
+            "all_stock_events": [
+                {key: str(value) if value is not None else None
+                 for key, value in item.items()}
+                for item in evidence_events
+            ],
+            "current_stock_reconciliation": "NOT_INDEPENDENTLY_PROVEN_WITHOUT_FULL_CHRONOLOGICAL_LEDGER",
             "conditional_expected_baseline": expected,
             "stored_baseline": recorded,
             "baseline_event_integrity": baseline_event_consistent if stored else None,
@@ -372,6 +422,8 @@ def audit(conn):
         "source_file_proofs": {key: value for key, value in sorted(files.items())},
         "unresolved_source_files": sum(value != "source_sha256_verified" for value in files.values()),
         "line_count_unverified_or_excluded": sum(bool(x["reason"]) for x in outcomes),
+        "current_stock_rows_examined": len(current_rows),
+        "inventory_events_examined": len(event_rows),
         "conditional_baseline_mismatches": sum(x["comparison_status"] == "MISMATCH" for x in comparisons),
         "conditional_cadence_mismatches": sum(x["conditional_cadence_matches"] is False for x in comparisons),
         "conditional_baselines_unverified": sum(x["comparison_status"] == "NOT_INDEPENDENTLY_PROVEN" for x in comparisons),
@@ -379,7 +431,8 @@ def audit(conn):
         "prediction_window_days": settings.get("almost_out_prediction_days", ""),
         "limitations": [
             "A persisted match is not independent Catalogus/GTIN identity proof.",
-            "Source-file mismatches, missing files, weighted units, synonyms, explicit overrides, live stock and historical cutoffs require further cross-check.",
+            "Source-file mismatches, missing files, weighted units, synonyms, explicit overrides and historical cutoffs require further cross-check.",
+            "Current stock snapshots and ALL inventory events are included as evidence; a full independent chronological current-stock ledger is not yet implemented.",
             "No inventory, receipt, article, setting or product was modified.",
         ],
         "lines": outcomes,
