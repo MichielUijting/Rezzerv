@@ -91,8 +91,13 @@ def main():
     (True, "kg", 0),
     (0, "kg", 0),
     (1000, "g", 1),
-    (3, "onbekend", 3),
+    (3, "onbekend", 0),
     (6, "10 st 5 l", 6),
+    (3, "pot", 3),
+    (3, "500 g", 3),
+    ("0.350", "kg", 1),
+    ("1.250", "kg", 1),
+    ("3.25", "onbekend", 0),
     (2.5, "10 st 5 l", 0),
 ])
 def test_single_shared_quantity_authority(quantity, unit, expected):
