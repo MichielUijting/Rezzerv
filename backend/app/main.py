@@ -18944,12 +18944,11 @@ def process_purchase_import_batch(batch_id: str, payload: ProcessBatchRequest, a
                 note = build_store_import_note(batch["store_provider_code"], batch_id, line_id, line["article_name_raw"])
                 purchase_weight = original_weight_label(line.get("quantity_raw"), line.get("unit_raw"))
                 source_mass = source_mass_description(line.get("quantity_raw"), line.get("unit_raw"))
-                if purchase_weight is not None:
-                    # Proven original mass is audit metadata, never remaining stock.
-                    note += ";purchase_weight=" + purchase_weight
-                elif source_mass is not None:
-                    # Preserve an ambiguous source mass without claiming party type.
-                    note += ";source_mass=" + source_mass
+                # Append BOTH independently computed fields last, even when
+                # empty. A semicolon or fake metadata in the raw receipt name
+                # cannot masquerade as trusted purchase weight provenance.
+                note += ";source_mass=" + (source_mass or "")
+                note += ";purchase_weight=" + (purchase_weight or "")
                 pre_purchase_total = get_inventory_total_by_household_article(conn, batch["household_id"], str(article_id))
                 effective_inventory_handling = resolve_effective_line_inventory_handling(
                     conn,
