@@ -818,7 +818,14 @@ def _prove_pr732_independent_readonly_audit(conn):
     assert output["inventory_events_examined"] == 0, output
     assert output["comparisons"][0]["current_stock_snapshot"] == "0", output
     assert output["comparisons"][0]["all_stock_events"] == [], output
-    assert output["comparisons"][0]["current_stock_reconciliation"].startswith("NOT_INDEPENDENTLY_PROVEN"), output
+    # There is no persisted baseline or inventory event in this isolated source-only
+    # fixture. An expected baseline of two cannot be treated as actual stock;
+    # the independent audit must retain its explicit missing-proof verdict.
+    assert output["comparisons"][0]["stored_baseline"] is None, output
+    assert output["comparisons"][0]["current_stock_reconciliation"] == "NOT_PROVEN_BASELINE_EVENT", output
+    assert output["conditional_current_stock_matches"] == 0, output
+    assert output["conditional_current_stock_mismatches"] == 0, output
+    assert output["current_stock_not_independently_proven"] >= 1, output
     after = conn.execute(text("""
         SELECT COUNT(*) FROM inventory_events WHERE household_id=:home
     """), {"home": home}).scalar_one()
