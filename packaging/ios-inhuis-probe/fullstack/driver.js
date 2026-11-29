@@ -303,6 +303,26 @@ async function run() {
     const close = await waitFor(()=>document.querySelector('button[aria-label="Sluit Meer"]'),'close more')
     close.click()
     await waitFor(()=>!visible(id('mobile-more-dialog')),'more closed')
+    const header = await element('mobile-global-header')
+    if (getComputedStyle(header).position !== 'sticky') throw Error('Global header is not sticky')
+    // Navigate through the actual bottom action and More overlay, not location.assign.
+    await click('mobile-global-bottom-nav-meer')
+    const reopened = await element('mobile-more-dialog')
+    const destination = id('mobile-more-dialog-instellingen') ||
+      Array.from(reopened.querySelectorAll('[data-testid^="mobile-more-dialog-"]')).find(x => visible(x))
+    if (!destination) throw Error('Meer has no accessible module')
+    const startPath = location.pathname
+    destination.click()
+    await waitFor(() => location.pathname !== startPath, 'Meer navigates into a real module')
+    await waitFor(() => visible(id('mobile-global-header')) && visible(id('mobile-global-back')), 'module header and back button')
+    if (visible(id('mobile-more-dialog'))) throw Error('Meer overlay remained open')
+    const openedHeader = await element('mobile-global-header')
+    if (getComputedStyle(openedHeader).position !== 'sticky') throw Error('Module header lost sticky behavior')
+    const back = await element('mobile-global-back')
+    if (!visible(back) || back.getBoundingClientRect().bottom > window.innerHeight) throw Error('Back control obscured')
+    back.click()
+    await waitFor(() => location.pathname === '/home', 'Back to dashboard after Meer navigation')
+    await element('mobile-home-page')
     move('settings-reopen','/instellingen/bijna-op-voorspelling')
   } else if (stage === 'settings-reopen') {
     checkpointName = '10-instellingen-opslaan'
