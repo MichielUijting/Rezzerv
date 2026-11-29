@@ -732,6 +732,68 @@ def _prove_pr732_repeated_store_sku_identity(conn):
     assert resolved() is None, "Conflicting physical description must fail closed"
     print("PR732_POSTGRESQL_125_STORE_SKU_PROOF_AND_CONFLICT_GREEN")
 
+
+def _prove_pr732_independent_readonly_audit(conn):
+    """Run the read-only diagnostic on actual isolated PostgreSQL schema."""
+    from app.maintenance.pr732_independent_stock_audit import audit
+
+    home = _seed_household(conn)
+    assert activate_cutover_for_new_onboarding(conn, household_id=home)
+    cutover = read_household_cutover(conn, home)
+    provider, connection = _seed_provider_and_connection(conn, home)
+    article = _id()
+    conn.execute(text("""
+        INSERT INTO household_articles (id, household_id, naam, consumable, status)
+        VALUES (:article, :home, 'CI audit milk', 1, 'active')
+    """), {"article": article, "home": home})
+    conn.execute(text("""
+        INSERT INTO household_settings (id, household_id, setting_key, setting_value)
+        VALUES (:id, :home, 'consumable_auto_deduction_mode', 'none')
+    """), {"id": _id(), "home": home})
+    receipt, _ = _seed_receipt(
+        conn, household_id=home, provider_id=provider,
+        connection_id=connection, store="Lidl",
+        purchase_date=cutover - timedelta(days=1), approved=False, with_line=True,
+    )
+    conn.execute(text("""
+        UPDATE receipt_sources rs SET source_path='lidl'
+        FROM raw_receipts rr JOIN receipt_tables rt ON rt.raw_receipt_id=rr.id
+        WHERE rt.id=:receipt AND rr.source_id=rs.id
+          AND rr.household_id=:home AND rs.household_id=:home
+    """), {"receipt": receipt, "home": home})
+    conn.execute(text("""
+        UPDATE receipt_table_lines
+        SET raw_label='CI audit milk', quantity=2, unit='stuk',
+            matched_article_id=:article, article_match_status='matched',
+            line_role='product', inventory_eligible=1
+        WHERE receipt_table_id=:receipt
+    """), {"article": article, "receipt": receipt})
+    before = conn.execute(text("""
+        SELECT COUNT(*) FROM inventory_events WHERE household_id=:home
+    """), {"home": home}).scalar_one()
+
+    previous = os.environ.get("REZZERV_AUDIT_HOUSEHOLD_ID")
+    os.environ["REZZERV_AUDIT_HOUSEHOLD_ID"] = home
+    try:
+        output = audit(conn)
+    finally:
+        if previous is None:
+            os.environ.pop("REZZERV_AUDIT_HOUSEHOLD_ID", None)
+        else:
+            os.environ["REZZERV_AUDIT_HOUSEHOLD_ID"] = previous
+    assert output["database_name"] == conn.execute(text("SELECT current_database()")).scalar_one()
+    assert output["household_id"] == home
+    assert output["historical_line_count"] == 1, output
+    assert output["lines"][0]["package_quantity"] == 2, output
+    assert output["lines"][0]["reason"] is None, output
+    assert output["comparisons"][0]["conditional_expected_baseline"] == 2, output
+    assert output["comparisons"][0]["comparison_status"] == "MISMATCH", output
+    after = conn.execute(text("""
+        SELECT COUNT(*) FROM inventory_events WHERE household_id=:home
+    """), {"home": home}).scalar_one()
+    assert before == after == 0
+    print("PR732_POSTGRESQL_READONLY_INDEPENDENT_RECONCILIATION_GREEN")
+
 def main() -> None:
     if os.environ.get("GITHUB_ACTIONS") != "true":
         raise RuntimeError("Deze DML-test mag uitsluitend in de geïsoleerde GitHub CI draaien")
@@ -1277,6 +1339,9 @@ def main() -> None:
                 with conn.begin_nested() as sku_proof_savepoint:
                     _prove_pr732_repeated_store_sku_identity(conn)
                     sku_proof_savepoint.rollback()
+                with conn.begin_nested() as audit_savepoint:
+                    _prove_pr732_independent_readonly_audit(conn)
+                    audit_savepoint.rollback()
                 with conn.begin_nested() as pr732_savepoint:
                     _prove_pr732_historical_identity_recovery(
                         conn, household_id=new_household,
