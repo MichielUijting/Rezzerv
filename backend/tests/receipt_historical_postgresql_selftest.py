@@ -792,6 +792,11 @@ def _prove_pr732_independent_readonly_audit(conn):
     assert output["lines"][0]["reason"] is None, output
     assert output["comparisons"][0]["conditional_expected_baseline"] == 2, output
     assert output["comparisons"][0]["comparison_status"] == "MISMATCH", output
+    assert output["current_stock_rows_examined"] == 0, output
+    assert output["inventory_events_examined"] == 0, output
+    assert output["comparisons"][0]["current_stock_snapshot"] == "0", output
+    assert output["comparisons"][0]["all_stock_events"] == [], output
+    assert output["comparisons"][0]["current_stock_reconciliation"].startswith("NOT_INDEPENDENTLY_PROVEN"), output
     after = conn.execute(text("""
         SELECT COUNT(*) FROM inventory_events WHERE household_id=:home
     """), {"home": home}).scalar_one()
