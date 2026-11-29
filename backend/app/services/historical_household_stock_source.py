@@ -74,7 +74,30 @@ _PACKAGE_SIZE_LABEL = re.compile(
 )
 
 
+_WEIGHT_UNITS = {"kg": Decimal(1000), "kilogram": Decimal(1000), "g": Decimal(1), "gram": Decimal(1)}
+_WEIGHT_LABEL = re.compile(r"^([0-9]+(?:[.,][0-9]+)?)\s*(kg|g|gram|kilogram)$")
+
+
+def _is_weight_party(value, unit, *, digital_receipt=False):
+    if isinstance(value, bool):
+        return False
+    try:
+        amount = Decimal(str(value))
+    except (InvalidOperation, ValueError, TypeError):
+        return False
+    if not amount.is_finite() or not 0 < amount <= 10000:
+        return False
+    label = str(unit or "").strip().lower()
+    if label in _WEIGHT_UNITS:
+        return True
+    match = _WEIGHT_LABEL.fullmatch(label)
+    return bool(digital_receipt and match and amount != amount.to_integral_value()
+                and amount == Decimal(match.group(1).replace(",", ".")))
+
+
 def _stock_units(value, unit, *, digital_receipt=False) -> int | None:
+    if _is_weight_party(value, unit, digital_receipt=digital_receipt):
+        return 1
     normalized = str(unit or "").strip().lower()
     if normalized not in _UNITS_PIECES:
         if not (digital_receipt and (
@@ -238,6 +261,7 @@ def load_automatic_historical_stock(conn, *, household_id: str) -> dict:
         if pid and str(article.get("global_product_status") or "").lower() == "active":
             by_catalog[pid].append(str(article["id"]))
     purchases = []
+    weighted_articles = set()
     excluded = 0
     for raw in source:
         row = dict(raw)
@@ -268,6 +292,8 @@ def load_automatic_historical_stock(conn, *, household_id: str) -> dict:
         if not row.get("sha256_hash"):
             excluded += 1
             continue
+        if _is_weight_party(row.get("quantity"), row.get("unit"), digital_receipt=_is_digital_purchase(row)):
+            weighted_articles.add(article_id)
         purchases.append({
             "household_id": owner,
             "household_article_id": article_id,
@@ -282,6 +308,10 @@ def load_automatic_historical_stock(conn, *, household_id: str) -> dict:
         conn, owner=owner, articles=articles, modes=modes,
         candidates={p["household_article_id"] for p in purchases},
     )
+    # A variable-weight party has no verified fixed package conversion factor.
+    unsafe_members = {member for aid in weighted_articles for member in groups.get(aid, (aid,))}
+    groups = {aid: group for aid, group in groups.items() if aid not in unsafe_members}
+    package_sizes = {aid: size for aid, size in package_sizes.items() if aid not in unsafe_members}
     result = replay_historical_stock(
         household_id=owner, cutoff=cutoff, purchases=purchases, modes=modes,
         synonym_groups=groups, package_sizes=package_sizes,
