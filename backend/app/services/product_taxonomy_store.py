@@ -307,6 +307,14 @@ def ensure_product_taxonomy_seeded() -> dict[str, Any]:
 # The public, versioned product taxonomy already describes food categories.
 # Keep the article-consumable inference read-only: unlike the regular taxonomy
 # loader this helper never opens a database connection or seeds shared tables.
+# Exact legacy food labels are preserved here, in the existing consumable
+# authority, instead of duplicating a keyword matcher in the stock service.
+# An exact legacy label is a food hint, never Catalogus identity proof.
+_CONSUMABLE_EXACT_LEGACY_NAMES = frozenset({
+    "tomaten", "spaghetti", "koffie", "melk", "banaan",
+    "volkoren pasta", "mosterd", "halfvolle melk", "appelsap",
+    "pindakaas", "tomatenblokjes", "pasta",
+})
 _CONSUMABLE_SEED_CATEGORIES = frozenset({
     "zuivel", "broodbeleg", "fruit", "bakkerij", "groente", "peulvrucht",
     "eieren", "graan", "saus", "soep", "maaltijd", "kruiden",
@@ -324,6 +332,8 @@ def infer_food_consumable_from_seed(value: str | None) -> bool | None:
     normalized = normalize_taxonomy_text(value)
     if not normalized:
         return None
+    if normalized in _CONSUMABLE_EXACT_LEGACY_NAMES:
+        return True
     hits = set()
     for item in _seed_payload().get("taxonomy") or []:
         terms = [item.get("canonical_name"), *(item.get("synonyms") or [])]

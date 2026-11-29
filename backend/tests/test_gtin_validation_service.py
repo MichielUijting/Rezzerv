@@ -51,3 +51,14 @@ def test_one_modulo_10_authority_for_catalogus_articlebeheer_and_receipts():
     # A shop product code and an invalid source GTIN never acquire a global ID.
     assert _checked_gtin_key("lidl-213") is None
     assert _checked_gtin_key("4006381333930") is None
+
+
+def test_catalogus_checksum_api_delegates_to_canonical_callable(monkeypatch):
+    from app.services import barcode_identity_service
+    observed = []
+    def canonical_spy(body):
+        observed.append(body)
+        return 7
+    monkeypatch.setattr(barcode_identity_service, "_canonical_gtin_check_digit", canonical_spy)
+    assert barcode_identity_service.calculate_gtin_check_digit("1234567") == 7
+    assert observed == ["1234567"]

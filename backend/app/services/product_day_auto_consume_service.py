@@ -62,38 +62,15 @@ def normalize_article_auto_consume_overrides_map(value) -> dict:
 
 
 
-KNOWN_CONSUMABLE_ARTICLE_NAMES = {
-    "tomaten",
-    "spaghetti",
-    "koffie",
-    "melk",
-    "banaan",
-    "volkoren pasta",
-    "mosterd",
-    "halfvolle melk",
-    "appelsap",
-    "pindakaas",
-    "tomatenblokjes",
-    "pasta",
-}
-
-
 def infer_consumable_from_name(article_name: str | None) -> bool:
-    normalized = " ".join(str(article_name or "").strip().split()).lower()
-    if not normalized:
-        return False
-    if normalized in KNOWN_CONSUMABLE_ARTICLE_NAMES:
-        return True
-    # Reuse verified product taxonomy instead of assuming that an unfamiliar
-    # receipt label is non-food. The source-only helper does no DB mutations.
+    """Compatibility adapter: one product-taxonomy food inference authority.
+
+    This helper must not maintain independent keyword/substring rules: such
+    rules would incorrectly treat 'waterkoker' or 'melkopschuimer' as food.
+    Unknown legacy values remain unknown; explicit household choices win.
+    """
     from app.services.product_taxonomy_store import infer_food_consumable_from_seed
-    if infer_food_consumable_from_seed(normalized) is True:
-        return True
-    keywords = [
-        "melk", "pasta", "koffie", "mosterd", "sap", "saus", "soep", "rijst", "banaan", "tomaat", "brood",
-        "kaas", "yoghurt", "thee", "pindakaas", "jam", "suiker", "zout", "bloem", "eieren", "water",
-    ]
-    return any(keyword in normalized for keyword in keywords)
+    return infer_food_consumable_from_seed(article_name) is True
 
 
 def resolve_auto_consume_effective_mode(household_mode: str, article_override: str, consumable: bool) -> str:

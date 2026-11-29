@@ -257,3 +257,14 @@ def test_unknown_non_food_and_explicit_false_are_protected_by_shared_policy():
     ):
         assert source._effective_mode(article, reset, {}) == expected
         assert resolve_auto_consume_effective_mode(reset, "follow_household", expected == reset) == expected
+
+
+def test_unidentified_hardware_names_do_not_auto_expire_historical_stock():
+    from app.services.product_day_auto_consume_service import AUTO_CONSUME_ALL_EXISTING
+    for name in ("Waterkoker", "Melkopschuimer", "Kaasschaaf", "Eiersnijder"):
+        unknown = {"id": "ha", "naam": name, "consumable": None}
+        assert source._effective_mode(unknown, AUTO_CONSUME_ALL_EXISTING, {}) == "none"
+        manual_yes = {**unknown, "consumable": 1}
+        assert source._effective_mode(manual_yes, AUTO_CONSUME_ALL_EXISTING, {}) == AUTO_CONSUME_ALL_EXISTING
+        manual_no = {**unknown, "consumable": 0}
+        assert source._effective_mode(manual_no, AUTO_CONSUME_ALL_EXISTING, {}) == "none"

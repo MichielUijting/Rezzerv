@@ -135,3 +135,29 @@ over de PostgreSQL-test, versie-/migratiecompatibiliteit, F7 Full, Android
 APK of daadwerkelijke PO-voorraadgegevens mogelijk. Historisch datamergen
 mag pas op actuele, voldoende bewezen records gebeuren; onbekende handmatige
 `consumable`-herkomst blijft een expliciete blokkade.
+
+
+## Aanvullende consolidatie — consumable en beperkte winkelcodes
+
+Een aanvullende audit vond dat `product_day_auto_consume_service.infer_consumable_from_name`
+naast de centrale `product_taxonomy_store.infer_food_consumable_from_seed`
+nog een lokale trefwoordenlijst en ongecontroleerde substring-herkenning had.
+Daardoor kon een onbekend voorwerp met `water`, `melk` of `kaas`
+in de naam onterecht als verbruiksartikel voor historisch voorraadverbruik
+gelden. Deze lokale beslisroute is verwijderd: de publieke helper is een
+compatibiliteitsadapter naar de bestaande producttaxonomieservice. De
+exacte, al ondersteunde legacy-voedingsnamen zijn in diezelfde
+autoriteit behouden (uitsluitend hint voor onbekende waarden, nooit een
+Catalogusmatch). Bij een opgeslagen `consumable=0` of `1` blijft de
+expliciete huishoudkeuze leidend.
+
+Voor huishoudartikelmerge uit historische AH/Jumbo-kassabonnen geldt nu
+zowel de gedeelde `barcode_identity_service`-checksumcontrole als de
+centrale `barcode_scope_service.classify_barcode_scope`: codes met
+beperkt winkel-/gebiedsbereik, ook mét geldig controlecijfer, zijn geen
+mondiale onafhankelijke productidentiteit. Deze negatieve contracten
+staan bij de historische ontdubbelingstest.
+
+De PR732 PostgreSQL-workflow heeft voortaan expliciete padtriggers voor
+deze bronautoriteiten en tests; wijziging van hun broncode alleen mag
+de gespecialiseerde regressie niet stilzwijgend overslaan.
