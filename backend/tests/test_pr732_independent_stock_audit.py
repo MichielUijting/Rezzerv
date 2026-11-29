@@ -2,6 +2,8 @@
 from app.maintenance.pr732_independent_stock_audit import (
     classify_package_count, _simple_daily_projection, _mode_for_article,
     reconcile_baseline_only_current_stock,
+    replay_independent_signed_stock_events,
+    independent_minimum_stock_evidence,
 )
 
 
@@ -103,3 +105,66 @@ def test_weighted_party_baseline_reconciles_against_stock_as_a_party_not_grams()
     assert (qty, reason) == (1, "proven_weight_party")
     assert _baseline_only_verdict(expected_baseline=qty, stored_baseline=1, stock_snapshot="1") == "CONDITIONAL_MATCH_BASELINE_ONLY"
     assert _baseline_only_verdict(expected_baseline=qty, stored_baseline=1, stock_snapshot="350") == "CONDITIONAL_MISMATCH_BASELINE_ONLY"
+
+
+def _signed_ledger_case(events, **overrides):
+    base_event = {
+        "id": "baseline-id", "event_type": "baseline",
+        "source": "historical_auto_stock", "quantity": 3,
+    }
+    options = {
+        "expected_baseline": 3, "stored_baseline": 3,
+        "baseline_event_consistent": True, "baseline_event_id": "baseline-id",
+        "events": [base_event] + events, "current_snapshot": 3,
+    }
+    options.update(overrides)
+    return replay_independent_signed_stock_events(**options)
+
+
+def test_signed_inventory_ledger_rebuilds_purchase_manual_and_consumption_from_source():
+    events = [
+        {"id": "p", "event_type": "purchase", "source": "store_import", "quantity": 2},
+        {"id": "c", "event_type": "consume", "source": "manual_inventory_api", "quantity": -1},
+        {"id": "a", "event_type": "manual_adjustment", "source": "manual_inventory_api", "quantity": -1},
+    ]
+    assert _signed_ledger_case(events) == (3, "CONDITIONAL_MATCH_EVENT_LEDGER")
+    assert _signed_ledger_case(events, current_snapshot=4) == (3, "CONDITIONAL_MISMATCH_EVENT_LEDGER")
+
+
+def test_signed_inventory_ledger_rejects_unproven_nonphysical_or_invalid_history():
+    assert _signed_ledger_case([
+        {"id": "z", "event_type": "purchase", "quantity": "nan"},
+    ])[1] == "NOT_PROVEN_INVALID_EVENT_QUANTITY"
+    assert _signed_ledger_case([
+        {"id": "z", "event_type": "purchase", "quantity": -2},
+    ])[1] == "NOT_PROVEN_INCOMPATIBLE_EVENT_SIGN"
+    assert _signed_ledger_case([
+        {"id": "z", "event_type": "undo_unknown", "quantity": -1},
+    ])[1] == "NOT_PROVEN_UNKNOWN_EVENT_TYPE"
+    assert _signed_ledger_case([
+        {"id": "z", "event_type": "consume", "quantity": -4},
+    ])[1] == "CONDITIONAL_MISMATCH_NEGATIVE_EVENT_LEDGER"
+    assert _signed_ledger_case([
+        {"id": "z", "event_type": "purchase", "quantity": 1.5},
+    ])[1] == "NOT_PROVEN_INVALID_EVENT_QUANTITY"
+    assert _signed_ledger_case([
+        {"id": "baseline-id", "event_type": "purchase", "quantity": 1},
+    ])[1] == "NOT_PROVEN_BASELINE_EVENT"
+    assert _signed_ledger_case([], expected_baseline=None)[1] == "NOT_PROVEN_SOURCE_IDENTITY_OR_MODE"
+    assert _signed_ledger_case([], events=[])[1] == "NOT_PROVEN_BASELINE_EVENT"
+
+
+def test_independent_bijna_op_minimum_threshold_is_narrow_and_proof_sensitive():
+    options = {
+        "source_stock": 1, "stored_stock": 2, "minimum_stock": 1,
+        "has_synonym_group": False,
+        "ledger_status": "CONDITIONAL_MISMATCH_EVENT_LEDGER",
+    }
+    check = independent_minimum_stock_evidence(**options)
+    assert check["expected_low_stock"] is True
+    assert check["stored_snapshot_low_stock"] is False
+    assert check["comparison"] == "CONDITIONAL_MINIMUM_THRESHOLD_MISMATCH"
+    assert independent_minimum_stock_evidence(**{**options, "stored_stock": 1})["comparison"] == "CONDITIONAL_MINIMUM_THRESHOLD_MATCH"
+    assert independent_minimum_stock_evidence(**{**options, "minimum_stock": None})["comparison"] == "NOT_PROVEN_MINIMUM_STOCK_UNSET"
+    assert independent_minimum_stock_evidence(**{**options, "has_synonym_group": True})["comparison"] == "NOT_PROVEN_SYNONYM_GROUP"
+    assert independent_minimum_stock_evidence(**{**options, "ledger_status": "NOT_PROVEN_UNKNOWN_EVENT_TYPE"})["comparison"] == "NOT_PROVEN_STOCK_RECONSTRUCTION"

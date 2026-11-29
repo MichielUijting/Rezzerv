@@ -147,6 +147,130 @@ def reconcile_baseline_only_current_stock(
     )
 
 
+
+# Independently accepted signed movements, not the application's stored
+# old_quantity/new_quantity balances or its inventory projection.
+_POSITIVE_STOCK_EVENTS = frozenset({"purchase", "transfer_in"})
+_NEGATIVE_STOCK_EVENTS = frozenset({"consume", "auto_repurchase", "transfer_out"})
+_SIGNED_STOCK_EVENTS = frozenset({"manual_adjustment"})
+
+
+def _finite_physical_count(value):
+    try:
+        number = Decimal(str(value))
+    except (InvalidOperation, ValueError, TypeError):
+        return None
+    if not number.is_finite() or number != number.to_integral_value():
+        return None
+    return number
+
+
+def replay_independent_signed_stock_events(
+    *, expected_baseline, stored_baseline, baseline_event_consistent,
+    baseline_event_id, events, current_snapshot,
+):
+    """Reconstruct expected current packages/parties from independent sources.
+
+    An ambiguous event or unverified original baseline fails closed. Do not
+    use production old/new balances as expected values. A valid event's
+    signed quantity supplies only its independent *movement* evidence.
+    """
+    if expected_baseline is None:
+        return None, "NOT_PROVEN_SOURCE_IDENTITY_OR_MODE"
+    opening = _finite_physical_count(expected_baseline)
+    recorded = _finite_physical_count(stored_baseline)
+    if opening is None or recorded is None or not baseline_event_consistent:
+        return None, "NOT_PROVEN_BASELINE_EVENT"
+    if opening != recorded:
+        return None, "NOT_PROVEN_BASELINE_MISMATCH"
+    baseline_id = str(baseline_event_id or "")
+    baseline = [
+        item for item in events if str(item.get("id") or "") == baseline_id
+    ]
+    if not baseline_id or len(baseline) != 1:
+        return None, "NOT_PROVEN_BASELINE_EVENT"
+    original = baseline[0]
+    if (
+        str(original.get("event_type") or "").lower() != "baseline"
+        or str(original.get("source") or "").lower() != "historical_auto_stock"
+        or _finite_physical_count(original.get("quantity")) != opening
+    ):
+        return None, "NOT_PROVEN_BASELINE_EVENT"
+    ids = [str(item.get("id") or "") for item in events]
+    if not all(ids) or len(set(ids)) != len(ids):
+        return None, "NOT_PROVEN_DUPLICATE_EVENT_IDS"
+    if not events or events[0] is not original:
+        return None, "NOT_PROVEN_EVENT_ORDER"
+    calculated = opening
+    for item in events[1:]:
+        event_type = str(item.get("event_type") or "").strip().lower()
+        delta = _finite_physical_count(item.get("quantity"))
+        if delta is None:
+            return None, "NOT_PROVEN_INVALID_EVENT_QUANTITY"
+        if event_type in _POSITIVE_STOCK_EVENTS:
+            if delta <= 0:
+                return None, "NOT_PROVEN_INCOMPATIBLE_EVENT_SIGN"
+        elif event_type in _NEGATIVE_STOCK_EVENTS:
+            if delta >= 0:
+                return None, "NOT_PROVEN_INCOMPATIBLE_EVENT_SIGN"
+        elif event_type not in _SIGNED_STOCK_EVENTS:
+            return None, "NOT_PROVEN_UNKNOWN_EVENT_TYPE"
+        calculated += delta
+        if calculated < 0:
+            return calculated, "CONDITIONAL_MISMATCH_NEGATIVE_EVENT_LEDGER"
+    snapshot = _finite_physical_count(current_snapshot)
+    if snapshot is None or snapshot < 0:
+        return calculated, "NOT_PROVEN_INVALID_STOCK_SNAPSHOT"
+    suffix = "BASELINE_ONLY" if len(events) == 1 else "EVENT_LEDGER"
+    verdict = "MATCH" if calculated == snapshot else "MISMATCH"
+    return calculated, f"CONDITIONAL_{verdict}_{suffix}"
+
+
+def independent_minimum_stock_evidence(
+    *, source_stock, stored_stock, minimum_stock, has_synonym_group,
+    ledger_status,
+):
+    """Audit individual minimum threshold only; not predictive Bijna op.
+
+    Synonym groups and predictions use distinct aggregation/forecast evidence.
+    """
+    result = {
+        "scope": "individual_article_minimum_threshold_only",
+        "expected_low_stock": None,
+        "stored_snapshot_low_stock": None,
+        "comparison": "NOT_INDEPENDENTLY_PROVEN",
+    }
+    if has_synonym_group:
+        result["comparison"] = "NOT_PROVEN_SYNONYM_GROUP"
+        return result
+    if minimum_stock is None:
+        result["comparison"] = "NOT_PROVEN_MINIMUM_STOCK_UNSET"
+        return result
+    try:
+        minimum = Decimal(str(minimum_stock))
+    except (InvalidOperation, ValueError, TypeError):
+        minimum = None
+    if minimum is None or not minimum.is_finite() or minimum < 0:
+        result["comparison"] = "NOT_PROVEN_MINIMUM_STOCK_INVALID"
+        return result
+    source = _finite_physical_count(source_stock)
+    snapshot = _finite_physical_count(stored_stock)
+    if (
+        source is None or snapshot is None
+        or not str(ledger_status).startswith("CONDITIONAL_")
+    ):
+        result["comparison"] = "NOT_PROVEN_STOCK_RECONSTRUCTION"
+        return result
+    result["expected_low_stock"] = source <= minimum
+    result["stored_snapshot_low_stock"] = snapshot <= minimum
+    result["comparison"] = (
+        "CONDITIONAL_MINIMUM_THRESHOLD_MATCH"
+        if result["expected_low_stock"] == result["stored_snapshot_low_stock"]
+        else "CONDITIONAL_MINIMUM_THRESHOLD_MISMATCH"
+    )
+    return result
+
+
 def list_audit_households(conn):
     """Read-only stable ordinal choice for a local PO without technical UUID input."""
     rows = conn.execute(text("""
@@ -193,7 +317,7 @@ def audit(conn):
     history_start = f"{date.fromisoformat(str(cutoff)[:10]).year - 1}-01-01"
     article_rows = conn.execute(text("""
         SELECT id, naam, global_product_id, consumable, status,
-               default_inventory_handling
+               default_inventory_handling, min_stock, ideal_stock
         FROM household_articles
         WHERE household_id=:owner
     """), {"owner": owner}).mappings().all()
@@ -346,8 +470,6 @@ def audit(conn):
             reason = dimension
         elif _mode_for_article(article, household_mode) == "direct_consumption":
             reason = "explicit_direct_consumption"
-        elif aid in manual_history:
-            reason = "current_or_manual_inventory_history_protected"
         elif article and (article.get("consumable") is False or article.get("consumable") == 0) and aid not in classification_origins:
             reason = "legacy_false_consumable_provenance_unverified"
         elif aid in synonym_articles:
@@ -386,7 +508,7 @@ def audit(conn):
         mode = _mode_for_article(article, household_mode)
         expected = (
             _simple_daily_projection(purchases.get(aid, []), mode)
-            if aid not in uncertainties and aid not in manual_history and not has_overrides
+            if aid not in uncertainties and not has_overrides
             else None
         )
         stored = baseline_by_article.get(aid)
@@ -426,13 +548,20 @@ def audit(conn):
             Decimal(0),
         )
         evidence_events = events_by_article.get(aid, [])
-        stock_verdict = reconcile_baseline_only_current_stock(
+        independently_expected_stock, stock_verdict = replay_independent_signed_stock_events(
             expected_baseline=expected,
             stored_baseline=recorded,
             baseline_event_consistent=baseline_event_consistent,
             baseline_event_id=stored.get("inventory_event_id") if stored else None,
-            stock_snapshot=active_stock,
+            current_snapshot=active_stock,
             events=evidence_events,
+        )
+        minimum_evidence = independent_minimum_stock_evidence(
+            source_stock=independently_expected_stock,
+            stored_stock=active_stock,
+            minimum_stock=article.get("min_stock") if article else None,
+            has_synonym_group=aid in synonym_articles,
+            ledger_status=stock_verdict,
         )
         comparisons.append({
             "household_article_id": aid,
@@ -448,6 +577,9 @@ def audit(conn):
                 for item in evidence_events
             ],
             "current_stock_reconciliation": stock_verdict,
+            "conditional_expected_current_stock": str(independently_expected_stock) if independently_expected_stock is not None else None,
+            "minimum_threshold_evidence": minimum_evidence,
+            "predictive_bijna_op_evidence": "NOT_INDEPENDENTLY_PROVEN_WITHOUT_FORECAST_AND_GROUP_PROVENANCE",
             "conditional_expected_baseline": expected,
             "stored_baseline": recorded,
             "baseline_event_integrity": baseline_event_consistent if stored else None,
@@ -484,14 +616,19 @@ def audit(conn):
         "conditional_baselines_unverified": sum(x["comparison_status"] == "NOT_INDEPENDENTLY_PROVEN" for x in comparisons),
         "conditional_current_stock_matches": sum(x["current_stock_reconciliation"] == "CONDITIONAL_MATCH_BASELINE_ONLY" for x in comparisons),
         "conditional_current_stock_mismatches": sum(x["current_stock_reconciliation"] == "CONDITIONAL_MISMATCH_BASELINE_ONLY" for x in comparisons),
+        "conditional_event_ledger_matches": sum(x["current_stock_reconciliation"] == "CONDITIONAL_MATCH_EVENT_LEDGER" for x in comparisons),
+        "conditional_event_ledger_mismatches": sum(x["current_stock_reconciliation"].startswith("CONDITIONAL_MISMATCH_EVENT_LEDGER") for x in comparisons),
+        "conditional_minimum_threshold_matches": sum(x["minimum_threshold_evidence"]["comparison"] == "CONDITIONAL_MINIMUM_THRESHOLD_MATCH" for x in comparisons),
+        "conditional_minimum_threshold_mismatches": sum(x["minimum_threshold_evidence"]["comparison"] == "CONDITIONAL_MINIMUM_THRESHOLD_MISMATCH" for x in comparisons),
         "current_stock_not_independently_proven": sum(x["current_stock_reconciliation"].startswith("NOT_PROVEN") for x in comparisons),
         "explicit_prediction_enabled": settings.get("almost_out_prediction_enabled", ""),
         "prediction_window_days": settings.get("almost_out_prediction_days", ""),
         "limitations": [
             "A persisted match is not independent Catalogus/GTIN identity proof.",
             "Source-file mismatches, missing files, weighted units, synonyms, explicit overrides and historical cutoffs require further cross-check.",
-            "Current stock is conditionally reconciled only for exactly one consistent historical baseline event and no later inventory events. Such matches are not independent Catalogus/classification acceptance proof.",
-            "Any subsequent, missing or ambiguous events require a separate independent chronological reconstruction; their stored old/new quantities are NOT reused as expected balances.",
+            "Current stock uses independent source-derived baseline, followed by only proven signed purchases, consumptions, manual adjustments and transfers. Unknown events fail closed; stored old/new event balances are NOT reused as expected values.",
+            "A stored source-to-household match is not independent identity proof. A conditional event ledger match is not full practice acceptance.",
+            "The individual minimum-stock threshold is independently compared when safe. Product-type synonyms and predictive Bijna op remain explicitly unverified without separate source proof.",
             "No inventory, receipt, article, setting or product was modified.",
         ],
         "lines": outcomes,
