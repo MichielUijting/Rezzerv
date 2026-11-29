@@ -87,6 +87,7 @@ from app.services.receipt_inventory_lifecycle_service import (
     remove_receipt_inventory_events,
     retime_receipt_inventory_events,
 )
+from app.services.receipt_weight_party import original_weight_label
 from app.services.receipt_stock_review_service import (
     checked_stock_quantity,
     get_confirmed_store_memory,
@@ -9487,9 +9488,9 @@ def sync_unpack_batch_lines_for_receipt(conn, batch_id: str, receipt, *, refresh
                 )
             continue
         try:
-            quantity_value = float(line.get('quantity')) if line.get('quantity') is not None else 1.0
-        except Exception:
-            quantity_value = 1.0
+            quantity_value = float(line.get('quantity')) if line.get('quantity') is not None else None
+        except (TypeError, ValueError, OverflowError):
+            quantity_value = None
         try:
             line_price_value = float(line.get('line_total')) if line.get('line_total') is not None else None
         except Exception:
@@ -18941,6 +18942,10 @@ def process_purchase_import_batch(batch_id: str, payload: ProcessBatchRequest, a
 
                 article_name = article["name"]
                 note = build_store_import_note(batch["store_provider_code"], batch_id, line_id, line["article_name_raw"])
+                purchase_weight = original_weight_label(line.get("quantity_raw"), line.get("unit_raw"))
+                if purchase_weight is not None:
+                    # Original mass is audit metadata, never remaining stock.
+                    note += ";purchase_weight=" + purchase_weight
                 pre_purchase_total = get_inventory_total_by_household_article(conn, batch["household_id"], str(article_id))
                 effective_inventory_handling = resolve_effective_line_inventory_handling(
                     conn,
@@ -19057,7 +19062,9 @@ def process_purchase_import_batch(batch_id: str, payload: ProcessBatchRequest, a
                 requested_deduction_quantity = auto_consume_decision["requested_deduction_quantity"]
 
                 synonym_plan = None
-                if household_mode != ARTICLE_AUTO_CONSUME_NONE:
+                if household_mode != ARTICLE_AUTO_CONSUME_NONE and purchase_weight is None:
+                    # A variable-size purchased party is never a fixed-size
+                    # Catalogus synonym package conversion factor.
                     def _synonym_member_mode(member_id, member_name):
                         member_override = get_household_article_auto_consume_override(
                             conn, str(batch["household_id"]), str(member_id)
