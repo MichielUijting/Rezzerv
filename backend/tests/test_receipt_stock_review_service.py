@@ -7,6 +7,7 @@ from fastapi import HTTPException
 
 from app.services.receipt_stock_review_service import (
     checked_stock_quantity,
+    is_weight_party,
     _checked_gtin_key,
     find_confirmed_household_article_id,
     find_proven_store_sku_household_article_id,
@@ -84,6 +85,11 @@ def main():
     (2, "stuk", 2),
     ("3", "", 3),
     (0.5, "kg", 1),
+    ("0.122", "0.122 kg", 1),
+    ("0.123", "0.122 kg", 0),
+    (3, "500 g", 3),
+    (True, "kg", 0),
+    (0, "kg", 0),
     (1000, "g", 1),
     (3, "onbekend", 3),
     (6, "10 st 5 l", 6),
@@ -421,3 +427,10 @@ def test_store_sku_proof_queries_unique_confirmed_evidence_not_raw_receipt_limit
     assert "ORDER BY MAX(rt.purchase_at)" in sql
     assert "rtl.article_match_status" in sql
     assert params["retailer_sku"] == "sku-123"
+
+
+def test_weight_party_is_not_fixed_package():
+    assert is_weight_party("0.122", "0.122 kg")
+    assert is_weight_party(122, "gram")
+    assert not is_weight_party(3, "500 g")
+    assert not is_weight_party("0.123", "0.122 kg")
