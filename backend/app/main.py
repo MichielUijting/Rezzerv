@@ -87,7 +87,7 @@ from app.services.receipt_inventory_lifecycle_service import (
     remove_receipt_inventory_events,
     retime_receipt_inventory_events,
 )
-from app.services.receipt_weight_party import original_weight_label
+from app.services.receipt_weight_party import original_weight_label, source_mass_description
 from app.services.receipt_stock_review_service import (
     checked_stock_quantity,
     get_confirmed_store_memory,
@@ -18943,9 +18943,13 @@ def process_purchase_import_batch(batch_id: str, payload: ProcessBatchRequest, a
                 article_name = article["name"]
                 note = build_store_import_note(batch["store_provider_code"], batch_id, line_id, line["article_name_raw"])
                 purchase_weight = original_weight_label(line.get("quantity_raw"), line.get("unit_raw"))
+                source_mass = source_mass_description(line.get("quantity_raw"), line.get("unit_raw"))
                 if purchase_weight is not None:
-                    # Original mass is audit metadata, never remaining stock.
+                    # Proven original mass is audit metadata, never remaining stock.
                     note += ";purchase_weight=" + purchase_weight
+                elif source_mass is not None:
+                    # Preserve an ambiguous source mass without claiming party type.
+                    note += ";source_mass=" + source_mass
                 pre_purchase_total = get_inventory_total_by_household_article(conn, batch["household_id"], str(article_id))
                 effective_inventory_handling = resolve_effective_line_inventory_handling(
                     conn,
@@ -19062,7 +19066,7 @@ def process_purchase_import_batch(batch_id: str, payload: ProcessBatchRequest, a
                 requested_deduction_quantity = auto_consume_decision["requested_deduction_quantity"]
 
                 synonym_plan = None
-                if household_mode != ARTICLE_AUTO_CONSUME_NONE and purchase_weight is None:
+                if household_mode != ARTICLE_AUTO_CONSUME_NONE and purchase_weight is None and source_mass is None:
                     # A variable-size purchased party is never a fixed-size
                     # Catalogus synonym package conversion factor.
                     def _synonym_member_mode(member_id, member_name):
