@@ -755,6 +755,19 @@ def _prove_pr732_independent_readonly_audit(conn):
         connection_id=connection, store="Lidl",
         purchase_date=cutover - timedelta(days=1), approved=False, with_line=True,
     )
+    # Audit coverage must include current and undated lines without treating
+    # them as initial stock evidence or dropping them silently.
+    _seed_receipt(
+        conn, household_id=home, provider_id=provider,
+        connection_id=connection, store="Jumbo",
+        purchase_date=cutover, approved=False, with_line=True,
+    )
+    _seed_receipt(
+        conn, household_id=home, provider_id=provider,
+        connection_id=connection, store="AH",
+        purchase_date=None, purchase_at_source="import_default",
+        approved=False, with_line=True,
+    )
     conn.execute(text("""
         UPDATE receipt_sources rs SET source_path='lidl'
         FROM raw_receipts rr JOIN receipt_tables rt ON rt.raw_receipt_id=rr.id
@@ -788,8 +801,17 @@ def _prove_pr732_independent_readonly_audit(conn):
     assert output["database_name"] == conn.execute(text("SELECT current_database()")).scalar_one()
     assert output["household_id"] == home
     assert output["historical_line_count"] == 1, output
-    assert output["lines"][0]["package_quantity"] == 2, output
-    assert output["lines"][0]["reason"] is None, output
+    assert output["all_receipt_line_count"] == 3, output
+    assert output["outside_initial_window_or_undated_lines"] == 2, output
+    assert {
+        entry["reason"] for entry in output["lines"]
+        if not entry["in_initial_historical_window"]
+    } == {"current_receipt_not_initial_historical_stock", "purchase_date_missing_from_source"}, output
+    historical_line = next(
+        entry for entry in output["lines"] if entry["in_initial_historical_window"]
+    )
+    assert historical_line["package_quantity"] == 2, output
+    assert historical_line["reason"] is None, output
     assert output["comparisons"][0]["conditional_expected_baseline"] == 2, output
     assert output["comparisons"][0]["comparison_status"] == "MISMATCH", output
     assert output["current_stock_rows_examined"] == 0, output
