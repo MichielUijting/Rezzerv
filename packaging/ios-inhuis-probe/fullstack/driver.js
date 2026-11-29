@@ -133,6 +133,14 @@ async function articleDetail(fixture) {
   await fillNode(resetInput, String(initial))
   resetInput.blur()
   await waitFor(async () => await stock() === initial, 'restore canonical fixture stock')
+  await click('mobile-article-tab-history')
+  const history = await element('history-page')
+  const expected = [
+    'Voorraad verhoogd via mobiel artikeldetail.',
+    'Voorraad verlaagd via mobiel artikeldetail.',
+    'Exact aantal aangepast via mobiel artikeldetail.',
+  ]
+  await waitFor(() => expected.every(note => history.textContent.includes(note)), 'native inventory history UI')
   // This driver can verify DOM focus/blur, not the physical native keyboard.
   move('unpacking','/kassabonnen/batch/'+encodeURIComponent(fixture.unpack.batch_id))
 }

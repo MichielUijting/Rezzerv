@@ -207,6 +207,27 @@ print("INHUIS_IOS_EXTERNAL_FEATURES_REMAIN_DISABLED_GREEN")
 PY
 python tests/p0_unpacking_fixture.py verify | tee "$IOS_CI_EVIDENCE/unpacking-proof.txt"
 grep -F P0_UNPACKING_POSTGRESQL_GREEN "$IOS_CI_EVIDENCE/unpacking-proof.txt"
+python - <<'PY' | tee "$IOS_CI_EVIDENCE/inventory-history-proof.txt"
+from sqlalchemy import text
+from app.db import engine
+expected = {
+  'Voorraad verhoogd via mobiel artikeldetail.': 1,
+  'Voorraad verlaagd via mobiel artikeldetail.': 1,
+  'Exact aantal aangepast via mobiel artikeldetail.': 2,
+}
+with engine.begin() as conn:
+  rows = conn.execute(text("""
+    SELECT note,COUNT(*) AS n FROM inventory_events
+    WHERE household_id='p0-unpacking-household'
+      AND household_article_id='canonical-day-bananas'
+      AND note IN (:a,:b,:c)
+    GROUP BY note
+  """),{'a':list(expected)[0],'b':list(expected)[1],'c':list(expected)[2]}).mappings().all()
+  actual={row['note']:int(row['n']) for row in rows}
+  assert actual == expected, {'expected':expected,'actual':actual}
+print('INHUIS_IOS_INVENTORY_HISTORY_POSTGRESQL_GREEN')
+PY
+grep -F INHUIS_IOS_INVENTORY_HISTORY_POSTGRESQL_GREEN "$IOS_CI_EVIDENCE/inventory-history-proof.txt"
 export P0_KASSA_REVIEW_UNCERTAIN_LINE_ID
 P0_KASSA_REVIEW_UNCERTAIN_LINE_ID=$(python -c 'import json,os; print(json.load(open(os.environ["IOS_CI_TMP"]+"/fixture.json"))["kassa"]["uncertain_line_id"])')
 python tests/p0_kassa_review_fixture.py verify | tee "$IOS_CI_EVIDENCE/kassa-proof.txt"
