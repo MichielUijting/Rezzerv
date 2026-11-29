@@ -424,7 +424,7 @@ def test_prelinked_catalog_allows_only_checked_global_source_gtin(historical):
             allow_new_receipt_article=not historical,
         ) == "article-catalog"
         assert module.ensure_household_article_for_global_product.call_args.kwargs["barcode"] == expected
- 
+
 
 def test_store_sku_proof_queries_unique_confirmed_evidence_not_raw_receipt_limit():
     """PostgreSQL executes the 125-receipt test in receipt_historical_postgresql_selftest."""
