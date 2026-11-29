@@ -87,3 +87,13 @@ De Bijna-op-instelling wordt na opslaan ook na weg- en terugnavigeren opnieuw
 uit het bestaande invoerveld en van de server uitgelezen. Dit bewijst behoud
 van de gewijzigde waarde binnen de tijdelijke iOS-sessie. Native toetsenbord-
 en fysieke iPhone-bediening zijn hiermee nog niet bewezen.
+
+## Canonieke iOS-regressie: Kassa en Bijna op
+
+De geïsoleerde iPhone-simulatortest bevat nu ook synthetische Kassa- en Bijna-op-fixtures
+uit de bestaande P0-testvoorzieningen. De test bedient de zichtbare mobiele
+bonregel- en voorraadbediening en toetst daarna de werkelijke PostgreSQL-gegevens.
+Kassa is beperkt tot precies twee testbonnen; een nieuwe bonregel is uitsluitend
+synthetisch. Bijna op controleert de drempelovergang (1 naar 4) en historisch
+herberekende mutatievolgorde. Externe winkelintegraties blijven ontoegankelijk.
+Deze DOM-driver is géén native toetsenbordtest.

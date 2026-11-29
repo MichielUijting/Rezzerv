@@ -228,6 +228,8 @@ python - <<'PY' | tee "$IOS_CI_EVIDENCE/almost-out-proof.txt"
 from decimal import Decimal
 from sqlalchemy import text
 from app.db import engine
+import sys
+sys.path.insert(0,'tests')
 from p0_almost_out_recalculation_fixture import (
     HOUSEHOLD_ID, ARTICLE_ID, INVENTORY_ID,
     PURCHASE_EVENT_ID, CONSUME_EVENT_ID, TARGET_QUANTITY,

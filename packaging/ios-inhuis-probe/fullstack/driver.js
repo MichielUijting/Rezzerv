@@ -449,12 +449,9 @@ async function run() {
     checkpointName = '19-bijna-op-gevuld'
     await element('mobile-inventory-page')
     const row = await element('mobile-inventory-open-detail-'+fixture.almost_out.article_id)
-    sessionStorage.setItem('ios-ci-stage','almost-article')
-    row.click()
-  } else if (stage === 'almost-article') {
-    checkpointName = '19-bijna-op-gevuld'
+    row.click() // Actual UI navigation, not a direct URL change.
     await element('mobile-article-detail-page')
-    await waitFor(() => document.body.innerText.includes(fixture.almost_out.article_name),'Almost-out article loaded')
+    await waitFor(() => document.body.innerText.includes(fixture.almost_out.article_name),'Almost-out detail loaded')
     await click('mobile-article-tab-household')
     await element('article-household-settings-section')
     await fill('article-details-input-min_stock',String(fixture.almost_out.min_stock))
@@ -463,21 +460,19 @@ async function run() {
     await waitFor(async () => {
       const r = await json('/api/household-articles/'+encodeURIComponent(fixture.almost_out.article_id))
       return Number(r.settings?.min_stock) === 2 && Number(r.settings?.ideal_stock) === 4
-    }, 'Almost-out stock thresholds persisted')
+    }, 'Almost-out thresholds persisted')
     move('almost-before','/bijna-op')
   } else if (stage === 'almost-before') {
     checkpointName = '19-bijna-op-gevuld'
     await element('mobile-almost-out-page')
     const link = await element('mobile-almost-out-open-detail-'+fixture.almost_out.article_id)
-    if (!link.textContent.includes(fixture.almost_out.article_name)) throw Error('Almost-out seeded row absent')
+    if (!link.textContent.includes(fixture.almost_out.article_name)) throw Error('Almost-out article absent before correction')
     await checkpoint('19-bijna-op-gevuld')
-    sessionStorage.setItem('ios-ci-stage','almost-after')
-    link.click()
-  } else if (stage === 'almost-after') {
-    checkpointName = '20-bijna-op-herberekend'
+    link.click() // Follow real UI article detail action.
     await element('mobile-article-detail-page')
+    checkpointName = '20-bijna-op-herberekend'
     const target = await element('mobile-article-stock-value')
-    if (!(target instanceof HTMLInputElement)) throw Error('Numeric stock input missing')
+    if (!(target instanceof HTMLInputElement)) throw Error('Exact stock input missing')
     target.focus()
     await fillNode(target,String(fixture.almost_out.target_quantity))
     target.blur()
@@ -485,14 +480,11 @@ async function run() {
       const data = await json('/api/dev/inventory-preview?household_article_id='+encodeURIComponent(fixture.almost_out.article_id))
       return (data.rows || []).some(x => x.id === fixture.almost_out.inventory_id && Number(x.aantal) === 4)
     }, 'Almost-out correction saved')
-    // The full page fetch forces the real server to recalculate its projection.
-    const response = await json('/api/households/'+encodeURIComponent(fixture.almost_out.household_id)+'/almost-out')
-    if (!response) throw Error('Almost-out read failed')
     move('almost-confirm','/bijna-op')
   } else if (stage === 'almost-confirm') {
     checkpointName = '20-bijna-op-herberekend'
     await element('mobile-almost-out-page')
-    await waitFor(() => !visible(id('mobile-almost-out-open-detail-'+fixture.almost_out.article_id)), 'Almost-out item disappears after correction')
+    await waitFor(() => !visible(id('mobile-almost-out-open-detail-'+fixture.almost_out.article_id)), 'Almost-out article disappears')
     await checkpoint('20-bijna-op-herberekend')
     sessionStorage.setItem('ios-ci-stage','complete')
   } else if (stage !== 'complete') {
