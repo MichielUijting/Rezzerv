@@ -99,6 +99,22 @@ def validate_barcode(value: Any, declared_type: str = "gtin") -> dict[str, Any]:
     }
 
 
+def strict_receipt_gtin_key(value: Any) -> str | None:
+    """Compare only literal, checksum-valid receipt GTINs; never retailer SKUs.
+
+    Source codes with embedded whitespace, hyphens or other formatting cannot
+    gain GTIN authority merely because an input normalizer removes characters.
+    A leading zero on GTIN-14 is equivalent to its original GTIN-13.
+    """
+    raw = str(value or "").strip()
+    if not raw.isdigit() or len(raw) not in GTIN_LENGTH_TO_FORMAT:
+        return None
+    checked = validate_barcode(raw, "gtin")
+    if not checked["valid"]:
+        return None
+    return raw[1:] if len(raw) == 14 and raw.startswith("0") else raw
+
+
 def _table_names(conn) -> set[str]:
     return set(inspect(conn).get_table_names())
 
