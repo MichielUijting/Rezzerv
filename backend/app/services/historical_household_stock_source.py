@@ -12,7 +12,7 @@ import json
 
 from sqlalchemy import text
 from app.services.receipt_weight_party import (
-    is_weight_party, stock_units_for_receipt, original_weight_label,
+    is_weight_party, stock_units_for_receipt, original_weight_label, source_mass_description,
 )
 
 from app.receipt_ingestion.receipt_line_semantics import derive_receipt_line_semantics
@@ -254,14 +254,17 @@ def load_automatic_historical_stock(conn, *, household_id: str) -> dict:
         if not row.get("sha256_hash"):
             excluded += 1
             continue
-        if _is_weight_party(row.get("quantity"), row.get("unit"), digital_receipt=_is_digital_purchase(row)):
+        # Unproven precise source mass is NOT a verified fixed package factor.
+        if (_is_weight_party(row.get("quantity"), row.get("unit"), digital_receipt=_is_digital_purchase(row))
+                or source_mass_description(row.get("quantity"), row.get("unit")) is not None):
             weighted_articles.add(article_id)
         purchases.append({
             "household_id": owner,
             "household_article_id": article_id,
             "purchase_date": day.isoformat(),
             "quantity": quantity,
-            "original_weight": original_weight_label(row.get("quantity"), row.get("unit")),
+            "original_weight": (original_weight_label(row.get("quantity"), row.get("unit"))
+                                or source_mass_description(row.get("quantity"), row.get("unit"))),
             "receipt_id": str(row["receipt_table_id"]),
             "line_id": str(row["line_id"]),
             "raw_sha": str(row["sha256_hash"]),
