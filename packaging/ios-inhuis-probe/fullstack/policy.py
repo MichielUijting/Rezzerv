@@ -67,6 +67,26 @@ def allowed_api(method, target, body=b""):
                 }
             except (ValueError, TypeError):
                 return False
+        if method == "PUT" and path == "/api/household-articles/p0-almost-out-recalculation-article/settings":
+            import json
+            try:
+                data = json.loads(body)
+                return (isinstance(data, dict) and
+                        data.get("min_stock") == 2 and data.get("ideal_stock") == 4 and
+                        len(body) < 2000)
+            except (ValueError, TypeError):
+                return False
+        if method == "POST" and path == "/api/household-articles/p0-almost-out-recalculation-article/inventory-events":
+            import json
+            try:
+                return json.loads(body) == {
+                    "inventory_id": "p0-almost-out-recalculation-inventory",
+                    "article_name": "P0 Historische Herberekening",
+                    "quantity": 4, "event_type": "adjustment",
+                    "note": "Exact aantal aangepast via mobiel artikeldetail.",
+                }
+            except (ValueError, TypeError):
+                return False
         if method == "POST" and path == "/api/household-articles/canonical-day-bananas/inventory-events":
             import json
             try:

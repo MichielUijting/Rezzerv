@@ -109,12 +109,15 @@ import sys
 sys.path.insert(0, str(Path(os.environ["GITHUB_WORKSPACE"])/"backend"/"tests"))
 from p0_unpacking_fixture import prepare
 from p0_kassa_review_fixture import prepare as prepare_kassa
+from p0_almost_out_recalculation_fixture import prepare as prepare_almost_out
 unpack = prepare()
 kassa = prepare_kassa()
+almost_out = prepare_almost_out()
 print("::add-mask::"+unpack["password"])
 print("::add-mask::"+kassa["password"])
+print("::add-mask::"+almost_out["password"])
 f={"email":"ios-probe-"+os.environ["GITHUB_RUN_ID"]+"-"+os.environ["GITHUB_RUN_ATTEMPT"]+"@example.com",
-   "password":"Ios-"+secrets.token_urlsafe(24)+"!9", "household":"Inhuis iOS CI test", "unpack":unpack, "kassa":kassa}
+   "password":"Ios-"+secrets.token_urlsafe(24)+"!9", "household":"Inhuis iOS CI test", "unpack":unpack, "kassa":kassa, "almost_out":almost_out}
 (Path(os.environ["IOS_CI_TMP"])/"fixture.json").write_text(json.dumps(f))
 print("::add-mask::"+f["password"])
 PY
@@ -181,7 +184,7 @@ for i in $(seq 1 240); do
     sleep 2
 done
 cat "$IOS_CI_TMP/proxy.log"
-for name in 01-login 02-registration 03-onboarding 04-login-after-logout 05-dashboard 06-voorraad 07-bijna-op 08-instellingen 09-winkelen 10-instellingen-opslaan 11-meer 12-gevulde-voorraad 13-artikeldetail 14-uitpakken 15-uitpakken-verwerkt 16-kassa-bonnen 17-kassa-regel 18-kassa-goedgekeurd; do
+for name in 01-login 02-registration 03-onboarding 04-login-after-logout 05-dashboard 06-voorraad 07-bijna-op 08-instellingen 09-winkelen 10-instellingen-opslaan 11-meer 12-gevulde-voorraad 13-artikeldetail 14-uitpakken 15-uitpakken-verwerkt 16-kassa-bonnen 17-kassa-regel 18-kassa-goedgekeurd 19-bijna-op-gevuld 20-bijna-op-herberekend; do
     test -s "$IOS_CI_EVIDENCE/$name.png"
 done
 # Reuse the existing real PostgreSQL authority to prove persisted onboarding.
@@ -219,4 +222,42 @@ with engine.begin() as conn:
     assert len(items) == 1 and bool(items[0]['is_validated']) and float(items[0]['quantity']) == 1, items
 print('INHUIS_IOS_KASSA_MANUAL_LINE_POSTGRESQL_GREEN')
 PY
+# Verify the canonical P0 almost-out historical replay using the actual
+# production mobile-action note rather than the desktop browser-action note.
+python - <<'PY' | tee "$IOS_CI_EVIDENCE/almost-out-proof.txt"
+from decimal import Decimal
+from sqlalchemy import text
+from app.db import engine
+from p0_almost_out_recalculation_fixture import (
+    HOUSEHOLD_ID, ARTICLE_ID, INVENTORY_ID,
+    PURCHASE_EVENT_ID, CONSUME_EVENT_ID, TARGET_QUANTITY,
+)
+with engine.begin() as conn:
+    stock = conn.execute(text("""
+        SELECT aantal FROM inventory WHERE household_id=:h AND
+        household_article_id=:a AND id=:i
+    """), {'h':HOUSEHOLD_ID,'a':ARTICLE_ID,'i':INVENTORY_ID}).scalar_one()
+    assert Decimal(str(stock)) == TARGET_QUANTITY
+    rows = conn.execute(text("""
+        SELECT id,event_type,source,note,old_quantity,new_quantity
+        FROM inventory_events WHERE household_id=:h AND household_article_id=:a
+        ORDER BY effective_at,event_priority,COALESCE(source_reference,''),
+                 COALESCE(source_line_id,''),id
+    """),{'h':HOUSEHOLD_ID,'a':ARTICLE_ID}).mappings().all()
+    assert len(rows) == 3, rows
+    correction,purchase,consume = rows
+    assert correction['event_type'] == 'manual_adjustment'
+    assert correction['source'] == 'manual_inventory_api'
+    assert correction['note'] == 'Exact aantal aangepast via mobiel artikeldetail.'
+    assert Decimal(str(correction['old_quantity'])) == 0
+    assert Decimal(str(correction['new_quantity'])) == 3
+    assert purchase['id'] == PURCHASE_EVENT_ID
+    assert Decimal(str(purchase['old_quantity'])) == 3
+    assert Decimal(str(purchase['new_quantity'])) == 6
+    assert consume['id'] == CONSUME_EVENT_ID
+    assert Decimal(str(consume['old_quantity'])) == 6
+    assert Decimal(str(consume['new_quantity'])) == 4
+print('INHUIS_IOS_ALMOST_OUT_CANONICAL_POSTGRESQL_GREEN')
+PY
+grep -F INHUIS_IOS_ALMOST_OUT_CANONICAL_POSTGRESQL_GREEN "$IOS_CI_EVIDENCE/almost-out-proof.txt"
 echo INHUIS_IOS_NATIVE_FULLSTACK_GREEN

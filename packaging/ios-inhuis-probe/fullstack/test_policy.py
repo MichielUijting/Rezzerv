@@ -40,6 +40,14 @@ class PolicyTest(unittest.TestCase):
         self.assertFalse(allowed_api("PATCH", "/api/receipts/f3-kassa-receipt-l4-review-financial/lines/id",
             b'{"article_name":"Test - iOS gecontroleerd","is_validated":true}'))
 
+    def test_canonical_almost_out_changes(self):
+        self.assertTrue(allowed_api("POST",
+            "/api/household-articles/p0-almost-out-recalculation-article/inventory-events",
+            b'{"inventory_id":"p0-almost-out-recalculation-inventory","article_name":"P0 Historische Herberekening","quantity":4,"event_type":"adjustment","note":"Exact aantal aangepast via mobiel artikeldetail."}'))
+        self.assertFalse(allowed_api("POST",
+            "/api/household-articles/p0-almost-out-recalculation-article/inventory-events",
+            b'{"inventory_id":"unexpected","quantity":4}'))
+
     def test_retailer_writes_and_launch_denied(self):
         for method, path, body in [
             ("POST", "/api/receipts/retailers/ah/connect", b""),
