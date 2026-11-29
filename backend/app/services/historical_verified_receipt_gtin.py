@@ -11,6 +11,7 @@ from collections import defaultdict
 from sqlalchemy import bindparam, text
 
 from app.services.receipt_stock_review_service import _checked_gtin_key
+from app.services.barcode_scope_service import classify_barcode_scope
 
 
 def verified_uncataloged_groups(conn, *, household_id, cutoff, articles):
@@ -68,7 +69,9 @@ def verified_uncataloged_groups(conn, *, household_id, cutoff, articles):
             continue
         raw_barcode = str(row.get("barcode") or "").strip()
         checked = _checked_gtin_key(raw_barcode)
-        if checked:
+        # A valid checksum does not give a restricted-circulation barcode
+        # cross-retailer identity authority. Reuse the Catalogus scope rule.
+        if checked and classify_barcode_scope(checked)["scope"] == "global_candidate":
             observed[article_id].add(checked.zfill(14))
             source_codes[article_id].add(str(row["source_path"]))
         elif raw_barcode:
@@ -86,7 +89,9 @@ def verified_uncataloged_groups(conn, *, household_id, cutoff, articles):
         stored_barcode = str(article.get("barcode") or "").strip()
         if stored_barcode:
             stored_gtin = _checked_gtin_key(stored_barcode)
-            if not stored_gtin or stored_gtin.zfill(14) != gtin:
+            if (not stored_gtin
+                    or classify_barcode_scope(stored_gtin)["scope"] != "global_candidate"
+                    or stored_gtin.zfill(14) != gtin):
                 continue
         groups[gtin].append(article)
 

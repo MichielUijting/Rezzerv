@@ -150,3 +150,52 @@ def test_confirmed_catalog_tuple_can_reconcile_unlinked_owner_but_preserves_pref
     assert _comparable(anchor, unlinked, confirmed_catalog=True)
     assert not _comparable(anchor, {**unlinked, "favorite_store": "Lidl"}, confirmed_catalog=True)
     assert not _comparable(anchor, {**unlinked, "consumable": False}, confirmed_catalog=True)
+
+
+def test_restricted_circulation_gtin_never_merges_across_retailers():
+    """AH + Jumbo do not make a checksum-valid shop-internal code global proof."""
+    from app.services.barcode_identity_service import validate_barcode
+    from app.services.barcode_scope_service import classify_barcode_scope
+    from app.services.gtin_validation_service import calculate_gtin_check_digit
+    from app.services.historical_verified_receipt_gtin import verified_uncataloged_groups
+
+    class Rows:
+        def __init__(self, values):
+            self.values = values
+
+        def mappings(self):
+            return self
+
+        def all(self):
+            return self.values
+
+    class Conn:
+        def __init__(self, barcode):
+            self.barcode = barcode
+
+        def execute(self, sql, params):
+            assert "rt.household_id=:household_id" in str(sql)
+            assert params["household_id"] == "own-household"
+            assert set(params["article_ids"]) == {"first", "second"}
+            return Rows([
+                {"matched_article_id": "first", "barcode": self.barcode,
+                 "matched_global_product_id": None, "source_path": "ah"},
+                {"matched_article_id": "second", "barcode": self.barcode,
+                 "matched_global_product_id": None, "source_path": "jumbo"},
+            ])
+
+    # Both 02 and 20 are GS1 restricted circulation, despite a valid checksum.
+    for prefix in ("02", "20", "29"):
+        body = prefix + "0" * 10
+        restricted = body + str(calculate_gtin_check_digit(body))
+        assert validate_barcode(restricted, "gtin")["valid"]
+        assert classify_barcode_scope(restricted)["scope"] == "restricted"
+        for stored in (None, restricted):
+            articles = [
+                {"id": "first", "global_product_id": None, "barcode": stored},
+                {"id": "second", "global_product_id": None, "barcode": stored},
+            ]
+            assert verified_uncataloged_groups(
+                Conn(restricted), household_id="own-household",
+                cutoff="2026-11-28", articles=articles,
+            ) == []

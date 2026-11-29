@@ -62,3 +62,76 @@ De eerder lokale strikte reader `_confirmed_catalog_product_for_receipt` is inmi
 - `docs/project/ARTICLE-SYNONYMS.md`
 - `docs/architecture/household-article-single-source-contract.md`
 - `docs/project/PR3-AUTOMATISCHE-HISTORISCHE-VOORRAAD.md`
+
+
+## Controleerbare functiematrix — code-audit 29 november 2026
+
+Deze matrix beschrijft de bestaande beslis- en schrijfgrenzen op de gecontroleerde
+Draft-head `be023028bba477471e774948c9f3930ee8d15545`. **Beslissingen** en **contextafhankelijke adapters**
+zijn niet hetzelfde; gelijke data-objecten geven niet automatisch een
+uitwisselbaar bewijsniveau. Verdere runtimebewijzen volgen uit de genoemde
+tests/gates. Deze audit is geen toestemming om productiegegevens te wijzigen.
+
+| Functionele beslissing | Één aangewezen autoriteit (bestand/functie) | Concrete afnemer, overlap of grens | Conclusie / wijziging |
+| --- | --- | --- | --- |
+| GS1 controlecijfer | `backend/app/services/gtin_validation_service.py::calculate_gtin_check_digit` | `barcode_identity_service.calculate_gtin_check_digit` is compatibiliteitswrapper; `validate_barcode` doet type/lengte; `receipt_stock_review_service._checked_gtin_key` verwijst via `barcode_identity_service.strict_receipt_gtin_key` door | Eén rekenalgoritme; geen retailer-SKU als GTIN; `test_gtin_validation_service.py` bewaakt beide API's |
+| Mondiaal of beperkt barcodebereik | `barcode_scope_service.classify_barcode_scope` na `barcode_identity_service.validate_barcode` | `catalog_identity_resolution_service.resolve_catalog_identity` blokkeert restricted code als globale lookup; **`historical_verified_receipt_gtin.verified_uncataloged_groups` accepteerde daarvoor slechts checksum** | **Hersteld in deze audit:** de historische bewijsadapter raadpleegt dezelfde scopeautoriteit bij bron- en opgeslagen code; restricted code geeft geen kruiswinkel-merge; `test_historical_household_duplicate_repair.py` |
+| Retailerbron, bonnaam, origineel SKU | `retailer_receipts/normalizer.py::clean_lidl_transaction_label` voor Lidl-betalingsstaart; `external_article_product_link_service.normalize_external_link_receipt_text` en `normalize_external_link_article_code` voor centrale bewijsvelden | `receipt_stock_review_service._confirmed_catalog_product_for_receipt` reinigt uitsluitend de retailerspecifieke bron en delegeert; `find_proven_store_sku_household_article_id` doet een **huishoudelijke reeds-bevestigde** SKU-/naam-/barcodevergelijking | Verschillende bronnormalisatie versus centrale identiteitsnormalisatie bewust gescheiden; winkelcode is nooit mondiale GTIN |
+| Algemene bewezen Catalogusidentiteit | `catalog_identity_resolution_service.resolve_catalog_identity` met bevestigde links uit `external_article_product_link_service`; expliciete creatie/bevestiging via `catalog_identity_confirmation_service.confirm_scanned_retailer_identity` en bevoegde linkroute | `catalog_identity_live_repair_service.repair_household_articles_for_confirmed_store_code` is huishoudaanhechting, geen eigen productmatcher; `ed2_receipt_family_link_service.confirm_courgette_receipt` is expliciete, geautoriseerde tuple-bevestiging | Centrale ID alleen uit bewezen unieke relaties; code-only route niet toepassen op onbevestigde bontekst |
+| Strikt bevestigde bonidentiteit | `catalog_identity_resolution_service.resolve_strict_confirmed_receipt_identity` | `receipt_stock_review_service._confirmed_catalog_product_for_receipt` dunne adapter; `historical_household_duplicate_repair._confirmed_catalog_candidates` is uitsluitend een bewijsconsument | Strikte winkel + bontekst + winkelcode + eventuele consistente GTIN, afzonderlijke veilige modus binnen dezelfde Catalogusautoriteit; negatieve `test_catalog_identity_resolution_service.py` |
+| Productsynoniemen en productfamilies | `article_synonym_service.confirm_pairs` / `confirmed_pairs` voor opgeslagen bevestiging; `synonym_product_family_rules.verified_package_ratio` voor veilige factor | `synonym_auto_consume_identity.confirmed_household_synonym_group` en `synonym_auto_consume_service._verified_household_package_factors` zijn huishouduitvoering op bevestigde centrale relaties | Geen synoniemschrijver in historische onboarding; suggesties, expliciet bevestigde relaties en per-productdag consumptie blijven afzonderlijk |
+| Centrale GS1 GPC / CBS | `gpc_article_assignment_service` en bestaande GPC-catalogusservices voor GS1; `cbs_classification_authority.validate_cbs_code` / `validate_cbs_reference` met `cbs_classification_service` voor CBS | `article_workqueue_service.project_classification_tasks` projecteert taken, schrijft geen alternatieve classificaties | GS1 en CBS zijn aparte metadata-autoriteiten; `classification_pending` is niet automatisch bewezen matching |
+| Huishoudelijk verbruikskenmerk | `household_consumable_review.record_explicit_consumable_review` en `fill_unknown_catalog_consumables` voor herkomstgevoelige wijziging; `product_day_auto_consume_service.resolve_auto_consume_effective_mode` voor effectieve modus | `product_taxonomy_store.infer_food_consumable_from_seed` geeft alleen een hint voor onbekende waarde; `temporary_consumable_automation_policy` bewaakt de legacy-herkomstgrens | `consumable` is geen GS1/CBS, vroegere expliciete/ongekende FALSE blijft onaangetast |
+| Huishoudartikel bepalen/aanmaken | `receipt_stock_review_service.resolve_stock_household_article` plus canonieke household-create/lookup-invoer in `main`; `household_articles.id` blijft anker | Actuele Kassa/Uitpakken en `historical_household_stock_writer._prepare_historical_article_links` gebruiken dezelfde resolver; `catalog_identity_live_repair_service` schrijft alleen bewezen link naar bestaand artikel | Geen nieuwe naamgebaseerde huishoudidentiteitsautoriteit, geen tweede huishoud-ID |
+| Huishoudelijke doublures herstellen | `historical_household_duplicate_repair.repair_proven_historical_household_duplicates` en `historical_verified_receipt_gtin.verified_uncataloged_groups` | De live Catalogusrepair koppelt een product; deze historische transactie verlegt uitsluitend aantoonbaar veilige huishoudverwijzingen, onder `_block_existing_business_history`, `_expire_unreferenced_owned_baseline` en savepoint | **Bewust gescheiden schrijftaken.** Geen automatische centrale productmerge, geen aanname dat dezelfde naam dezelfde identiteit is |
+| Bronbon, historische periode, actuele Kassa | `receipt_historical_import_policy.classify_receipt_for_household` / `historical_history_start_date`, bestaande receipt-status-/queue- en `receipt_inventory_lifecycle_service` | `retailer_receipts/normalizer.py::normalize_retailer_receipt` voert bronmapping uit; `historical_household_stock_source.load_automatic_historical_stock` leest historische bewijsregels | Bron-ACK, bonopslag, Kassa-goedkeuring, voorraadmutatie en historische projectie zijn **verschillende** statussen |
+| Voorraad, synoniemafboeking en koopritme | `product_day_auto_consume_service.compute_product_day_auto_deduction`, `synonym_auto_consume_service.plan_confirmed_synonym_deduction`, `historical_household_stock_replay.replay_historical_stock`, bestaande `temporal_inventory_service.reconcile_inventory_total` | `historical_household_stock_writer.refresh_automatic_historical_stock` is één transactionele historische onderhoudsschrijver met koopritme-`_sync_historical_purchase_cadences`, geen algemene tweede live-aankoopwriter | Historisch berekende beginsituatie en live voorraadboekingen gescheiden, maar dezelfde modus-/synoniemautoriteiten; bestaande handmatige en actuele events beschermen |
+| Artikelbeheer-Werkvoorraad | `article_workqueue_service.load_identification_workqueue` / `load_classification_workqueue` als centrale read-only projectie, bestaande Artikelbeheer-werkgebieden voor bevoegde writes | Historische audit `historical_onboarding_repair_audit` is huishoudgebonden **diagnostisch** en geen tweede centraal takenregister; `retailer_history_progress` toont importvoortgang en geen matchautoriteit | Geen tweede werkvoorraad of automatische privilege-escalatie vanuit huishouden/onboarding |
+
+### Drie verschillende soorten doublures
+
+1. **Programmalogica:** herstel door een beslisalgoritme bij zijn bestaande
+   autoriteit onder te brengen en oude interfaces te adapteren, met regressietests.
+   De gedeelde GTIN-checksum en de strikte bon-Catalogusresolver zijn al
+   geconsolideerd; deze audit sluit het resterende restricted-scope-gat in de
+   *historische verificatie* zonder een nieuw scopealgoritme te introduceren.
+2. **Centrale Catalogusproducten:** eenzelfde bewezen mondiale GTIN mag geen
+   tweede centraal product krijgen. Dat vereist de bestaande unieke-identiteit-,
+   confirmatie- en correctieprocedures; een huishoudmerge corrigeert dit niet.
+3. **Huishoudartikelen:** object-ID, huishoudgrens, handmatige keuzes, bronbonnen,
+   voorraad en referenties moeten afzonderlijk gecontroleerd worden. De
+   historisch gespecialiseerde reparatie blijft fail-closed. Geen generieke
+   naam-/barcode-/Catalogusproductmerge en geen migratie naar aanleiding van
+   alleen deze code-audit.
+
+### Auditsporen, verplichte checks en toekomstige wijzigingen
+
+- Gerichte autoriteitscontracten:
+  `backend/tests/test_gtin_validation_service.py`,
+  `test_catalog_identity_resolution_service.py`,
+  `test_receipt_stock_review_service.py`,
+  `test_historical_household_duplicate_repair.py`,
+  `test_household_consumable_classification_provenance.py`.
+- Werkelijke PostgreSQL keten inclusief AH/Lidl/Jumbo en idempotentie:
+  `backend/tests/receipt_historical_postgresql_selftest.py`, aangeroepen door
+  `.github/workflows/pr732-historical-repair-postgresql-validation.yml`.
+  Gespecialiseerde synoniem A-B-C, CBS en autorisatiechecks blijven
+  onafhankelijk verplicht.
+- Elke nieuwe retailer houdt bonbron- en huishoudbevoegdheid in de adapter,
+  roept de centrale **bevestigde** Catalogusbeslissing aan, gebruikt
+  `resolve_stock_household_article` en de bestaande Kassa-/historische
+  voorraadketen. Nieuwe algoritmen in `historical_*`, `jumbo_*`, `lidl_*`
+  of onboarding worden in code review afgewezen als bestaande autoriteit kan
+  worden hergebruikt. Een restricted code mag niet door een geldige checksum
+  tot kruiswinkelidentiteit worden gepromoveerd.
+- F7 Fast en F7 Full zijn verschillend bewijs: Full alleen op definitieve
+  exacte head-SHA conform niveau L. CI-success is geen PO-acceptatie.
+
+### Openstaande feitelijke bewijsgrenzen
+
+Deze matrix is een statische code-/contractreview. Zonder groen bewijs op
+de *na deze correctie verkregen* commit zijn er nog geen finale uitspraken
+over de PostgreSQL-test, versie-/migratiecompatibiliteit, F7 Full, Android
+APK of daadwerkelijke PO-voorraadgegevens mogelijk. Historisch datamergen
+mag pas op actuele, voldoende bewezen records gebeuren; onbekende handmatige
+`consumable`-herkomst blijft een expliciete blokkade.
