@@ -16,6 +16,7 @@ from typing import Any
 from sqlalchemy import inspect, text
 
 from app.services.barcode_scope_service import classify_barcode_scope
+from app.services.gtin_validation_service import calculate_gtin_check_digit as _canonical_gtin_check_digit
 from app.services.gpc_local_catalog_service import classify_gpc_product
 from app.services.off_search_service import lookup_off_product_by_gtin
 from app.services.product_inventory_group_store import (
@@ -37,13 +38,8 @@ def normalize_barcode_input(value: Any) -> str:
 
 
 def calculate_gtin_check_digit(body: str) -> int:
-    if not body or not body.isdigit():
-        raise ValueError("GTIN-basis moet uitsluitend uit cijfers bestaan")
-    total = 0
-    for position, character in enumerate(reversed(body), start=1):
-        multiplier = 3 if position % 2 == 1 else 1
-        total += int(character) * multiplier
-    return (10 - (total % 10)) % 10
+    """Backward-compatible Catalogus API; one shared GS1 implementation."""
+    return _canonical_gtin_check_digit(body)
 
 
 def validate_barcode(value: Any, declared_type: str = "gtin") -> dict[str, Any]:
