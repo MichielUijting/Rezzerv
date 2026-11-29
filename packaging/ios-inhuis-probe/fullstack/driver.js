@@ -8,7 +8,7 @@ let checkpointName = '01-login'
 async function waitFor(predicate, label) {
   const deadline = Date.now() + 60000
   while (Date.now() < deadline) {
-    const value = predicate()
+    const value = await predicate()
     if (value) return value
     await sleep(150)
   }
@@ -105,6 +105,35 @@ async function articleDetail(fixture) {
   await element('mobile-article-detail-page')
   await waitFor(()=>document.querySelector('.rz-mobile-article-name')?.textContent.includes(fixture.unpack.article_name),'article detail name')
   await checkpoint('13-artikeldetail')
+  // The canonical day-article fixture starts with quantity 3. Test all three
+  // existing mobile stock controls against the real, household-scoped ledger.
+  const articleId = fixture.unpack.article_id
+  const initial = Number(fixture.unpack.existing_quantity)
+  const stock = async () => {
+    const data = await json('/api/dev/inventory-preview?household_article_id='+encodeURIComponent(articleId))
+    const rows = (data.rows || []).filter(x => x.household_article_id === articleId)
+    return rows.reduce((n, row) => n + Number(row.aantal || 0), 0)
+  }
+  if (await stock() !== initial) throw Error('Unexpected initial fixture stock')
+  await click('mobile-article-stock-plus')
+  await waitFor(async () => await stock() === initial + 1, 'increment stock persisted')
+  await waitFor(() => !id('mobile-article-stock-minus')?.disabled, 'decrement stock unlocked')
+  await click('mobile-article-stock-minus')
+  await waitFor(async () => await stock() === initial, 'decrement stock persisted')
+  const quantity = await element('mobile-article-stock-value')
+  if (!(quantity instanceof HTMLInputElement) || quantity.inputMode !== 'decimal') {
+    throw Error('Mobile numeric decimal input missing')
+  }
+  quantity.focus()
+  await fillNode(quantity, '3.75')
+  quantity.blur()
+  await waitFor(async () => await stock() === 3.75, 'exact decimal stock persisted')
+  const resetInput = await element('mobile-article-stock-value')
+  resetInput.focus()
+  await fillNode(resetInput, String(initial))
+  resetInput.blur()
+  await waitFor(async () => await stock() === initial, 'restore canonical fixture stock')
+  // This driver can verify DOM focus/blur, not the physical native keyboard.
   move('unpacking','/kassabonnen/batch/'+encodeURIComponent(fixture.unpack.batch_id))
 }
 async function run() {

@@ -16,11 +16,17 @@ class PolicyTest(unittest.TestCase):
         self.assertTrue(allowed_api("PUT", "/api/shopping-list/items/synthetic-id"))
         self.assertTrue(allowed_api("DELETE", "/api/shopping-list/items/synthetic-id"))
         self.assertTrue(allowed_api("POST", "/api/shopping-list/complete"))
+        self.assertTrue(allowed_api("POST", "/api/household-articles/canonical-day-bananas/inventory-events",
+            b'{"inventory_id":"p0-unpacking-day-article-inventory","article_name":"Bananen","event_type":"adjustment","note":"Exact aantal aangepast via mobiel artikeldetail.","quantity":3.75}'))
         self.assertTrue(allowed_api("PUT", "/api/household/almost-out-settings"))
         self.assertTrue(allowed_api("POST", "/api/purchase-import-batches/p0-unpacking-day-article-batch/process"))
         self.assertFalse(allowed_api("POST", "/api/purchase-import-batches/other/process"))
         self.assertFalse(allowed_api("DELETE", "/api/shopping-list/items/../../other"))
         self.assertFalse(allowed_api("POST", "/api/shopping-list/complete?external=1"))
+        self.assertFalse(allowed_api("POST", "/api/household-articles/other/inventory-events",
+            b'{"inventory_id":"p0-unpacking-day-article-inventory","quantity":3}'))
+        self.assertFalse(allowed_api("POST", "/api/household-articles/canonical-day-bananas/inventory-events",
+            b'{"inventory_id":"other","article_name":"Bananen","event_type":"adjustment","quantity":3.75}'))
 
     def test_retailer_writes_and_launch_denied(self):
         for method, path, body in [

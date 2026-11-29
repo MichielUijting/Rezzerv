@@ -40,6 +40,22 @@ def allowed_api(method, target, body=b""):
         except (ValueError, UnicodeError):
             return False
     if not u.query:
+        if method == "POST" and path == "/api/household-articles/canonical-day-bananas/inventory-events":
+            import json
+            try:
+                data = json.loads(body)
+                return (data.get("inventory_id") == "p0-unpacking-day-article-inventory"
+                        and data.get("article_name") == "Bananen"
+                        and data.get("event_type") in ("consume", "adjustment")
+                        and data.get("note") in (
+                            "Voorraad verhoogd via mobiel artikeldetail.",
+                            "Voorraad verlaagd via mobiel artikeldetail.",
+                            "Exact aantal aangepast via mobiel artikeldetail.",
+                        )
+                        and type(data.get("quantity")) in (int, float)
+                        and 0 <= data["quantity"] <= 10)
+            except (ValueError, TypeError, AttributeError):
+                return False
         if (method, path) in {("POST", "/api/shopping-list/items"),
                               ("POST", "/api/shopping-list/complete"),
                               ("PUT", "/api/household/almost-out-settings"),
