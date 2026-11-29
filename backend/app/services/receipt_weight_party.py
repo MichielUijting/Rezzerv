@@ -23,3 +23,75 @@ def is_weight_party(quantity_raw, unit_raw) -> bool:
     return bool(match and amount != amount.to_integral_value()
                 and amount == Decimal(match.group(1).replace(",", ".")))
 
+
+
+# Only explicit physical purchase units count. Retailer descriptions such as
+# "500 g" may describe ONE fixed package, not 500 purchased units.
+COUNT_UNITS = frozenset({
+    "", "stuk", "stuks", "st", "pcs", "piece", "pieces",
+    "pak", "pakken", "verpakking", "verpakkingen", "blik", "blikken",
+    "pot", "potten", "fles", "flessen", "zak", "zakken",
+    "doos", "dozen", "rol", "rollen", "tube", "tubes", "bus", "bussen",
+    "bak", "bakje", "bakjes", "tray", "trays", "set", "sets",
+})
+VOLUME_UNITS = frozenset({
+    "ml", "milliliter", "milliliters", "cl", "dl",
+    "l", "liter", "liters",
+})
+PACKAGE_SIZE_LABEL = re.compile(
+    r"^(?:[0-9]+(?:[.,][0-9]+)?)\\s*(?:kg|g|gram|l|liter|ml|cl|dl|st|stuk|stuks)$"
+)
+MULTIPACK_DESCRIPTION = re.compile(
+    r"^[0-9]+\\s*(?:st|stuk|stuks|x)\\s*[0-9]+(?:[.,][0-9]+)?\\s*(?:ml|cl|dl|l|liter|g|kg)$"
+)
+
+
+def stock_units_for_receipt(quantity_raw, unit_raw, *, historical=False,
+                            digital_receipt=False) -> int | None:
+    """One shared physical-unit decision for current and historical receipts.
+
+    None means no proven count. No fallback to one package is permitted for
+    missing, negative, fractional-piece or unknown source quantities.
+    """
+    if is_weight_party(quantity_raw, unit_raw):
+        return 1
+    if isinstance(quantity_raw, bool) or quantity_raw is None or str(quantity_raw).strip() == "":
+        return None
+    try:
+        amount = Decimal(str(quantity_raw))
+    except (InvalidOperation, ValueError, TypeError):
+        return None
+    if not amount.is_finite() or amount <= 0 or amount > 10000:
+        return None
+    unit = str(unit_raw or "").strip().lower()
+    if unit in WEIGHT_UNITS:
+        return None  # Invalid mass may never fall back to a package count.
+    if historical:
+        valid_count_unit = unit in (COUNT_UNITS - {""})
+        valid_digital_package = digital_receipt and (
+            not unit or (len(unit) <= 32 and PACKAGE_SIZE_LABEL.fullmatch(unit))
+        )
+        if not (valid_count_unit or valid_digital_package):
+            return None
+    elif unit in VOLUME_UNITS:
+        # Existing live contract: volume is a package, not a stock volume.
+        return 1
+    elif not (unit in COUNT_UNITS or PACKAGE_SIZE_LABEL.fullmatch(unit)
+              or MULTIPACK_DESCRIPTION.fullmatch(unit)):
+        return None
+    if amount != amount.to_integral_value():
+        return None
+    return int(amount)
+
+
+def original_weight_label(quantity_raw, unit_raw) -> str | None:
+    """Source mass shown as ORIGINAL purchase weight, never remaining stock."""
+    if not is_weight_party(quantity_raw, unit_raw):
+        return None
+    amount = Decimal(str(quantity_raw))
+    value = format(amount, "f").rstrip("0").rstrip(".") if "." in format(amount, "f") else format(amount, "f")
+    unit = str(unit_raw or "").strip().lower()
+    if unit in WEIGHT_UNITS:
+        return f"{value} {unit}"
+    # A source label like '0.122 kg' is itself independently verified.
+    return unit
