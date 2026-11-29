@@ -1,0 +1,8 @@
+{
+  "appId": "nl.inhuis.iosprobe",
+  "appName": "Inhuis (iOS-proef)",
+  "webDir": "dist",
+  "server": {
+    "cleartext": false
+  }
+}

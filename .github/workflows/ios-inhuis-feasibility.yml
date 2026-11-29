@@ -1,0 +1,67 @@
+name: Inhuis iOS isolated feasibility
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'packaging/ios-inhuis-probe/**'
+      - '.github/workflows/ios-inhuis-feasibility.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  simulator:
+    runs-on: macos-26
+    timeout-minutes: 35
+    defaults:
+      run:
+        working-directory: packaging/ios-inhuis-probe
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify offline fixture contract
+        run: npm test
+      - name: Resolve first probe dependency lock and audit
+        run: |
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          npm ci --no-audit --no-fund
+          npm audit --audit-level=high
+      - name: Generate native iOS project
+        run: |
+          xcodebuild -version
+          xcodebuild -version | awk '/^Xcode / { split($2,v,"."); if (v[1] >= 26) ok=1 } END { exit !ok }'
+          npm run build
+          npx --no-install cap add ios --packagemanager SPM
+          npx --no-install cap sync ios
+      - name: Build unsigned iPhone simulator app
+        run: |
+          set -euo pipefail
+          xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/inhuis-ios" CODE_SIGNING_ALLOWED=NO build
+          test -f "$RUNNER_TEMP/inhuis-ios/Build/Products/Debug-iphonesimulator/App.app/Info.plist"
+      - name: Install and launch in an available iPhone simulator
+        run: |
+          set -euo pipefail
+          DEVICE=$(xcrun simctl list devices available -j | node -e 'let s="";process.stdin.on("data",x=>s+=x);process.stdin.on("end",()=>{const d=Object.entries(JSON.parse(s).devices).filter(([k])=>k.includes("iOS-26")).flatMap(([,v])=>v).find(x=>x.isAvailable&&x.name.startsWith("iPhone"));if(!d)process.exit(1);console.log(d.udid)})')
+          test -n "$DEVICE"
+          xcrun simctl boot "$DEVICE"
+          xcrun simctl bootstatus "$DEVICE" -b
+          APP="$RUNNER_TEMP/inhuis-ios/Build/Products/Debug-iphonesimulator/App.app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")" = nl.inhuis.iosprobe
+          xcrun simctl install "$DEVICE" "$APP"
+          xcrun simctl launch "$DEVICE" nl.inhuis.iosprobe
+          mkdir -p "$RUNNER_TEMP/inhuis-ios-evidence"
+          xcrun simctl io "$DEVICE" screenshot "$RUNNER_TEMP/inhuis-ios-evidence/launch.png"
+          echo INHUIS_IOS_SIMULATOR_LAUNCH_GREEN
+      - name: Package simulator-only proof
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent "$RUNNER_TEMP/inhuis-ios/Build/Products/Debug-iphonesimulator/App.app" "$RUNNER_TEMP/inhuis-ios-evidence/Inhuis-iOS-simulator.zip"
+          cp package-lock.json "$RUNNER_TEMP/inhuis-ios-evidence/package-lock.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: inhuis-ios-simulator-${{ github.event.pull_request.head.sha || github.sha }}
+          path: ${{ runner.temp }}/inhuis-ios-evidence/
+          if-no-files-found: error
+          retention-days: 7
