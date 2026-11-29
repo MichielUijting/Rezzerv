@@ -36,6 +36,7 @@ jobs:
           npm run build
           npx --no-install cap add ios --packagemanager SPM
           npx --no-install cap sync ios
+          bash prepare-native-assets.sh
       - name: Build unsigned iPhone simulator app
         run: |
           set -euo pipefail
@@ -63,6 +64,49 @@ jobs:
         with:
           name: inhuis-ios-simulator-${{ github.event.pull_request.head.sha || github.sha }}
           path: ${{ runner.temp }}/inhuis-ios-evidence/
+          if-no-files-found: error
+          retention-days: 7
+
+  device-compile:
+    name: Compile unsigned physical iPhone target (not installable)
+    runs-on: macos-26
+    timeout-minutes: 35
+    defaults:
+      run:
+        working-directory: packaging/ios-inhuis-probe
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify offline packaging contracts
+        run: |
+          npm test
+          npm ci --no-audit --no-fund
+      - name: Generate iPhone device project with Inhuis branding
+        run: |
+          npm run build
+          npx --no-install cap add ios --packagemanager SPM
+          npx --no-install cap sync ios
+          bash prepare-native-assets.sh
+      - name: Compile for physical iPhone without code signing
+        run: |
+          set -euo pipefail
+          xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/inhuis-ios-device" CODE_SIGNING_ALLOWED=NO build
+          app="$RUNNER_TEMP/inhuis-ios-device/Build/Products/Release-iphoneos/App.app"
+          test -f "$app/Info.plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = nl.inhuis.iosprobe
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$app/Info.plist")" = Inhuis
+          mkdir -p "$RUNNER_TEMP/inhuis-ios-device-evidence"
+          printf '%s\n' 'Unsigned iPhone compile only. NOT installable. Apple signing, device installation and TestFlight are NOT performed.' > "$RUNNER_TEMP/inhuis-ios-device-evidence/READ-ME.txt"
+          ditto -c -k --sequesterRsrc --keepParent "$app" "$RUNNER_TEMP/inhuis-ios-device-evidence/Inhuis-unsigned-iphone-device.zip"
+          echo INHUIS_IOS_UNSIGNED_IPHONE_COMPILE_GREEN
+      - uses: actions/upload-artifact@v4
+        with:
+          name: inhuis-ios-unsigned-device-${{ github.event.pull_request.head.sha || github.sha }}
+          path: ${{ runner.temp }}/inhuis-ios-device-evidence/
           if-no-files-found: error
           retention-days: 7
 

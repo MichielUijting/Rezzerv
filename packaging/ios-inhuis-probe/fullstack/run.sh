@@ -160,10 +160,11 @@ test "$(curl --silent --output /dev/null --write-out '%{http_code}' --cacert "$I
 # Generate a CI-only config in the disposable checkout; the committed app
 # remains the offline probe. No remote host, arbitrary URL or retailer bridge.
 cd "$probe"
-node -e 'const fs=require("fs");const p="capacitor.config.json";const c=JSON.parse(fs.readFileSync(p));c.server={cleartext:false,url:"https://127.0.0.1:18443"};fs.writeFileSync(p,JSON.stringify(c,null,2)+"\n")'
+INHUIS_IOS_ENV=test INHUIS_IOS_TEST_SERVER_URL=https://127.0.0.1:18443 INHUIS_IOS_TEST_SERVER_HOST=127.0.0.1 INHUIS_IOS_CI_LOOPBACK=true node configure-test-server.mjs
 npm run build
 npx --no-install cap add ios --packagemanager SPM
 npx --no-install cap sync ios
+bash prepare-native-assets.sh
 xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$IOS_CI_TMP/native" CODE_SIGNING_ALLOWED=NO build
 app="$IOS_CI_TMP/native/Build/Products/Debug-iphonesimulator/App.app"
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = nl.inhuis.iosprobe

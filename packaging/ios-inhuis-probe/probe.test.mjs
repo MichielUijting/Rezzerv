@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { nextScreen, platformEvidence } from './probe.mjs'
+import { validatedTestServer } from './server-target.mjs'
 test('local navigation round trip and restart', () => {
   assert.equal(nextScreen('start','open'),'navigation')
   assert.equal(nextScreen('navigation','continue'),'result')
@@ -20,6 +21,18 @@ test('native evidence requires both iOS and a native runtime', () => {
     assert.equal(platformEvidence({isNativePlatform:()=>native,getPlatform:()=>platform}),'not-ios-native')
   }
   assert.equal(platformEvidence({isNativePlatform:()=>true,getPlatform:()=> 'ios'}),'ios-native')
+})
+test('remote test-server contract rejects insecure or ambiguous destinations', () => {
+  assert.equal(validatedTestServer('https://ios-test.example.com:8443/','ios-test.example.com'),
+    'https://ios-test.example.com:8443')
+  for (const value of ['http://ios-test.example.com','https://other.example.com',
+    'https://user:pass@ios-test.example.com','https://ios-test.example.com/api',
+    'https://ios-test.example.com?secret=yes','https://ios-test.example.com/#login']) {
+    assert.throws(() => validatedTestServer(value,'ios-test.example.com'))
+  }
+  assert.throws(() => validatedTestServer('https://127.0.0.1:18443','127.0.0.1'))
+  assert.equal(validatedTestServer('https://127.0.0.1:18443','127.0.0.1',{allowCiLoopback:true}),
+    'https://127.0.0.1:18443')
 })
 test('offline fixture has no network, forms or external browser capability', () => {
   const html=readFileSync(new URL('./index.html',import.meta.url),'utf8')
