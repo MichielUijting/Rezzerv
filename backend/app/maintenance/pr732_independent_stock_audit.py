@@ -16,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 
 from sqlalchemy import text
 from app.db import DATASTORE_KIND, engine, get_runtime_datastore_info
@@ -106,13 +107,26 @@ def _simple_daily_projection(purchases, mode):
     return stock
 
 
-def _household(conn):
-    chosen = str(os.environ.get("REZZERV_AUDIT_HOUSEHOLD_ID") or "").strip()
-    possible = [str(value) for value in conn.execute(text("""
-        SELECT hrc.household_id FROM household_receipt_history_cutovers hrc
+def list_audit_households(conn):
+    """Read-only stable ordinal choice for a local PO without technical UUID input."""
+    rows = conn.execute(text("""
+        SELECT hrc.household_id, hr.naam,
+               (SELECT COUNT(*) FROM receipt_tables rt
+                WHERE rt.household_id=hrc.household_id) AS receipt_count
+        FROM household_receipt_history_cutovers hrc
         JOIN household_registry hr ON hr.id=hrc.household_id
         ORDER BY hrc.household_id
-    """)).scalars().all()]
+    """)).mappings().all()
+    return [
+        {"id": str(row["household_id"]), "name": str(row["naam"] or "Huishouden"),
+         "receipts": int(row["receipt_count"] or 0)}
+        for row in rows
+    ]
+
+
+def _household(conn):
+    chosen = str(os.environ.get("REZZERV_AUDIT_HOUSEHOLD_ID") or "").strip()
+    possible = [item["id"] for item in list_audit_households(conn)]
     if chosen:
         if chosen not in possible:
             raise ValueError("Requested household does not have a cutover in this runtime")
@@ -379,9 +393,30 @@ def main():
     configured = get_runtime_datastore_info()
     if configured.get("policy") != "postgresql-only":
         raise SystemExit("STOP: backend does not enforce postgresql-only runtime")
+    list_mode = len(sys.argv) == 2 and sys.argv[1] == "--list-households"
+    choice = None
+    if not list_mode and len(sys.argv) > 1:
+        if len(sys.argv) != 2 or not sys.argv[1].startswith("--household-index="):
+            raise SystemExit("STOP: only --list-households or --household-index=N is supported")
+        raw_choice = sys.argv[1].split("=", 1)[1]
+        if not raw_choice.isascii() or not raw_choice.isdecimal() or not 1 <= int(raw_choice) <= 10000:
+            raise SystemExit("STOP: invalid household choice")
+        choice = int(raw_choice)
     try:
         with engine.connect() as conn:
             conn.exec_driver_sql("SET TRANSACTION READ ONLY")
+            options = list_audit_households(conn)
+            if list_mode:
+                if not options:
+                    raise ValueError("No household with a historical cutoff")
+                for index, option in enumerate(options, start=1):
+                    print(f"{index}. {option['name']} ({option['receipts']} bonnen)")
+                conn.rollback()
+                return
+            if choice is not None:
+                if choice > len(options):
+                    raise ValueError("Household choice no longer exists; restart the audit")
+                os.environ["REZZERV_AUDIT_HOUSEHOLD_ID"] = options[choice - 1]["id"]
             report = audit(conn)
             conn.rollback()
     except Exception as exc:
