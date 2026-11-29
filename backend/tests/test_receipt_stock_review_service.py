@@ -421,7 +421,7 @@ def test_repeated_identical_store_sku_evidence_is_not_truncated_by_receipt_count
             "CREATE TABLE receipt_sources (id TEXT, household_id TEXT, type TEXT, source_path TEXT)",
             "CREATE TABLE raw_receipts (id TEXT, household_id TEXT, source_id TEXT, deleted_at TEXT, duplicate_of_raw_receipt_id TEXT)",
             "CREATE TABLE receipt_tables (id TEXT, raw_receipt_id TEXT, household_id TEXT, deleted_at TEXT, purchase_at TEXT)",
-            "CREATE TABLE receipt_table_lines (id TEXT, receipt_table_id TEXT, matched_article_id TEXT, raw_label TEXT, corrected_raw_label TEXT, barcode TEXT, external_article_code TEXT, is_deleted BOOLEAN)",
+            "CREATE TABLE receipt_table_lines (id TEXT, receipt_table_id TEXT, matched_article_id TEXT, raw_label TEXT, corrected_raw_label TEXT, barcode TEXT, external_article_code TEXT, is_deleted BOOLEAN, article_match_status TEXT)",
         ):
             conn.execute(text(ddl))
         conn.execute(text(
@@ -440,8 +440,8 @@ def test_repeated_identical_store_sku_evidence_is_not_truncated_by_receipt_count
         ), receipts)
         conn.execute(text(
             "INSERT INTO receipt_table_lines "
-            "(id, receipt_table_id, matched_article_id, raw_label, external_article_code, is_deleted) "
-            "VALUES (:id, :id, 'article-1', 'Crème fraîche 30%', 'sku-123', 0)"
+            "(id, receipt_table_id, matched_article_id, raw_label, external_article_code, is_deleted, article_match_status) "
+            "VALUES (:id, :id, 'article-1', 'Crème fraîche 30%', 'sku-123', 0, 'matched')"
         ), receipts)
 
         def resolve():
@@ -450,6 +450,16 @@ def test_repeated_identical_store_sku_evidence_is_not_truncated_by_receipt_count
                 retailer_sku="sku-123", article_name="Crème fraîche 30%",
             )
 
+        assert resolve() == "article-1"
+
+        # An unconfirmed/pending row cannot serve as the historical SKU proof.
+        conn.execute(text(
+            "UPDATE receipt_table_lines SET article_match_status='classification_pending'"
+        ))
+        assert resolve() is None
+        conn.execute(text(
+            "UPDATE receipt_table_lines SET article_match_status='matched'"
+        ))
         assert resolve() == "article-1"
 
         # Any distinct contradictory original name must still prevent reuse.
