@@ -15,6 +15,8 @@ import {
 import { useArticleFieldVisibility } from './hooks/useArticleFieldVisibility.js'
 import ArticleOverviewSubtabs from './tabs/ArticleOverviewSubtabs.jsx'
 import ArticleStockTab from './tabs/ArticleStockTab.jsx'
+import ArticleHistoryTab from './tabs/ArticleHistoryTab.jsx'
+import { mapLiveHistoryRows } from './lib/articleHistoryPresentation.js'
 import ArticleLocationsTab from './tabs/ArticleLocationsTab.jsx'
 import {
   buildMobileArticleInventoryRows,
@@ -102,6 +104,9 @@ export default function MobileArticlePage() {
 
   const [articleData, setArticleData] = useState(null)
   const [liveRows, setLiveRows] = useState([])
+  const [historyRows, setHistoryRows] = useState([])
+  const [historyLoading, setHistoryLoading] = useState(false)
+  const [historyError, setHistoryError] = useState('')
   const [locationTrackingEnabled, setLocationTrackingEnabled] = useState(() => (
     isMobileArticleLocationTrackingEnabled(authContext)
   ))
@@ -149,8 +154,8 @@ export default function MobileArticlePage() {
 
   const detailTabs = useMemo(
     () => locationTrackingEnabled
-      ? ['Artikel', 'Huishouden', 'Identiteit', 'Productdata', 'Voorraad', 'Locaties']
-      : ['Artikel', 'Huishouden', 'Identiteit', 'Productdata'],
+      ? ['Artikel', 'Huishouden', 'Identiteit', 'Productdata', 'Voorraad', 'Locaties', 'Historie']
+      : ['Artikel', 'Huishouden', 'Identiteit', 'Productdata', 'Historie'],
     [locationTrackingEnabled],
   )
 
@@ -226,6 +231,33 @@ export default function MobileArticlePage() {
   function showError(message) {
     showFeedback({ variant: 'error', message, testId: 'mobile-article-feedback' })
   }
+
+  // Load the same household-scoped event history as desktop when requested.
+  // Failure never hides the other article tabs or changes inventory state.
+  useEffect(() => {
+    if (activeDetailTab !== 'Historie') return undefined
+    let cancelled = false
+    if (!householdArticleId) {
+      setHistoryRows([])
+      setHistoryError('Geen betrouwbaar huishoudartikel voor aankoopgeschiedenis.')
+      return undefined
+    }
+    setHistoryLoading(true)
+    setHistoryError('')
+    requestJson(`/api/household-articles/${encodeURIComponent(householdArticleId)}/events`, {
+      method: 'GET', cache: 'no-store',
+    }).then((payload) => {
+      if (!cancelled) setHistoryRows(mapLiveHistoryRows(Array.isArray(payload?.items) ? payload.items : []))
+    }).catch((fetchError) => {
+      if (!cancelled) {
+        setHistoryRows([])
+        setHistoryError(fetchError?.message || 'Aankoopgeschiedenis niet beschikbaar.')
+      }
+    }).finally(() => {
+      if (!cancelled) setHistoryLoading(false)
+    })
+    return () => { cancelled = true }
+  }, [activeDetailTab, householdArticleId])
 
   // Update only the existing inventory identity shown on the detail page.
   // Keep the last confirmed rows for rollback if the server rejects the edit.
@@ -428,6 +460,7 @@ export default function MobileArticlePage() {
               Productdata: 'mobile-article-tab-productdata',
               Voorraad: 'mobile-article-tab-stock',
               Locaties: 'mobile-article-tab-locations',
+              Historie: 'mobile-article-tab-history',
             }}
           >
             {(currentTab) => {
@@ -466,6 +499,9 @@ export default function MobileArticlePage() {
               }
               if (currentTab === 'Locaties') {
                 return <ArticleLocationsTab articleData={fullArticleData} onInventoryChanged={refreshInventory} />
+              }
+              if (currentTab === 'Historie') {
+                return <ArticleHistoryTab articleData={{ history: historyRows }} isLoading={historyLoading} loadError={historyError} />
               }
               return null
             }}

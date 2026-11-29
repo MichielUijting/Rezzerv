@@ -1,0 +1,222 @@
+"""Conservative central catalog or independently verified source GTIN policy."""
+from app.services.historical_household_duplicate_repair import _comparable, UnsafeHistoricalMerge
+
+
+def make_record(**kw):
+    return {
+        "global_product_id": "catalog-1", "barcode": None,
+        "custom_name": None, "article_group_id": None,
+        "default_inventory_handling": "STOCK", "consumable": None,
+        "min_stock": None, "ideal_stock": None,
+        **kw,
+    }
+
+
+def test_only_confirmed_catalog_identity_may_be_considered():
+    assert _comparable(make_record(), make_record()) is True
+    assert _comparable(make_record(), make_record(global_product_id="catalog-2")) is False
+    assert _comparable(make_record(), make_record(global_product_id=None)) is False
+
+
+def test_manual_settings_and_barcode_conflicts_block_merge():
+    first = make_record()
+    assert not _comparable(first, make_record(custom_name="Mijn afwijkende product"))
+    assert not _comparable(first, make_record(article_group_id="manual-group"))
+    assert not _comparable(first, make_record(min_stock=3))
+    assert not _comparable(first, make_record(barcode="8712345678901"))
+    assert not _comparable(make_record(consumable=False), make_record(consumable=True))
+    assert not _comparable(make_record(default_inventory_handling="STOCK"),
+                           make_record(default_inventory_handling="DIRECT_CONSUMPTION"))
+
+
+def test_identical_explicit_product_attributes_do_not_block():
+    first = make_record(custom_name="Houdbaar", min_stock=2, consumable=True)
+    second = make_record(custom_name="Houdbaar", min_stock=2, consumable=True)
+    assert _comparable(first, second)
+
+
+def test_uncataloged_merge_needs_independent_verified_gtin():
+    first = make_record(global_product_id=None, barcode=None)
+    second = make_record(global_product_id=None, barcode=None)
+    proof = "04006381333931"
+    assert not _comparable(first, second)
+    assert _comparable(first, second, trusted_gtin=proof)
+    assert not _comparable(first, make_record(global_product_id="catalog-1"), trusted_gtin=proof)
+    assert not _comparable(first, make_record(global_product_id=None, min_stock=2), trusted_gtin=proof)
+    assert not _comparable(first, make_record(global_product_id=None, barcode="5901234123457"), trusted_gtin=proof)
+    assert _comparable(first, make_record(global_product_id=None, barcode="4006381333931"), trusted_gtin=proof)
+
+
+def test_verified_gtin_requires_household_bound_independent_sources_and_no_conflict():
+    from app.services.historical_verified_receipt_gtin import verified_uncataloged_groups
+
+    class Result:
+        def __init__(self, rows):
+            self.rows = rows
+        def mappings(self):
+            return self
+        def all(self):
+            return self.rows
+
+    class Connection:
+        def __init__(self, rows):
+            self.rows = rows
+        def execute(self, stmt, params):
+            sql = str(stmt)
+            assert "rt.household_id=:household_id" in sql
+            assert "rs.source_path IN ('ah','jumbo')" in sql
+            assert params["household_id"] == "first"
+            return Result(self.rows)
+
+    articles = [
+        {"id": "a", "global_product_id": None, "barcode": None},
+        {"id": "b", "global_product_id": None, "barcode": None},
+        {"id": "foreign", "global_product_id": "catalog", "barcode": None},
+    ]
+    evidence = [
+        {"matched_article_id": "a", "barcode": "4006381333931",
+         "matched_global_product_id": None, "source_path": "ah"},
+        {"matched_article_id": "b", "barcode": "4006381333931",
+         "matched_global_product_id": None, "source_path": "jumbo"},
+    ]
+    assert verified_uncataloged_groups(
+        Connection(evidence), household_id="first", cutoff="2026-11-28",
+        articles=articles,
+    ) == [(articles[:2], "04006381333931")]
+    conflicting = [*evidence, {**evidence[-1], "barcode": "5901234123457"}]
+    assert verified_uncataloged_groups(
+        Connection(conflicting), household_id="first", cutoff="2026-11-28",
+        articles=articles,
+    ) == []
+    unverified = [*evidence[:-1], {**evidence[-1], "barcode": "4006381333930"}]
+    assert verified_uncataloged_groups(
+        Connection(unverified), household_id="first", cutoff="2026-11-28",
+        articles=articles,
+    ) == []
+
+
+def test_catalog_group_checks_retained_anchor_for_conflicting_source(monkeypatch):
+    from app.services import historical_household_duplicate_repair as repair
+
+    checked = []
+
+    def source_ok(_conn, household_id, article_id, product_id):
+        checked.append((household_id, article_id, product_id))
+        return article_id != "retained"
+
+    monkeypatch.setattr(repair, "_receipt_source_consistent", source_ok)
+    assert not repair._all_member_receipt_sources_consistent(
+        object(), "home-1", [{"id": "retained"}, {"id": "retired"}], "catalog-1",
+    )
+    assert checked == [("home-1", "retained", "catalog-1")]
+
+
+def test_uncataloged_source_with_valid_and_invalid_gtin_is_not_merge_proof():
+    from app.services.historical_verified_receipt_gtin import verified_uncataloged_groups
+
+    class Result:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def mappings(self):
+            return self
+
+        def all(self):
+            return self.rows
+
+    class Conn:
+        def execute(self, _query, _params):
+            return Result([
+                {"matched_article_id": "a", "barcode": "4006381333931",
+                 "matched_global_product_id": None, "source_path": "ah"},
+                {"matched_article_id": "a", "barcode": "4006381333930",
+                 "matched_global_product_id": None, "source_path": "ah"},
+                {"matched_article_id": "b", "barcode": "4006381333931",
+                 "matched_global_product_id": None, "source_path": "jumbo"},
+            ])
+
+    articles = [
+        {"id": "a", "global_product_id": None, "barcode": None},
+        {"id": "b", "global_product_id": None, "barcode": None},
+    ]
+    assert verified_uncataloged_groups(
+        Conn(), household_id="home-1", cutoff="2026-11-28", articles=articles,
+    ) == []
+
+
+def test_confirmed_catalog_tuple_can_reconcile_unlinked_owner_but_preserves_preferences():
+    anchor = make_record()
+    unlinked = make_record(global_product_id=None)
+    assert _comparable(anchor, unlinked, confirmed_catalog=True)
+    assert not _comparable(anchor, {**unlinked, "favorite_store": "Lidl"}, confirmed_catalog=True)
+    assert not _comparable(anchor, {**unlinked, "consumable": False}, confirmed_catalog=True)
+
+
+def test_restricted_circulation_gtin_never_merges_across_retailers():
+    """AH + Jumbo do not make a checksum-valid shop-internal code global proof."""
+    from app.services.barcode_identity_service import validate_barcode
+    from app.services.barcode_scope_service import classify_barcode_scope
+    from app.services.gtin_validation_service import calculate_gtin_check_digit
+    from app.services.historical_verified_receipt_gtin import verified_uncataloged_groups
+
+    class Rows:
+        def __init__(self, values):
+            self.values = values
+
+        def mappings(self):
+            return self
+
+        def all(self):
+            return self.values
+
+    class Conn:
+        def __init__(self, barcode):
+            self.barcode = barcode
+
+        def execute(self, sql, params):
+            assert "rt.household_id=:household_id" in str(sql)
+            assert params["household_id"] == "own-household"
+            assert set(params["article_ids"]) == {"first", "second"}
+            return Rows([
+                {"matched_article_id": "first", "barcode": self.barcode,
+                 "matched_global_product_id": None, "source_path": "ah"},
+                {"matched_article_id": "second", "barcode": self.barcode,
+                 "matched_global_product_id": None, "source_path": "jumbo"},
+            ])
+
+    # Both 02 and 20 are GS1 restricted circulation, despite a valid checksum.
+    for prefix in ("02", "20", "29"):
+        body = prefix + "0" * 10
+        restricted = body + str(calculate_gtin_check_digit(body))
+        assert validate_barcode(restricted, "gtin")["valid"]
+        assert classify_barcode_scope(restricted)["scope"] == "restricted"
+        for stored in (None, restricted):
+            articles = [
+                {"id": "first", "global_product_id": None, "barcode": stored},
+                {"id": "second", "global_product_id": None, "barcode": stored},
+            ]
+            assert verified_uncataloged_groups(
+                Conn(restricted), household_id="own-household",
+                cutoff="2026-11-28", articles=articles,
+            ) == []
+
+
+def test_confirmed_tuple_can_establish_missing_household_anchor():
+    from app.services.historical_household_duplicate_repair import _catalog_tuple_groups
+
+    first = make_record(id="a", global_product_id=None)
+    second = make_record(id="b", global_product_id=None)
+    assert _catalog_tuple_groups({}, {"catalog-1": [second, first]}) == [
+        ([first, second], "confirmed_catalog_tuple_new_anchor", "catalog-1")
+    ]
+    assert _catalog_tuple_groups({}, {"catalog-1": [first]}) == [
+        ([first], "confirmed_catalog_tuple_new_anchor", "catalog-1")
+    ]
+    assert _catalog_tuple_groups({}, {"catalog-1": [
+        first, {**second, "barcode": "4006381333931"}
+    ]}) == []
+    anchor = make_record(id="existing")
+    assert _catalog_tuple_groups({"catalog-1": [anchor]}, {"catalog-1": [first]}) == [
+        ([anchor, first], "confirmed_catalog_tuple", "catalog-1")
+    ]
+    assert _catalog_tuple_groups({"catalog-1": [anchor, anchor]}, {"catalog-1": [first]}) == []

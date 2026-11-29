@@ -1,0 +1,170 @@
+"""Independent read-only audit arithmetic and dimensional safety contracts."""
+from app.maintenance.pr732_independent_stock_audit import (
+    classify_package_count, _simple_daily_projection, _mode_for_article,
+    reconcile_baseline_only_current_stock,
+    replay_independent_signed_stock_events,
+    independent_minimum_stock_evidence,
+)
+
+
+def test_proven_weight_is_one_party_not_mass_or_package_count():
+    for quantity, unit in (
+        ("0.404", "kg"), ("122", "g"), ("2", "kg"),
+        ("0.122", "0.122 kg"), ("122", "122 g"),
+    ):
+        assert classify_package_count(quantity, unit, digital=True) == (
+            1, "proven_weight_party",
+        )
+    for quantity, unit in (
+        ("0.5", "l"), ("2.5", "stuk"), ("0", "kg"),
+        ("0.123", "0.122 kg"), ("1", "unknown"),
+    ):
+        assert classify_package_count(quantity, unit, digital=True)[0] is None
+
+
+
+def test_explicit_packages_are_integers_even_with_size_labels():
+    assert classify_package_count("2", "500 g", digital=True) == (
+        2, "proven_count_of_packages",
+    )
+    assert classify_package_count("3", "stuk", digital=False)[0] == 3
+    assert classify_package_count("2", "500 g", digital=False)[0] is None
+
+
+def test_independent_daily_replay_keeps_same_day_receipts_together():
+    purchases = [
+        ("2026-10-01", 5), ("2026-10-03", 2), ("2026-10-03", 3),
+    ]
+    assert _simple_daily_projection(purchases, "none") == 10
+    assert _simple_daily_projection(purchases, "consume_purchased_quantity") == 5
+    assert _simple_daily_projection(purchases, "consume_all_existing_before_purchase") == 5
+    assert _simple_daily_projection(purchases, "unknown") is None
+
+
+def test_stored_consumable_false_never_overridden_by_food_name():
+    assert _mode_for_article(
+        {"consumable": False, "default_inventory_handling": "STOCK"},
+        "consume_all_existing_before_purchase",
+    ) == "none"
+    assert _mode_for_article(
+        {"consumable": None, "default_inventory_handling": "STOCK"},
+        "consume_all_existing_before_purchase",
+    ) is None
+    assert _mode_for_article(
+        {"consumable": True, "default_inventory_handling": "DIRECT_CONSUMPTION"},
+        "consume_all_existing_before_purchase",
+    ) == "direct_consumption"
+
+
+def test_independent_audit_accepts_matching_integral_mass_without_digital_flag():
+    assert classify_package_count("122", "122 g", digital=False) == (
+        1, "proven_weight_party",
+    )
+    assert classify_package_count("3", "500 g", digital=False)[0] is None
+
+
+def _baseline_only_verdict(**overrides):
+    expected = {
+        "expected_baseline": 3,
+        "stored_baseline": 3,
+        "baseline_event_consistent": True,
+        "baseline_event_id": "event-baseline",
+        "stock_snapshot": "3",
+        "events": [{
+            "id": "event-baseline",
+            "event_type": "baseline",
+            "source": "historical_auto_stock",
+            "quantity": "3",
+        }],
+    }
+    expected.update(overrides)
+    return reconcile_baseline_only_current_stock(**expected)
+
+
+def test_independent_current_stock_only_uses_source_reconstruction_if_baseline_only():
+    assert _baseline_only_verdict() == "CONDITIONAL_MATCH_BASELINE_ONLY"
+    assert _baseline_only_verdict(stock_snapshot="4") == "CONDITIONAL_MISMATCH_BASELINE_ONLY"
+    assert _baseline_only_verdict(expected_baseline=4) == "NOT_PROVEN_BASELINE_MISMATCH"
+
+
+def test_current_stock_audit_fails_closed_for_manual_or_unknown_followup_events():
+    followups = [
+        {"id": "event-baseline", "event_type": "baseline", "source": "historical_auto_stock"},
+        {"id": "manual-correction", "event_type": "adjustment", "source": "manual", "quantity": "1"},
+    ]
+    assert _baseline_only_verdict(events=followups) == "NOT_PROVEN_SUBSEQUENT_OR_AMBIGUOUS_EVENTS"
+    assert _baseline_only_verdict(events=[followups[1]]) == "NOT_PROVEN_SUBSEQUENT_OR_AMBIGUOUS_EVENTS"
+    assert _baseline_only_verdict(events=[]) == "NOT_PROVEN_SUBSEQUENT_OR_AMBIGUOUS_EVENTS"
+    assert _baseline_only_verdict(baseline_event_consistent=False) == "NOT_PROVEN_BASELINE_EVENT"
+    assert _baseline_only_verdict(expected_baseline=None) == "NOT_PROVEN_SOURCE_IDENTITY_OR_MODE"
+    assert _baseline_only_verdict(events=[{**followups[0], "id": "wrong-id"}]) == "NOT_PROVEN_SUBSEQUENT_OR_AMBIGUOUS_EVENTS"
+
+
+def test_weighted_party_baseline_reconciles_against_stock_as_a_party_not_grams():
+    qty, reason = classify_package_count("0.350", "kg", digital=False)
+    assert (qty, reason) == (1, "proven_weight_party")
+    assert _baseline_only_verdict(expected_baseline=qty, stored_baseline=1, stock_snapshot="1") == "CONDITIONAL_MATCH_BASELINE_ONLY"
+    assert _baseline_only_verdict(expected_baseline=qty, stored_baseline=1, stock_snapshot="350") == "CONDITIONAL_MISMATCH_BASELINE_ONLY"
+
+
+def _signed_ledger_case(additional_events, **overrides):
+    base_event = {
+        "id": "baseline-id", "event_type": "baseline",
+        "source": "historical_auto_stock", "quantity": 3,
+    }
+    options = {
+        "expected_baseline": 3, "stored_baseline": 3,
+        "baseline_event_consistent": True, "baseline_event_id": "baseline-id",
+        "events": [base_event] + additional_events, "current_snapshot": 3,
+    }
+    options.update(overrides)
+    return replay_independent_signed_stock_events(**options)
+
+
+def test_signed_inventory_ledger_rebuilds_purchase_manual_and_consumption_from_source():
+    events = [
+        {"id": "p", "event_type": "purchase", "source": "store_import", "quantity": 2},
+        {"id": "c", "event_type": "consume", "source": "manual_inventory_api", "quantity": -1},
+        {"id": "a", "event_type": "manual_adjustment", "source": "manual_inventory_api", "quantity": -1},
+    ]
+    assert _signed_ledger_case(events) == (3, "CONDITIONAL_MATCH_EVENT_LEDGER")
+    assert _signed_ledger_case(events, current_snapshot=4) == (3, "CONDITIONAL_MISMATCH_EVENT_LEDGER")
+
+
+def test_signed_inventory_ledger_rejects_unproven_nonphysical_or_invalid_history():
+    assert _signed_ledger_case([
+        {"id": "z", "event_type": "purchase", "quantity": "nan"},
+    ])[1] == "NOT_PROVEN_INVALID_EVENT_QUANTITY"
+    assert _signed_ledger_case([
+        {"id": "z", "event_type": "purchase", "quantity": -2},
+    ])[1] == "NOT_PROVEN_INCOMPATIBLE_EVENT_SIGN"
+    assert _signed_ledger_case([
+        {"id": "z", "event_type": "undo_unknown", "quantity": -1},
+    ])[1] == "NOT_PROVEN_UNKNOWN_EVENT_TYPE"
+    assert _signed_ledger_case([
+        {"id": "z", "event_type": "consume", "quantity": -4},
+    ])[1] == "CONDITIONAL_MISMATCH_NEGATIVE_EVENT_LEDGER"
+    assert _signed_ledger_case([
+        {"id": "z", "event_type": "purchase", "quantity": 1.5},
+    ])[1] == "NOT_PROVEN_INVALID_EVENT_QUANTITY"
+    assert _signed_ledger_case([
+        {"id": "baseline-id", "event_type": "purchase", "quantity": 1},
+    ])[1] == "NOT_PROVEN_BASELINE_EVENT"
+    assert _signed_ledger_case([], expected_baseline=None)[1] == "NOT_PROVEN_SOURCE_IDENTITY_OR_MODE"
+    assert _signed_ledger_case([], events=[])[1] == "NOT_PROVEN_BASELINE_EVENT"
+
+
+def test_independent_bijna_op_minimum_threshold_is_narrow_and_proof_sensitive():
+    options = {
+        "source_stock": 1, "stored_stock": 2, "minimum_stock": 1,
+        "has_synonym_group": False,
+        "ledger_status": "CONDITIONAL_MISMATCH_EVENT_LEDGER",
+    }
+    check = independent_minimum_stock_evidence(**options)
+    assert check["expected_low_stock"] is True
+    assert check["stored_snapshot_low_stock"] is False
+    assert check["comparison"] == "CONDITIONAL_MINIMUM_THRESHOLD_MISMATCH"
+    assert independent_minimum_stock_evidence(**{**options, "stored_stock": 1})["comparison"] == "CONDITIONAL_MINIMUM_THRESHOLD_MATCH"
+    assert independent_minimum_stock_evidence(**{**options, "minimum_stock": None})["comparison"] == "NOT_PROVEN_MINIMUM_STOCK_UNSET"
+    assert independent_minimum_stock_evidence(**{**options, "has_synonym_group": True})["comparison"] == "NOT_PROVEN_SYNONYM_GROUP"
+    assert independent_minimum_stock_evidence(**{**options, "ledger_status": "NOT_PROVEN_UNKNOWN_EVENT_TYPE"})["comparison"] == "NOT_PROVEN_STOCK_RECONSTRUCTION"

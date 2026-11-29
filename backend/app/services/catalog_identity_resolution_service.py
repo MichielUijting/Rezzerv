@@ -11,7 +11,7 @@ from typing import Any
 
 from sqlalchemy import bindparam, inspect, text
 
-from app.services.barcode_identity_service import validate_barcode
+from app.services.barcode_identity_service import validate_barcode, strict_receipt_gtin_key
 from app.services.barcode_scope_service import classify_barcode_scope
 from app.services.external_article_product_link_service import (
     normalize_external_link_article_code, normalize_external_link_receipt_text,
@@ -19,6 +19,46 @@ from app.services.external_article_product_link_service import (
 from app.services.catalog_retailer_identity_keys import (
     canonical_catalog_retailer, catalog_retailer_aliases,
 )
+
+
+def resolve_strict_confirmed_receipt_identity(
+    conn, *, retailer_code: str, external_article_code: str,
+    receipt_text: str, gtin: str | None = None,
+) -> str | None:
+    """Central exact-confirmation reader for historical and current Kassa flows.
+
+    Unlike the broader Catalogus lookup, a retailer code by itself never
+    proves that a different original receipt label is the same article.
+    This preserves the proven, previously confirmed source triple contract.
+    """
+    from app.services.external_article_product_link_service import (
+        get_confirmed_external_article_product_link,
+    )
+    # The retailer-specific normalizer belongs to the receipt adapter.
+    # This central service only resolves the already normalized source claim.
+    store = retailer_code
+    sku = external_article_code
+    label = receipt_text
+    label_key = normalize_external_link_receipt_text(label)
+    code_key = normalize_external_link_article_code(sku)
+    if store not in {"ah", "jumbo", "lidl"} or not label_key or not code_key:
+        return None
+    link = get_confirmed_external_article_product_link(
+        conn, retailer_code=store, receipt_text=label, external_article_code=sku,
+    )
+    if not link or link.get("status") != "confirmed" or not link.get("confirmed_by"):
+        return None
+    # The general link reader can return an older code-only result.
+    # That is not proof of this exact receipt description.
+    if (link.get("receipt_text_normalized") != label_key
+            or link.get("external_article_code") != code_key):
+        return None
+    if str(gtin or "").strip():
+        observed = strict_receipt_gtin_key(gtin)
+        linked = strict_receipt_gtin_key(link.get("primary_gtin"))
+        if not observed or observed != linked:
+            return None
+    return str(link.get("global_product_id") or "").strip() or None
 
 
 def resolve_catalog_identity(

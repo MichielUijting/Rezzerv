@@ -49,3 +49,36 @@ def test_catalog_projection_never_passes_external_article_code_as_gtin() -> None
     assert "            external_article_code,\n            *candidate_gtin_values," not in source
     assert 'candidate.get("external_source_product_code")' not in source
     assert 'candidate.get("source_product_code")' not in source
+
+
+def test_unresolved_receipt_quantity_survives_unpack_projection_without_stock():
+    """Execute the actual quantity adapter, without importing application runtime."""
+    import math
+    from app.services.receipt_weight_party import stock_units_for_receipt
+
+    module = ast.parse(
+        (Path(__file__).resolve().parents[1] / "app" / "main.py").read_text(encoding="utf-8")
+    )
+    sync = next(node for node in module.body
+                if isinstance(node, ast.FunctionDef)
+                and node.name == "sync_unpack_batch_lines_for_receipt")
+    loop = next(node for node in ast.walk(sync) if isinstance(node, ast.For)
+                and isinstance(node.target, ast.Tuple)
+                and [item.id for item in node.target.elts if isinstance(item, ast.Name)] == ["offset", "line"])
+    index = next(i for i, node in enumerate(loop.body)
+                 if isinstance(node, ast.Try)
+                 and any(isinstance(item, ast.Name) and item.id == "quantity_value"
+                         and isinstance(item.ctx, ast.Store) for item in ast.walk(node)))
+    adapter = ast.Module(body=loop.body[index:index + 2], type_ignores=[])
+    code = compile(adapter, "<production quantity projection>", "exec")
+    for raw, expected in [(None, 0), ("", 0), ("invalid", 0),
+                          (float("nan"), 0), (float("inf"), 0),
+                          (0, 0), (3, 3), (0.122, 0.122)]:
+        context = {"line": {"quantity": raw}, "math": math}
+        exec(code, context)
+        assert context["quantity_value"] == expected
+        assert context["line"]["quantity"] is raw
+        if expected == 0:
+            assert stock_units_for_receipt(context["quantity_value"], "stuk") is None
+    assert stock_units_for_receipt(3, "500 g") == 3
+    assert stock_units_for_receipt(0.122, "kg") == 1

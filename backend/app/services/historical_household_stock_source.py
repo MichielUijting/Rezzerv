@@ -7,23 +7,32 @@ receipt date and household cutover. No on-screen or per-item confirmation.
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 import json
 
 from sqlalchemy import text
+from app.services.receipt_weight_party import (
+    is_weight_party, stock_units_for_receipt, original_weight_label, source_mass_description,
+)
 
 from app.receipt_ingestion.receipt_line_semantics import derive_receipt_line_semantics
 from app.services.historical_household_stock_replay import (
     replay_historical_stock, MAX_HISTORICAL_PURCHASE_LINES,
 )
 from app.services.receipt_historical_learning_service import (
-    OBSERVATION_DAYS, _HISTORICAL_PRODUCT_LINES_SQL, _date,
+    _HISTORICAL_PRODUCT_LINES_SQL, _date,
 )
-from app.services.receipt_historical_import_policy import read_household_cutover
+from app.services.receipt_historical_import_policy import (
+    historical_history_start_date, read_household_cutover,
+)
 from app.services.product_day_auto_consume_service import (
     AUTO_CONSUME_NONE, AUTO_CONSUME_PURCHASED_QUANTITY,
     AUTO_CONSUME_ALL_EXISTING,
+    normalize_household_auto_consume_mode,
+    normalize_article_auto_consume_mode,
+    infer_consumable_from_name,
+    resolve_auto_consume_effective_mode,
+    normalize_article_auto_consume_overrides_map,
 )
 from app.services.synonym_auto_consume_identity import (
     confirmed_household_synonym_group,
@@ -35,27 +44,41 @@ from app.services.synonym_auto_consume_service import _verified_household_packag
 # to determine its household's autonomous historical stock.
 _HISTORICAL_AUTO_SOURCE_SQL = _HISTORICAL_PRODUCT_LINES_SQL.replace(
     "  AND rt.approved_at IS NOT NULL\n",
-    "  AND lower(trim(COALESCE(rt.parse_status, ''))) IN ('parsed', 'approved')\n",
+    "  AND (lower(trim(COALESCE(rt.parse_status, ''))) IN ('parsed', 'approved')\n"
+    "       OR (lower(trim(COALESCE(rt.parse_status, ''))) IN ('partial', 'review_needed')\n"
+    "           AND rs.type = 'retailer_api'\n"
+    "           AND rs.source_path IN ('ah', 'jumbo', 'lidl')))\n",
+).replace(
+    "rt.store_name, rr.sha256_hash,",
+    "rt.store_name, rr.sha256_hash, rs.type AS source_type, rs.source_path AS source_provider, "
+    "rtl.raw_label, rtl.corrected_raw_label, rtl.external_article_code, rtl.barcode,",
+).replace(
+    "JOIN raw_receipts rr ON rr.id = rt.raw_receipt_id",
+    "JOIN raw_receipts rr ON rr.id = rt.raw_receipt_id AND rr.household_id = rt.household_id "
+    "LEFT JOIN receipt_sources rs ON rs.id = rr.source_id AND rs.household_id = rt.household_id",
+).replace(
+    "AND rt.deleted_at IS NULL AND rr.deleted_at IS NULL",
+    "AND rt.deleted_at IS NULL AND rr.deleted_at IS NULL "
+    "AND rr.duplicate_of_raw_receipt_id IS NULL "
+    "AND COALESCE(rt.workflow_state, 'active') = 'active'",
 )
 
 _CANONICAL_MODE = {
     AUTO_CONSUME_NONE, AUTO_CONSUME_PURCHASED_QUANTITY, AUTO_CONSUME_ALL_EXISTING,
 }
-_UNITS_PIECES = frozenset(("stuk", "stuks", "st"))
+def _is_weight_party(value, unit, *, digital_receipt=False):
+    # One shared authority for the same physical purchase across all sources.
+    return is_weight_party(value, unit)
 
 
-def _stock_units(value, unit) -> int | None:
-    if str(unit or "").strip().lower() not in _UNITS_PIECES:
-        return None
-    if isinstance(value, bool):
-        return None
-    try:
-        amount = Decimal(str(value))
-    except (InvalidOperation, ValueError, TypeError):
-        return None
-    if not amount.is_finite() or amount < 1 or amount > 10000 or amount != amount.to_integral_value():
-        return None
-    return int(amount)
+def _stock_units(value, unit, *, digital_receipt=False) -> int | None:
+    return stock_units_for_receipt(
+        value, unit, historical=True, digital_receipt=digital_receipt,
+    )
+
+
+def _is_digital_purchase(row):
+    return row.get("source_type") == "retailer_api" and row.get("source_provider") in {"ah", "jumbo", "lidl"}
 
 
 def _setting_modes(conn, owner):
@@ -69,36 +92,23 @@ def _setting_modes(conn, owner):
           )
     """), {"household_id": owner}).mappings().all()
     options = {str(row["setting_key"]): row.get("setting_value") for row in rows}
-    raw = str(options.get("consumable_auto_deduction_mode") or "").strip().lower()
-    if raw.startswith('"') and raw.endswith('"'):
-        raw = raw[1:-1]
-    if raw in {"true", "1", "yes", "on", "aan", "waar"}:
-        raw = AUTO_CONSUME_PURCHASED_QUANTITY
-    household_mode = raw if raw in _CANONICAL_MODE else AUTO_CONSUME_NONE
+    household_mode = normalize_household_auto_consume_mode(
+        options.get("consumable_auto_deduction_mode")
+    )
     raw_overrides = options.get("article_auto_consume_overrides")
     try:
         overrides = json.loads(raw_overrides) if raw_overrides else {}
     except (TypeError, ValueError):
         overrides = {}
-    if not isinstance(overrides, dict):
-        overrides = {}
-    return household_mode, overrides
+    return household_mode, normalize_article_auto_consume_overrides_map(overrides)
 
 
 def _effective_mode(article: dict, household_mode: str, overrides: dict) -> str:
-    # A newly matched household article may have no explicit consumable
-    # classification yet. A NULL is not a user choice to disable repurchase;
-    # trusted physical matches follow the household policy. Explicit False/0
-    # remains the canonical prohibition, as for the live receipt path.
-    consumable = article.get("consumable")
-    if consumable is not None and not bool(consumable):
-        return AUTO_CONSUME_NONE
-    override = str(overrides.get(str(article["id"])) or "follow_household").lower()
-    if override == "always_on":
-        override = AUTO_CONSUME_PURCHASED_QUANTITY
-    elif override == "always_off":
-        override = AUTO_CONSUME_NONE
-    return override if override in _CANONICAL_MODE else household_mode
+    # Use the same classification decision as the live path, without writes.
+    stored = article.get("consumable")
+    consumable = bool(stored) if stored is not None else infer_consumable_from_name(article.get("naam"))
+    override = normalize_article_auto_consume_mode(overrides.get(str(article["id"])))
+    return resolve_auto_consume_effective_mode(household_mode, override, consumable)
 
 
 def _owned_articles(conn, owner: str) -> dict:
@@ -124,6 +134,11 @@ def _resolve_article_from_line(line: dict, articles: dict, unique_catalog: dict)
     pid = str(line.get("product_id") or "").strip()
     status = str(line.get("article_match_status") or "").strip().lower()
     if requested and (requested != explicit or explicit not in articles):
+        return None
+    # A stored household ID is not proof that Kassa actually matched this line.
+    # Validate the persisted match status even when no Catalogus product exists.
+    # Otherwise classification-pending/unmatched private articles acquire stock.
+    if requested and status not in {"matched", "product_matched"}:
         return None
     if pid and (str(line.get("product_status") or "").lower() != "active"
                 or status not in {"matched", "product_matched"}):
@@ -189,9 +204,10 @@ def load_automatic_historical_stock(conn, *, household_id: str) -> dict:
         return {"status": "legacy_not_enabled", "household_id": owner,
                 "writes_inventory": False, "quantities": {}, "source_line_count": 0}
 
+    history_start = historical_history_start_date(cutoff)
     source = conn.execute(text(_HISTORICAL_AUTO_SOURCE_SQL), {
         "household_id": owner,
-        "earliest_date": cutoff - timedelta(days=OBSERVATION_DAYS),
+        "earliest_date": history_start,
         "row_limit": MAX_HISTORICAL_PURCHASE_LINES + 1,
     }).mappings().all()
     if len(source) > MAX_HISTORICAL_PURCHASE_LINES:
@@ -207,11 +223,12 @@ def load_automatic_historical_stock(conn, *, household_id: str) -> dict:
         if pid and str(article.get("global_product_status") or "").lower() == "active":
             by_catalog[pid].append(str(article["id"]))
     purchases = []
+    weighted_articles = set()
     excluded = 0
     for raw in source:
         row = dict(raw)
         day = _date(row.get("purchase_at"))
-        if not day or day >= cutoff or day < cutoff - timedelta(days=OBSERVATION_DAYS):
+        if not day or day >= cutoff or day < history_start:
             excluded += 1
             continue
         if str(row.get("purchase_at_source") or "").strip().lower() == "import_default":
@@ -221,7 +238,8 @@ def load_automatic_historical_stock(conn, *, household_id: str) -> dict:
         if semantics.get("line_role") != "product" or not semantics.get("inventory_eligible"):
             excluded += 1
             continue
-        quantity = _stock_units(row.get("quantity"), row.get("unit"))
+        quantity = _stock_units(row.get("quantity"), row.get("unit"),
+                                digital_receipt=_is_digital_purchase(row))
         if quantity is None:
             excluded += 1
             continue
@@ -236,11 +254,17 @@ def load_automatic_historical_stock(conn, *, household_id: str) -> dict:
         if not row.get("sha256_hash"):
             excluded += 1
             continue
+        # Unproven precise source mass is NOT a verified fixed package factor.
+        if (_is_weight_party(row.get("quantity"), row.get("unit"), digital_receipt=_is_digital_purchase(row))
+                or source_mass_description(row.get("quantity"), row.get("unit")) is not None):
+            weighted_articles.add(article_id)
         purchases.append({
             "household_id": owner,
             "household_article_id": article_id,
             "purchase_date": day.isoformat(),
             "quantity": quantity,
+            "original_weight": (original_weight_label(row.get("quantity"), row.get("unit"))
+                                or source_mass_description(row.get("quantity"), row.get("unit"))),
             "receipt_id": str(row["receipt_table_id"]),
             "line_id": str(row["line_id"]),
             "raw_sha": str(row["sha256_hash"]),
@@ -250,12 +274,25 @@ def load_automatic_historical_stock(conn, *, household_id: str) -> dict:
         conn, owner=owner, articles=articles, modes=modes,
         candidates={p["household_article_id"] for p in purchases},
     )
+    # A variable-weight party has no verified fixed package conversion factor.
+    unsafe_members = {member for aid in weighted_articles for member in groups.get(aid, (aid,))}
+    groups = {aid: group for aid, group in groups.items() if aid not in unsafe_members}
+    package_sizes = {aid: size for aid, size in package_sizes.items() if aid not in unsafe_members}
     result = replay_historical_stock(
         household_id=owner, cutoff=cutoff, purchases=purchases, modes=modes,
         synonym_groups=groups, package_sizes=package_sizes,
     )
+    # Diagnostic counts are not identity proof and never mutate the receipts.
+    from app.services.historical_onboarding_repair_audit import (
+        summarize_historical_repair_evidence, prediction_setting_blockers,
+    )
+    repair_evidence = {
+        **summarize_historical_repair_evidence(source, articles),
+        **prediction_setting_blockers(conn, owner),
+    }
     return {
         **result,
+        "repair_evidence": repair_evidence,
         "status": "calculated",
         "source_rows": len(source),
         "excluded_untrusted_rows": excluded,

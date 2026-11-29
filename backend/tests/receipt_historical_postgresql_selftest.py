@@ -327,6 +327,511 @@ def _prove_historical_workflows(
             ), {"home": household_id}).scalar_one() == 0
 
 
+
+def _prove_pr732_historical_identity_recovery(
+    conn, *, household_id, other_household, provider_id, connection_id, cutover,
+):
+    """Current PostgreSQL uniquely prevents two active catalog-linked owners."""
+    from sqlalchemy.exc import IntegrityError
+    from app.services.global_product_service import get_or_create_global_product
+
+    product = get_or_create_global_product(
+        conn, gtin=None, name="PR732 catalog uniqueness " + _id(), source="ci",
+    )
+    first, duplicate = _id(), _id()
+    conn.execute(text("""
+        INSERT INTO household_articles (
+            id, household_id, naam, consumable, global_product_id, status
+        ) VALUES (:id,:home,'PR732 catalog unique',1,:product,'active')
+    """), {"id": first, "home": household_id, "product": product})
+    try:
+        with conn.begin_nested():
+            conn.execute(text("""
+                INSERT INTO household_articles (
+                    id, household_id, naam, consumable, global_product_id, status
+                ) VALUES (:id,:home,'PR732 catalog duplicate',1,:product,'active')
+            """), {"id": duplicate, "home": household_id, "product": product})
+    except IntegrityError:
+        pass
+    else:
+        raise AssertionError(
+            "The current PostgreSQL schema must prevent a duplicate active catalog match"
+        )
+    assert conn.execute(text("""
+        SELECT COUNT(*) FROM household_articles
+        WHERE household_id=:home AND global_product_id=:product
+          AND COALESCE(status,'active')='active'
+    """), {"home": household_id, "product": product}).scalar_one() == 1
+    print("PR732_POSTGRESQL_CATALOG_UNIQUE_GUARD_GREEN")
+
+
+def _prove_pr732_verified_gtin_recovery(conn, *, cutoff):
+    """Real DML-only PostgreSQL: AH/Jumbo GTIN proof, manual guard, idempotence."""
+    from app.services.historical_household_stock_writer import refresh_automatic_historical_stock
+    from app.services.historical_household_purchase_cadence import (
+        read_historical_household_purchase_cadence,
+    )
+
+    home, other_home = _seed_household(conn), _seed_household(conn)
+    assert activate_cutover_for_new_onboarding(conn, household_id=home)
+    provider, connection = _seed_provider_and_connection(conn, home)
+    conn.execute(text("""
+        INSERT INTO household_settings (id,household_id,setting_key,setting_value)
+        VALUES (:id,:home,'consumable_auto_deduction_mode','consume_all_existing_before_purchase')
+    """), {"id": _id(), "home": home})
+    conn.execute(text("""
+        INSERT INTO household_settings (id,household_id,setting_key,setting_value)
+        VALUES (:id,:home,'almost_out_prediction_days','100')
+    """), {"id": _id(), "home": home})
+    conn.execute(text("""
+        INSERT INTO household_settings (id,household_id,setting_key,setting_value)
+        VALUES (:id,:home,'almost_out_prediction_enabled','true')
+    """), {"id": _id(), "home": home})
+
+    winner, duplicate = sorted((_id(), _id()))
+    protected, manual = sorted((_id(), _id()))
+    for article_id, name in (
+        (winner, "PR732 EAN without catalog"),
+        (duplicate, "PR732 EAN without catalog"),
+        (protected, "PR732 different manual item"),
+        (manual, "PR732 different manual item"),
+    ):
+        conn.execute(text("""
+            INSERT INTO household_articles (
+                id, household_id, naam, consumable, status
+            ) VALUES (:id,:home,:name,1,'active')
+        """), {"id": article_id, "home": home, "name": name})
+    foreign_id = _id()
+    conn.execute(text("""
+        INSERT INTO household_articles (id,household_id,naam,consumable,status)
+        VALUES (:id,:home,'PR732 other EAN household',1,'active')
+    """), {"id": foreign_id, "home": other_home})
+
+    # The classification review is a production PostgreSQL SELECT over an
+    # INTEGER 0/1/NULL column. Review must never mutate the article itself.
+    review_id = _id()
+    conn.execute(text("""
+        INSERT INTO household_articles (id,household_id,naam,consumable,status)
+        VALUES (:id,:home,'Verse halfvolle melk',0,'active')
+    """), {"id": review_id, "home": home})
+    from app.services.household_consumable_review import list_consumable_review_candidates
+    review = list_consumable_review_candidates(
+        conn, household_id=home, limit=10, offset=0,
+    )
+    assert review["total"] == 1 and review["items"][0]["id"] == review_id, review
+    assert review["items"][0]["consumable"] is False, review
+    assert conn.execute(text("""
+        SELECT consumable FROM household_articles
+        WHERE household_id=:home AND id=:id
+    """), {"home": home, "id": review_id}).scalar_one() == 0
+    print("PR732_POSTGRESQL_CONSUMABLE_REVIEW_GREEN")
+
+    receipt_ids = []
+    for days_ago, store, store_code, article_id, barcode in (
+        (35, "Albert Heijn", "ah", winner, "4006381333931"),
+        (20, "Jumbo", "jumbo", duplicate, "4006381333931"),
+        (36, "Albert Heijn", "ah", protected, "5901234123457"),
+        (21, "Jumbo", "jumbo", manual, "5901234123457"),
+    ):
+        receipt_id, _ = _seed_receipt(
+            conn, household_id=home, provider_id=provider,
+            connection_id=connection, store=store,
+            purchase_date=cutoff - timedelta(days=days_ago), with_line=True,
+        )
+        receipt_ids.append(receipt_id)
+        conn.execute(text("""
+            UPDATE receipt_sources rs
+            SET source_path=:store_code
+            FROM raw_receipts rr
+            JOIN receipt_tables rt ON rt.raw_receipt_id=rr.id
+            WHERE rt.id=:receipt_id AND rr.source_id=rs.id
+              AND rr.household_id=:home AND rs.household_id=:home
+        """), {"store_code": store_code, "receipt_id": receipt_id, "home": home})
+        conn.execute(text("""
+            UPDATE receipt_table_lines
+            SET matched_article_id=:article_id,
+                matched_global_product_id=NULL,
+                article_match_status='matched',
+                line_role='product', inventory_eligible=1, barcode=:barcode
+            WHERE receipt_table_id=:receipt_id
+        """), {
+            "article_id": article_id, "barcode": barcode,
+            "receipt_id": receipt_id,
+        })
+
+    manual_event = _id()
+    conn.execute(text("""
+        INSERT INTO inventory_events (
+            id, household_id, article_id, household_article_id,
+            article_name, location_id, location_label,
+            event_type, quantity, old_quantity, new_quantity,
+            source, note, purchase_date, effective_at, recorded_at,
+            effective_at_precision, event_priority, created_at
+        ) VALUES (
+            :id,:home,:article_id,:article_id,
+            'PR732 protected',NULL,NULL,
+            'purchase',1,0,1,'ci_manual_adjustment','preserve',
+            :day,:moment,CURRENT_TIMESTAMP,'date',10,CURRENT_TIMESTAMP
+        )
+    """), {
+        "id": manual_event, "home": home, "article_id": manual,
+        "day": cutoff.isoformat(),
+        "moment": cutoff.isoformat() + "T00:00:00+00:00",
+    })
+    first = refresh_automatic_historical_stock(conn, household_id=home)
+    assert first["status"] == "applied", first
+    assert first["canonical_repair"]["merged"] == 1, first
+    assert first["canonical_repair"]["blocked"] >= 1, first
+
+    active = conn.execute(text("""
+        SELECT id FROM household_articles
+        WHERE household_id=:home AND id IN (:winner,:duplicate)
+          AND COALESCE(status,'active')='active'
+    """), {"home": home, "winner": winner, "duplicate": duplicate}).scalars().all()
+    assert [str(x) for x in active] == [winner], active
+    for receipt_id in receipt_ids[:2]:
+        matched = conn.execute(text("""
+            SELECT matched_article_id FROM receipt_table_lines
+            WHERE receipt_table_id=:receipt_id
+        """), {"receipt_id": receipt_id}).scalar_one()
+        assert str(matched) == winner, matched
+
+    cadence = read_historical_household_purchase_cadence(
+        conn, household_id=home, household_article_id=winner,
+    )
+    assert cadence["purchase_day_count"] == 2, cadence
+    assert cadence["average_repurchase_interval_days"] == 15.0, cadence
+    assert conn.execute(text("""
+        SELECT COALESCE(SUM(aantal),0) FROM inventory
+        WHERE household_id=:home AND household_article_id=:winner
+    """), {"home": home, "winner": winner}).scalar_one() == 1
+    assert conn.execute(text("""
+        SELECT COUNT(*) FROM household_articles
+        WHERE household_id=:home AND id IN (:protected,:manual)
+          AND COALESCE(status,'active')='active'
+    """), {"home": home, "protected": protected, "manual": manual}).scalar_one() == 2
+    assert conn.execute(text("""
+        SELECT COUNT(*) FROM inventory_events
+        WHERE id=:id AND household_id=:home AND household_article_id=:manual
+    """), {"id": manual_event, "home": home, "manual": manual}).scalar_one() == 1
+    assert conn.execute(text("""
+        SELECT COUNT(*) FROM household_articles
+        WHERE household_id=:home AND id=:id AND status='active'
+    """), {"home": other_home, "id": foreign_id}).scalar_one() == 1
+    assert conn.execute(text("""
+        SELECT setting_value FROM household_settings
+        WHERE household_id=:home AND setting_key='almost_out_prediction_days'
+    """), {"home": home}).scalar_one() == "100"
+    assert conn.execute(text("""
+        SELECT setting_value FROM household_settings
+        WHERE household_id=:home AND setting_key='almost_out_prediction_enabled'
+    """), {"home": home}).scalar_one() == "true"
+    # Check the real Bijna op production evaluator, not a synthetic forecast.
+    from app.main import build_almost_out_items
+    near = build_almost_out_items(conn, home)
+    assert winner in {str(item["household_article_id"]) for item in near}, near
+    # Verify the actual settings reader and evaluator, not just a helper.
+    # The historical purchase interval is 15 days; last purchase was 20 days
+    # before cutover, so the untouched replacement baseline is already due.
+    from app.main import set_household_almost_out_settings
+    for horizon in (3, 7, 30, 100):
+        set_household_almost_out_settings(conn, home, prediction_enabled=True,
+            prediction_days=horizon, policy_mode="advisory", shopping_days=0)
+        signals = build_almost_out_items(conn, home)
+        item = next(row for row in signals if str(row["household_article_id"]) == winner)
+        assert item["prediction_threshold_days"] == horizon, item
+        assert item["historical_repurchase_interval_days"] == 15, item
+    set_household_almost_out_settings(conn, home, prediction_enabled=False,
+        prediction_days=100, policy_mode="advisory", shopping_days=0)
+    assert winner not in {str(row["household_article_id"]) for row in build_almost_out_items(conn, home)}
+    refresh_automatic_historical_stock(conn, household_id=home)
+    assert conn.execute(text("""
+        SELECT setting_value FROM household_settings
+        WHERE household_id=:home AND setting_key='almost_out_prediction_enabled'
+    """), {"home": home}).scalar_one() == "false"
+    set_household_almost_out_settings(conn, home, prediction_enabled=True,
+        prediction_days=100, policy_mode="advisory", shopping_days=0)
+    print("PR732_PHASE4_HORIZONS_AND_DISABLED_POLICY_GREEN")
+    print("PR732_POSTGRESQL_100_DAY_BIJNA_OP_GREEN")
+
+    before = conn.execute(text("""
+        SELECT COUNT(*) FROM inventory_events WHERE household_id=:home
+    """), {"home": home}).scalar_one()
+    repeated = refresh_automatic_historical_stock(conn, household_id=home)
+    assert repeated["canonical_repair"]["merged"] == 0, repeated
+    assert repeated["created"] == repeated["revised"] == 0, repeated
+    assert conn.execute(text("""
+        SELECT COUNT(*) FROM inventory_events WHERE household_id=:home
+    """), {"home": home}).scalar_one() == before
+    print("PR732_POSTGRESQL_REPEAT_NO_NEW_STOCK_EVENTS_GREEN")
+    print("PR732_POSTGRESQL_VERIFIED_GTIN_RECOVERY_GREEN")
+
+
+
+def _prove_pr732_phase3_calendar(conn):
+    """Actual persisted receipt lines, confirmed synonyms and current events."""
+    from app.services.global_product_service import get_or_create_global_product
+    from app.services.historical_household_stock_writer import refresh_automatic_historical_stock
+    from app.services.historical_household_purchase_cadence import read_historical_household_purchase_cadence
+
+    home, other = _seed_household(conn), _seed_household(conn)
+    assert activate_cutover_for_new_onboarding(conn, household_id=home)
+    cutoff = read_household_cutover(conn, home)
+    provider, connection = _seed_provider_and_connection(conn, home)
+    products = sorted([
+        get_or_create_global_product(conn, gtin=None, name="CI phase3 melk " + _id(),
+                                     size_value=1, size_unit="l", source="ci")
+        for _ in range(2)
+    ])
+    a, b, foreign = _id(), _id(), _id()
+    for article, owner, product, consumable in (
+        (a, home, products[0], 1), (b, home, products[1], 0),
+        (foreign, other, products[1], 1),
+    ):
+        conn.execute(text("""
+            INSERT INTO household_articles (id, household_id, naam, consumable, global_product_id, status)
+            VALUES (:id,:home,'CI fase 3 melk',:consumable,:product,'active')
+        """), {"id": article, "home": owner, "product": product, "consumable": consumable})
+    conn.execute(text("""
+        INSERT INTO article_synonym_links
+            (left_product_id,right_product_id,confirmed_by,source_fingerprint,method,score)
+        VALUES (:a,:b,'ci',:fingerprint,'manual_catalog_review_v1',1)
+    """), {"a": products[0], "b": products[1], "fingerprint": "a"*64})
+    conn.execute(text("""
+        INSERT INTO household_settings (id,household_id,setting_key,setting_value)
+        VALUES (:id,:home,'consumable_auto_deduction_mode','consume_all_existing_before_purchase')
+    """), {"id": _id(), "home": home})
+
+    def receipt(offset, store, code, article, product):
+        rid, _ = _seed_receipt(conn, household_id=home, provider_id=provider,
+            connection_id=connection, store=store, purchase_date=cutoff+timedelta(days=offset),
+            approved=False, with_line=True)
+        conn.execute(text("""
+            UPDATE receipt_sources rs SET source_path=:code
+            FROM raw_receipts rr JOIN receipt_tables rt ON rt.raw_receipt_id=rr.id
+            WHERE rt.id=:rid AND rr.source_id=rs.id AND rs.household_id=:home
+              AND rr.household_id=:home
+        """), {"code": code, "rid": rid, "home": home})
+        conn.execute(text("""
+            UPDATE receipt_table_lines SET matched_article_id=:article,
+                matched_global_product_id=:product, article_match_status='matched',
+                line_role='product', inventory_eligible=1
+            WHERE receipt_table_id=:rid
+        """), {"article": article, "product": product, "rid": rid})
+
+    def read(article):
+        return read_historical_household_purchase_cadence(conn, household_id=home,
+                                                          household_article_id=article)
+
+    receipt(-21, "Albert Heijn", "ah", a, products[0])
+    refresh_automatic_historical_stock(conn, household_id=home)
+    assert read(a) is None and read(b) is None
+    receipt(-14, "Lidl", "lidl", b, products[1])
+    refresh_automatic_historical_stock(conn, household_id=home)
+    assert read(a) == read(b)
+    assert read(a)["average_repurchase_interval_days"] == 7
+    assert read(a)["purchase_day_count"] == 2
+    receipt(-4, "Jumbo", "jumbo", a, products[0])
+    receipt(-4, "Lidl", "lidl", b, products[1])
+    refresh_automatic_historical_stock(conn, household_id=home)
+    assert read(a)["average_repurchase_interval_days"] == 8.5
+    assert read(a)["purchase_day_count"] == 3
+
+    # Actual current purchase event (not a baseline or auto-deduction).
+    conn.execute(text("""
+        INSERT INTO inventory_events (
+            id,household_id,article_id,household_article_id,article_name,
+            location_id,location_label,event_type,quantity,old_quantity,new_quantity,
+            source,note,purchase_date,effective_at,recorded_at,effective_at_precision,event_priority,created_at
+        ) VALUES (
+            :id,:home,:article,:article,'CI fase 3 melk',NULL,NULL,'purchase',1,0,1,
+            'ci_purchase','current',:day,:moment,CURRENT_TIMESTAMP,'date',10,CURRENT_TIMESTAMP
+        )
+    """), {"id": _id(), "home": home, "article": b, "day": cutoff.isoformat(),
+           "moment": cutoff.isoformat()+"T00:00:00+00:00"})
+    refresh_automatic_historical_stock(conn, household_id=home)
+    assert read(a) == read(b)
+    assert read(a)["purchase_day_count"] == 4
+    assert read(a)["average_repurchase_interval_days"] == 7
+    assert set(read(a)["matched_and_synonyms"]) == {a,b}
+    assert read(foreign) is None
+    assert read_historical_household_purchase_cadence(conn, household_id=other,
+                                                       household_article_id=b) is None
+    again = refresh_automatic_historical_stock(conn, household_id=home)
+    assert again["cadences_written"] == 0 and again["created"] == again["revised"] == 0, again
+    print("PR732_PHASE3_CONFIRMED_CROSS_STORE_CALENDAR_GREEN")
+
+
+
+def _prove_pr732_repeated_store_sku_identity(conn):
+    """Real PostgreSQL: 125 confirmed purchases are one tuple, never a limit error.
+
+    DML runs only inside the existing transaction and nested savepoint. This
+    test also proves that pending rows cannot lend proof and name conflicts
+    fail closed. No schema DDL, no independent SQLite authority.
+    """
+    from app.services.receipt_stock_review_service import (
+        find_proven_store_sku_household_article_id,
+    )
+
+    household = _seed_household(conn)
+    provider, connection = _seed_provider_and_connection(conn, household)
+    article = _id()
+    conn.execute(text("""
+        INSERT INTO household_articles (id, household_id, naam, status)
+        VALUES (:id, :home, 'CI creme fraiche 30 percent', 'active')
+    """), {"id": article, "home": household})
+
+    receipt_ids = []
+    for count in range(125):
+        receipt_id, _ = _seed_receipt(
+            conn, household_id=household, provider_id=provider,
+            connection_id=connection, store="Lidl",
+            purchase_date=date(2026, 10, 1) + timedelta(days=count % 25),
+            approved=False, with_line=True,
+        )
+        receipt_ids.append(receipt_id)
+        conn.execute(text("""
+            UPDATE receipt_sources rs SET source_path='lidl'
+            FROM raw_receipts rr JOIN receipt_tables rt
+              ON rt.raw_receipt_id=rr.id
+            WHERE rt.id=:receipt_id AND rr.source_id=rs.id
+              AND rr.household_id=:home AND rs.household_id=:home
+        """), {"receipt_id": receipt_id, "home": household})
+        conn.execute(text("""
+            UPDATE receipt_table_lines
+            SET matched_article_id=:article,
+                article_match_status='matched',
+                line_role='product', inventory_eligible=1,
+                raw_label='Crème fraîche 30% 0,99 B',
+                corrected_raw_label=NULL, external_article_code='sku-123'
+            WHERE receipt_table_id=:receipt_id
+        """), {"article": article, "receipt_id": receipt_id})
+
+    def resolved():
+        return find_proven_store_sku_household_article_id(
+            conn, household_id=household, store_provider_code="lidl",
+            retailer_sku="sku-123", article_name="Crème fraîche 30%",
+        )
+
+    assert resolved() == article, "125 identical receipts must not exceed 100 evidence tuples"
+    conn.execute(text("""
+        UPDATE receipt_table_lines SET article_match_status='classification_pending'
+        WHERE matched_article_id=:article
+    """), {"article": article})
+    assert resolved() is None, "Pending source records cannot serve as SKU proof"
+    conn.execute(text("""
+        UPDATE receipt_table_lines SET article_match_status='matched'
+        WHERE matched_article_id=:article
+    """), {"article": article})
+    assert resolved() == article
+    conn.execute(text("""
+        UPDATE receipt_table_lines SET raw_label='Crème fraîche 15% 0,99 B'
+        WHERE receipt_table_id=:receipt_id
+    """), {"receipt_id": receipt_ids[-1]})
+    assert resolved() is None, "Conflicting physical description must fail closed"
+    print("PR732_POSTGRESQL_125_STORE_SKU_PROOF_AND_CONFLICT_GREEN")
+
+
+def _prove_pr732_independent_readonly_audit(conn):
+    """Run the read-only diagnostic on actual isolated PostgreSQL schema."""
+    from app.maintenance.pr732_independent_stock_audit import audit, list_audit_households
+
+    home = _seed_household(conn)
+    assert activate_cutover_for_new_onboarding(conn, household_id=home)
+    cutover = read_household_cutover(conn, home)
+    provider, connection = _seed_provider_and_connection(conn, home)
+    article = _id()
+    conn.execute(text("""
+        INSERT INTO household_articles (id, household_id, naam, consumable, status)
+        VALUES (:article, :home, 'CI audit milk', 1, 'active')
+    """), {"article": article, "home": home})
+    conn.execute(text("""
+        INSERT INTO household_settings (id, household_id, setting_key, setting_value)
+        VALUES (:id, :home, 'consumable_auto_deduction_mode', 'none')
+    """), {"id": _id(), "home": home})
+    receipt, _ = _seed_receipt(
+        conn, household_id=home, provider_id=provider,
+        connection_id=connection, store="Lidl",
+        purchase_date=cutover - timedelta(days=1), approved=False, with_line=True,
+    )
+    # Audit coverage must include current and undated lines without treating
+    # them as initial stock evidence or dropping them silently.
+    _seed_receipt(
+        conn, household_id=home, provider_id=provider,
+        connection_id=connection, store="Jumbo",
+        purchase_date=cutover, approved=False, with_line=True,
+    )
+    _seed_receipt(
+        conn, household_id=home, provider_id=provider,
+        connection_id=connection, store="AH",
+        purchase_date=None, purchase_at_source="import_default",
+        approved=False, with_line=True,
+    )
+    conn.execute(text("""
+        UPDATE receipt_sources rs SET source_path='lidl'
+        FROM raw_receipts rr JOIN receipt_tables rt ON rt.raw_receipt_id=rr.id
+        WHERE rt.id=:receipt AND rr.source_id=rs.id
+          AND rr.household_id=:home AND rs.household_id=:home
+    """), {"receipt": receipt, "home": home})
+    conn.execute(text("""
+        UPDATE receipt_table_lines
+        SET raw_label='CI audit milk', quantity=2, unit='stuk',
+            matched_article_id=:article, article_match_status='matched',
+            line_role='product', inventory_eligible=1
+        WHERE receipt_table_id=:receipt
+    """), {"article": article, "receipt": receipt})
+    before = conn.execute(text("""
+        SELECT COUNT(*) FROM inventory_events WHERE household_id=:home
+    """), {"home": home}).scalar_one()
+
+    options = list_audit_households(conn)
+    assert any(item["id"] == home and item["name"] == "Historische bonnen CI" for item in options)
+    assert all(item["receipts"] >= 0 for item in options)
+
+    previous = os.environ.get("REZZERV_AUDIT_HOUSEHOLD_ID")
+    os.environ["REZZERV_AUDIT_HOUSEHOLD_ID"] = home
+    try:
+        output = audit(conn)
+    finally:
+        if previous is None:
+            os.environ.pop("REZZERV_AUDIT_HOUSEHOLD_ID", None)
+        else:
+            os.environ["REZZERV_AUDIT_HOUSEHOLD_ID"] = previous
+    assert output["database_name"] == conn.execute(text("SELECT current_database()")).scalar_one()
+    assert output["household_id"] == home
+    assert output["historical_line_count"] == 1, output
+    assert output["all_receipt_line_count"] == 3, output
+    assert output["outside_initial_window_or_undated_lines"] == 2, output
+    assert {
+        entry["reason"] for entry in output["lines"]
+        if not entry["in_initial_historical_window"]
+    } == {"current_receipt_not_initial_historical_stock", "purchase_date_missing_from_source"}, output
+    historical_line = next(
+        entry for entry in output["lines"] if entry["in_initial_historical_window"]
+    )
+    assert historical_line["package_quantity"] == 2, output
+    assert historical_line["reason"] is None, output
+    assert output["comparisons"][0]["conditional_expected_baseline"] == 2, output
+    assert output["comparisons"][0]["comparison_status"] == "MISMATCH", output
+    assert output["current_stock_rows_examined"] == 0, output
+    assert output["inventory_events_examined"] == 0, output
+    assert output["comparisons"][0]["current_stock_snapshot"] == "0", output
+    assert output["comparisons"][0]["all_stock_events"] == [], output
+    # There is no persisted baseline or inventory event in this isolated source-only
+    # fixture. An expected baseline of two cannot be treated as actual stock;
+    # the independent audit must retain its explicit missing-proof verdict.
+    assert output["comparisons"][0]["stored_baseline"] is None, output
+    assert output["comparisons"][0]["current_stock_reconciliation"] == "NOT_PROVEN_BASELINE_EVENT", output
+    assert output["conditional_current_stock_matches"] == 0, output
+    assert output["conditional_current_stock_mismatches"] == 0, output
+    assert output["current_stock_not_independently_proven"] >= 1, output
+    after = conn.execute(text("""
+        SELECT COUNT(*) FROM inventory_events WHERE household_id=:home
+    """), {"home": home}).scalar_one()
+    assert before == after == 0
+    print("PR732_POSTGRESQL_READONLY_INDEPENDENT_RECONCILIATION_GREEN")
+
 def main() -> None:
     if os.environ.get("GITHUB_ACTIONS") != "true":
         raise RuntimeError("Deze DML-test mag uitsluitend in de geïsoleerde GitHub CI draaien")
@@ -690,6 +1195,38 @@ def main() -> None:
                     assert count == 1, (table, count)
                 print("RECEIPT_HISTORY_POSTGRESQL_AUTO_STOCK_CADENCE_GREEN")
 
+                # Phase 2: a late-arriving older purchase cannot replace the
+                # newest product day; another receipt on that newest day adds.
+                with conn.begin_nested() as phase2_savepoint:
+                    for age, amount, store in ((50, 9, "Lidl"), (2, 3, "Jumbo")):
+                        rid, _ = _seed_receipt(
+                            conn, household_id=new_household, provider_id=provider,
+                            connection_id=connection, store=store,
+                            purchase_date=first_current - timedelta(days=age),
+                            approved=False, with_line=True,
+                        )
+                        conn.execute(text("""
+                            UPDATE receipt_table_lines
+                            SET line_role='product', inventory_eligible=1,
+                                matched_article_id=:article_id, article_match_status='matched',
+                                quantity=:amount
+                            WHERE receipt_table_id=:receipt_id
+                        """), {"article_id": article_id, "receipt_id": rid, "amount": amount})
+                    report = refresh_automatic_historical_stock(conn, household_id=new_household)
+                    assert report["revised"] == 1, report
+                    def stored_quantity():
+                        return conn.execute(text("""
+                            SELECT aantal FROM inventory
+                            WHERE household_id=:home AND household_article_id=:article
+                        """), {"home": new_household, "article": article_id}).scalar_one()
+                    assert int(stored_quantity()) == 4
+                    retry = refresh_automatic_historical_stock(conn, household_id=new_household)
+                    assert retry["created"] == retry["revised"] == 0, retry
+                    assert int(stored_quantity()) == 4
+                    phase2_savepoint.rollback()
+                print("PR732_PHASE2_LATE_AND_SAME_DAY_STOCK_GREEN")
+
+
                 # PR3: one historical purchase followed by one *current*
                 # purchase suffices for a saved cadence; subsequent purchases
                 # recompute it without changing any established stock.
@@ -836,6 +1373,27 @@ def main() -> None:
                         ), {"household_id": current_home}).scalar_one() == 0, table
                     current_only_savepoint.rollback()
                 print("RECEIPT_HISTORY_POSTGRESQL_CURRENT_ONLY_CADENCE_GREEN")
+
+                with conn.begin_nested() as sku_proof_savepoint:
+                    _prove_pr732_repeated_store_sku_identity(conn)
+                    sku_proof_savepoint.rollback()
+                with conn.begin_nested() as audit_savepoint:
+                    _prove_pr732_independent_readonly_audit(conn)
+                    audit_savepoint.rollback()
+                with conn.begin_nested() as pr732_savepoint:
+                    _prove_pr732_historical_identity_recovery(
+                        conn, household_id=new_household,
+                        other_household=other_household,
+                        provider_id=provider, connection_id=connection,
+                        cutover=first_current,
+                    )
+                    pr732_savepoint.rollback()
+                with conn.begin_nested() as gtin_savepoint:
+                    _prove_pr732_verified_gtin_recovery(conn, cutoff=first_current)
+                    gtin_savepoint.rollback()
+                with conn.begin_nested() as cadence_savepoint:
+                    _prove_pr732_phase3_calendar(conn)
+                    cadence_savepoint.rollback()
 
 
 

@@ -18,6 +18,7 @@ from app.services.product_day_auto_consume_service import (
     AUTO_CONSUME_NONE,
     AUTO_CONSUME_PURCHASED_QUANTITY,
     AUTO_CONSUME_ALL_EXISTING,
+    desired_product_day_deduction,
 )
 
 MODES = frozenset((AUTO_CONSUME_NONE, AUTO_CONSUME_PURCHASED_QUANTITY,
@@ -145,9 +146,19 @@ def replay_historical_stock(
                 _factor(factors[member])
         group_key = tuple(group)
         grouped[group_key][day][article] += quantity
-        source_evidence.append((day.isoformat(), article, quantity, rid, lid, sha))
+        # Preserve raw mass solely as source proof for replay fingerprinting.
+        # It is never multiplied into physical inventory quantities.
+        weight_proof = str(item.get("original_weight") or "").strip()
+        source_evidence.append(
+            (day.isoformat(), article, quantity, rid, lid, sha)
+            + ((weight_proof,) if weight_proof else ())
+        )
         source_count += 1
 
+    # Preserve actual purchase dates before stock-policy synonym propagation.
+    direct_days = defaultdict(set)
+    for day, article, *_ in source_evidence:
+        direct_days[article].add(day)
     quantities = defaultdict(int)
     last_date = {}
     purchase_cadences = {}
@@ -192,9 +203,12 @@ def replay_historical_stock(
                 for member in members:
                     quantities[member] = 0
             elif mode == AUTO_CONSUME_PURCHASED_QUANTITY:
-                requested = sum(
-                    Decimal(amount) * sizes[member]
-                    for member, amount in buying.items()
+                requested = desired_product_day_deduction(
+                    mode,
+                    sum((Decimal(quantities[member]) * sizes[member]
+                         for member in members), Decimal(0)),
+                    sum((Decimal(amount) * sizes[member]
+                         for member, amount in buying.items()), Decimal(0)),
                 )
                 # Existing synonym deduction prioritizes other variants.
                 non_purchased = sorted(m for m in members if m not in buying)
@@ -224,6 +238,7 @@ def replay_historical_stock(
         "last_purchase_dates": last_date,
         "purchase_cadences": dict(sorted(purchase_cadences.items())),
         "purchase_days_by_article": dict(sorted(purchase_days_by_article.items())),
+        "direct_purchase_days_by_article": {aid: sorted(days) for aid, days in sorted(direct_days.items())},
         "writes_inventory": False,
         "policy_modes": {
             article_id: modes[article_id]

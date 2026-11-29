@@ -145,3 +145,198 @@ def test_unknown_household_or_cross_household_not_resolved():
     else:
         raise AssertionError("System household must never inherit stock")
     assert conn.queries == []
+
+
+def test_missing_digital_unit_is_not_a_fractional_or_unknown_quantity():
+    assert source._stock_units("1", None, digital_receipt=True) == 1
+    assert source._stock_units("2", "", digital_receipt=True) == 2
+    assert source._stock_units("0.5", None, digital_receipt=True) is None
+    assert source._stock_units("1", None) is None
+    assert source._stock_units(None, None, digital_receipt=True) is None
+
+
+def test_digital_historical_line_with_private_article_and_no_unit_replays():
+    row = line("2026-11-01", "a", 1, product=None, unit=None)
+    row.update(source_type="retailer_api", source_provider="ah")
+    result = source.load_automatic_historical_stock(Conn([row]), household_id="home")
+    assert result["quantities"] == {"ha-1": 1}
+    assert result["excluded_untrusted_rows"] == 0
+
+
+
+def test_previous_calendar_year_is_included_even_outside_365_days():
+    from app.services.receipt_historical_import_policy import historical_history_start_date
+    assert historical_history_start_date(CUTOFF) == date(2025, 1, 1)
+    assert historical_history_start_date(date(2026, 1, 1)) == date(2025, 1, 1)
+    conn = Conn([
+        line("2024-12-31", "old", 9),
+        line("2025-01-01", "first", 2),
+        line("2026-11-19", "last", 5),
+        line("2026-11-20", "current", 10),
+    ])
+    result = source.load_automatic_historical_stock(conn, household_id="home")
+    assert result["source_line_count"] == 2
+    assert result["quantities"] == {"ha-1": 5}
+    assert result["purchase_cadences"]["ha-1"]["purchase_day_count"] == 2
+    assert conn.queries[1][1]["earliest_date"] == date(2025, 1, 1)
+
+
+def test_partly_review_needed_digital_receipts_keep_proven_physical_lines():
+    sql = source._HISTORICAL_AUTO_SOURCE_SQL
+    assert "'review_needed'" in sql and "'partial'" in sql
+    assert "rs.type = 'retailer_api'" in sql
+    assert "rs.source_path IN ('ah', 'jumbo', 'lidl')" in sql
+    assert "rt.approved_at IS NOT NULL" not in sql
+    rows = [
+        line("2025-06-01", "trusted-ah", 2),
+        line("2025-06-02", "uncertain-lidl", 3, matched=None, product=None),
+        line("2025-06-03", "financial-jumbo", 4, role="financial"),
+        line("2025-06-04", "trusted-jumbo", 3),
+    ]
+    for row, provider in zip(rows, ("ah", "lidl", "jumbo", "jumbo")):
+        row.update(source_type="retailer_api", source_provider=provider)
+    result = source.load_automatic_historical_stock(Conn(rows), household_id="home")
+    assert result["source_line_count"] == 2
+    assert result["excluded_untrusted_rows"] == 2
+    assert result["quantities"] == {"ha-1": 3}
+
+
+
+def test_digital_package_description_is_a_count_of_proven_packages_only():
+    # Lidl supplies the package SIZE as a unit label, not kilogram counts.
+    assert source._stock_units("2", "1.5 l", digital_receipt=True) == 2
+    assert source._stock_units("3", "500 g", digital_receipt=True) == 3
+    assert source._stock_units("2", "pcs", digital_receipt=True) == 2
+    assert source._stock_units("0.122", "0.122 kg", digital_receipt=True) == 1
+    assert source._stock_units("122", "g") == 1
+    assert source._stock_units("1.250", "kg") == 1
+    assert source._stock_units("2.5", "stuk") is None
+    assert source._stock_units("0.123", "0.122 kg", digital_receipt=True) is None
+    assert source._stock_units("0", "kg") is None
+    assert source._stock_units("1", "unknown", digital_receipt=True) is None
+    assert source._stock_units("2", "1.5 l", digital_receipt=False) is None
+    assert source._stock_units("0", "500 g", digital_receipt=True) is None
+
+
+def test_lidl_valid_package_count_replays_not_a_weight_conversion():
+    row = line("2025-06-01", "lidl-package", 2, unit="1.5 l")
+    row.update(source_type="retailer_api", source_provider="lidl")
+    result = source.load_automatic_historical_stock(Conn([row]), household_id="home")
+    assert result["source_line_count"] == 1
+    assert result["quantities"]["ha-1"] == 2
+
+
+def test_historical_settings_reuse_live_normalization_for_quoted_values_and_overrides():
+    rows = [line("2026-11-01", "a", 5), line("2026-11-15", "b", 2)]
+    conn = Conn(rows, mode='"consume_all_existing_before_purchase"')
+    assert source.load_automatic_historical_stock(conn, household_id="home")["quantities"] == {"ha-1": 2}
+    conn = Conn(rows, mode="consume_all_existing_before_purchase",
+                overrides={" ha-1 ": " ALWAYS_OFF "})
+    assert source.load_automatic_historical_stock(conn, household_id="home")["quantities"] == {"ha-1": 7}
+
+
+def test_historical_stock_settings_do_not_import_application(monkeypatch):
+    import builtins
+    original_import = builtins.__import__
+
+    def guarded_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "app.main" or (name == "app" and "main" in (fromlist or ())):
+            raise AssertionError("Read-only replay must not start the application")
+        return original_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", guarded_import)
+    assert source._setting_modes(Conn([], mode='"consume_all_existing_before_purchase"',
+                                      overrides={" ha-1 ": " ALWAYS_OFF "}), "home") == (
+        "consume_all_existing_before_purchase", {"ha-1": "none"},
+    )
+
+
+def test_unknown_non_food_and_explicit_false_are_protected_by_shared_policy():
+    from app.services.product_day_auto_consume_service import resolve_auto_consume_effective_mode
+    reset = "consume_all_existing_before_purchase"
+    for article, expected in (
+        ({"id": "a", "naam": "Hamer", "consumable": None}, "none"),
+        ({"id": "a", "naam": "Melk", "consumable": 0}, "none"),
+        ({"id": "a", "naam": "Melk", "consumable": None}, reset),
+        ({"id": "a", "naam": "Hamer", "consumable": 1}, reset),
+    ):
+        assert source._effective_mode(article, reset, {}) == expected
+        assert resolve_auto_consume_effective_mode(reset, "follow_household", expected == reset) == expected
+
+
+def test_unidentified_hardware_names_do_not_auto_expire_historical_stock():
+    from app.services.product_day_auto_consume_service import AUTO_CONSUME_ALL_EXISTING
+    for name in ("Waterkoker", "Melkopschuimer", "Kaasschaaf", "Eiersnijder"):
+        unknown = {"id": "ha", "naam": name, "consumable": None}
+        assert source._effective_mode(unknown, AUTO_CONSUME_ALL_EXISTING, {}) == "none"
+        manual_yes = {**unknown, "consumable": 1}
+        assert source._effective_mode(manual_yes, AUTO_CONSUME_ALL_EXISTING, {}) == AUTO_CONSUME_ALL_EXISTING
+        manual_no = {**unknown, "consumable": 0}
+        assert source._effective_mode(manual_no, AUTO_CONSUME_ALL_EXISTING, {}) == "none"
+
+def test_private_historical_household_id_requires_proven_match_status():
+    """A stored article_id cannot promote an unmatched or pending receipt."""
+    unresolved = [
+        line("2025-06-01", "unmatched", 3, product=None, status="unmatched"),
+        line("2025-06-02", "pending", 4, product=None, status="classification_pending"),
+    ]
+    for row in unresolved:
+        row.update(source_type="retailer_api", source_provider="lidl")
+    result = source.load_automatic_historical_stock(
+        Conn(unresolved), household_id="home",
+    )
+    assert result["source_line_count"] == 0
+    assert result["excluded_untrusted_rows"] == 2
+    assert result["quantities"] == {}
+
+    proven = line("2025-06-03", "confirmed-private", 2,
+                  product=None, status="matched")
+    proven.update(source_type="retailer_api", source_provider="lidl")
+    accepted = source.load_automatic_historical_stock(
+        Conn([*unresolved, proven]), household_id="home",
+    )
+    assert accepted["source_line_count"] == 1
+    assert accepted["excluded_untrusted_rows"] == 2
+    assert accepted["quantities"] == {"ha-1": 2}
+
+
+def test_one_party_per_distinct_proven_weight_line_and_source_independence():
+    purchases = [
+        line("2025-06-01", "a", "0.122", unit="kg"),
+        line("2025-06-01", "b", "0.350", unit="kg"),
+        line("2025-06-02", "c", "1.250", unit="kg"),
+    ]
+    for index, row in enumerate(purchases):
+        row.update(source_type="retailer_api", source_provider=("ah", "jumbo", "lidl")[index])
+    result = source.load_automatic_historical_stock(
+        Conn(purchases, mode="none"), household_id="home",
+    )
+    assert result["source_line_count"] == 3
+    assert result["quantities"] == {"ha-1": 3}
+    assert result["purchase_cadences"]["ha-1"]["purchase_day_count"] == 2
+    assert source.load_automatic_historical_stock(
+        Conn(list(reversed(purchases)), mode="none"), household_id="home",
+    )["source_fingerprint"] == result["source_fingerprint"]
+
+
+def test_unknown_weight_units_or_negative_rows_never_become_stock():
+    assert source._stock_units("0.350", "onbekend", digital_receipt=True) is None
+    assert source._stock_units("-0.350", "kg", digital_receipt=True) is None
+    assert source._stock_units(None, "kg", digital_receipt=True) is None
+    assert source._stock_units("1.250", "kg", digital_receipt=True) == 1
+    assert source._stock_units("2", "500 g", digital_receipt=True) == 2
+
+
+def test_weight_corrected_on_same_receipt_line_changes_replay_proof_not_party_count():
+    original = line("2025-06-01", "weight-a", "0.350", unit="kg")
+    original.update(source_type="retailer_api", source_provider="lidl")
+    corrected = dict(original, quantity="0.360")
+    left = source.load_automatic_historical_stock(Conn([original]), household_id="home")
+    right = source.load_automatic_historical_stock(Conn([corrected]), household_id="home")
+    assert left["quantities"] == right["quantities"] == {"ha-1": 1}
+    assert left["source_fingerprint"] != right["source_fingerprint"]
+
+
+def test_integral_gram_amount_with_identical_mass_label_is_one_party():
+    assert source._stock_units("122", "122 g", digital_receipt=True) == 1
+    assert source._stock_units("3", "500 g", digital_receipt=True) == 3

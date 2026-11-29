@@ -10,6 +10,7 @@ import ArticleOverviewSubtabs from './tabs/ArticleOverviewSubtabs'
 import ArticleStockTab from './tabs/ArticleStockTab'
 import ArticleLocationsTab from './tabs/ArticleLocationsTab'
 import ArticleHistoryTab from './tabs/ArticleHistoryTab'
+import { mapLiveHistoryRows } from './lib/articleHistoryPresentation.js'
 import ArticleAnalyticsSubtabs from './tabs/ArticleAnalyticsSubtabs'
 import { fetchJsonWithAuth } from '../../lib/authSession'
 
@@ -107,44 +108,6 @@ async function fetchArticleLocationTrackingLevel() {
   if (!response.ok) return 'none'
   const data = await response.json().catch(() => ({}))
   return String(data?.product_configuration?.location_tracking_level || 'none').trim().toLowerCase()
-}
-
-function mapEventTypeLabel(eventType) {
-  if (eventType === 'purchase') return 'Aankoop'
-  if (eventType === 'manual_adjustment') return 'Handmatige voorraadaanpassing'
-  if (eventType === 'transfer_out') return 'Verplaatst uit sublocatie'
-  if (eventType === 'transfer_in') return 'Verplaatst naar sublocatie'
-  if (eventType === 'auto_repurchase') return 'Automatisch (herhaalaankoop)'
-  if (eventType === 'archive') return 'Archivering'
-  return eventType || 'Gebeurtenis'
-}
-
-function formatQuantityDelta(value) {
-  if (value == null || value === '') return '—'
-  const number = Number(value)
-  if (!Number.isFinite(number)) return String(value)
-  if (number > 0) return `+${number}`
-  return String(number)
-}
-
-function mapLiveHistoryRows(rows = []) {
-  return rows.map((row) => {
-    const usesInventoryDelta = ['manual_adjustment', 'purchase', 'auto_repurchase'].includes(row?.event_type)
-    return {
-      id: row?.id || '',
-      datetime: row?.created_at || '',
-      type: mapEventTypeLabel(row?.event_type),
-      old_value: usesInventoryDelta ? String(row?.old_quantity ?? '—') : '—',
-      new_value: usesInventoryDelta ? String(row?.new_quantity ?? '—') : formatQuantityDelta(row?.quantity),
-      location: row?.location_label || '',
-      source: row?.source || '',
-      note: row?.note || '',
-      quantity_change: Number(row?.quantity) || 0,
-      event_type: row?.event_type || '',
-      old_quantity: row?.old_quantity,
-      new_quantity: row?.new_quantity,
-    }
-  })
 }
 
 async function fetchArticleHistory(articleId, articleName = '') {

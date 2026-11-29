@@ -95,6 +95,7 @@ def test_existing_volume_based_forecast_keeps_precedence():
         return_value={
             "prediction_available": True, "prediction_triggered": False,
             "predicted_quantity_at_horizon": 0.75, "prediction_basis": "stock_adjusted_purchase_rate",
+            "purchase_event_count": 2,
         },
     ):
         row = evaluate()
@@ -162,3 +163,48 @@ def test_first_use_history_only_shows_estimated_need_when_stock_baseline_is_unto
         purchase_cadence=approved, historical_baseline_allowed=False,
     )
     assert disabled["include_in_almost_out"] is False
+
+
+@pytest.mark.parametrize("horizon,visible", [(3, False), (7, False), (30, True), (100, True)])
+def test_full_calendar_wins_over_short_live_history(horizon, visible):
+    from datetime import timedelta
+    today = date.today()
+    group = projection(stock=1, events=[
+        {"article_id": "ah", "event_type": "purchase", "quantity": 1,
+         "purchase_date": (today - timedelta(days=2)).isoformat()},
+        {"article_id": "lidl", "event_type": "purchase", "quantity": 1,
+         "purchase_date": today.isoformat()},
+        {"article_id": "ah", "event_type": "consume", "quantity": -1},
+    ])
+    known = {**cadence(), "interval_days": 10, "purchase_day_count": 4,
+             "first_date": today - timedelta(days=30)}
+    row = evaluate(group=group, known=known, prediction_days=horizon)
+    assert row["prediction_basis"] == "confirmed_historical_cadence_and_latest_purchase_quantity"
+    assert row["average_purchase_interval_days"] == 10
+    assert row["prediction_threshold_days"] == horizon
+    assert row["include_in_almost_out"] is visible
+
+
+def test_missing_minimum_does_not_mask_inventory_inconsistency():
+    row = evaluate(group=projection(stock=2, events=[
+        {"article_id": "lidl", "event_type": "purchase", "quantity": 1,
+         "purchase_date": date.today().isoformat()},
+    ]), min_stock=None, prediction_days=100)
+    assert row["data_state"] == api.ALMOST_OUT_DATA_STATE_INCONSISTENT
+    assert row["prediction_available"] is False
+    assert row["include_in_almost_out"] is False
+
+
+def test_stale_more_complete_calendar_keeps_valid_live_forecast():
+    from datetime import timedelta
+    today = date.today()
+    group = projection(stock=2, events=[
+        {"article_id": "ah", "event_type": "purchase", "quantity": 1,
+         "purchase_date": (today - timedelta(days=2)).isoformat()},
+        {"article_id": "lidl", "event_type": "purchase", "quantity": 1,
+         "purchase_date": today.isoformat()},
+    ])
+    known = {**cadence(), "purchase_day_count": 4,
+             "last_date": today - timedelta(days=1)}
+    row = evaluate(group=group, known=known, prediction_days=7)
+    assert row["prediction_basis"] == "stock_adjusted_purchase_rate"

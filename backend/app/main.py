@@ -68,7 +68,15 @@ from app.services.canonical_inventory_identity_service import (
     apply_inventory_purchase_by_identity,
     get_inventory_total_by_household_article,
 )
-from app.services.product_day_auto_consume_service import compute_product_day_auto_deduction
+from app.services.product_day_auto_consume_service import (
+    compute_product_day_auto_deduction,
+    KNOWN_CONSUMABLE_ARTICLE_NAMES,
+    infer_consumable_from_name,
+    resolve_auto_consume_effective_mode,
+    normalize_household_auto_consume_mode,
+    normalize_article_auto_consume_mode,
+    normalize_article_auto_consume_overrides_map,
+)
 from app.services.synonym_auto_consume_service import (
     plan_confirmed_synonym_deduction,
     apply_confirmed_synonym_deduction,
@@ -79,6 +87,7 @@ from app.services.receipt_inventory_lifecycle_service import (
     remove_receipt_inventory_events,
     retime_receipt_inventory_events,
 )
+from app.services.receipt_weight_party import original_weight_label, source_mass_description
 from app.services.receipt_stock_review_service import (
     checked_stock_quantity,
     get_confirmed_store_memory,
@@ -1176,22 +1185,6 @@ MOCK_ARTICLE_OPTIONS = [
     {"id": "6", "name": "Volkoren pasta", "brand": "Barilla", "consumable": True},
 ]
 
-KNOWN_CONSUMABLE_ARTICLE_NAMES = {
-    "tomaten",
-    "spaghetti",
-    "koffie",
-    "melk",
-    "banaan",
-    "volkoren pasta",
-    "mosterd",
-    "halfvolle melk",
-    "appelsap",
-    "pindakaas",
-    "tomatenblokjes",
-    "pasta",
-}
-
-
 MOCK_ARTICLE_LOOKUP = {item["id"]: item for item in MOCK_ARTICLE_OPTIONS}
 
 
@@ -1859,60 +1852,6 @@ def normalize_bool_setting(value) -> bool:
     return normalized in {"1", "true", "yes", "on", "aan", "waar"}
 
 
-def normalize_household_auto_consume_mode(value) -> str:
-    if isinstance(value, bool):
-        return ARTICLE_AUTO_CONSUME_PURCHASED_QUANTITY if value else ARTICLE_AUTO_CONSUME_NONE
-    normalized = str(value or "").strip().lower()
-    if normalized.startswith(""") and normalized.endswith("""):
-        normalized = normalized[1:-1].strip().lower()
-    try:
-        parsed = json.loads(str(value)) if isinstance(value, str) else None
-    except (TypeError, ValueError, json.JSONDecodeError):
-        parsed = None
-    if parsed is not None and parsed != value:
-        return normalize_household_auto_consume_mode(parsed)
-    if normalized in {"true", "1", "yes", "on", "aan", "waar"}:
-        return ARTICLE_AUTO_CONSUME_PURCHASED_QUANTITY
-    if normalized in HOUSEHOLD_AUTO_CONSUME_ALLOWED:
-        return normalized
-    return ARTICLE_AUTO_CONSUME_NONE
-
-
-def normalize_article_auto_consume_mode(value: str | None) -> str:
-    normalized = str(value or "").strip().lower()
-    if normalized == ARTICLE_AUTO_CONSUME_ALWAYS_ON:
-        return ARTICLE_AUTO_CONSUME_PURCHASED_QUANTITY
-    if normalized == ARTICLE_AUTO_CONSUME_ALWAYS_OFF:
-        return ARTICLE_AUTO_CONSUME_NONE
-    if normalized in {ARTICLE_AUTO_CONSUME_NONE, ARTICLE_AUTO_CONSUME_PURCHASED_QUANTITY, ARTICLE_AUTO_CONSUME_ALL_EXISTING}:
-        return normalized
-    return ARTICLE_AUTO_CONSUME_FOLLOW_HOUSEHOLD
-
-
-def normalize_article_auto_consume_overrides_map(value) -> dict:
-    if not isinstance(value, dict):
-        return {}
-    normalized = {}
-    for article_id, mode in value.items():
-        if not isinstance(article_id, str) or not article_id.strip():
-            continue
-        normalized[article_id.strip()] = normalize_article_auto_consume_mode(mode)
-    return normalized
-
-
-def infer_consumable_from_name(article_name: str | None) -> bool:
-    normalized = normalize_household_article_name(article_name).lower()
-    if not normalized:
-        return False
-    if normalized in KNOWN_CONSUMABLE_ARTICLE_NAMES:
-        return True
-    keywords = [
-        "melk", "pasta", "koffie", "mosterd", "sap", "saus", "soep", "rijst", "banaan", "tomaat", "brood",
-        "kaas", "yoghurt", "thee", "pindakaas", "jam", "suiker", "zout", "bloem", "eieren", "water",
-    ]
-    return any(keyword in normalized for keyword in keywords)
-
-
 def get_household_auto_consume_setting_row(conn, household_id: str):
     return conn.execute(
         text(
@@ -2019,31 +1958,69 @@ def get_article_consumable_state(conn, household_id: str, article_id: str | None
     normalized_name = normalize_household_article_name(article_name)
     if normalized_article_id in MOCK_ARTICLE_LOOKUP:
         return bool(MOCK_ARTICLE_LOOKUP[normalized_article_id].get("consumable"))
-    if normalized_article_id.startswith("live::"):
+    alias = normalized_article_id.startswith("live::")
+    if alias:
         normalized_name = normalize_household_article_name(normalized_article_id.split("::", 1)[1])
+
+    # Never resolve a stored classification by display name when a canonical
+    # article ID was supplied. Names are not household identities, and two
+    # different items may legitimately have the same label.
     row = None
-    if normalized_name:
+    if normalized_article_id and not alias:
         row = conn.execute(
-            text(
-                """
-                SELECT consumable, naam
+            text("""
+                SELECT id, consumable, naam
                 FROM household_articles
-                WHERE household_id = :household_id AND lower(trim(naam)) = lower(trim(:naam))
+                WHERE household_id = :household_id AND id = :article_id
+                  AND COALESCE(status, 'active') = 'active'
                 LIMIT 1
-                """
-            ),
-            {"household_id": str(household_id), "naam": normalized_name},
+            """),
+            {"household_id": str(household_id), "article_id": normalized_article_id},
         ).mappings().first()
+        if not row:
+            # A missing or cross-household ID is not a license to use an
+            # unrelated similarly named item's classification.
+            return False
+    elif normalized_name:
+        # Legacy name-only preview is read-only and unambiguous or unknown.
+        candidates = conn.execute(
+            text("""
+                SELECT id, consumable, naam
+                FROM household_articles
+                WHERE household_id = :household_id
+                  AND lower(trim(naam)) = lower(trim(:naam))
+                  AND COALESCE(status, 'active') = 'active'
+                ORDER BY id
+                LIMIT 2
+            """),
+            {"household_id": str(household_id), "naam": normalized_name},
+        ).mappings().all()
+        if len(candidates) == 1:
+            row = candidates[0]
+        elif len(candidates) > 1:
+            return False
     if row and row.get("consumable") is not None:
         return bool(row["consumable"])
-    inferred = infer_consumable_from_name(normalized_name)
-    if row and row.get("naam"):
-        conn.execute(
-            text(
-                "UPDATE household_articles SET consumable = :consumable, updated_at = CURRENT_TIMESTAMP WHERE household_id = :household_id AND lower(trim(naam)) = lower(trim(:naam))"
-            ),
-            {"consumable": 1 if inferred else 0, "household_id": str(household_id), "naam": row["naam"]},
+    inferred = infer_consumable_from_name(row.get("naam") if row else normalized_name)
+    # Only positive automatic evidence may fill an unknown value. A NULL must
+    # never become False; an explicit True/False must never be overwritten.
+    # Persist by the *exact owned article ID*, never by its display name.
+    if row and normalized_article_id and not alias and inferred:
+        updated = conn.execute(
+            text("""
+                UPDATE household_articles
+                SET consumable = 1, updated_at = CURRENT_TIMESTAMP
+                WHERE household_id = :household_id AND id = :article_id
+                  AND consumable IS NULL
+            """),
+            {"household_id": str(household_id), "article_id": normalized_article_id},
         )
+        if getattr(updated, "rowcount", 0) == 1:
+            from app.services.household_consumable_review import record_classification_origin
+            record_classification_origin(
+                conn, household_id=household_id, article_id=normalized_article_id,
+                kind="automatic_positive",
+            )
     return inferred
 
 
@@ -2144,7 +2121,14 @@ def ensure_household_article(conn, household_id: str, article_name: str, consuma
 
     existing_name = find_existing_household_article_name(conn, household_id, normalized)
     final_name = existing_name or normalized
-    resolved_consumable = infer_consumable_from_name(final_name) if consumable is None else bool(consumable)
+    # Tristate provenance: an unrecognized auto-created item is unknown,
+    # never a persisted, falsely explicit non-consumable user decision.
+    # A caller-provided False is a deliberate value and must remain False.
+    inferred_consumable = infer_consumable_from_name(final_name)
+    resolved_consumable = (
+        (True if inferred_consumable else None)
+        if consumable is None else bool(consumable)
+    )
     if not existing_name:
         article_id = str(uuid.uuid4())
         conn.execute(
@@ -2154,7 +2138,7 @@ def ensure_household_article(conn, household_id: str, article_name: str, consuma
                 VALUES (:id, :household_id, :naam, :consumable, CURRENT_TIMESTAMP)
                 """
             ),
-            {"id": article_id, "household_id": str(household_id), "naam": normalized, "consumable": 1 if resolved_consumable else 0},
+            {"id": article_id, "household_id": str(household_id), "naam": normalized, "consumable": None if resolved_consumable is None else int(resolved_consumable)},
         )
     else:
         conn.execute(
@@ -2165,11 +2149,17 @@ def ensure_household_article(conn, household_id: str, article_name: str, consuma
                 WHERE household_id = :household_id AND lower(trim(naam)) = lower(trim(:naam))
                 """
             ),
-            {"household_id": str(household_id), "naam": final_name, "consumable": 1 if resolved_consumable else 0},
+            {"household_id": str(household_id), "naam": final_name, "consumable": None if resolved_consumable is None else int(resolved_consumable)},
         )
         existing_row = get_household_article_row_by_name(conn, household_id, final_name)
         article_id = str(existing_row.get('id')) if existing_row and existing_row.get('id') else None
     if article_id:
+        if not existing_name and resolved_consumable is not None:
+            from app.services.household_consumable_review import record_classification_origin
+            record_classification_origin(
+                conn, household_id=household_id, article_id=article_id,
+                kind=("automatic_positive" if consumable is None else "caller_supplied"),
+            )
         if str(article_id).startswith("live::"):
             article_id = _adopt_synthetic_household_article_identity(conn, household_id, str(article_id))
         ensure_household_article_global_product_link(conn, article_id)
@@ -2346,7 +2336,7 @@ def resolve_household_article_reference(conn, household_id: str, article_id: str
                     'id': direct_id,
                     'household_id': str(household_id),
                     'naam': normalized_name,
-                    'consumable': 1 if resolved_consumable else 0,
+                    'consumable': 1 if resolved_consumable else None,
                 },
             )
             row = get_household_article_row_by_name(conn, household_id, normalized_name)
@@ -4375,15 +4365,15 @@ def evaluate_household_article_almost_out(conn, household_id: str, article_row: 
     if group_projection and group_projection.get('member_data_inconsistent'):
         data_state = ALMOST_OUT_DATA_STATE_INCONSISTENT
         data_state_message = 'Voorraad en mutaties van een onderliggend artikel komen niet overeen.'
-    elif min_stock is None:
-        data_state = ALMOST_OUT_DATA_STATE_NO_MIN_STOCK
-        data_state_message = 'Artikel heeft geen minimumvoorraad en valt daarom buiten almost-out signalering.'
     elif current_quantity < 0:
         data_state = ALMOST_OUT_DATA_STATE_INCONSISTENT
         data_state_message = 'Actuele voorraad is negatief en daarom inconsistent.'
     elif has_event_history and abs(current_quantity - event_net_quantity) > 1e-9:
         data_state = ALMOST_OUT_DATA_STATE_INCONSISTENT
         data_state_message = 'Actuele voorraad wijkt af van netto inventory-events.'
+    elif min_stock is None:
+        data_state = ALMOST_OUT_DATA_STATE_NO_MIN_STOCK
+        data_state_message = 'Geen minimumvoorraad ingesteld; voorspelling gebruikt fysieke uitputting.'
 
     stock_triggered = (data_state == ALMOST_OUT_DATA_STATE_OK and min_stock is not None and current_quantity <= float(min_stock))
 
@@ -4421,15 +4411,19 @@ def evaluate_household_article_almost_out(conn, household_id: str, article_row: 
                 event_rows, effective_prediction_days, current_quantity=current_quantity,
                 minimum_stock=prediction_minimum,
             )
-        # PR6: when the ordinary purchase-volume forecast is unavailable,
-        # use the PR3-confirmed cadence only with a real latest-day purchase
-        # quantity and the same exact household-article/synonym identities.
-        # The purchase calendar alone is never consumption proof.
+        # The persisted calendar includes historical and current occasions.
+        # Prefer it when it demonstrably covers more dates than the ordinary
+        # purchase-volume forecast. Keep the established volume model when
+        # its coverage is equally complete, and never invent consumption.
         cadence_members = (
             group_projection.get('member_article_ids', [])
             if group_projection else [household_article_id]
         )
-        if prediction_payload is None and purchase_cadence is not None:
+        ordinary_prediction = prediction_payload
+        if purchase_cadence is not None and (
+                ordinary_prediction is None
+                or int(purchase_cadence.get('purchase_day_count') or 0)
+                   > int(ordinary_prediction.get('purchase_event_count') or 0)):
             from app.services.almost_out_historical_cadence import prediction_from_confirmed_cadence
             source_purchases = (
                 event_rows if group_projection else
@@ -4466,6 +4460,9 @@ def evaluate_household_article_almost_out(conn, household_id: str, article_row: 
                     ),
                     'current_quantity_at_evaluation': float(round(current_quantity, 6)),
                 }
+            else:
+                # A stale/incomplete cadence must not replace valid live evidence.
+                prediction_payload = ordinary_prediction
         # The historical purchase calendar alone must never produce a Bijna op
         # signal. Only stock projected at the horizon below the household
         # minimum provides actionable forecast evidence.
@@ -5783,7 +5780,8 @@ def ensure_household_article_for_global_product(conn, household_id: str, global_
             raise HTTPException(status_code=409, detail="Artikel heeft al een andere barcode")
 
     option_id = ensure_household_article(
-        conn, normalized_household_id, product_name, consumable=infer_consumable_from_name(product_name)
+        conn, normalized_household_id, product_name,
+        consumable=(True if infer_consumable_from_name(product_name) else None),
     )
     article_row = get_household_article_row_by_id(conn, normalized_household_id, option_id)
     if not article_row:
@@ -8575,13 +8573,17 @@ def resolve_or_create_inventory_household_article(
         raise HTTPException(status_code=409, detail="Meerdere huishoudartikelen gevonden; voorraadmutatie is geblokkeerd")
 
     household_article_id = str(uuid.uuid4())
+    # A new article created as a side-effect of a stock event is not a
+    # deliberate user decision that the product is non-consumable.
+    inferred_consumable = infer_consumable_from_name(normalized_article_name)
     conn.execute(
         text(
             """
             INSERT INTO household_articles (
                 id, household_id, naam, consumable, created_at, updated_at, source, status
             ) VALUES (
-                :id, :household_id, :naam, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, :source, 'active'
+                :id, :household_id, :naam, :consumable,
+                CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, :source, 'active'
             )
             """
         ),
@@ -8589,9 +8591,16 @@ def resolve_or_create_inventory_household_article(
             "id": household_article_id,
             "household_id": normalized_household_id,
             "naam": normalized_article_name,
+            "consumable": 1 if inferred_consumable else None,
             "source": str(source or "inventory").strip() or "inventory",
         },
     )
+    if inferred_consumable:
+        from app.services.household_consumable_review import record_classification_origin
+        record_classification_origin(
+            conn, household_id=normalized_household_id, article_id=household_article_id,
+            kind="automatic_positive",
+        )
     return household_article_id
 
 
@@ -9074,19 +9083,6 @@ def create_auto_repurchase_event(
     )
 
 
-def resolve_auto_consume_effective_mode(household_mode: str, article_override: str, consumable: bool) -> str:
-    effective_mode = household_mode
-    if article_override == ARTICLE_AUTO_CONSUME_PURCHASED_QUANTITY:
-        effective_mode = ARTICLE_AUTO_CONSUME_PURCHASED_QUANTITY
-    elif article_override == ARTICLE_AUTO_CONSUME_ALL_EXISTING:
-        effective_mode = ARTICLE_AUTO_CONSUME_ALL_EXISTING
-    elif article_override == ARTICLE_AUTO_CONSUME_NONE:
-        effective_mode = ARTICLE_AUTO_CONSUME_NONE
-    if not consumable:
-        return ARTICLE_AUTO_CONSUME_NONE
-    return effective_mode if effective_mode in HOUSEHOLD_AUTO_CONSUME_ALLOWED else ARTICLE_AUTO_CONSUME_NONE
-
-
 def compute_auto_deduction_quantity(mode: str, pre_purchase_total: float, purchased_quantity: float) -> int:
     normalized_mode = normalize_household_auto_consume_mode(mode)
     pre_purchase_total_int = max(0, int(pre_purchase_total or 0))
@@ -9491,10 +9487,15 @@ def sync_unpack_batch_lines_for_receipt(conn, batch_id: str, receipt, *, refresh
                     {'id': existing_line.get('id'), 'batch_id': batch_id},
                 )
             continue
+        # The import projection has a NOT NULL quantity column. Zero denotes
+        # an unresolved quantity, never a physical purchase; the original
+        # receipt line remains unchanged and can be explicitly corrected.
         try:
-            quantity_value = float(line.get('quantity')) if line.get('quantity') is not None else 1.0
-        except Exception:
-            quantity_value = 1.0
+            quantity_value = float(line.get('quantity')) if line.get('quantity') is not None else 0
+        except (TypeError, ValueError, OverflowError):
+            quantity_value = 0
+        if not math.isfinite(quantity_value):
+            quantity_value = 0
         try:
             line_price_value = float(line.get('line_total')) if line.get('line_total') is not None else None
         except Exception:
@@ -13687,6 +13688,56 @@ def update_household_automation_settings(payload: HouseholdAutomationSettingsUpd
         "has_explicit_value": True,
         "is_household_admin": True,
     }
+
+
+
+class HouseholdConsumableReviewRequest(BaseModel):
+    consumable: bool
+    expected_state: str
+
+
+@app.get("/api/household/consumable-review")
+def list_household_consumable_review(
+    limit: int = 10, offset: int = 0,
+    authorization: Optional[str] = Header(None),
+):
+    context = require_household_admin_context(authorization)
+    from app.services.household_consumable_review import list_consumable_review_candidates
+    try:
+        with engine.begin() as conn:
+            return list_consumable_review_candidates(
+                conn, household_id=str(context["active_household_id"]),
+                limit=limit, offset=offset,
+            )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.put("/api/household/consumable-review/{household_article_id}")
+def save_household_consumable_review(
+    household_article_id: str, payload: HouseholdConsumableReviewRequest,
+    authorization: Optional[str] = Header(None),
+):
+    context = require_household_admin_context(authorization)
+    from app.services.household_consumable_review import (
+        ReviewConflict, ReviewNotFound, record_explicit_consumable_review,
+    )
+    try:
+        with engine.begin() as conn:
+            return record_explicit_consumable_review(
+                conn,
+                household_id=str(context["active_household_id"]),
+                article_id=household_article_id,
+                actor_id=str(context["user_id"]),
+                consumable=payload.consumable,
+                expected_state=payload.expected_state,
+            )
+    except ReviewNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ReviewConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/household/almost-out-settings")
@@ -18896,6 +18947,13 @@ def process_purchase_import_batch(batch_id: str, payload: ProcessBatchRequest, a
 
                 article_name = article["name"]
                 note = build_store_import_note(batch["store_provider_code"], batch_id, line_id, line["article_name_raw"])
+                purchase_weight = original_weight_label(line.get("quantity_raw"), line.get("unit_raw"))
+                source_mass = source_mass_description(line.get("quantity_raw"), line.get("unit_raw"))
+                # Append BOTH independently computed fields last, even when
+                # empty. A semicolon or fake metadata in the raw receipt name
+                # cannot masquerade as trusted purchase weight provenance.
+                note += ";source_mass=" + (source_mass or "")
+                note += ";purchase_weight=" + (purchase_weight or "")
                 pre_purchase_total = get_inventory_total_by_household_article(conn, batch["household_id"], str(article_id))
                 effective_inventory_handling = resolve_effective_line_inventory_handling(
                     conn,
@@ -19012,7 +19070,9 @@ def process_purchase_import_batch(batch_id: str, payload: ProcessBatchRequest, a
                 requested_deduction_quantity = auto_consume_decision["requested_deduction_quantity"]
 
                 synonym_plan = None
-                if household_mode != ARTICLE_AUTO_CONSUME_NONE:
+                if household_mode != ARTICLE_AUTO_CONSUME_NONE and purchase_weight is None and source_mass is None:
+                    # A variable-size purchased party is never a fixed-size
+                    # Catalogus synonym package conversion factor.
                     def _synonym_member_mode(member_id, member_name):
                         member_override = get_household_article_auto_consume_override(
                             conn, str(batch["household_id"]), str(member_id)

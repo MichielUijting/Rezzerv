@@ -30,6 +30,12 @@ Aanvullende harde bronnen:
 - backend/SSOT: `docs/technical/TECHNISCH-ONTWERP.md`
 - huishoudartikelidentiteit:
   `docs/architecture/household-article-single-source-contract.md`
+- Artikelbeheer / Catalogus / bon-identiteit / huishoudelijke voorraad:
+  `docs/architecture/pr732-article-catalog-authority-map.md`, samen met
+  `docs/project/ARTICLE-IDENTITY-FUNCTIONAL-DESIGN-v2.md` en het
+  Artikelbeheer-werkproces; verplicht raadplegen bij aanpassingen aan
+  Artikelbeheer, Catalogus, Kassa/Uitpakken, historische import, household
+  articles, synoniemen, classificatie en Voorraad.
 - kassabonketen:
   `docs/Rezzerv-procesketen-kassa-voorraad-bijna-op.md`
 - security en rollen:
@@ -245,6 +251,13 @@ Minimaal per geraakt gebied:
 - frontend: build plus gerichte contract- en Playwrighttests;
 - sessie, rollen of guards: volledige autorisatiematrix en relevante UI-test;
 - household-, object- of artikelidentiteit: isolatie- en identitycontracten;
+- Catalogus-/bon-/voorraadidentiteit: wijs per beslissing één bestaande autoriteit
+  aan en hergebruik deze via een dunne adapter. Behoud verschil tussen
+  bevestigde Catalogusproducten, exacte winkeltuples, brongebonden bonnaam-
+  aliassen, productsynoniemen, huishoudidentiteit en voorraadbewegingen;
+  winkel-SKU is nooit GTIN. Bij wijzigen van gedeelde beslisregels moeten
+  zowel actuele als historische bon- en PostgreSQL-contracttests groen zijn.
+  Een codeconsolidatie autoriseert geen Catalogus- of huishoud-datamerge;
 - receipt/OCR/Kassa/Uitpakken/Voorraad/Producttype/Bijna op/loyalty:
   relevante receipt-status-, parser-, scanner- en ketenregressies;
 - schema of migratie: schema-, backfill-, rollback-, persistentie- en

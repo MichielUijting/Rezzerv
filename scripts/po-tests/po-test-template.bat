@@ -127,6 +127,16 @@ echo INHUIS - KLAAR VOOR FUNCTIONELE TEST
 echo ============================================================
 echo Versie: %EXPECTED_SHA%
 echo Open: %APP_URL%
+rem Alleen-lezen netwerkdetectie; geen hardcoded of geraden IP-adres.
+set "LAN_IP="
+for /f "delims=" %%I in ('powershell.exe -NoProfile -NonInteractive -Command "Get-NetIPConfiguration ^| Where-Object IPv4DefaultGateway ^| Select-Object -First 1 -ExpandProperty IPv4Address ^| Select-Object -ExpandProperty IPAddress" 2^>nul') do if not defined LAN_IP set "LAN_IP=%%I"
+if defined LAN_IP (
+    echo Gedetecteerd netwerk-IPv4: !LAN_IP!
+    echo Mogelijk netwerkadres: http://!LAN_IP!:5174
+    echo Netwerktoegang is afhankelijk van firewall en bereikbaarheid.
+) else (
+    echo Netwerk-IPv4 kon niet betrouwbaar worden vastgesteld.
+)
 echo.
 @@TEST_INSTRUCTIONS@@
 echo.

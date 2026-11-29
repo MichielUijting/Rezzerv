@@ -2,14 +2,93 @@ from __future__ import annotations
 
 from datetime import date, datetime
 import re
+import json
 from typing import Any
 
 from sqlalchemy import text
+# Public legacy import remains a thin alias to the central food-hint authority.
+# main.py and older extensions import this symbol; no independent name set.
+from app.services.product_taxonomy_store import (
+    _CONSUMABLE_EXACT_LEGACY_NAMES as KNOWN_CONSUMABLE_ARTICLE_NAMES,
+)
 
 
 AUTO_CONSUME_NONE = "none"
 AUTO_CONSUME_PURCHASED_QUANTITY = "consume_purchased_quantity"
 AUTO_CONSUME_ALL_EXISTING = "consume_all_existing_before_purchase"
+AUTO_CONSUME_FOLLOW_HOUSEHOLD = "follow_household"
+AUTO_CONSUME_ALWAYS_ON = "always_on"
+AUTO_CONSUME_ALWAYS_OFF = "always_off"
+HOUSEHOLD_AUTO_CONSUME_ALLOWED = {
+    AUTO_CONSUME_NONE, AUTO_CONSUME_PURCHASED_QUANTITY, AUTO_CONSUME_ALL_EXISTING,
+}
+
+
+def normalize_household_auto_consume_mode(value) -> str:
+    if isinstance(value, bool):
+        return AUTO_CONSUME_PURCHASED_QUANTITY if value else AUTO_CONSUME_NONE
+    normalized = str(value or "").strip().lower()
+    if normalized.startswith('"') and normalized.endswith('"'):
+        normalized = normalized[1:-1].strip().lower()
+    try:
+        parsed = json.loads(str(value)) if isinstance(value, str) else None
+    except (TypeError, ValueError, json.JSONDecodeError):
+        parsed = None
+    if parsed is not None and parsed != value:
+        return normalize_household_auto_consume_mode(parsed)
+    if normalized in {"true", "1", "yes", "on", "aan", "waar"}:
+        return AUTO_CONSUME_PURCHASED_QUANTITY
+    if normalized in HOUSEHOLD_AUTO_CONSUME_ALLOWED:
+        return normalized
+    return AUTO_CONSUME_NONE
+
+
+def normalize_article_auto_consume_mode(value: str | None) -> str:
+    normalized = str(value or "").strip().lower()
+    if normalized == AUTO_CONSUME_ALWAYS_ON:
+        return AUTO_CONSUME_PURCHASED_QUANTITY
+    if normalized == AUTO_CONSUME_ALWAYS_OFF:
+        return AUTO_CONSUME_NONE
+    if normalized in {AUTO_CONSUME_NONE, AUTO_CONSUME_PURCHASED_QUANTITY, AUTO_CONSUME_ALL_EXISTING}:
+        return normalized
+    return AUTO_CONSUME_FOLLOW_HOUSEHOLD
+
+
+def normalize_article_auto_consume_overrides_map(value) -> dict:
+    if not isinstance(value, dict):
+        return {}
+    normalized = {}
+    for article_id, mode in value.items():
+        if not isinstance(article_id, str) or not article_id.strip():
+            continue
+        normalized[article_id.strip()] = normalize_article_auto_consume_mode(mode)
+    return normalized
+
+
+
+
+def infer_consumable_from_name(article_name: str | None) -> bool:
+    """Compatibility adapter: one product-taxonomy food inference authority.
+
+    This helper must not maintain independent keyword/substring rules: such
+    rules would incorrectly treat 'waterkoker' or 'melkopschuimer' as food.
+    Unknown legacy values remain unknown; explicit household choices win.
+    """
+    from app.services.product_taxonomy_store import infer_food_consumable_from_seed
+    return infer_food_consumable_from_seed(article_name) is True
+
+
+def resolve_auto_consume_effective_mode(household_mode: str, article_override: str, consumable: bool) -> str:
+    effective_mode = household_mode
+    if article_override == AUTO_CONSUME_PURCHASED_QUANTITY:
+        effective_mode = AUTO_CONSUME_PURCHASED_QUANTITY
+    elif article_override == AUTO_CONSUME_ALL_EXISTING:
+        effective_mode = AUTO_CONSUME_ALL_EXISTING
+    elif article_override == AUTO_CONSUME_NONE:
+        effective_mode = AUTO_CONSUME_NONE
+    if not consumable:
+        return AUTO_CONSUME_NONE
+    return effective_mode if effective_mode in HOUSEHOLD_AUTO_CONSUME_ALLOWED else AUTO_CONSUME_NONE
 
 
 def _as_non_negative_int(value: Any) -> int:
@@ -54,6 +133,15 @@ def _legacy_requested_deduction(
         return purchased_quantity_int
     if normalized_mode == AUTO_CONSUME_ALL_EXISTING:
         return pre_purchase_total_int
+    return 0
+
+
+def desired_product_day_deduction(mode, day_start_stock, cumulative_purchased):
+    """Shared pure policy, also for exact Decimal synonym package contents."""
+    if mode == AUTO_CONSUME_PURCHASED_QUANTITY:
+        return min(day_start_stock, cumulative_purchased)
+    if mode == AUTO_CONSUME_ALL_EXISTING and cumulative_purchased > 0:
+        return day_start_stock
     return 0
 
 
@@ -212,17 +300,9 @@ def compute_product_day_auto_deduction(
     )
     cumulative_day_purchased = prior_purchased + purchased_quantity_int
 
-    if normalized_mode == AUTO_CONSUME_PURCHASED_QUANTITY:
-        desired_total_auto_consumed = min(
-            day_start_stock,
-            cumulative_day_purchased,
-        )
-    elif normalized_mode == AUTO_CONSUME_ALL_EXISTING:
-        desired_total_auto_consumed = (
-            day_start_stock if cumulative_day_purchased > 0 else 0
-        )
-    else:
-        desired_total_auto_consumed = 0
+    desired_total_auto_consumed = desired_product_day_deduction(
+        normalized_mode, day_start_stock, cumulative_day_purchased,
+    )
 
     incremental = max(
         0,

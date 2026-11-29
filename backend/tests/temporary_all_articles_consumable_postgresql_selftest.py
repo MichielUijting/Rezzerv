@@ -1,4 +1,4 @@
-"""PostgreSQL proof for the temporary all-articles-consumable repurchase policy."""
+"""PostgreSQL proof that explicit non-consumables are protected during repurchase."""
 from __future__ import annotations
 
 from fastapi.testclient import TestClient
@@ -220,9 +220,9 @@ def run() -> int:
                     2,
                     10,
                 )
-                assert decision["effective_mode"] == main_module.ARTICLE_AUTO_CONSUME_ALL_EXISTING, decision
-                assert int(decision["requested_deduction_quantity"] or 0) == 2, decision
-                assert decision["should_auto_consume"] is True, decision
+                assert decision["effective_mode"] == main_module.ARTICLE_AUTO_CONSUME_NONE, decision
+                assert int(decision["requested_deduction_quantity"] or 0) == 0, decision
+                assert decision["should_auto_consume"] is False, decision
 
             second_receipt = _seed_receipt(
                 engine,
@@ -271,7 +271,7 @@ def run() -> int:
                 assert float(second_import["quantity_raw"] or 0) == 10.0, second_import
 
                 final_total = _inventory_total(conn, article_id)
-                assert final_total == 10.0, final_total
+                assert final_total == 12.0, final_total
 
                 purchase_event = conn.execute(
                     text(
@@ -308,8 +308,8 @@ def run() -> int:
                         "household_id": TARGET_HOUSEHOLD,
                         "article_id": article_id,
                     },
-                ).mappings().one()
-                assert float(auto_event["quantity"] or 0) == -2.0, auto_event
+                ).mappings().first()
+                assert auto_event is None, auto_event
 
                 persisted_after = conn.execute(
                     text(
@@ -328,8 +328,8 @@ def run() -> int:
                 assert bool(persisted_after) is False
 
         print("PASS temporary_policy_keeps_persistent_consumable_false")
-        print("PASS existing_2_is_auto_consumed_before_repurchase_10")
-        print("PASS repurchase_finishes_with_inventory_10")
+        print("PASS existing_2_is_protected_before_repurchase_10")
+        print("PASS repurchase_finishes_with_inventory_12")
         print("TEMPORARY_ALL_ARTICLES_CONSUMABLE_POSTGRESQL_GREEN")
         return 0
     finally:

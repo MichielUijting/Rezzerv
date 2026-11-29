@@ -7,25 +7,9 @@ def resolve_auto_consume_effective_mode_all_articles(
     article_override: str,
     _consumable: bool,
 ) -> str:
-    """Temporarily let every article participate in household auto-consume.
-
-    Stored/catalog consumable data stays untouched. This policy only affects the
-    household-automation decision until Catalogus becomes the canonical authority
-    for consumable classification. See GitHub issue #427.
-    """
-    effective_mode = household_mode
-    if article_override == main_module.ARTICLE_AUTO_CONSUME_PURCHASED_QUANTITY:
-        effective_mode = main_module.ARTICLE_AUTO_CONSUME_PURCHASED_QUANTITY
-    elif article_override == main_module.ARTICLE_AUTO_CONSUME_ALL_EXISTING:
-        effective_mode = main_module.ARTICLE_AUTO_CONSUME_ALL_EXISTING
-    elif article_override == main_module.ARTICLE_AUTO_CONSUME_NONE:
-        effective_mode = main_module.ARTICLE_AUTO_CONSUME_NONE
-
-    return (
-        effective_mode
-        if effective_mode in main_module.HOUSEHOLD_AUTO_CONSUME_ALLOWED
-        else main_module.ARTICLE_AUTO_CONSUME_NONE
-    )
+    """Compatibility entry point; explicit non-consumables are protected."""
+    from app.services.product_day_auto_consume_service import resolve_auto_consume_effective_mode
+    return resolve_auto_consume_effective_mode(household_mode, article_override, _consumable)
 
 
 def install_temporary_all_articles_consumable_policy(main_module) -> None:
@@ -148,12 +132,12 @@ def install_temporary_all_articles_consumable_policy(main_module) -> None:
             "affected_inventory_ids": affected_ids,
         }
 
-    # Intentional temporary product policy. Do not rewrite household_articles data.
+    # Preserve the PostgreSQL-safe stock writer, but honor consumable classification.
     # The all-existing branch above mirrors the current main.py behavior but removes
     # the redundant `:parameter IS NOT NULL` predicate. PostgreSQL 17 cannot infer a
     # bind type from that predicate; `id = :parameter` is semantically equivalent
     # here and supplies the required type context even when the value is NULL.
-    # Remove this installer when issue #427 introduces Catalogus as authority.
+    # The classification policy is shared with historical stock replay.
     main_module.resolve_auto_consume_effective_mode = resolve_auto_consume_effective_mode
     main_module.apply_inventory_consumption = apply_inventory_consumption_postgresql_safe
     app.state.temporary_all_articles_consumable_policy_installed = True

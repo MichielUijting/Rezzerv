@@ -32,8 +32,12 @@ async function registerLocationsOnHousehold(page, accountEmail, accountPassword,
   expect(registration.onboarding?.household_name).toBe(expectedHouseholdName)
   expect(registration.onboarding?.product_configuration?.inventory_tracking_level).toBe('quantity')
   await expect(page).toHaveURL(/\/onboarding\/winkels$/)
-  await expect(page.getByTestId('onboarding-stores-step')).toBeVisible()
-  await page.getByTestId('onboarding-stores-later').click()
+  const storeSelection = page.getByTestId('store-onboarding-selection')
+  await expect(storeSelection).toBeVisible()
+  for (const retailer of ['ah', 'jumbo', 'lidl']) {
+    await expect(storeSelection.getByTestId('onboarding-select-' + retailer)).not.toBeChecked()
+  }
+  await storeSelection.getByTestId('onboarding-stores-later').click()
   await expect(page).toHaveURL(/\/home$/)
 
   // This dedicated Uitpakken authority deliberately adds Waar Inhuis afterwards
@@ -148,12 +152,51 @@ async function uploadReceiptThroughKassa(page, file) {
   return receiptId
 }
 
+async function confirmPhotographedQuantityThroughKassa(page, receiptId) {
+  // The photographed Jumbo receipt proves 2 x 4,99 for the chicken and
+  // lists six more distinct product rows, while the footer counts 8 articles.
+  // Those six rows do NOT contain a literal per-line '1'. Their OCR quantity
+  // must remain unresolved until an authorized user confirms it in Kassa.
+  const beforeResponse = await page.request.get(`/api/receipts/${encodeURIComponent(receiptId)}`)
+  expect(beforeResponse.ok()).toBeTruthy()
+  const before = await beforeResponse.json()
+  const sourceLine = (before.lines || []).find((line) => (
+    /BIO RODE BIET VACUM/i.test(String(line?.normalized_label || line?.display_label || line?.raw_label || ''))
+    && !line?.is_deleted
+  ))
+  expect(sourceLine, 'De bronbon moet de afzonderlijke bietenregel bevatten.').toBeTruthy()
+  const unresolved = sourceLine?.display_quantity ?? sourceLine?.corrected_quantity ?? sourceLine?.quantity
+  expect(Number(unresolved || 0), 'OCR mag een niet-afgedrukt aantal niet als 1 verzinnen.').toBe(0)
+
+  // Exercise exactly the existing Kassa row editor and authorized PATCH route.
+  await page.getByRole('tab', { name: 'Bonregels', exact: true }).click()
+  const row = page.getByTestId(`receipt-line-row-${sourceLine.id}`)
+  await expect(row).toBeVisible()
+  const quantityInput = row.locator('input[type="number"]').first()
+  await expect(quantityInput).toHaveValue('')
+  const correctionResponsePromise = page.waitForResponse((response) => (
+    new URL(response.url()).pathname ===
+      `/api/receipts/${encodeURIComponent(receiptId)}/lines/${encodeURIComponent(sourceLine.id)}`
+    && response.request().method() === 'PATCH'
+  ))
+  await quantityInput.fill('1')
+  await quantityInput.blur()
+  expect((await correctionResponsePromise).ok()).toBeTruthy()
+
+  const afterResponse = await page.request.get(`/api/receipts/${encodeURIComponent(receiptId)}`)
+  expect(afterResponse.ok()).toBeTruthy()
+  const after = await afterResponse.json()
+  const corrected = (after.lines || []).find((line) => String(line?.id) === String(sourceLine.id))
+  expect(Number(corrected?.display_quantity ?? corrected?.corrected_quantity ?? corrected?.quantity ?? 0)).toBe(1)
+}
+
 async function approveReceiptThroughKassa(page, receiptId) {
   await page.goto('/kassa')
   const row = page.getByTestId(`kassa-row-${receiptId}`)
   await expect(row).toBeVisible({ timeout: 60_000 })
   await row.dblclick()
   await expect(page.getByTestId('receipt-detail-page')).toBeVisible({ timeout: 30_000 })
+  await confirmPhotographedQuantityThroughKassa(page, receiptId)
   const responsePromise = page.waitForResponse((response) => (
     new URL(response.url()).pathname === `/api/receipts/${receiptId}/approve` && response.request().method() === 'POST'
   ))

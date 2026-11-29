@@ -1,0 +1,678 @@
+"""PR732 local read-only original-line and stock reconciliation.
+
+Not a stock repair or a second business authority. No application replay,
+stock writer, matcher, or receipt normalization service is imported.
+Reports source facts and separately recomputed *conditional* package counts.
+All unknown units/identities and manual histories remain visibly unverifiable.
+Reads the running backend's configured PostgreSQL, never a substitute DB.
+"""
+from __future__ import annotations
+
+from collections import defaultdict
+from datetime import date
+from decimal import Decimal, InvalidOperation
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sys
+
+from sqlalchemy import text
+from app.db import DATASTORE_KIND, engine, get_runtime_datastore_info
+
+_PACK_LABEL = re.compile(
+    r"^\d+(?:[.,]\d+)?\s*(?:kg|g|gram|l|liter|ml|cl|dl|st|stuk|stuks)$",
+    re.I,
+)
+_PIECES = {"st", "stuk", "stuks", "pcs", "piece", "pieces"}
+_MODES = {
+    "none", "consume_purchased_quantity", "consume_all_existing_before_purchase",
+}
+
+
+def classify_package_count(quantity, unit, *, digital):
+    """Independent dimensional check: a proven weighted purchase is one party."""
+    try:
+        if quantity is None or isinstance(quantity, bool):
+            return None, "missing_or_boolean_quantity"
+        amount = Decimal(str(quantity).replace(",", "."))
+    except (InvalidOperation, ValueError, TypeError):
+        return None, "invalid_quantity"
+    if not amount.is_finite() or amount <= 0 or amount > 10000:
+        return None, "invalid_quantity"
+    label = str(unit or "").strip().lower()
+    if label in {"kg", "kilogram", "g", "gram"}:
+        return 1, "proven_weight_party"
+    weighted = re.fullmatch(r"([0-9]+(?:[.,][0-9]+)?)\s*(kg|g|gram|kilogram)", label)
+    # Independently prove a repeat of the exact mass value, including 122 g.
+    # Distinct integer package-count + fixed-size label (3 x 500 g) stays 3.
+    if weighted and amount == Decimal(weighted.group(1).replace(",", ".")):
+        return 1, "proven_weight_party"
+    permitted = label in _PIECES or (
+        digital and (not label or bool(_PACK_LABEL.fullmatch(label)))
+    )
+    if not permitted:
+        return None, "weight_volume_or_unknown_stock_unit"
+    if amount != amount.to_integral_value():
+        return None, "fractional_count_without_package_evidence"
+    return int(amount), "proven_count_of_packages"
+
+
+def _receipt_file_proof(filename, stored_sha):
+    """Only read files from their stored path; never modify or relocate them."""
+    if not filename:
+        return "no_source_file_path"
+    path = Path(str(filename)).resolve()
+    if not path.is_relative_to(Path("/app/data")):
+        return "path_outside_backend_receipt_storage"
+    if not path.is_file():
+        return "source_file_not_readable_in_backend"
+    try:
+        digest = hashlib.sha256()
+        with path.open("rb") as stream:
+            while True:
+                block = stream.read(1024 * 1024)
+                if not block:
+                    break
+                digest.update(block)
+        return "source_sha256_verified" if digest.hexdigest().lower() == str(stored_sha or "").lower() else "source_sha256_mismatch"
+    except OSError:
+        return "source_file_read_failed"
+
+
+def _mode_for_article(article, household_mode):
+    """Only the independently observable explicit state is conclusive."""
+    if not article:
+        return None
+    if str(article.get("default_inventory_handling") or "STOCK").upper() == "DIRECT_CONSUMPTION":
+        return "direct_consumption"
+    stored = article.get("consumable")
+    if stored is False or stored == 0:
+        return "none"
+    if stored is None:
+        return None
+    return household_mode if household_mode in _MODES else None
+
+
+def _simple_daily_projection(purchases, mode):
+    """Reference calculation, not the application's historical replay."""
+    stock = 0
+    calendar = defaultdict(int)
+    for day, quantity in purchases:
+        calendar[day] += quantity
+    for day in sorted(calendar):
+        quantity = calendar[day]
+        if mode == "consume_all_existing_before_purchase":
+            stock = quantity
+        elif mode == "consume_purchased_quantity":
+            stock = max(0, stock - quantity) + quantity
+        elif mode == "none":
+            stock += quantity
+        else:
+            return None
+    return stock
+
+
+
+def reconcile_baseline_only_current_stock(
+    *, expected_baseline, stored_baseline, baseline_event_consistent,
+    baseline_event_id, stock_snapshot, events,
+):
+    """Independent *conditional* source-to-current check for baseline-only ledgers.
+
+    Never replay subsequent events using stored old/new balances as if those
+    balances were independent expectations. Unknown event semantics and missing
+    provenance remain unverified rather than falsely passing.
+    """
+    if expected_baseline is None:
+        return "NOT_PROVEN_SOURCE_IDENTITY_OR_MODE"
+    if stored_baseline is None or not baseline_event_consistent:
+        return "NOT_PROVEN_BASELINE_EVENT"
+    if Decimal(str(expected_baseline)) != Decimal(str(stored_baseline)):
+        return "NOT_PROVEN_BASELINE_MISMATCH"
+    if len(events) != 1:
+        return "NOT_PROVEN_SUBSEQUENT_OR_AMBIGUOUS_EVENTS"
+    event = events[0]
+    if not (
+        str(event.get("event_type") or "").lower() == "baseline"
+        and str(event.get("source") or "").lower() == "historical_auto_stock"
+        and str(event.get("id") or "") == str(baseline_event_id or "")
+    ):
+        return "NOT_PROVEN_SUBSEQUENT_OR_AMBIGUOUS_EVENTS"
+    return (
+        "CONDITIONAL_MATCH_BASELINE_ONLY"
+        if Decimal(str(stock_snapshot)) == Decimal(str(expected_baseline))
+        else "CONDITIONAL_MISMATCH_BASELINE_ONLY"
+    )
+
+
+
+# Independently accepted signed movements, not the application's stored
+# old_quantity/new_quantity balances or its inventory projection.
+_POSITIVE_STOCK_EVENTS = frozenset({"purchase", "transfer_in"})
+_NEGATIVE_STOCK_EVENTS = frozenset({"consume", "auto_repurchase", "transfer_out"})
+_SIGNED_STOCK_EVENTS = frozenset({"manual_adjustment"})
+
+
+def _finite_physical_count(value):
+    try:
+        number = Decimal(str(value))
+    except (InvalidOperation, ValueError, TypeError):
+        return None
+    if not number.is_finite() or number != number.to_integral_value():
+        return None
+    return number
+
+
+def replay_independent_signed_stock_events(
+    *, expected_baseline, stored_baseline, baseline_event_consistent,
+    baseline_event_id, events, current_snapshot,
+):
+    """Reconstruct expected current packages/parties from independent sources.
+
+    An ambiguous event or unverified original baseline fails closed. Do not
+    use production old/new balances as expected values. A valid event's
+    signed quantity supplies only its independent *movement* evidence.
+    """
+    if expected_baseline is None:
+        return None, "NOT_PROVEN_SOURCE_IDENTITY_OR_MODE"
+    opening = _finite_physical_count(expected_baseline)
+    recorded = _finite_physical_count(stored_baseline)
+    if opening is None or recorded is None or not baseline_event_consistent:
+        return None, "NOT_PROVEN_BASELINE_EVENT"
+    if opening != recorded:
+        return None, "NOT_PROVEN_BASELINE_MISMATCH"
+    baseline_id = str(baseline_event_id or "")
+    baseline = [
+        item for item in events if str(item.get("id") or "") == baseline_id
+    ]
+    if not baseline_id or len(baseline) != 1:
+        return None, "NOT_PROVEN_BASELINE_EVENT"
+    original = baseline[0]
+    if (
+        str(original.get("event_type") or "").lower() != "baseline"
+        or str(original.get("source") or "").lower() != "historical_auto_stock"
+        or _finite_physical_count(original.get("quantity")) != opening
+    ):
+        return None, "NOT_PROVEN_BASELINE_EVENT"
+    ids = [str(item.get("id") or "") for item in events]
+    if not all(ids) or len(set(ids)) != len(ids):
+        return None, "NOT_PROVEN_DUPLICATE_EVENT_IDS"
+    if not events or events[0] is not original:
+        return None, "NOT_PROVEN_EVENT_ORDER"
+    calculated = opening
+    for item in events[1:]:
+        event_type = str(item.get("event_type") or "").strip().lower()
+        delta = _finite_physical_count(item.get("quantity"))
+        if delta is None:
+            return None, "NOT_PROVEN_INVALID_EVENT_QUANTITY"
+        if event_type in _POSITIVE_STOCK_EVENTS:
+            if delta <= 0:
+                return None, "NOT_PROVEN_INCOMPATIBLE_EVENT_SIGN"
+        elif event_type in _NEGATIVE_STOCK_EVENTS:
+            if delta >= 0:
+                return None, "NOT_PROVEN_INCOMPATIBLE_EVENT_SIGN"
+        elif event_type not in _SIGNED_STOCK_EVENTS:
+            return None, "NOT_PROVEN_UNKNOWN_EVENT_TYPE"
+        calculated += delta
+        if calculated < 0:
+            return calculated, "CONDITIONAL_MISMATCH_NEGATIVE_EVENT_LEDGER"
+    snapshot = _finite_physical_count(current_snapshot)
+    if snapshot is None or snapshot < 0:
+        return calculated, "NOT_PROVEN_INVALID_STOCK_SNAPSHOT"
+    suffix = "BASELINE_ONLY" if len(events) == 1 else "EVENT_LEDGER"
+    verdict = "MATCH" if calculated == snapshot else "MISMATCH"
+    return calculated, f"CONDITIONAL_{verdict}_{suffix}"
+
+
+def independent_minimum_stock_evidence(
+    *, source_stock, stored_stock, minimum_stock, has_synonym_group,
+    ledger_status,
+):
+    """Audit individual minimum threshold only; not predictive Bijna op.
+
+    Synonym groups and predictions use distinct aggregation/forecast evidence.
+    """
+    result = {
+        "scope": "individual_article_minimum_threshold_only",
+        "expected_low_stock": None,
+        "stored_snapshot_low_stock": None,
+        "comparison": "NOT_INDEPENDENTLY_PROVEN",
+    }
+    if has_synonym_group:
+        result["comparison"] = "NOT_PROVEN_SYNONYM_GROUP"
+        return result
+    if minimum_stock is None:
+        result["comparison"] = "NOT_PROVEN_MINIMUM_STOCK_UNSET"
+        return result
+    try:
+        minimum = Decimal(str(minimum_stock))
+    except (InvalidOperation, ValueError, TypeError):
+        minimum = None
+    if minimum is None or not minimum.is_finite() or minimum < 0:
+        result["comparison"] = "NOT_PROVEN_MINIMUM_STOCK_INVALID"
+        return result
+    source = _finite_physical_count(source_stock)
+    snapshot = _finite_physical_count(stored_stock)
+    if (
+        source is None or snapshot is None
+        or not str(ledger_status).startswith("CONDITIONAL_")
+    ):
+        result["comparison"] = "NOT_PROVEN_STOCK_RECONSTRUCTION"
+        return result
+    result["expected_low_stock"] = source <= minimum
+    result["stored_snapshot_low_stock"] = snapshot <= minimum
+    result["comparison"] = (
+        "CONDITIONAL_MINIMUM_THRESHOLD_MATCH"
+        if result["expected_low_stock"] == result["stored_snapshot_low_stock"]
+        else "CONDITIONAL_MINIMUM_THRESHOLD_MISMATCH"
+    )
+    return result
+
+
+def list_audit_households(conn):
+    """Read-only stable ordinal choice for a local PO without technical UUID input."""
+    rows = conn.execute(text("""
+        SELECT hrc.household_id, hr.naam,
+               (SELECT COUNT(*) FROM receipt_tables rt
+                WHERE rt.household_id=hrc.household_id) AS receipt_count
+        FROM household_receipt_history_cutovers hrc
+        JOIN household_registry hr ON hr.id=hrc.household_id
+        ORDER BY hrc.household_id
+    """)).mappings().all()
+    return [
+        {"id": str(row["household_id"]), "name": str(row["naam"] or "Huishouden"),
+         "receipts": int(row["receipt_count"] or 0)}
+        for row in rows
+    ]
+
+
+def _household(conn):
+    chosen = str(os.environ.get("REZZERV_AUDIT_HOUSEHOLD_ID") or "").strip()
+    possible = [item["id"] for item in list_audit_households(conn)]
+    if chosen:
+        if chosen not in possible:
+            raise ValueError("Requested household does not have a cutover in this runtime")
+        return chosen, len(possible)
+    if len(possible) != 1:
+        raise ValueError(
+            "Unique household cannot be inferred safely: "
+            f"{len(possible)} historical households; set REZZERV_AUDIT_HOUSEHOLD_ID"
+        )
+    return possible[0], 1
+
+
+def audit(conn):
+    database = conn.execute(text("""
+        SELECT current_database() AS database,
+               current_user AS runtime_role
+    """)).mappings().one()
+    owner, total_historical_households = _household(conn)
+    cutoff = conn.execute(text("""
+        SELECT first_current_purchase_date
+        FROM household_receipt_history_cutovers
+        WHERE household_id=:owner
+    """), {"owner": owner}).scalar_one()
+    history_start = f"{date.fromisoformat(str(cutoff)[:10]).year - 1}-01-01"
+    article_rows = conn.execute(text("""
+        SELECT id, naam, global_product_id, consumable, status,
+               default_inventory_handling, min_stock, ideal_stock
+        FROM household_articles
+        WHERE household_id=:owner
+    """), {"owner": owner}).mappings().all()
+    articles = {str(r["id"]): dict(r) for r in article_rows}
+    settings_rows = conn.execute(text("""
+        SELECT setting_key, setting_value
+        FROM household_settings WHERE household_id=:owner AND setting_key IN
+        ('consumable_auto_deduction_mode', 'article_auto_consume_overrides',
+         'almost_out_prediction_enabled', 'almost_out_prediction_days')
+    """), {"owner": owner}).mappings().all()
+    settings = {str(r["setting_key"]): str(r["setting_value"] or "") for r in settings_rows}
+    classification_origins = {
+        str(row["household_article_id"]): str(row["setting_value"] or "")
+        for row in conn.execute(text("""
+            SELECT hs.household_article_id, hs.setting_value
+            FROM household_article_settings hs
+            JOIN household_articles ha ON ha.id=hs.household_article_id
+            WHERE ha.household_id=:owner AND hs.setting_key='consumable_origin'
+        """), {"owner": owner}).mappings().all()
+    }
+    household_mode = settings.get("consumable_auto_deduction_mode", "").strip('"').lower()
+    has_overrides = bool(settings.get("article_auto_consume_overrides", "").strip("{} \t\r\n"))
+    rows = conn.execute(text("""
+        SELECT rtl.id AS line_id, rt.id AS receipt_id,
+               rt.purchase_at, rt.purchase_at_source, rt.parse_status,
+               rt.deleted_at AS deleted_receipt, rt.workflow_state,
+               rr.sha256_hash, rr.storage_path, rr.deleted_at AS deleted_raw,
+               rr.duplicate_of_raw_receipt_id,
+               rs.type AS source_type, rs.source_path AS retailer_code,
+               rtl.line_index, rtl.raw_label, rtl.corrected_raw_label,
+               rtl.line_role, rtl.inventory_eligible, rtl.is_deleted,
+               rtl.article_match_status, rtl.matched_article_id,
+               rtl.matched_global_product_id, rtl.external_article_code,
+               rtl.barcode, rtl.quantity, rtl.corrected_quantity,
+               rtl.unit, rtl.corrected_unit
+        FROM receipt_table_lines rtl
+        JOIN receipt_tables rt ON rt.id=rtl.receipt_table_id
+        JOIN raw_receipts rr ON rr.id=rt.raw_receipt_id
+             AND rr.household_id=rt.household_id
+        LEFT JOIN receipt_sources rs ON rs.id=rr.source_id
+             AND rs.household_id=rt.household_id
+        WHERE rt.household_id=:owner
+        ORDER BY rt.purchase_at NULLS FIRST, rt.id, rtl.line_index, rtl.id
+    """), {"owner": owner}).mappings().all()
+
+    baselines = conn.execute(text("""
+        SELECT b.household_article_id, b.quantity AS baseline_quantity,
+               b.inventory_event_id,
+               e.quantity AS event_quantity, e.event_type, e.source
+        FROM household_historical_auto_stock_baselines b
+        LEFT JOIN inventory_events e ON e.id=b.inventory_event_id
+           AND e.household_id=b.household_id
+           AND e.household_article_id=b.household_article_id
+        WHERE b.household_id=:owner
+    """), {"owner": owner}).mappings().all()
+    baseline_by_article = {str(r["household_article_id"]): dict(r) for r in baselines}
+    synonym_articles = set(str(x) for x in conn.execute(text("""
+        SELECT DISTINCT ha.id FROM household_articles ha
+        JOIN article_synonym_links sl
+          ON sl.left_product_id=ha.global_product_id
+          OR sl.right_product_id=ha.global_product_id
+        WHERE ha.household_id=:owner AND sl.confirmed_by IS NOT NULL
+    """), {"owner": owner}).scalars().all())
+    current_rows = conn.execute(text("""
+        SELECT id, household_article_id, aantal, status,
+               space_id, sublocation_id
+        FROM inventory WHERE household_id=:owner
+        ORDER BY household_article_id, id
+    """), {"owner": owner}).mappings().all()
+    current_by_article = defaultdict(list)
+    for item in current_rows:
+        current_by_article[str(item["household_article_id"])].append(dict(item))
+    event_rows = conn.execute(text("""
+        SELECT id, household_article_id, event_type, source, quantity,
+               old_quantity, new_quantity, purchase_date, effective_at,
+               source_reference, source_line_id, created_at
+        FROM inventory_events WHERE household_id=:owner
+        ORDER BY household_article_id, effective_at, id
+    """), {"owner": owner}).mappings().all()
+    events_by_article = defaultdict(list)
+    for item in event_rows:
+        events_by_article[str(item["household_article_id"])].append(dict(item))
+    manual_history = set(str(x) for x in conn.execute(text("""
+        SELECT DISTINCT e.household_article_id
+        FROM inventory_events e
+        WHERE e.household_id=:owner
+          AND e.household_article_id IS NOT NULL
+          AND NOT (
+            e.event_type='baseline' AND e.source='historical_auto_stock'
+          )
+    """), {"owner": owner}).scalars().all())
+    cadence_rows = conn.execute(text("""
+        SELECT household_article_id, purchase_day_count,
+               average_repurchase_interval_days, first_purchase_date, last_purchase_date
+        FROM household_historical_purchase_cadences
+        WHERE household_id=:owner
+    """), {"owner": owner}).mappings().all()
+    cadence_by_article = {str(r["household_article_id"]): dict(r) for r in cadence_rows}
+    outcomes = []
+    purchases = defaultdict(list)
+    uncertainties = defaultdict(list)
+    files = {}
+    seen_source_hash = {}
+    for raw in rows:
+        r = dict(raw)
+        rid = str(r["receipt_id"])
+        line_id = str(r["line_id"])
+        if rid not in files:
+            files[rid] = _receipt_file_proof(r.get("storage_path"), r.get("sha256_hash"))
+        day = str(r.get("purchase_at") or "")[:10]
+        in_initial_window = bool(day) and history_start <= day < str(cutoff)[:10]
+        aid = str(r.get("matched_article_id") or "")
+        article = articles.get(aid)
+        product = str(r.get("matched_global_product_id") or "")
+        proven_identity = (
+            bool(article)
+            and str(article.get("status") or "active").lower() == "active"
+            and str(r.get("article_match_status") or "").lower() in {"matched", "product_matched"}
+            and (not product or str(article.get("global_product_id") or "") == product)
+        )
+        digital = r.get("source_type") == "retailer_api" and r.get("retailer_code") in ("ah", "jumbo", "lidl")
+        qty, dimension = classify_package_count(
+            r.get("corrected_quantity") if r.get("corrected_quantity") is not None else r.get("quantity"),
+            r.get("corrected_unit") or r.get("unit"), digital=digital,
+        )
+        reason = None
+        source_hash = str(r.get("sha256_hash") or "").lower()
+        prior_receipt = seen_source_hash.setdefault(source_hash, rid) if source_hash else rid
+        if not day:
+            reason = "purchase_date_missing_from_source"
+        elif day < history_start:
+            reason = "outside_initial_stock_reference_window"
+        elif day >= str(cutoff)[:10]:
+            reason = "current_receipt_not_initial_historical_stock"
+        elif r.get("deleted_receipt") or r.get("deleted_raw") or r.get("is_deleted"):
+            reason = "deleted_source_line"
+        elif r.get("duplicate_of_raw_receipt_id") or (source_hash and prior_receipt != rid):
+            reason = "duplicate_original_receipt"
+        elif str(r.get("workflow_state") or "active").lower() != "active":
+            reason = "inactive_receipt_workflow"
+        elif str(r.get("purchase_at_source") or "").lower() == "import_default":
+            reason = "unverified_purchase_date"
+        elif str(r.get("line_role") or "").lower() != "product" or not r.get("inventory_eligible"):
+            reason = "nonphysical_or_nonstock_line"
+        elif not r.get("sha256_hash"):
+            reason = "missing_original_source_hash"
+        elif not proven_identity:
+            reason = "unverified_household_or_catalog_identity"
+        elif qty is None:
+            reason = dimension
+        elif _mode_for_article(article, household_mode) == "direct_consumption":
+            reason = "explicit_direct_consumption"
+        elif article and (article.get("consumable") is False or article.get("consumable") == 0) and aid not in classification_origins:
+            reason = "legacy_false_consumable_provenance_unverified"
+        elif aid in synonym_articles:
+            reason = "confirmed_synonym_component_unverified"
+        elif has_overrides:
+            reason = "article_auto_consume_overrides_require_separate_verification"
+        elif _mode_for_article(article, household_mode) is None:
+            reason = "classification_or_auto_mode_not_independently_verifiable"
+        else:
+            purchases[aid].append((day, qty))
+        if aid and reason not in {"nonphysical_or_nonstock_line", "deleted_source_line", "duplicate_original_receipt", "explicit_direct_consumption"}:
+            if reason:
+                uncertainties[aid].append(reason)
+        outcomes.append({
+            "receipt_id": rid, "line_id": line_id, "purchase_date": day or None,
+            "in_initial_historical_window": in_initial_window,
+            "original_text": r.get("raw_label"), "corrected_text": r.get("corrected_raw_label"),
+            "retailer": r.get("retailer_code"), "retailer_sku": r.get("external_article_code"),
+            "source_sha256": r.get("sha256_hash"), "source_file_check": files[rid],
+            "household_article_id": aid or None,
+            "linked_catalog_product": product or None,
+            "identity_proof": "persisted_match_not_independent_confirmation" if proven_identity else "unverified",
+            "quantity_original": str(r.get("quantity")), "unit_original": r.get("unit"),
+            "quantity_corrected": str(r.get("corrected_quantity")) if r.get("corrected_quantity") is not None else None,
+            "unit_corrected": r.get("corrected_unit"),
+            "package_quantity": qty, "quantity_reason": dimension,
+            "classification_stored": str(article.get("consumable")) if article else None,
+            "classification_origin_stored": classification_origins.get(aid),
+            "expected_stock_effect": "excluded_or_unverified" if reason else "candidate_package_purchase",
+            "reason": reason,
+        })
+
+    comparisons = []
+    for aid in sorted(set(purchases) | set(baseline_by_article) | set(current_by_article) | set(events_by_article)):
+        article = articles.get(aid)
+        mode = _mode_for_article(article, household_mode)
+        expected = (
+            _simple_daily_projection(purchases.get(aid, []), mode)
+            if aid not in uncertainties and not has_overrides
+            else None
+        )
+        stored = baseline_by_article.get(aid)
+        recorded = int(stored["baseline_quantity"]) if stored else None
+        baseline_event_consistent = bool(
+            stored and stored.get("event_type") == "baseline"
+            and stored.get("source") == "historical_auto_stock"
+            and stored.get("event_quantity") is not None
+            and Decimal(str(stored["event_quantity"])) == Decimal(str(stored["baseline_quantity"]))
+        )
+        days = sorted({x for x, _ in purchases.get(aid, [])})
+        cadence = cadence_by_article.get(aid)
+        cadence_expected = None
+        cadence_matches = None
+        if len(days) >= 2 and expected is not None and aid not in synonym_articles:
+            first = date.fromisoformat(days[0])
+            last = date.fromisoformat(days[-1])
+            cadence_expected = round((last - first).days / (len(days) - 1), 3)
+            if cadence:
+                cadence_matches = (
+                    int(cadence["purchase_day_count"]) == len(days)
+                    and str(cadence["first_purchase_date"])[:10] == days[0]
+                    and str(cadence["last_purchase_date"])[:10] == days[-1]
+                    and abs(float(cadence["average_repurchase_interval_days"]) - cadence_expected) < 0.0005
+                )
+            else:
+                cadence_matches = False
+        comparison_status = (
+            "NOT_INDEPENDENTLY_PROVEN" if expected is None
+            else "MATCH" if expected == (recorded if recorded is not None else 0)
+            else "MISMATCH"
+        )
+        stock_rows = current_by_article.get(aid, [])
+        active_stock = sum(
+            (Decimal(str(item["aantal"] or 0)) for item in stock_rows
+             if str(item.get("status") or "active").lower() == "active"),
+            Decimal(0),
+        )
+        evidence_events = events_by_article.get(aid, [])
+        independently_expected_stock, stock_verdict = replay_independent_signed_stock_events(
+            expected_baseline=expected,
+            stored_baseline=recorded,
+            baseline_event_consistent=baseline_event_consistent,
+            baseline_event_id=stored.get("inventory_event_id") if stored else None,
+            current_snapshot=active_stock,
+            events=evidence_events,
+        )
+        minimum_evidence = independent_minimum_stock_evidence(
+            source_stock=independently_expected_stock,
+            stored_stock=active_stock,
+            minimum_stock=article.get("min_stock") if article else None,
+            has_synonym_group=aid in synonym_articles,
+            ledger_status=stock_verdict,
+        )
+        comparisons.append({
+            "household_article_id": aid,
+            "current_stock_snapshot": str(active_stock),
+            "current_stock_rows": [
+                {key: str(value) if value is not None else None
+                 for key, value in item.items()}
+                for item in stock_rows
+            ],
+            "all_stock_events": [
+                {key: str(value) if value is not None else None
+                 for key, value in item.items()}
+                for item in evidence_events
+            ],
+            "current_stock_reconciliation": stock_verdict,
+            "conditional_expected_current_stock": str(independently_expected_stock) if independently_expected_stock is not None else None,
+            "minimum_threshold_evidence": minimum_evidence,
+            "predictive_bijna_op_evidence": "NOT_INDEPENDENTLY_PROVEN_WITHOUT_FORECAST_AND_GROUP_PROVENANCE",
+            "conditional_expected_baseline": expected,
+            "stored_baseline": recorded,
+            "baseline_event_integrity": baseline_event_consistent if stored else None,
+            "comparison_status": comparison_status,
+            "uncertainties": sorted(set(uncertainties.get(aid, []))),
+            "protected_current_or_manual_events": aid in manual_history,
+            "observed_historical_purchase_dates": days,
+            "historical_cadence_stored": {
+                key: str(value) for key, value in cadence.items()
+            } if cadence else None,
+            "conditional_expected_cadence_days": cadence_expected,
+            "conditional_cadence_matches": cadence_matches,
+            "note": "Conditional replay only; confirmed synonyms, consumption provenance, current cadence and original barcode proof require further independent evidence.",
+        })
+
+    return {
+        "status": "READ_ONLY_DIAGNOSTIC_NOT_FINAL_ACCEPTANCE",
+        "database_name": database["database"],
+        "database_role": database["runtime_role"],
+        "household_id": owner,
+        "historical_household_count": total_historical_households,
+        "cutover": str(cutoff),
+        "history_start": history_start,
+        "all_receipt_line_count": len(rows),
+        "historical_line_count": sum(x["in_initial_historical_window"] for x in outcomes),
+        "outside_initial_window_or_undated_lines": sum(not x["in_initial_historical_window"] for x in outcomes),
+        "source_file_proofs": {key: value for key, value in sorted(files.items())},
+        "unresolved_source_files": sum(value != "source_sha256_verified" for value in files.values()),
+        "line_count_unverified_or_excluded": sum(bool(x["reason"]) for x in outcomes),
+        "current_stock_rows_examined": len(current_rows),
+        "inventory_events_examined": len(event_rows),
+        "conditional_baseline_mismatches": sum(x["comparison_status"] == "MISMATCH" for x in comparisons),
+        "conditional_cadence_mismatches": sum(x["conditional_cadence_matches"] is False for x in comparisons),
+        "conditional_baselines_unverified": sum(x["comparison_status"] == "NOT_INDEPENDENTLY_PROVEN" for x in comparisons),
+        "conditional_current_stock_matches": sum(x["current_stock_reconciliation"] == "CONDITIONAL_MATCH_BASELINE_ONLY" for x in comparisons),
+        "conditional_current_stock_mismatches": sum(x["current_stock_reconciliation"] == "CONDITIONAL_MISMATCH_BASELINE_ONLY" for x in comparisons),
+        "conditional_event_ledger_matches": sum(x["current_stock_reconciliation"] == "CONDITIONAL_MATCH_EVENT_LEDGER" for x in comparisons),
+        "conditional_event_ledger_mismatches": sum(x["current_stock_reconciliation"].startswith("CONDITIONAL_MISMATCH_EVENT_LEDGER") for x in comparisons),
+        "conditional_minimum_threshold_matches": sum(x["minimum_threshold_evidence"]["comparison"] == "CONDITIONAL_MINIMUM_THRESHOLD_MATCH" for x in comparisons),
+        "conditional_minimum_threshold_mismatches": sum(x["minimum_threshold_evidence"]["comparison"] == "CONDITIONAL_MINIMUM_THRESHOLD_MISMATCH" for x in comparisons),
+        "current_stock_not_independently_proven": sum(x["current_stock_reconciliation"].startswith("NOT_PROVEN") for x in comparisons),
+        "explicit_prediction_enabled": settings.get("almost_out_prediction_enabled", ""),
+        "prediction_window_days": settings.get("almost_out_prediction_days", ""),
+        "limitations": [
+            "A persisted match is not independent Catalogus/GTIN identity proof.",
+            "Source-file mismatches, missing files, weighted units, synonyms, explicit overrides and historical cutoffs require further cross-check.",
+            "Current stock uses independent source-derived baseline, followed by only proven signed purchases, consumptions, manual adjustments and transfers. Unknown events fail closed; stored old/new event balances are NOT reused as expected values.",
+            "A stored source-to-household match is not independent identity proof. A conditional event ledger match is not full practice acceptance.",
+            "The individual minimum-stock threshold is independently compared when safe. Product-type synonyms and predictive Bijna op remain explicitly unverified without separate source proof.",
+            "No inventory, receipt, article, setting or product was modified.",
+        ],
+        "lines": outcomes,
+        "comparisons": comparisons,
+    }
+
+
+def main():
+    if DATASTORE_KIND != "postgresql":
+        raise SystemExit("STOP: runtime is not PostgreSQL")
+    configured = get_runtime_datastore_info()
+    if configured.get("policy") != "postgresql-only":
+        raise SystemExit("STOP: backend does not enforce postgresql-only runtime")
+    list_mode = len(sys.argv) == 2 and sys.argv[1] == "--list-households"
+    choice = None
+    if not list_mode and len(sys.argv) > 1:
+        if len(sys.argv) != 2 or not sys.argv[1].startswith("--household-index="):
+            raise SystemExit("STOP: only --list-households or --household-index=N is supported")
+        raw_choice = sys.argv[1].split("=", 1)[1]
+        if not raw_choice.isascii() or not raw_choice.isdecimal() or not 1 <= int(raw_choice) <= 10000:
+            raise SystemExit("STOP: invalid household choice")
+        choice = int(raw_choice)
+    try:
+        with engine.connect() as conn:
+            conn.exec_driver_sql("SET TRANSACTION READ ONLY")
+            options = list_audit_households(conn)
+            if list_mode:
+                if not options:
+                    raise ValueError("No household with a historical cutoff")
+                for index, option in enumerate(options, start=1):
+                    print(f"{index}. {option['name']} ({option['receipts']} bonnen)")
+                conn.rollback()
+                return
+            if choice is not None:
+                if choice > len(options):
+                    raise ValueError("Household choice no longer exists; restart the audit")
+                os.environ["REZZERV_AUDIT_HOUSEHOLD_ID"] = options[choice - 1]["id"]
+            report = audit(conn)
+            conn.rollback()
+    except Exception as exc:
+        print(json.dumps({"status": "BLOCKED", "reason": str(exc)}, ensure_ascii=False))
+        raise SystemExit(2) from None
+    print(json.dumps(report, ensure_ascii=False, indent=2, default=str))
+
+
+if __name__ == "__main__":
+    main()
