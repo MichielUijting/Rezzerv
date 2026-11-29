@@ -91,6 +91,9 @@ def main():
     (True, "kg", 0),
     (0, "kg", 0),
     (1000, "g", 1),
+    (122, "122 g", 1),
+    ("1,250", "kg", 1),
+    ("0,350", "0,350 kg", 1),
     (3, "onbekend", 0),
     (6, "10 st 5 l", 6),
     (3, "pot", 3),
@@ -439,3 +442,13 @@ def test_weight_party_is_not_fixed_package():
     assert is_weight_party(122, "gram")
     assert not is_weight_party(3, "500 g")
     assert not is_weight_party("0.123", "0.122 kg")
+
+
+def test_purchase_weight_provenance_is_informational_not_remaining_weight():
+    from app.services.receipt_weight_party import original_weight_label
+    assert original_weight_label("0.122", "kg") == "0.122 kg"
+    assert original_weight_label("122", "g") == "122 g"
+    assert original_weight_label("122", "122 g") == "122 g"
+    assert original_weight_label("3", "500 g") is None
+    assert original_weight_label("-3", "g") is None
+    assert original_weight_label("3", "onbekend") is None
