@@ -6,50 +6,17 @@ article identifier or a reason to silently reuse an existing household item.
 """
 from __future__ import annotations
 
-from decimal import Decimal, InvalidOperation
 from sqlalchemy import text
-from app.services.receipt_weight_party import WEIGHT_UNITS, is_weight_party
+from app.services.receipt_weight_party import (
+    is_weight_party, stock_units_for_receipt,
+)
 
 from app.services.barcode_identity_service import strict_receipt_gtin_key
 from app.services.barcode_scope_service import classify_barcode_scope
 
-COUNT_UNITS = frozenset({"", "stuk", "stuks", "pcs", "piece", "pieces"})
-PACKAGE_UNITS = frozenset({
-    "g", "gram", "grams", "kg", "kilogram", "kilograms",
-    "ml", "milliliter", "milliliters", "l", "liter", "liters",
-})
-
-
-
 def checked_stock_quantity(quantity_raw, unit_raw) -> int:
-    """Number of purchased stock units; zero means no defensible quantity.
-
-    We count proven weight purchases as parties and fixed packs as packages.
-    Existing volume semantics are unchanged. Unlike the legacy parser, missing/unknown quantities and
-    fractional *piece* counts must not silently become a single item.
-    """
-    if is_weight_party(quantity_raw, unit_raw):
-        return 1
-    if quantity_raw is None or isinstance(quantity_raw, bool) or str(quantity_raw).strip() == "":
-        return 0
-    try:
-        quantity = Decimal(str(quantity_raw))
-    except (InvalidOperation, ValueError, TypeError):
-        return 0
-    if not quantity.is_finite() or quantity <= 0:
-        return 0
-    unit = str(unit_raw or "").strip().lower()
-    if unit in WEIGHT_UNITS:
-        return 0  # Invalid or out-of-range mass must not fall through.
-    if unit in PACKAGE_UNITS:
-        return 1
-    # Receipt source units may contain a package *description* such as
-    # "10 st 5 l", not a recognized measurement token. A positive integral
-    # purchase quantity still represents that many packages; never replace
-    # it with an invented single item.
-    if quantity == quantity.to_integral_value():
-        return int(quantity)
-    return 0
+    """Canonieke fysieke aantallen: een bewezen gewichtsaankoop is een partij."""
+    return stock_units_for_receipt(quantity_raw, unit_raw) or 0
 
 
 def normalized_store_memory_key(article_name, brand) -> str:
