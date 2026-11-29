@@ -335,3 +335,8 @@ def test_weight_corrected_on_same_receipt_line_changes_replay_proof_not_party_co
     right = source.load_automatic_historical_stock(Conn([corrected]), household_id="home")
     assert left["quantities"] == right["quantities"] == {"ha-1": 1}
     assert left["source_fingerprint"] != right["source_fingerprint"]
+
+
+def test_integral_gram_amount_with_identical_mass_label_is_one_party():
+    assert source._stock_units("122", "122 g", digital_receipt=True) == 1
+    assert source._stock_units("3", "500 g", digital_receipt=True) == 3
