@@ -45,9 +45,10 @@ def classify_package_count(quantity, unit, *, digital):
     if label in {"kg", "kilogram", "g", "gram"}:
         return 1, "proven_weight_party"
     weighted = re.fullmatch(r"([0-9]+(?:[.,][0-9]+)?)\s*(kg|g|gram|kilogram)", label)
-    if digital and weighted and amount != amount.to_integral_value():
-        if amount == Decimal(weighted.group(1).replace(",", ".")):
-            return 1, "proven_weight_party"
+    # Independently prove a repeat of the exact mass value, including 122 g.
+    # Distinct integer package-count + fixed-size label (3 x 500 g) stays 3.
+    if weighted and amount == Decimal(weighted.group(1).replace(",", ".")):
+        return 1, "proven_weight_party"
     permitted = label in _PIECES or (
         digital and (not label or bool(_PACK_LABEL.fullmatch(label)))
     )
