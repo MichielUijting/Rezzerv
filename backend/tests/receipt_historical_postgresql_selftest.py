@@ -735,7 +735,7 @@ def _prove_pr732_repeated_store_sku_identity(conn):
 
 def _prove_pr732_independent_readonly_audit(conn):
     """Run the read-only diagnostic on actual isolated PostgreSQL schema."""
-    from app.maintenance.pr732_independent_stock_audit import audit
+    from app.maintenance.pr732_independent_stock_audit import audit, list_audit_households
 
     home = _seed_household(conn)
     assert activate_cutover_for_new_onboarding(conn, household_id=home)
@@ -771,6 +771,10 @@ def _prove_pr732_independent_readonly_audit(conn):
     before = conn.execute(text("""
         SELECT COUNT(*) FROM inventory_events WHERE household_id=:home
     """), {"home": home}).scalar_one()
+
+    options = list_audit_households(conn)
+    assert any(item["id"] == home and item["name"] == "Historische bonnen CI" for item in options)
+    assert all(item["receipts"] >= 0 for item in options)
 
     previous = os.environ.get("REZZERV_AUDIT_HOUSEHOLD_ID")
     os.environ["REZZERV_AUDIT_HOUSEHOLD_ID"] = home
