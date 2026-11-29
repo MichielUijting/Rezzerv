@@ -196,11 +196,8 @@ def audit(conn):
         LEFT JOIN receipt_sources rs ON rs.id=rr.source_id
              AND rs.household_id=rt.household_id
         WHERE rt.household_id=:owner
-          AND rt.purchase_at IS NOT NULL
-          AND CAST(rt.purchase_at AS DATE) < CAST(:cutoff AS DATE)
-          AND CAST(rt.purchase_at AS DATE) >= CAST(:history_start AS DATE)
-        ORDER BY rt.purchase_at, rt.id, rtl.line_index, rtl.id
-    """), {"owner": owner, "cutoff": cutoff, "history_start": history_start}).mappings().all()
+        ORDER BY rt.purchase_at NULLS FIRST, rt.id, rtl.line_index, rtl.id
+    """), {"owner": owner}).mappings().all()
 
     baselines = conn.execute(text("""
         SELECT b.household_article_id, b.quantity AS baseline_quantity,
@@ -267,6 +264,7 @@ def audit(conn):
         if rid not in files:
             files[rid] = _receipt_file_proof(r.get("storage_path"), r.get("sha256_hash"))
         day = str(r.get("purchase_at") or "")[:10]
+        in_initial_window = bool(day) and history_start <= day < str(cutoff)[:10]
         aid = str(r.get("matched_article_id") or "")
         article = articles.get(aid)
         product = str(r.get("matched_global_product_id") or "")
@@ -284,7 +282,13 @@ def audit(conn):
         reason = None
         source_hash = str(r.get("sha256_hash") or "").lower()
         prior_receipt = seen_source_hash.setdefault(source_hash, rid) if source_hash else rid
-        if r.get("deleted_receipt") or r.get("deleted_raw") or r.get("is_deleted"):
+        if not day:
+            reason = "purchase_date_missing_from_source"
+        elif day < history_start:
+            reason = "outside_initial_stock_reference_window"
+        elif day >= str(cutoff)[:10]:
+            reason = "current_receipt_not_initial_historical_stock"
+        elif r.get("deleted_receipt") or r.get("deleted_raw") or r.get("is_deleted"):
             reason = "deleted_source_line"
         elif r.get("duplicate_of_raw_receipt_id") or (source_hash and prior_receipt != rid):
             reason = "duplicate_original_receipt"
@@ -318,7 +322,8 @@ def audit(conn):
             if reason:
                 uncertainties[aid].append(reason)
         outcomes.append({
-            "receipt_id": rid, "line_id": line_id, "purchase_date": day,
+            "receipt_id": rid, "line_id": line_id, "purchase_date": day or None,
+            "in_initial_historical_window": in_initial_window,
             "original_text": r.get("raw_label"), "corrected_text": r.get("corrected_raw_label"),
             "retailer": r.get("retailer_code"), "retailer_sku": r.get("external_article_code"),
             "source_sha256": r.get("sha256_hash"), "source_file_check": files[rid],
@@ -418,7 +423,9 @@ def audit(conn):
         "historical_household_count": total_historical_households,
         "cutover": str(cutoff),
         "history_start": history_start,
-        "historical_line_count": len(rows),
+        "all_receipt_line_count": len(rows),
+        "historical_line_count": sum(x["in_initial_historical_window"] for x in outcomes),
+        "outside_initial_window_or_undated_lines": sum(not x["in_initial_historical_window"] for x in outcomes),
         "source_file_proofs": {key: value for key, value in sorted(files.items())},
         "unresolved_source_files": sum(value != "source_sha256_verified" for value in files.values()),
         "line_count_unverified_or_excluded": sum(bool(x["reason"]) for x in outcomes),
