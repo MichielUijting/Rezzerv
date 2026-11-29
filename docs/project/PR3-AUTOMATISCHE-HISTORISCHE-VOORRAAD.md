@@ -181,5 +181,17 @@ Wanneer een winkel de **grootte van één verpakking** als `unit` bewaart
 (bijvoorbeeld `1.5 l` of `500 g`), tellen uitsluitend positieve,
 gehele, uit de bon bewezen aantallen verpakkingen. Het getal in de
 verpakkingsomschrijving is geen gekocht aantal en wordt niet omgezet in
-stuks. Fractionele gewogen regels, onbekende eenheden en nul-aantallen
-blijven buiten fysieke voorraad.
+stuks. Onbekende eenheden en nul-aantallen blijven buiten fysieke voorraad.
+
+### PO-besluit 29 november 2026 — los gewogen artikelen (optie B)
+
+Een bewezen positieve aankoop op gewicht telt als één aangekochte partij per
+unieke fysieke aankoopregel, niet als een aantal grammen of kilogrammen in
+voorraad. Het brongewicht en de eenheid blijven ongewijzigd herleidbaar via
+Kassa en aankoopgeschiedenis. Een partij wordt als geheel afgeboekt wanneer
+zij op is. Dit geldt voor historische en actuele aankopen; verpakte artikelen
+blijven per verpakking tellen. Onzekere eenheden, identiteit, retouren en
+niet-productregels blijven uitgesloten; geen dubbele boeking bij herimport.
+Gewichtsregels mogen niet met vaste verpakkingsfactoren worden omgerekend
+zonder afzonderlijk bewezen semantiek. Implementatie en acceptatiebewijs
+zijn vereist voordat dit gedrag als opgeleverd mag worden beschouwd.
