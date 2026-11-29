@@ -110,7 +110,7 @@ def test_receipt_gtin_key_preserves_strict_source_evidence(raw, expected):
 def test_receipt_gtin_key_delegates_checksum_to_catalogus_authority(monkeypatch):
     validated = Mock(return_value={"valid": False})
     monkeypatch.setattr(
-        "app.services.receipt_stock_review_service.validate_barcode", validated,
+        "app.services.barcode_identity_service.validate_barcode", validated,
     )
     assert _checked_gtin_key("4006381333931") is None
     validated.assert_called_once_with("4006381333931", "gtin")
