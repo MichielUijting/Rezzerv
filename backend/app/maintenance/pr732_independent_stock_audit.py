@@ -32,7 +32,7 @@ _MODES = {
 
 
 def classify_package_count(quantity, unit, *, digital):
-    """Independent dimensional check: never turn weight into one package."""
+    """Independent dimensional check: a proven weighted purchase is one party."""
     try:
         if quantity is None or isinstance(quantity, bool):
             return None, "missing_or_boolean_quantity"
@@ -42,6 +42,12 @@ def classify_package_count(quantity, unit, *, digital):
     if not amount.is_finite() or amount <= 0 or amount > 10000:
         return None, "invalid_quantity"
     label = str(unit or "").strip().lower()
+    if label in {"kg", "kilogram", "g", "gram"}:
+        return 1, "proven_weight_party"
+    weighted = re.fullmatch(r"([0-9]+(?:[.,][0-9]+)?)\s*(kg|g|gram|kilogram)", label)
+    if digital and weighted and amount != amount.to_integral_value():
+        if amount == Decimal(weighted.group(1).replace(",", ".")):
+            return 1, "proven_weight_party"
     permitted = label in _PIECES or (
         digital and (not label or bool(_PACK_LABEL.fullmatch(label)))
     )
