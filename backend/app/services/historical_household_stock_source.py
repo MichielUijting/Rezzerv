@@ -11,7 +11,9 @@ from decimal import Decimal
 import json
 
 from sqlalchemy import text
-from app.services.receipt_weight_party import is_weight_party, stock_units_for_receipt
+from app.services.receipt_weight_party import (
+    is_weight_party, stock_units_for_receipt, original_weight_label,
+)
 
 from app.receipt_ingestion.receipt_line_semantics import derive_receipt_line_semantics
 from app.services.historical_household_stock_replay import (
@@ -259,6 +261,7 @@ def load_automatic_historical_stock(conn, *, household_id: str) -> dict:
             "household_article_id": article_id,
             "purchase_date": day.isoformat(),
             "quantity": quantity,
+            "original_weight": original_weight_label(row.get("quantity"), row.get("unit")),
             "receipt_id": str(row["receipt_table_id"]),
             "line_id": str(row["line_id"]),
             "raw_sha": str(row["sha256_hash"]),
