@@ -1,0 +1,64 @@
+# PR #732 / Artikelbeheer / Catalogus — één functionele autoriteit
+
+Status: architectuur- en code-reviewcontract voor Draft PR #732, 29 november 2026.
+TEST_LEVEL_PROVISIONAL: L
+Dit document verduidelijkt de bestaande bindende identiteit-/huishoudcontracten; het verleent geen nieuwe rechten en keurt geen dataherstel goed.
+
+## Uitgangspunt
+
+Een functionaliteit heeft één autoritatieve **beslissing** en één canonieke schrijfroute. Meerdere presentaties en bronadapters zijn toegestaan; eigen GTIN-algoritmen, synoniemregels, productidentiteiten en classificatieregels in winkelonboarding zijn dat niet. Artikelbeheer/Werkvoorraad organiseert bestaande vijf werkgebieden (Identificeren, Matchen, Classificeren, Synoniemen, Overzicht) en introduceert geen zesde herkenner.
+
+## Eigenaar per beslissing en expliciete afnemers
+
+| Beslissing | Bestaande autoriteit | Rol van PR #732 |
+| --- | --- | --- |
+| GTIN-syntaxis en controlecijfer | `barcode_identity_service.validate_barcode`, scope via `barcode_scope_service.classify_barcode_scope` | Roept de validator aan; oorspronkelijke winkelcode blijft aparte retailer-SKU |
+| Bewezen centrale Catalogusidentiteit | `catalog_identity_resolution_service.resolve_catalog_identity`, bevestigde Articlebeheer-besluiten in `external_article_product_link_service` | Hergebruikt *bewezen* relaties; een nieuwe historische bon maakt geen centrale match aan |
+| Bonregel naar huishoudartikel | `receipt_stock_review_service.resolve_stock_household_article`, de bestaande canonieke `household_articles.id`-schrijfroute | Roept dezelfde resolver aan voor historische én actuele regels |
+| Catalogus-product-synoniemen | `article_synonym_service`, aantoonbaar bevestigde relaties; huishoudaggregatie via `synonym_auto_consume_identity` en `synonym_auto_consume_service` | Leest bevestigde relaties/verpakkingsfactoren; maakt geen synoniem |
+| Productclassificatie | Bestaande GS1 GPC-/CBS-authorities in Artikelbeheer/Catalogus | Wijzigt geen GS1-/CBS-classificaties; de producttaxonomie is uitsluitend een conservatieve verbruiks-*hint* |
+| Huishoudspecifieke `consumable` en instellingen | `household_consumable_review`, `temporary_consumable_automation_policy`, `product_day_auto_consume_service` | Hergebruikt de huishoudbeslissing en overschrijft geen expliciete of onbekende legacy-keuze |
+| Historische fysieke bonregels en inleesperiode | Bestaande receipt-/queue-/statusautoriteiten, geen zichtbare fictieve Kassa-goedkeuring | Alleen PR #732-specifieke orchestratie en historiedatum; bronbon blijft onveranderd |
+| Historische automatische voorraad en aankoopcadans | `historical_household_stock_source` + `historical_household_stock_replay` + `historical_household_stock_writer` | Eén idempotente huishoudgebonden onderhoudstransactie, geen parallelle voorraadwriter |
+| Bewezen oude huishoudartikel-doublures | `historical_household_duplicate_repair` in de bestaande onderhoudstransactie | Alleen aantoonbaar veilige gevallen, zonder enige centrale Catalogusmutatie |
+
+## Grenzen die *niet* op naam mogen worden samengevoegd
+
+1. `catalog_identity_live_repair_service` koppelt een **centraal product** aan een huishoudartikel; de nieuwe historische doublure-reparatie richt zich op **twee reeds bestaande huishoudartikelen** met verwijzingen, handmatige instellingen en voorraad. Dat zijn verschillende schrijftaken. Zij mogen uitsluitend gedeelde bewijs- en lock-/veiligheidsprimitieven hergebruiken, niet één generieke willekeurige merge.
+2. `receipt_stock_review_service._confirmed_catalog_product_for_receipt` vereist een **exact bevestigd winkel + bontekst + code**-bewijs en controleert barcodeconflicten. `resolve_catalog_identity` ondersteunt aanvullend bepaalde **code-only** of GTIN-routes. Directe vervanging zou de strengere kassabonregel kunnen versoepelen. Eerst bewijspariteit en expliciete domeintests, dan pas de twee lezers harmoniseren in de centrale identiteitsservice.
+3. Bonnaamalias, winkeltaxonomiesynoniem en **bevestigd Catalogus-productsynoniem** zijn verschillende typen kennis. Geen daarvan mag op naam alleen een Catalogusproduct of huishoudartikel afdwingen.
+4. `consumable` (huishoudelijke verbruikseigenschap) is geen GS1 GPC- of CBS-classificatie; ontbrekende herkomst van een vroegere `false` mag nooit door taxonomie worden overschreven.
+5. Een bronqueue-ACK, ontvangen bon, bevestigde productmatch en voltooide voorraadmutatie zijn afzonderlijke bewijzen; een eerder stadium mag geen later stadium simuleren.
+
+## PR- en code-reviewregels
+
+- Een wijziging aan centrale productidentiteit, barcode/scope, synoniemen of officiële classificatie wordt **in de bestaande autoriteitsservice** en zijn bestaande regressietests doorgevoerd, niet opnieuw in `historical_*`, `jumbo_*`, `lidl_*` of onboarding-frontend geïmplementeerd.
+- Een speciale historiebewijsregel (twee onafhankelijke AH-/Jumbo-bronnen, cutoff, household, bron-SHA, beschermde voorraad) blijft in de historische *bewijsadapter*; generieke GTIN-validatie blijft centraal.
+- Nieuwe bronnen volgen: origineel bewijs -> centrale identiteitsbeslissing -> canoniek household_article_id -> bestaande voorraad-/cadansautoriteit. Onzeker bewijs blijft onbeslist en, indien toegestaan, zichtbaar in de bestaande Artikelbeheer-Werkvoorraad; geen tweede taakdatabase of automatische superuser-bevestiging.
+- Een reviewer controleert expliciet: is een bestaande functie hergebruikt? Zo nee, waarom zijn context, bewijsniveau of securityverschillen objectief anders? Wordt informatie dubbel opgeslagen? Zijn backward compatibility, household-isolatie, autorisatie en read-only uitkomsten behouden?
+- Geen merge bij onverklaarde dubbele match- of schrijfautoriteit, of wanneer fail-closed onderscheid alleen door een naam/synoniem/retailer-SKU verloren gaat.
+
+## Verplichte gerichte regressies vóór PR #732-Ready
+
+1. Geldige GTIN-13 en gelijkwaardige voorloopnul-GTIN-14 gebruiken **dezelfde** centrale check-digit-implementatie; ongeldige controlecijfers, gefabriceerde GTIN, winkelcodes en los geformatteerde boncodes blijven geweigerd.
+2. Eén bevestigde Catalogusidentiteit wordt door actuele en historische bonverwerking als dezelfde huishoudidentiteit gelezen; een onzekere identiteitsclaim creëert geen tweede afgeleide centrale productmatch.
+3. Bij conflicterende winkelcode, barcode of exact bontekstbewijs blijft het oorspronkelijke huishoudartikel en de oorspronkelijke bon behouden.
+4. Bevestigde Catalogussynoniemen en bewezen verpakkingsfactoren doorlopen bestaande live- en historische consumptiecontracten; onbevestigde relaties leveren geen extra aankoop of voorraad op.
+5. Herhaalde historische herverwerking blijft idempotent, behoudt actuele/handmatige voorraad en ander huishouden; waar bewijs niet voldoet volgt een zichtbare blokkade, geen stille merge.
+6. Catalogusclassificatie en Articlebeheer-Werkvoorraadrechten veranderen niet als gevolg van een winkelimport.
+7. De gerichte PostgreSQL-regressie, verplichte A-B-C-synoniemen- en classificatieautoriteit, F7 Fast en finale F7 Full exact-candidate zijn groen. Groene unit-/statische checks alléén zijn geen PO-praktijkacceptatie.
+
+## Volgende veilige consolidatie
+
+De enige hier aangetoonde **identieke** berekening was de zelfstandige GTIN-modulo-10-berekening in `receipt_stock_review_service._checked_gtin_key`. PR #732 roept daarvoor nu de canonieke `validate_barcode` aan; de strenge broninvoer en bestaande GTIN-14-vergelijking blijven behouden.
+
+Vervolgonderzoek: zet `_confirmed_catalog_product_for_receipt` en `resolve_catalog_identity` naast elkaar in een *verschilcontract* met echte synthetische gevallen (exact tuple, code-only, restrictiebarcode, onjuiste checkdigit, conflicterende GTIN, ander winkelbedrijf, classification_pending). Pas na gegarandeerde fail-closed bewijspariteit mag de kassabonlezer op een centraal geëxporteerde strikte resolver worden omgezet. Geen speculatieve functionele wijziging op PR #732.
+
+## Bronnen
+
+- `AGENTS.md`
+- `docs/project/ARTIKELBEHEER-WERKPROCES-EN-WERKVOORRAAD-ONTWERP.md`
+- `docs/project/ARTICLE-IDENTITY-FUNCTIONAL-DESIGN-v2.md`
+- `docs/project/ARTICLE-SYNONYMS.md`
+- `docs/architecture/household-article-single-source-contract.md`
+- `docs/project/PR3-AUTOMATISCHE-HISTORISCHE-VOORRAAD.md`
