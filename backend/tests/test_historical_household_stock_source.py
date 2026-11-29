@@ -298,3 +298,30 @@ def test_private_historical_household_id_requires_proven_match_status():
     assert accepted["source_line_count"] == 1
     assert accepted["excluded_untrusted_rows"] == 2
     assert accepted["quantities"] == {"ha-1": 2}
+
+
+def test_one_party_per_distinct_proven_weight_line_and_source_independence():
+    purchases = [
+        line("2025-06-01", "a", "0.122", unit="kg"),
+        line("2025-06-01", "b", "0.350", unit="kg"),
+        line("2025-06-02", "c", "1.250", unit="kg"),
+    ]
+    for index, row in enumerate(purchases):
+        row.update(source_type="retailer_api", source_provider=("ah", "jumbo", "lidl")[index])
+    result = source.load_automatic_historical_stock(
+        Conn(purchases, mode="none"), household_id="home",
+    )
+    assert result["source_line_count"] == 3
+    assert result["quantities"] == {"ha-1": 3}
+    assert result["purchase_cadences"]["ha-1"]["purchase_day_count"] == 2
+    assert source.load_automatic_historical_stock(
+        Conn(list(reversed(purchases)), mode="none"), household_id="home",
+    )["source_fingerprint"] == result["source_fingerprint"]
+
+
+def test_unknown_weight_units_or_negative_rows_never_become_stock():
+    assert source._stock_units("0.350", "onbekend", digital_receipt=True) is None
+    assert source._stock_units("-0.350", "kg", digital_receipt=True) is None
+    assert source._stock_units(None, "kg", digital_receipt=True) is None
+    assert source._stock_units("1.250", "kg", digital_receipt=True) == 1
+    assert source._stock_units("2", "500 g", digital_receipt=True) == 2
