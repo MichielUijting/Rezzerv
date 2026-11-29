@@ -3,6 +3,7 @@
   "appName": "Inhuis",
   "webDir": "dist",
   "server": {
-    "cleartext": false
+    "cleartext": false,
+    "errorPath": "offline.html"
   }
 }

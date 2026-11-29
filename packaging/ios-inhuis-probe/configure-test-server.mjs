@@ -11,6 +11,7 @@ const filename = new URL('./capacitor.config.json', import.meta.url)
 const config = JSON.parse(await readFile(filename, 'utf8'))
 if (config.appId !== 'nl.inhuis.iosprobe' || config.server?.cleartext !== false)
   throw Error('Unexpected iOS app identity or transport policy')
-config.server = { cleartext: false, url: origin }
+if (config.server.errorPath !== 'offline.html') throw Error('Missing offline fallback route')
+config.server = { cleartext: false, errorPath: 'offline.html', url: origin }
 await writeFile(filename, JSON.stringify(config, null, 2) + '\n')
 console.log('INHUIS_IOS_EXPLICIT_HTTPS_TEST_TARGET_CONFIGURED')

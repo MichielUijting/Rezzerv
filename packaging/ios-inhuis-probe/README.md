@@ -127,3 +127,13 @@ begrijpelijke foutmelding. Nadat de proxy hersteld is, wordt dezelfde
 sessie opnieuw gecontroleerd en moet Voorraad op de echte PostgreSQL-data
 herladen. De toggler is uitsluitend toegankelijk via de lokale testorigin en
 de CI-code; hij wijzigt geen server, databank, ATS of TLS-configuratie.
+
+## Lokale foutpagina bij niet bereikbare externe testserver
+
+Capacitor `server.errorPath=offline.html` laat indien een remote HTTPS-navigatie
+mislukt een lokaal gebundelde Nederlandse foutpagina zien met de optie
+**Opnieuw proberen** naar uitsluitend het expliciet geconfigureerde HTTPS-origin.
+De foutpagina bevat geen login, gekoppelde retailer, API-sleutel of externe
+scripts. WebKit toont deze foutpagina bij sommige DNS-/TLS-fouten mogelijk
+niet of pas na een systeemtimeout; dit **is nog geen bewezen fysieke offline-
+ervaring** en vereist aparte acceptatie op een echte iPhone.
