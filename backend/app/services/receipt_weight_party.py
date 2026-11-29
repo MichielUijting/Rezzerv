@@ -11,7 +11,7 @@ def is_weight_party(quantity_raw, unit_raw) -> bool:
     if isinstance(quantity_raw, bool):
         return False
     try:
-        amount = Decimal(str(quantity_raw))
+        amount = Decimal(str(quantity_raw).replace(',', '.'))
     except (InvalidOperation, ValueError, TypeError):
         return False
     if not amount.is_finite() or not 0 < amount <= 10000:
@@ -20,8 +20,7 @@ def is_weight_party(quantity_raw, unit_raw) -> bool:
     if unit in WEIGHT_UNITS:
         return True
     match = _WEIGHT_LABEL.fullmatch(unit)
-    return bool(match and amount != amount.to_integral_value()
-                and amount == Decimal(match.group(1).replace(",", ".")))
+    return bool(match and amount == Decimal(match.group(1).replace(",", ".")))
 
 
 
@@ -58,7 +57,7 @@ def stock_units_for_receipt(quantity_raw, unit_raw, *, historical=False,
     if isinstance(quantity_raw, bool) or quantity_raw is None or str(quantity_raw).strip() == "":
         return None
     try:
-        amount = Decimal(str(quantity_raw))
+        amount = Decimal(str(quantity_raw).replace(',', '.'))
     except (InvalidOperation, ValueError, TypeError):
         return None
     if not amount.is_finite() or amount <= 0 or amount > 10000:
@@ -88,7 +87,7 @@ def original_weight_label(quantity_raw, unit_raw) -> str | None:
     """Source mass shown as ORIGINAL purchase weight, never remaining stock."""
     if not is_weight_party(quantity_raw, unit_raw):
         return None
-    amount = Decimal(str(quantity_raw))
+    amount = Decimal(str(quantity_raw).replace(',', '.'))
     value = format(amount, "f").rstrip("0").rstrip(".") if "." in format(amount, "f") else format(amount, "f")
     unit = str(unit_raw or "").strip().lower()
     if unit in WEIGHT_UNITS:
