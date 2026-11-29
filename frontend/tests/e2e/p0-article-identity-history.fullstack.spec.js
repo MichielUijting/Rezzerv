@@ -115,12 +115,51 @@ async function uploadReceiptThroughKassa(page, file) {
   return receiptId
 }
 
+async function confirmPhotographedQuantityThroughKassa(page, receiptId) {
+  // The photographed Jumbo receipt proves 2 x 4,99 for the chicken and
+  // lists six more distinct product rows, while the footer counts 8 articles.
+  // Those six rows do NOT contain a literal per-line '1'. Their OCR quantity
+  // must remain unresolved until an authorized user confirms it in Kassa.
+  const beforeResponse = await page.request.get(`/api/receipts/${encodeURIComponent(receiptId)}`)
+  expect(beforeResponse.ok()).toBeTruthy()
+  const before = await beforeResponse.json()
+  const sourceLine = (before.lines || []).find((line) => (
+    /BIO RODE BIET VACUM/i.test(String(line?.normalized_label || line?.display_label || line?.raw_label || ''))
+    && !line?.is_deleted
+  ))
+  expect(sourceLine, 'De bronbon moet de afzonderlijke bietenregel bevatten.').toBeTruthy()
+  const unresolved = sourceLine?.display_quantity ?? sourceLine?.corrected_quantity ?? sourceLine?.quantity
+  expect(Number(unresolved || 0), 'OCR mag een niet-afgedrukt aantal niet als 1 verzinnen.').toBe(0)
+
+  // Exercise exactly the existing Kassa row editor and authorized PATCH route.
+  await page.getByRole('tab', { name: 'Bonregels', exact: true }).click()
+  const row = page.getByTestId(`receipt-line-row-${sourceLine.id}`)
+  await expect(row).toBeVisible()
+  const quantityInput = row.locator('input[type="number"]').first()
+  await expect(quantityInput).toHaveValue('')
+  const correctionResponsePromise = page.waitForResponse((response) => (
+    new URL(response.url()).pathname ===
+      `/api/receipts/${encodeURIComponent(receiptId)}/lines/${encodeURIComponent(sourceLine.id)}`
+    && response.request().method() === 'PATCH'
+  ))
+  await quantityInput.fill('1')
+  await quantityInput.blur()
+  expect((await correctionResponsePromise).ok()).toBeTruthy()
+
+  const afterResponse = await page.request.get(`/api/receipts/${encodeURIComponent(receiptId)}`)
+  expect(afterResponse.ok()).toBeTruthy()
+  const after = await afterResponse.json()
+  const corrected = (after.lines || []).find((line) => String(line?.id) === String(sourceLine.id))
+  expect(Number(corrected?.display_quantity ?? corrected?.corrected_quantity ?? corrected?.quantity ?? 0)).toBe(1)
+}
+
 async function approveReceiptThroughKassa(page, receiptId) {
   await page.goto('/kassa')
   const row = page.getByTestId(`kassa-row-${receiptId}`)
   await expect(row).toBeVisible({ timeout: 60_000 })
   await row.dblclick()
   await expect(page.getByTestId('receipt-detail-page')).toBeVisible({ timeout: 30_000 })
+  await confirmPhotographedQuantityThroughKassa(page, receiptId)
   const approvalResponsePromise = page.waitForResponse((response) => (
     new URL(response.url()).pathname === `/api/receipts/${receiptId}/approve` && response.request().method() === 'POST'
   ))
@@ -261,7 +300,14 @@ test('L4-06 purchase identities survive same-name rename through detail and hist
   const lines = Array.isArray(batchBefore?.lines) ? batchBefore.lines : []
   const candidates = lines.filter(isProcessableLine)
   expect(candidates.length, `L4-06 heeft twee verwerkbare bonregels nodig: ${JSON.stringify(batchBefore)}`).toBeGreaterThanOrEqual(2)
-  const chosen = candidates.slice(0, 2)
+  // Both rows come from the original receipt, with their respective
+  // independently evidenced/corrected counts; never substitute name matching
+  // for the canonical household article identity asserted below.
+  const chosen = [
+    candidates.find((line) => /KIPBLOKJE/i.test(String(line.article_name_raw || ''))),
+    candidates.find((line) => /BIO RODE BIET/i.test(String(line.article_name_raw || ''))),
+  ]
+  expect(chosen.every(Boolean), 'Beide afzonderlijke bronproducten moeten verwerkbaar zijn.').toBe(true)
   const lineAId = String(chosen[0].id)
   const lineBId = String(chosen[1].id)
   expect(lineAId).not.toBe(lineBId)
