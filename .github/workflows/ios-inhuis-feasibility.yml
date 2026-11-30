@@ -4,19 +4,31 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'packaging/ios-inhuis-probe/**'
+      - 'frontend/**'
+      - 'backend/**'
+      - 'quality/ci/draft_ci_workflow_inventory.json'
       - '.github/workflows/ios-inhuis-feasibility.yml'
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
+concurrency:
+  group: inhuis-ios-pr-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.event.pull_request.draft }}
 jobs:
   preflight:
     name: Cheap source, syntax and contract checks
     runs-on: ubuntu-latest
     timeout-minutes: 8
+    outputs:
+      groups: ${{ steps.plan.outputs.groups }}
+      device: ${{ steps.plan.outputs.device }}
+      simulator: ${{ steps.plan.outputs.simulator }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 2
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -34,8 +46,16 @@ jobs:
           bash -n packaging/ios-inhuis-probe/fullstack/run.sh
           cd packaging/ios-inhuis-probe
           npm test
+      - name: Plan isolated groups from head delta and prior failures
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IOS_CI_IS_DRAFT: ${{ github.event.pull_request.draft }}
+          IOS_CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python packaging/ios-inhuis-probe/fullstack/plan.py
   simulator:
     needs: preflight
+    if: needs.preflight.outputs.simulator == 'true'
     runs-on: macos-26
     timeout-minutes: 35
     defaults:
@@ -99,6 +119,7 @@ jobs:
 
   device-compile:
     needs: preflight
+    if: needs.preflight.outputs.device == 'true'
     name: Compile unsigned physical iPhone target (not installable)
     runs-on: macos-26
     timeout-minutes: 35
@@ -148,8 +169,12 @@ jobs:
           retention-days: 7
 
   native-fullstack:
-    name: Real Inhuis on iPhone simulator (isolated HTTPS)
+    name: Real Inhuis on iPhone simulator (isolated HTTPS) (${{ matrix.group }})
     needs: preflight
+    strategy:
+      fail-fast: false
+      matrix:
+        group: ${{ fromJSON(needs.preflight.outputs.groups) }}
     runs-on: macos-26
     timeout-minutes: 65
     steps:
@@ -181,13 +206,15 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r backend/requirements.txt
           if ! test -x "$(brew --prefix postgresql@17)/bin/initdb"; then brew install postgresql@17; fi
-      - name: Run real HTTPS registration, login and mobile screen proof
+      - name: Run independent real iOS functional group
+        env:
+          IOS_CI_GROUP: ${{ matrix.group }}
         run: bash packaging/ios-inhuis-probe/fullstack/run.sh
       - name: Preserve native screenshots and verified checkpoint evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: inhuis-ios-fullstack-${{ github.event.pull_request.head.sha || github.sha }}
+          name: inhuis-ios-fullstack-${{ matrix.group }}-${{ github.event.pull_request.head.sha || github.sha }}
           path: ${{ runner.temp }}/inhuis-ios-fullstack-evidence/
           if-no-files-found: warn
           retention-days: 7

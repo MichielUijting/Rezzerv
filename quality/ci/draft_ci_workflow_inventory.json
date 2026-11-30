@@ -406,7 +406,7 @@
     {
       "file": "ios-inhuis-feasibility.yml",
       "category": "mandatory_direct",
-      "reason": "Afzonderlijke native iOS haalbaarheidsproef: directe PR-trigger op eigen proefbestanden en handmatige build, geen signing of publicatie."
+      "reason": "Verplichte directe iOS-authority met ingebouwde fail-closed Draft-groepsplanner (fullstack/plan.py), zes onafhankelijke groepen, goedkope Linux-preflight voor macOS, volledige Ready/handmatige integrale eindcontrole; geen signing of publicatie. De exception blijft omdat de directe finale authority verplicht is."
     },
     {
       "file": "jumbo-phase1-contract-validation.yml",
