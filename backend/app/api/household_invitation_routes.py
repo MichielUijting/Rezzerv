@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, HTTPException, Request, Response, status
 from pydantic import BaseModel, ConfigDict, field_validator
 from sqlalchemy import inspect, text
 from sqlalchemy.engine import Engine
@@ -25,6 +25,7 @@ from app.services.household_invitation_service import (
     InvitationNotFoundError,
     create_household_invitation,
     revoke_household_invitation,
+    rotate_household_invitation_link,
 )
 from app.services.household_invitation_target_policy import (
     InvitationTargetNotAllowedError,
@@ -149,7 +150,7 @@ def create_household_invitation_router(
     router = APIRouter(tags=["household-invitations"])
 
     @router.post("/api/household/invitations", status_code=status.HTTP_201_CREATED)
-    def create_invitation(payload: HouseholdInvitationCreateRequest, request: Request):
+    def create_invitation(payload: HouseholdInvitationCreateRequest, request: Request, response: Response):
         try:
             with engine.begin() as conn:
                 context = _actor_context(conn, request)
@@ -175,11 +176,14 @@ def create_household_invitation_router(
                     household_id=context["household_id"],
                     invitation_id=str(result.invitation["id"]),
                 )
-                # The raw bearer token exists only transiently for the outbound email.
+                # A raw bearer token is exposed only in this admin-authenticated
+                # no-store response. Subsequent list/read responses omit it.
+                response.headers["Cache-Control"] = "no-store"
                 return {
                     "ok": True,
                     "invitation": invitation,
                     "delivery": delivery.public_payload(),
+                    "invitation_token": result.raw_token,
                 }
         except InvitationTargetNotAllowedError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -202,6 +206,42 @@ def create_household_invitation_router(
                 "items": items,
                 "total": len(items),
             }
+
+    @router.post("/api/household/invitations/{invitation_id}/new-link")
+    def create_new_invitation_link(invitation_id: str, request: Request, response: Response):
+        try:
+            with engine.begin() as conn:
+                context = _actor_context(conn, request)
+                _require_invitation_management(conn, context)
+                current = get_household_invitation_with_delivery(
+                    conn,
+                    household_id=context["household_id"],
+                    invitation_id=invitation_id,
+                )
+                assert_household_invitation_target_allowed(
+                    conn,
+                    str(current["invitee_email"]),
+                )
+                renewed = rotate_household_invitation_link(
+                    conn,
+                    household_id=context["household_id"],
+                    invitation_id=invitation_id,
+                    actor_user_id=context["user_id"],
+                )
+                response.headers["Cache-Control"] = "no-store"
+                return {
+                    "ok": True,
+                    "invitation": renewed.invitation,
+                    "invitation_token": renewed.raw_token,
+                }
+        except InvitationTargetNotAllowedError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except InvitationNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except InvitationConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @router.post("/api/household/invitations/{invitation_id}/resend")
     def resend_invitation(invitation_id: str, request: Request):
