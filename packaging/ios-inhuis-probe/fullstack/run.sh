@@ -262,7 +262,11 @@ functional_start=$SECONDS
 last_progress=""
 unchanged_polls=0
 for i in $(seq 1 240); do
-    current_progress="$(tail -n 1 "$IOS_CI_EVIDENCE/native-stage-trace.txt" 2>/dev/null || true):$(wc -l < "$IOS_CI_EVIDENCE/native-checkpoints.json" 2>/dev/null || echo 0)"
+    checkpoint_count=0
+    if [[ -f "$IOS_CI_EVIDENCE/native-checkpoints.json" ]]; then
+        checkpoint_count=$(wc -l < "$IOS_CI_EVIDENCE/native-checkpoints.json")
+    fi
+    current_progress="$(tail -n 1 "$IOS_CI_EVIDENCE/native-stage-trace.txt" 2>/dev/null || true):$checkpoint_count"
     if [[ "$current_progress" == "$last_progress" ]]; then
         unchanged_polls=$((unchanged_polls + 1))
     else

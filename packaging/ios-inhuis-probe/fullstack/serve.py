@@ -8,6 +8,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 import http.client
 import json
 from diagnostics import safe_driver_error
+from checkpoint_protocol import classify_checkpoint
 import mimetypes
 import os
 from pathlib import Path
@@ -42,6 +43,7 @@ STEPS = GROUP_STEPS[GROUP]
 FIXTURE["group"] = GROUP
 lock = threading.Lock()
 completed = []
+acknowledged = {}
 failed = False
 offline = False
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
@@ -50,6 +52,8 @@ CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';
        "object-src 'none'; base-uri 'self'; form-action 'self'")
 
 class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
     def log_message(self, fmt, *args):
         # Do not log credentials, cookie headers, URLs or response bodies.
         pass
@@ -65,7 +69,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header(key, value)
         self.end_headers()
         if self.command != "HEAD":
-            self.wfile.write(data)
+            try:
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError, ssl.SSLEOFError):
+                # Cancelled WKWebView reads are not proof of a passed checkpoint.
+                print("INHUIS_IOS_CLIENT_DISCONNECTED", flush=True)
 
     def json(self, status, payload):
         self.reply(status, json.dumps(payload).encode())
@@ -199,16 +207,19 @@ class Handler(BaseHTTPRequestHandler):
                     (EVIDENCE / "native-driver-error.json").write_text(json.dumps(diagnostic, indent=2))
                     self.json(200, {"ok": True})
                     return
-                if failed or len(completed) >= len(STEPS) or step != STEPS[len(completed)]:
-                    self.json(409, {"detail": "Unexpected checkpoint"})
+                action, signature = classify_checkpoint(data, STEPS, completed, acknowledged, failed)
+                if action == "duplicate":
+                    # A lost acknowledgement must not append native evidence twice.
+                    if ((EVIDENCE / (step + ".png")).is_file()
+                            and (EVIDENCE / "native-checkpoints.json").is_file()):
+                        self.json(200, {"ok": True, "already_recorded": True})
+                    else:
+                        self.json(409, {"detail": "Checkpoint evidence missing"})
                     return
-                if data.get("native") != "ios" or not 200 <= data.get("width", 0) <= 720:
-                    self.json(409, {"detail": "Native mobile context not proven"})
+                if action != "record":
+                    self.json(409, {"detail": "Unexpected or invalid checkpoint"})
                     return
-                area = data.get("safeArea", {})
-                if not isinstance(area, dict) or any(type(area.get(k)) not in (int, float) or not 0 < area[k] < 200 for k in ("top", "bottom")):
-                    self.json(409, {"detail": "Native safe area not proven"})
-                    return
+                area = data["safeArea"]
                 with (EVIDENCE / "native-safe-area.jsonl").open("a") as evidence:
                     evidence.write(json.dumps({"step": step, "top": area["top"], "bottom": area["bottom"]}) + "\n")
                 subprocess.run(
@@ -217,6 +228,7 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 completed.append(step)
                 (EVIDENCE / "native-checkpoints.json").write_text(json.dumps(completed, indent=2))
+                acknowledged[step] = signature
                 print("INHUIS_IOS_NATIVE_CHECKPOINT=" + step, flush=True)
                 self.json(200, {"ok": True})
             return

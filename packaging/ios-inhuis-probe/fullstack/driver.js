@@ -6,6 +6,11 @@ const visible = element => Boolean(element?.getClientRects().length && !element.
 let checkpointName = '01-login'
 let operation = 'initialization'
 let geometry = null
+let lastApi = {scope:'none',status:0}
+let stockProbe = null
+const apiScope = path => path.startsWith('/api/dev/inventory-preview') ? 'inventory' :
+  path.startsWith('/api/receipts/') ? 'kassa' :
+  path.startsWith('/api/session') ? 'session' : 'other'
 function mark(label) { operation = label }
 
 async function waitFor(predicate, label) {
@@ -132,14 +137,25 @@ async function checkpoint(name) {
   const safeArea = assertSafeArea(name, current)
   if (keyboardChangedViewport) sessionStorage.removeItem('ios-ci-keyboard-interaction')
   mark('checkpoint submission')
-  const response = await fetch('/__ios_probe/checkpoint', {
-    method: 'POST', headers: {'Content-Type':'application/json'},
-    body: JSON.stringify({step:name, native:'ios', width:window.innerWidth,safeArea}),
-  })
-  if (!response.ok) throw Error('Checkpoint refused')
+  // Only retry a lost acknowledgement with identical native evidence.
+  const body = JSON.stringify({step:name, native:'ios', width:window.innerWidth,safeArea})
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const response = await fetch('/__ios_probe/checkpoint', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body, signal:AbortSignal.timeout(20000),
+      })
+      if (!response.ok) throw Error('Checkpoint rejected with HTTP ' + response.status)
+      return
+    } catch (error) {
+      if (attempt === 2 || !(error instanceof TypeError || error?.name === 'TimeoutError')) throw error
+      await sleep(400)
+    }
+  }
 }
 async function json(path) {
   const response = await fetch(path, {credentials:'same-origin',cache:'no-store'})
+  lastApi = {scope:apiScope(path),status:response.status}
   if (!response.ok) throw Error('Unexpected read status ' + response.status)
   return response.json()
 }
@@ -175,13 +191,17 @@ async function articleDetail(fixture) {
   const stock = async () => {
     const data = await json('/api/dev/inventory-preview?household_article_id='+encodeURIComponent(articleId))
     const rows = (data.rows || []).filter(x => x.household_article_id === articleId)
-    return rows.reduce((n, row) => n + Number(row.aantal || 0), 0)
+    const quantity = rows.reduce((n, row) => n + Number(row.aantal || 0), 0)
+    stockProbe = {expected:stockProbe?.expected ?? initial,observed:quantity}
+    return quantity
   }
   if (await stock() !== initial) throw Error('Unexpected initial fixture stock')
   await click('mobile-article-stock-plus')
+  stockProbe = {expected:initial+1,observed:initial}
   await waitFor(async () => await stock() === initial + 1, 'increment stock persisted')
   await waitFor(() => !id('mobile-article-stock-minus')?.disabled, 'decrement stock unlocked')
   await click('mobile-article-stock-minus')
+  stockProbe = {expected:initial,observed:initial+1}
   await waitFor(async () => await stock() === initial, 'decrement stock persisted')
   await waitFor(() => visible(id('mobile-article-stock-value')) && !id('mobile-article-stock-value').disabled, 'stock quantity editor unlocked')
   const quantity = await element('mobile-article-stock-value')
@@ -191,12 +211,14 @@ async function articleDetail(fixture) {
   quantity.focus()
   await fillNode(quantity, '3.75')
   quantity.blur()
+  stockProbe = {expected:3.75,observed:initial}
   await waitFor(async () => await stock() === 3.75, 'exact decimal stock persisted')
   await waitFor(() => visible(id('mobile-article-stock-value')) && !id('mobile-article-stock-value').disabled, 'stock reset editor unlocked')
   const resetInput = await element('mobile-article-stock-value')
   resetInput.focus()
   await fillNode(resetInput, String(initial))
   resetInput.blur()
+  stockProbe = {expected:initial,observed:3.75}
   await waitFor(async () => await stock() === initial, 'restore canonical fixture stock')
   await click('mobile-article-tab-history')
   const history = await element('history-page')
@@ -538,7 +560,10 @@ async function run() {
     const firstCard = await element('mobile-kassa-receipt-'+uncertain)
     await element('mobile-kassa-receipt-'+financial)
     await checkpoint('16-kassa-bonnen')
-    firstCard.querySelector('button.rz-mobile-unpack-main').click()
+    mark('Kassa first receipt open')
+    const firstOpen = firstCard.querySelector('button.rz-mobile-unpack-main')
+    if (!firstOpen) throw Error('Kassa first receipt action missing')
+    firstOpen.click()
     await element('mobile-kassa-detail')
     let input = null
     for (let i = 0; i < 20 && !input; i++) {
@@ -556,8 +581,9 @@ async function run() {
     await fillNode(input, original+' - iOS gecontroleerd')
     input.blur()
     const receipt = async (id) => json('/api/receipts/'+encodeURIComponent(id))
-    await waitFor(async () => (await receipt(uncertain)).lines?.some(x =>
-      String(x.id || x.receipt_line_id) === lineId && x.is_validated === true), 'Kassa line PATCH')
+    const receiptLines = r => Array.isArray(r?.lines) ? r.lines : Array.isArray(r?.receipt_lines) ? r.receipt_lines : []
+    await waitFor(async () => receiptLines(await receipt(uncertain)).some(x =>
+      String(x.id || x.receipt_line_id) === String(lineId) && x.is_validated === true), 'Kassa line PATCH')
     await checkpoint('17-kassa-regel')
     const button = (name) => Array.from(document.querySelectorAll('main button'))
       .find(x => visible(x) && x.textContent.trim() === name)
@@ -566,7 +592,10 @@ async function run() {
     await waitFor(async () => (await receipt(uncertain)).parse_status === 'approved', 'Kassa first approval')
     await element('mobile-kassa-list')
     const secondCard = await element('mobile-kassa-receipt-'+financial)
-    secondCard.querySelector('button.rz-mobile-unpack-main').click()
+    mark('Kassa second receipt open')
+    const secondOpen = secondCard.querySelector('button.rz-mobile-unpack-main')
+    if (!secondOpen) throw Error('Kassa second receipt action missing')
+    secondOpen.click()
     await element('mobile-kassa-detail')
     if (!button('Artikel toevoegen')) throw Error('Kassa add button missing')
     button('Artikel toevoegen').click()
@@ -576,7 +605,7 @@ async function run() {
     for (const [i,value] of ['Inhuis iOS synthetische kassaregel','1','stuks','0','0'].entries())
       await fillNode(inputs[i], value)
     save.click()
-    await waitFor(async () => (await receipt(financial)).lines?.some(x =>
+    await waitFor(async () => receiptLines(await receipt(financial)).some(x =>
       String(x.raw_label || x.article_name || '') === 'Inhuis iOS synthetische kassaregel'), 'Kassa added line')
     if (!button('Bon goedkeuren')) throw Error('Kassa financial approval button missing')
     button('Bon goedkeuren').click()
@@ -698,6 +727,6 @@ run().catch(async error => {
   console.error('iOS CI driver failed at ' + checkpointName + ': ' + error.name)
   try {
     await fetch('/__ios_probe/error',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({step:checkpointName, operation, geometry, kind:error instanceof TypeError ? 'TypeError' : error instanceof Error ? 'Error' : 'Unknown', line: Number(String(error?.stack || '').match(/driver\.js:(\d+):\d+/)?.[1] || 0)}),signal:AbortSignal.timeout(15000)})
+      body:JSON.stringify({step:checkpointName, operation, geometry, lastApi, stockProbe, kind:error instanceof TypeError ? 'TypeError' : error instanceof Error ? 'Error' : 'Unknown', line: Number(String(error?.stack || '').match(/driver\.js:(\d+):\d+/)?.[1] || 0)}),signal:AbortSignal.timeout(15000)})
   } catch { /* host timeout still fails closed */ }
 })
