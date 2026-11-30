@@ -273,14 +273,37 @@ jobs:
           python -m py_compile packaging/ios-inhuis-probe/fullstack/*.py
           node --check packaging/ios-inhuis-probe/fullstack/driver.js
           bash -n packaging/ios-inhuis-probe/fullstack/run.sh
-      - name: Build the unchanged Inhuis frontend
+      # Compiled frontend contains only public static assets. Never cache any
+      # session, environment file, key, credential, database or app data.
+      - name: Restore source-fingerprinted public frontend assets
+        id: frontend-dist-cache
+        uses: actions/cache@v4
+        with:
+          path: frontend/dist
+          key: ios-frontend-dist-${{ runner.os }}-${{ runner.arch }}-node22-${{ hashFiles('frontend/src/**', 'frontend/public/**', 'frontend/package.json', 'frontend/package-lock.json', 'frontend/index.html', 'frontend/vite.config.*', '.github/workflows/ios-inhuis-feasibility.yml') }}
+      - name: Build frontend only when source/toolchain fingerprint changed
         working-directory: frontend
         run: |
-          npm ci --no-audit --no-fund
-          npm run build
+          set -euo pipefail
+          if [[ '${{ steps.frontend-dist-cache.outputs.cache-hit }}' == 'true' ]]; then
+            test -s dist/index.html
+            find dist/assets -type f -name '*.js' -size +100c | grep -q .
+            echo 'INHUIS_IOS_FRONTEND_DIST_CACHE_HIT'
+          else
+            npm ci --no-audit --no-fund
+            npm run build
+            test -s dist/index.html
+            echo 'INHUIS_IOS_FRONTEND_DIST_CACHE_MISS_BUILT'
+          fi
       - name: Install native and server test dependencies
         run: |
-          npm ci --prefix packaging/ios-inhuis-probe --no-audit --no-fund
+          set -euo pipefail
+          groups='${{ needs.preflight.outputs.groups }}'
+          if [[ "$groups" == *'"native"'* || "$groups" == *'"full"'* ]]; then
+            npm ci --prefix packaging/ios-inhuis-probe --no-audit --no-fund
+          else
+            echo 'INHUIS_IOS_NATIVE_BUILD_DEPENDENCIES_SKIPPED_PREBUILT_APP'
+          fi
           python -m pip install --upgrade pip
           python -m pip install -r backend/requirements.txt
           if ! test -x "$(brew --prefix postgresql@17)/bin/initdb"; then brew install postgresql@17; fi
