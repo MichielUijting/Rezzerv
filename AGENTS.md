@@ -361,3 +361,7 @@ machineleesbare bron `quality/ci/change_risk_policy.json`.
   bestaand contract of padfilter verplicht blijft.
 - Het testniveau bepaalt uitsluitend de vereiste regressieset en geeft nooit
   automatisch merge- of release-autorisatie.
+
+## Langdurige samengestelde tests
+
+Nieuwe of ingrijpend gewijzigde langdurige ketentests moeten zelfstandig uitvoerbare functionele testgroepen, gerichte Draft-hertests inclusief eerder mislukte groepen, goedkope preflight vóór kostbare runners, onafhankelijke uitvoering met `fail-fast: false`, veilig op bron-/buildconfig-/SDK-/toolchainfingerprint gebaseerd buildhergebruik, meetbare groeps- en totale doorlooptijden, specifieke foutregistratie en een verplichte volledige finale kandidaatvalidatie hebben. Productiegegevens, credentials, databasevolumes en privésleutels mogen nooit via buildcache worden gedeeld. Uitzonderingen worden vooraf technisch gemotiveerd en geregistreerd in `quality/ci/long_running_test_contracts.json`; `quality/ci/validate_long_running_test_contracts.py` controleert dit blokkerend in CI. Bestaande veiligheids- en releasegates mogen niet vervallen.

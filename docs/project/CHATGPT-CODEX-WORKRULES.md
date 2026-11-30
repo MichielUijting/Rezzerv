@@ -95,3 +95,7 @@ Vóór oplevering controleert ChatGPT/Codex ten minste:
 - zijn er geen secrets, lokale persoonsgebonden paden of andere gevoelige gegevens toegevoegd;
 - is CI-monitoring beëindigd zodra verdere voortgang alleen nog van externe wachttijd afhing, in plaats van binnen één ChatGPT-beurt te blijven pollen;
 - is na een eventuele time-out eerst de duurzame GitHub-status geverifieerd voordat werk is hervat.
+
+## 8. Structurele borging langdurige tests
+
+Een nieuwe of substantieel gewijzigde kostbare samengestelde test moet in Draft gerichte herstelcycli ondersteunen: zelfstandig uitvoerbare functionele groepen, herstart van eerder falende delen, fail-closed impactplanning, snelle syntax-/contractcontroles vóór dure runners en een onafhankelijke, parallelle uitvoering waar mogelijk. Alleen met gecontroleerde bron-/SDK-/toolchain-/configuratiefingerprint mag compilatie hergebruikt worden; nooit databases, sessies, credentials of privésleutels. Bewijs de verbetering met gemeten voorbereiding, bouwtijd, functionele tijd én gebruikte runnercapaciteit. De volledige exacte eindkandidaattest blijft verplicht. Borg dit met automatische CI-validatie en motiveer uitzonderingen expliciet in de repository, niet uitsluitend in documentatie.

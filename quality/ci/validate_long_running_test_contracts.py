@@ -1,0 +1,91 @@
+"""Fail closed if long-running native CI loses required safeguards."""
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[2]
+POLICY = Path("quality/ci/long_running_test_contracts.json")
+
+def audit(root=ROOT):
+    errors = []
+    try:
+        data = json.loads((root / POLICY).read_text())
+        if data.get("schema_version") != 1 or not data["long_running_tests"]:
+            raise ValueError("invalid policy")
+        profiles = data["long_running_tests"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return ["Long-running architecture registry missing or invalid"]
+    tracked = set()
+    for entry in profiles:
+        path = entry["workflow"]
+        if path in tracked:
+            errors.append("Duplicate architecture entry: " + path)
+            continue
+        tracked.add(path)
+        try:
+            workflow = (root/path).read_text()
+            driver = (root/"packaging/ios-inhuis-probe/fullstack/driver.js").read_text()
+            server = (root/"packaging/ios-inhuis-probe/fullstack/serve.py").read_text()
+            runner = (root/"packaging/ios-inhuis-probe/fullstack/run.sh").read_text()
+            planner = (root/"packaging/ios-inhuis-probe/fullstack/plan.py").read_text()
+        except OSError:
+            errors.append("Registered suite has missing runner or workflow: "+path)
+            continue
+        groups = entry["groups"]
+        full = [item for g in ("account","shopping","inventory","kassa","almost")
+                for item in groups.get(g, ())]
+        if len(full) != 21 or len(set(full)) != 21 or groups.get("native") != ["00-native-ready"]:
+            errors.append("Incorrect iOS checkpoint coverage")
+        for name in (*full,"00-native-ready"):
+            if name not in server or name not in runner or "checkpoint('"+name+"')" not in driver:
+                errors.append("Missing native checkpoint: "+name)
+        assertions = {
+          "Linux preflight": "runs-on: ubuntu-latest" in workflow and "needs: preflight" in workflow,
+          "syntax checks": "node --check packaging/ios-inhuis-probe/fullstack/driver.js" in workflow,
+          "independent groups": "fail-fast: false" in workflow and "fromJSON(needs.preflight.outputs.groups)" in workflow,
+          "group selection": "IOS_CI_GROUP: ${{ matrix.group }}" in workflow,
+          "fail-closed Draft": "return list(GROUPS), True, True" in planner,
+          "failed groups included": "selected.update(failed)" in planner,
+          "full final test": 'return ["full"], True, True' in planner,
+          "fingerprint toolchain": "xcodebuild -version" in workflow and "show-sdk-version" in workflow,
+          "fingerprint build recipe": 'shasum -a 256 "$GITHUB_WORKSPACE/.github/workflows/ios-inhuis-feasibility.yml"' in workflow,
+          "artifact caching": "actions/cache@v4" in workflow and "actions/download-artifact@v4" in workflow,
+          "bundle identity": "CFBundleIdentifier" in workflow and "CFBundleShortVersionString" in workflow,
+          "disposable database": "mktemp -d" in runner and "initdb -D" in runner,
+          "complete group gate": "completed != STEPS" in server and '"/__ios_probe/finish"' in driver,
+          "timings": "group-timing.json" in runner and "functional_start=$SECONDS" in runner,
+          "error diagnostics": "native-stall.png" in runner and "native-driver-error.json" in server,
+          "real authentication": "await authenticated(" in driver and "HTTPConnection" in server,
+        }
+        for name, valid in assertions.items():
+            if not valid:
+                errors.append("Required architecture missing: "+name)
+    # New or edited long-running composite suites cannot evade explicit registry.
+    # Unchanged legacy workflow authorities are not reclassified.
+    try:
+        modified = subprocess.check_output(["git","diff","--name-only","HEAD^","HEAD"],
+            cwd=root, text=True, stderr=subprocess.DEVNULL).splitlines()
+    except (OSError, subprocess.CalledProcessError):
+        modified = []
+    for path in modified:
+        if path in tracked or not re.fullmatch(r"\.github/workflows/[-\w.]+\.ya?ml", path):
+            continue
+        file = root/path
+        if not file.is_file():
+            continue
+        body = file.read_text()
+        durations = [int(s) for s in re.findall(r"(?m)^\s+timeout-minutes:\s*(\d+)", body)]
+        if durations and max(durations) >= 45 and re.search(
+            r"(?m)^\s+(?:native-fullstack|fullstack|e2e-functional|integration-suite):", body):
+            errors.append("Unregistered new/modified long-running workflow: "+path)
+    return errors
+
+if __name__ == "__main__":
+    problems = audit()
+    for item in problems:
+        print("LONG_RUNNING_CI_ARCHITECTURE_ERROR", item)
+    if problems:
+        sys.exit(1)
+    print("LONG_RUNNING_CI_ARCHITECTURE_GREEN")

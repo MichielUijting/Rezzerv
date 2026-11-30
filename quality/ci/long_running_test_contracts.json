@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "long_running_tests": [
+    {
+      "workflow": ".github/workflows/ios-inhuis-feasibility.yml",
+      "category": "isolated_native_functional",
+      "groups": {
+        "account": [
+          "01-login",
+          "02-registration",
+          "03-onboarding",
+          "04-login-after-logout",
+          "05-dashboard",
+          "06-voorraad",
+          "07-bijna-op",
+          "08-instellingen"
+        ],
+        "shopping": [
+          "09-winkelen",
+          "10-instellingen-opslaan",
+          "11-meer"
+        ],
+        "inventory": [
+          "12-gevulde-voorraad",
+          "13-artikeldetail",
+          "14-uitpakken",
+          "15-uitpakken-verwerkt"
+        ],
+        "kassa": [
+          "16-kassa-bonnen",
+          "17-kassa-regel",
+          "18-kassa-goedgekeurd"
+        ],
+        "almost": [
+          "19-bijna-op-gevuld",
+          "20-bijna-op-herberekend",
+          "21-netwerk-herstel"
+        ],
+        "native": [
+          "00-native-ready"
+        ]
+      },
+      "mandatory_full": true,
+      "draft_rerun_failed": true,
+      "preflight_before_macos": true,
+      "independent_fail_fast": false,
+      "reusable_unsigned_build": true,
+      "per_group_timing": true,
+      "diagnostics": true,
+      "exception": "Mandatory direct iOS authority retains full Ready/dispatch exact-candidate coverage; Draft groups internal and fail-closed"
+    }
+  ]
+}
