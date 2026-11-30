@@ -11,19 +11,36 @@ final class InhuisNativeUITests: XCTestCase {
     func testNativeKeyboardAndSessionResume() throws {
         let app = XCUIApplication(bundleIdentifier: "nl.inhuis.iosprobe")
         app.launch()
-        let near = app.links["Bijna op"]
-        if !near.waitForExistence(timeout: 30) {
-            let more = app.buttons["Meer"]
-            XCTAssertTrue(more.waitForExistence(timeout: 10), "Inhuis session/navigation missing")
-            more.tap()
-            let menuNear = app.buttons["Bijna op"]
-            XCTAssertTrue(menuNear.waitForExistence(timeout: 10))
-            menuNear.tap()
-        } else {
-            near.tap()
-        }
-
+        // XCTest may relaunch/reinstall the app: prove a real native sign-in
+        // if the previous webview session is not present. No injected cookies.
+        let email = app.textFields.firstMatch
+        let password = app.secureTextFields.firstMatch
         let search = app.searchFields.firstMatch
+        let near = app.links["Bijna op"]
+        let more = app.buttons["Meer"]
+        if password.waitForExistence(timeout: 10) {
+            XCTAssertTrue(email.exists, "Login email field missing")
+            email.tap()
+            email.typeText(NativeFixture.email)
+            password.tap()
+            password.typeText(NativeFixture.password)
+            let submit = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Inloggen")).firstMatch
+            XCTAssertTrue(submit.waitForExistence(timeout: 10), "Login action missing")
+            submit.tap()
+        }
+        // The independent setup already visits Bijna op; don't require a
+        // separate navigation button if this exact screen is already visible.
+        if !search.waitForExistence(timeout: 5) {
+            if near.waitForExistence(timeout: 15) {
+                near.tap()
+            } else {
+                XCTAssertTrue(more.waitForExistence(timeout: 10), "Inhuis session/navigation missing after real login")
+                more.tap()
+                let menuNear = app.buttons["Bijna op"]
+                XCTAssertTrue(menuNear.waitForExistence(timeout: 10))
+                menuNear.tap()
+            }
+        }
         XCTAssertTrue(search.waitForExistence(timeout: 20), "Real Almost-out search input missing")
         search.tap()
         let keyboard = app.keyboards.firstMatch
@@ -65,9 +82,9 @@ final class InhuisNativeUITests: XCTestCase {
         // QuantityStepper selects the existing value on focus. Require exact
         // replacement, not an appended string that happens to contain 4.0.
         let separator = Locale.current.decimalSeparator ?? "."
-        let typed = "4" + separator + "0"
+        let typed = NativeFixture.quantity + separator + "0"
         decimal.typeText(typed)
-        XCTAssertEqual(String(describing: decimal.value ?? "").replacingOccurrences(of: ",", with: "."), "4.0", "Native decimal input was not replaced exactly")
+        XCTAssertEqual(String(describing: decimal.value ?? "").replacingOccurrences(of: ",", with: "."), NativeFixture.quantity + ".0", "Native decimal input was not replaced exactly")
         XCTAssertLessThan(decimal.frame.maxY, keyboard.frame.minY, "Keyboard obscures decimal input")
         // Commit the semantically unchanged quantity, so no extra stock mutation is created.
         app.staticTexts["Actuele voorraad"].firstMatch.tap()

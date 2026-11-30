@@ -18,6 +18,9 @@ suite.add_dependency(app)
 group = project.main_group.new_group('InhuisNativeUITests')
 file = group.new_file(source_path)
 suite.source_build_phase.add_file_reference(file)
+fixture_source = ENV.fetch('IOS_CI_NATIVE_FIXTURE_SOURCE')
+raise 'Disposable native fixture source missing' unless File.file?(fixture_source)
+suite.source_build_phase.add_file_reference(group.new_file(fixture_source))
 suite.build_configurations.each do |config|
   config.build_settings['SWIFT_VERSION'] = '5.0'
   config.build_settings['PRODUCT_BUNDLE_IDENTIFIER'] = 'nl.inhuis.iosprobe.uitests'

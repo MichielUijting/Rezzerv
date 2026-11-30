@@ -238,6 +238,7 @@ for name in $screenshots; do
 done
 # Verify each group's own canonical PostgreSQL end state; no dependency
 # on having successfully run another functional group on this runner.
+cd "$GITHUB_WORKSPACE/backend"
 if [[ "$IOS_CI_GROUP" == full || "$IOS_CI_GROUP" == account ]]; then
 # Reuse the existing real PostgreSQL authority to prove persisted onboarding.
 cd "$GITHUB_WORKSPACE/backend"
@@ -348,6 +349,16 @@ if [[ "$IOS_CI_GROUP" == full || "$IOS_CI_GROUP" == native ]]; then
 touch "$IOS_CI_TMP/native-ui-mode"
 gem list --installed --exact xcodeproj --version 1.27.0 >/dev/null ||
   gem install --user-install xcodeproj --version 1.27.0 --no-document
+export IOS_CI_NATIVE_FIXTURE_SOURCE="$IOS_CI_TMP/NativeFixture.swift"
+python - <<'PY'
+import json, os
+from pathlib import Path
+fixture = json.loads((Path(os.environ['IOS_CI_TMP']) / 'fixture.json').read_text())['almost_out']
+quantity = fixture['target_quantity'] if os.environ['IOS_CI_GROUP'] == 'full' else fixture['initial_quantity']
+values = {'email': fixture['email'], 'password': fixture['password'], 'quantity': quantity}
+assert all(isinstance(v, str) and v.isascii() and '\n' not in v and '\r' not in v for v in values.values())
+Path(os.environ['IOS_CI_NATIVE_FIXTURE_SOURCE']).write_text('enum NativeFixture {\n' + ''.join('    static let '+k+' = '+json.dumps(v)+'\n' for k,v in values.items())+'}\n')
+PY
 ruby "$probe/fullstack/generate-xcuitest.rb"
 xcodebuild test -project "$probe/ios/App/App.xcodeproj" -scheme InhuisNativeUITests \
   -destination "platform=iOS Simulator,id=$IOS_CI_DEVICE" \
