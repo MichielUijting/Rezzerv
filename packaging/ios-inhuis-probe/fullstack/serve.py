@@ -7,6 +7,7 @@ The CI driver is injected only in this temporary server's HTML response.
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 import http.client
 import json
+from diagnostics import safe_driver_error
 import mimetypes
 import os
 from pathlib import Path
@@ -168,7 +169,9 @@ class Handler(BaseHTTPRequestHandler):
             with lock:
                 if path.endswith("/error"):
                     failed = True
-                    (TMP / "failed").write_text(str(step) if step in STEPS else "driver")
+                    diagnostic = safe_driver_error(data, STEPS)
+                    (TMP / "failed").write_text(json.dumps(diagnostic))
+                    (EVIDENCE / "native-driver-error.json").write_text(json.dumps(diagnostic, indent=2))
                     self.json(200, {"ok": True})
                     return
                 if failed or len(completed) >= len(STEPS) or step != STEPS[len(completed)]:

@@ -4,8 +4,11 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 const id = name => document.querySelector('[data-testid="' + name + '"]')
 const visible = element => Boolean(element?.getClientRects().length && !element.hidden)
 let checkpointName = '01-login'
+let operation = 'initialization'
+function mark(label) { operation = label }
 
 async function waitFor(predicate, label) {
+  mark(label)
   const deadline = Date.now() + 60000
   while (Date.now() < deadline) {
     const value = await predicate()
@@ -63,6 +66,7 @@ function assertSafeArea(name) {
 }
 async function checkpoint(name) {
   checkpointName = name
+  mark('checkpoint '+name)
   if (window.Capacitor?.getPlatform?.() !== 'ios' || !window.Capacitor?.isNativePlatform?.()) {
     throw Error('Native iOS context missing')
   }
@@ -120,6 +124,7 @@ async function articleDetail(fixture) {
   await waitFor(() => !id('mobile-article-stock-minus')?.disabled, 'decrement stock unlocked')
   await click('mobile-article-stock-minus')
   await waitFor(async () => await stock() === initial, 'decrement stock persisted')
+  await waitFor(() => visible(id('mobile-article-stock-value')) && !id('mobile-article-stock-value').disabled, 'stock quantity editor unlocked')
   const quantity = await element('mobile-article-stock-value')
   if (!(quantity instanceof HTMLInputElement) || quantity.inputMode !== 'decimal') {
     throw Error('Mobile numeric decimal input missing')
@@ -128,6 +133,7 @@ async function articleDetail(fixture) {
   await fillNode(quantity, '3.75')
   quantity.blur()
   await waitFor(async () => await stock() === 3.75, 'exact decimal stock persisted')
+  await waitFor(() => visible(id('mobile-article-stock-value')) && !id('mobile-article-stock-value').disabled, 'stock reset editor unlocked')
   const resetInput = await element('mobile-article-stock-value')
   resetInput.focus()
   await fillNode(resetInput, String(initial))
@@ -147,6 +153,7 @@ async function articleDetail(fixture) {
 async function run() {
   if (location.origin !== 'https://127.0.0.1:18443') throw Error('Wrong origin')
   const stage = sessionStorage.getItem('ios-ci-stage') || 'initial'
+  mark('stage '+stage)
   await trace(stage)
   const fixture = await json('/__ios_probe/fixture')
   if (stage === 'initial') {
@@ -237,8 +244,10 @@ async function run() {
     move('shopping','/winkelen')
   } else if (stage === 'shopping') {
     checkpointName = '09-winkelen'
+    mark('shopping session')
     await authenticated(fixture.email)
     await element('mobile-shopping-page')
+    await waitFor(() => document.body.innerText.includes('Nog geen artikelen bij Boodschappen.'), 'shopping initial list loaded')
     const name = 'Inhuis iOS proefboodschap'
     const input = await waitFor(() => document.querySelector('input[aria-label="Artikel toevoegen"]:not(:disabled)'), 'shopping input')
     input.focus()
@@ -249,18 +258,20 @@ async function run() {
     const row = await waitFor(() => Array.from(document.querySelectorAll('[data-testid^="mobile-shopping-item-"]')).find(x=>visible(x)&&x.textContent.includes(name)), 'persisted shopping row')
     const itemId = row.dataset.testid.slice('mobile-shopping-item-'.length)
     await click('mobile-shopping-quantity-'+itemId+'-increase')
-    await waitFor(() => id('mobile-shopping-quantity-'+itemId+'-value')?.textContent.trim()==='2','shopping quantity')
+    // Read-only QuantityStepper does not derive a test ID from testIdPrefix.
+    await waitFor(() => id('mobile-shopping-item-'+itemId)?.querySelector('[aria-label="Aantal 2"]')?.textContent.trim()==='2','shopping quantity UI')
+    await waitFor(async () => (await json('/api/shopping-list')).items.some(x => String(x.id) === itemId && Number(x.quantity) === 2 && !x.checked), 'shopping quantity persisted')
+    await waitFor(() => !id('mobile-shopping-quantity-'+itemId+'-increase')?.disabled, 'shopping quantity mutation finished')
     await click('mobile-shopping-item-'+itemId)
     await waitFor(() => id('mobile-shopping-cart')?.textContent.includes(name),'checked shopping item')
-    const list = await json('/api/shopping-list')
-    if (!list.items.some(x=>x.article_name===name && Number(x.quantity)===2 && x.checked)) throw Error('Shopping persistence failed')
+    await waitFor(async () => (await json('/api/shopping-list')).items.some(x => String(x.id) === itemId && x.article_name === name && Number(x.quantity) === 2 && x.checked), 'shopping cart persisted')
+    await waitFor(() => !id('mobile-shopping-quantity-'+itemId+'-increase')?.disabled, 'shopping cart mutation finished')
     // Exercise both directions of the actual mobile cart interaction, and
     // verify the backend after each change rather than trusting optimistic UI.
     await click('mobile-shopping-item-'+itemId)
     await waitFor(() => id('mobile-shopping-to-buy')?.textContent.includes(name), 'return shopping item')
-    if (!(await json('/api/shopping-list')).items.some(x => String(x.id) === itemId && !x.checked)) {
-      throw Error('Returning shopping item was not persisted')
-    }
+    await waitFor(async () => (await json('/api/shopping-list')).items.some(x => String(x.id) === itemId && !x.checked), 'shopping returned item persisted')
+    await waitFor(() => !id('mobile-shopping-quantity-'+itemId+'-increase')?.disabled, 'shopping return mutation finished')
     await click('mobile-shopping-item-'+itemId)
     await waitFor(() => id('mobile-shopping-cart')?.textContent.includes(name), 'move item back into cart')
     const temporary = 'Inhuis iOS verwijderproef'
@@ -276,16 +287,15 @@ async function run() {
     if (!deleteConfirm) throw Error('Shopping delete confirmation missing')
     deleteConfirm.click()
     await waitFor(() => !id('mobile-shopping-delete-'+temporaryId), 'shopping deletion')
-    if ((await json('/api/shopping-list')).items.some(x => String(x.id) === temporaryId)) {
-      throw Error('Deleted shopping item remained in PostgreSQL')
-    }
+    await waitFor(async () => !(await json('/api/shopping-list')).items.some(x => String(x.id) === temporaryId), 'shopping deletion persisted')
     await click('mobile-shopping-complete')
     const completion = await element('shopping-complete-confirmation')
     const finish = Array.from(completion.querySelectorAll('button')).find(x => x.textContent.trim() === 'Afronden')
     if (!finish) throw Error('Shopping completion confirmation missing')
     finish.click()
     await waitFor(() => document.body.innerText.includes('Nog geen artikelen bij Boodschappen.'), 'shopping list cleared')
-    if ((await json('/api/shopping-list')).items.length !== 0) throw Error('Shopping completion was not persisted')
+    await waitFor(async () => (await json('/api/shopping-list')).items.length === 0, 'shopping completion persisted')
+    document.activeElement?.blur?.()
     await checkpoint('09-winkelen')
     move('settings-save','/instellingen/bijna-op-voorspelling')
   } else if (stage === 'settings-save') {
@@ -573,6 +583,6 @@ run().catch(async error => {
   console.error('iOS CI driver failed at ' + checkpointName + ': ' + error.name)
   try {
     await fetch('/__ios_probe/error',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({step:checkpointName}),signal:AbortSignal.timeout(15000)})
+      body:JSON.stringify({step:checkpointName, operation, kind:error instanceof TypeError ? 'TypeError' : error instanceof Error ? 'Error' : 'Unknown', line: Number(String(error?.stack || '').match(/driver\.js:(\d+):\d+/)?.[1] || 0)}),signal:AbortSignal.timeout(15000)})
   } catch { /* host timeout still fails closed */ }
 })

@@ -1,0 +1,19 @@
+"""Allowlisted, non-sensitive diagnostics from the CI-only native driver."""
+OPERATIONS = frozenset(["Almost-out detail loaded","Almost-out fixture login","Artikel opslaan","Artikel toevoegen","Back to dashboard after Meer navigation","Bon goedkeuren","Kassa add form","Kassa financial approval","Kassa first approval","Kassa login","Loaded almost-out projection no longer includes article","Meer navigates into a real module","Pagina 1 van 2","Pagina 2 van 2","Testserver tijdelijk niet bereikbaar","almost-out-settings-save","almost-out-shopping-days","approved","approved_override","aria-busy","article detail name","article-household-settings-save","article-household-settings-section","checked shopping item","checkpoint ","close more","decrement stock persisted","decrement stock unlocked","exact decimal stock persisted","existing-user login redirect","false","filtered fixture article loaded","filtered server page loaded","fixture login","history-page","increment stock persisted","initialization","inventory first page restored","inventory paginator","inventory search","loaded dashboard","loaded empty almost-out","loaded empty inventory","login-page","login-submit","logout redirect","manual shopping candidate","mobile-almost-out-open-detail-","mobile-almost-out-page","mobile-article-detail-page","mobile-article-stock-minus","mobile-article-stock-plus","mobile-article-stock-value","mobile-article-tab-history","mobile-article-tab-household","mobile-global-back","mobile-global-bottom-nav-meer","mobile-global-header","mobile-home-page","mobile-inventory-open-detail-","mobile-inventory-page","mobile-kassa-detail","mobile-kassa-list","mobile-kassa-receipt-","mobile-more-dialog","mobile-more-dialog-voorraad","mobile-shopping-cart","mobile-shopping-complete","mobile-shopping-delete-","mobile-shopping-item-","mobile-shopping-page","mobile-shopping-quantity-","mobile-shopping-to-buy","mobile-unpack-detail-page","module header and back button","more closed","move item back into cart","my-account-logout","native inventory history UI","onboarding-stores-later","persisted shopping row","receipt-line-","receipt-line-select-","receipt-process-button","register-page","register-submit","registration redirect","restore canonical fixture stock","return shopping item","second shopping candidate","server-side inventory page count","server-side page two","settings after reopening","settings loaded","settings saved to backend","settings-active-profile","settings-almost-out-page","settings-my-account-page","settings-page","settings-tile-account","shopping cart mutation finished","shopping cart persisted","shopping completion persisted","shopping deletion","shopping deletion persisted","shopping initial list loaded","shopping input","shopping input unlocked","shopping list cleared","shopping quantity UI","shopping quantity mutation finished","shopping quantity persisted","shopping return mutation finished","shopping returned item persisted","shopping session","shopping-complete-confirmation","shopping-delete-confirmation","skip stores redirect","stage ","stock quantity editor unlocked","stock reset editor unlocked","store-onboarding-selection","temporary shopping row","unpack confirmation"])
+KINDS = frozenset(("Error", "TypeError", "Unknown"))
+
+def safe_driver_error(data, steps):
+    if not isinstance(data, dict):
+        data = {}
+    step = data.get("step")
+    step = step if isinstance(step, str) and step in steps else "driver"
+    operation = data.get("operation")
+    if not isinstance(operation, str) or operation not in OPERATIONS:
+        operation = "unclassified operation"
+    kind = data.get("kind")
+    if not isinstance(kind, str) or kind not in KINDS:
+        kind = "Unknown"
+    line = data.get("line")
+    if type(line) is not int or not 1 <= line <= 10000:
+        line = 0
+    return {"step": step, "operation": operation, "kind": kind, "line": line}
