@@ -9,7 +9,33 @@ on:
 permissions:
   contents: read
 jobs:
+  preflight:
+    name: Cheap source, syntax and contract checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: packaging/ios-inhuis-probe/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Fail early on syntax or contract violations
+        run: |
+          set -euo pipefail
+          python -m unittest discover -s packaging/ios-inhuis-probe/fullstack -p 'test_*.py'
+          python -m py_compile packaging/ios-inhuis-probe/fullstack/*.py
+          node --check packaging/ios-inhuis-probe/fullstack/driver.js
+          bash -n packaging/ios-inhuis-probe/fullstack/run.sh
+          cd packaging/ios-inhuis-probe
+          npm test
   simulator:
+    needs: preflight
     runs-on: macos-26
     timeout-minutes: 35
     defaults:
@@ -22,6 +48,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: npm
+          cache-dependency-path: packaging/ios-inhuis-probe/package-lock.json
       - name: Verify offline fixture contract
         run: npm test
       - name: Verify the captured dependency lock and audit
@@ -70,6 +98,7 @@ jobs:
           retention-days: 7
 
   device-compile:
+    needs: preflight
     name: Compile unsigned physical iPhone target (not installable)
     runs-on: macos-26
     timeout-minutes: 35
@@ -83,6 +112,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: npm
+          cache-dependency-path: packaging/ios-inhuis-probe/package-lock.json
       - name: Verify offline packaging contracts
         run: |
           npm test
@@ -118,7 +149,7 @@ jobs:
 
   native-fullstack:
     name: Real Inhuis on iPhone simulator (isolated HTTPS)
-    needs: simulator
+    needs: preflight
     runs-on: macos-26
     timeout-minutes: 65
     steps:
@@ -131,6 +162,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
       - name: Verify CI isolation guard and script syntax
         run: |
           python -m unittest discover -s packaging/ios-inhuis-probe/fullstack -p 'test_*.py'

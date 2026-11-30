@@ -181,7 +181,23 @@ app="$IOS_CI_TMP/native/Build/Products/Debug-iphonesimulator/App.app"
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = nl.inhuis.iosprobe
 xcrun simctl install "$IOS_CI_DEVICE" "$app"
 xcrun simctl launch "$IOS_CI_DEVICE" nl.inhuis.iosprobe
+# A stage that no longer advances is an actionable failure, not an eight-minute
+# generic timeout. Never print the DOM, cookies or application API responses.
+last_progress=""
+unchanged_polls=0
 for i in $(seq 1 240); do
+    current_progress="$(tail -n 1 "$IOS_CI_EVIDENCE/native-stage-trace.txt" 2>/dev/null || true):$(wc -l < "$IOS_CI_EVIDENCE/native-checkpoints.json" 2>/dev/null || echo 0)"
+    if [[ "$current_progress" == "$last_progress" ]]; then
+        unchanged_polls=$((unchanged_polls + 1))
+    else
+        last_progress="$current_progress"
+        unchanged_polls=0
+    fi
+    if (( unchanged_polls >= 75 )); then
+        echo "Native functional progress stalled after stage/checkpoint marker: $last_progress"
+        xcrun simctl io "$IOS_CI_DEVICE" screenshot "$IOS_CI_EVIDENCE/native-stall.png" || true
+        exit 1
+    fi
     if [[ -f "$IOS_CI_TMP/failed" ]]; then echo 'Native test driver failed'; exit 1; fi
     if [[ -f "$IOS_CI_TMP/done" ]]; then break; fi
     kill -0 "$proxy_pid" 2>/dev/null || { echo 'HTTPS server stopped'; exit 1; }
