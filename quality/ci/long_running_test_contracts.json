@@ -47,7 +47,8 @@
       "reusable_unsigned_build": true,
       "per_group_timing": true,
       "diagnostics": true,
-      "exception": "Mandatory direct iOS authority retains full Ready/dispatch exact-candidate coverage; Draft groups internal and fail-closed"
+      "exception": "Mandatory direct iOS authority retains full Ready/dispatch exact-candidate coverage; Draft groups internal and fail-closed",
+      "shared_setup": "one disposable macOS runner; one migrated PostgreSQL template; separate clean clone and app container per group; individual results even on failure"
     }
   ]
 }

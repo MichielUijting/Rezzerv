@@ -24,6 +24,7 @@ jobs:
       groups: ${{ steps.plan.outputs.groups }}
       device: ${{ steps.plan.outputs.device }}
       simulator: ${{ steps.plan.outputs.simulator }}
+      carried: ${{ steps.plan.outputs.carried }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -240,12 +241,8 @@ jobs:
           retention-days: 2
 
   native-fullstack:
-    name: Real Inhuis on iPhone simulator (isolated HTTPS) (${{ matrix.group }})
+    name: Real Inhuis on iPhone simulator (isolated HTTPS) - independent groups on one runner
     needs: [preflight, native-app]
-    strategy:
-      fail-fast: false
-      matrix:
-        group: ${{ fromJSON(needs.preflight.outputs.groups) }}
     runs-on: macos-26
     timeout-minutes: 65
     steps:
@@ -285,16 +282,26 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r backend/requirements.txt
           if ! test -x "$(brew --prefix postgresql@17)/bin/initdb"; then brew install postgresql@17; fi
-      - name: Run independent real iOS functional group
+      - name: Run selected independent groups with one shared CI setup
         env:
-          IOS_CI_GROUP: ${{ matrix.group }}
+          IOS_CI_GROUPS_JSON: ${{ needs.preflight.outputs.groups }}
+          IOS_CI_CARRY_GROUPS_JSON: ${{ needs.preflight.outputs.carried }}
           IOS_CI_PREBUILT_APP_ZIP: ${{ runner.temp }}/inhuis-ios-native/App.zip
         run: bash packaging/ios-inhuis-probe/fullstack/run.sh
       - name: Preserve native screenshots and verified checkpoint evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: inhuis-ios-fullstack-${{ matrix.group }}-${{ github.event.pull_request.head.sha || github.sha }}
+          name: inhuis-ios-fullstack-batch-${{ github.event.pull_request.head.sha || github.sha }}
           path: ${{ runner.temp }}/inhuis-ios-fullstack-evidence/
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Preserve compact independent group status for Draft planning
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: inhuis-ios-group-results
+          path: ${{ runner.temp }}/inhuis-ios-fullstack-evidence/group-results.json
           if-no-files-found: warn
           retention-days: 7

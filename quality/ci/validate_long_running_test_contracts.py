@@ -44,8 +44,11 @@ def audit(root=ROOT):
         assertions = {
           "Linux preflight": "runs-on: ubuntu-latest" in workflow and "needs: preflight" in workflow,
           "syntax checks": "node --check packaging/ios-inhuis-probe/fullstack/driver.js" in workflow,
-          "independent groups": "fail-fast: false" in workflow and "fromJSON(needs.preflight.outputs.groups)" in workflow,
-          "group selection": "IOS_CI_GROUP: ${{ matrix.group }}" in workflow,
+          "independent groups": "run_group()" in runner and "batch_failed=0" in runner and "group-result.json" in runner,
+          "shared migrated test database": "inhuis_ios_template" in runner and "createdb -U" in runner and "dropdb -U" in runner,
+          "clean app group isolation": "simctl uninstall" in runner and "get_app_container" in runner,
+          "group selection": "IOS_CI_GROUPS_JSON: ${{ needs.preflight.outputs.groups }}" in workflow,
+          "shared setup evidence": "shared_setup_seconds" in runner and "inhuis-ios-group-results" in workflow,
           "fail-closed Draft": "return list(GROUPS), True, True" in planner,
           "failed groups included": "selected.update(failed)" in planner,
           "full final test": 'return ["full"], True, True' in planner,

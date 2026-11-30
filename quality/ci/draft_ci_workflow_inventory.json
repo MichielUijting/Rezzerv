@@ -406,7 +406,7 @@
     {
       "file": "ios-inhuis-feasibility.yml",
       "category": "mandatory_direct",
-      "reason": "Verplichte directe iOS-authority met ingebouwde fail-closed Draft-groepsplanner (fullstack/plan.py), zes onafhankelijke groepen, goedkope Linux-preflight voor macOS, volledige Ready/handmatige integrale eindcontrole; geen signing of publicatie. De exception blijft omdat de directe finale authority verplicht is."
+      "reason": "Verplichte directe iOS-authority met ingebouwde fail-closed Draft-groepsplanner (fullstack/plan.py), zes onafhankelijke groepen op één gedeelde disposable macOS-runner met afzonderlijke databaseklonen, goedkope Linux-preflight voor macOS, volledige Ready/handmatige integrale eindcontrole; geen signing of publicatie. De exception blijft omdat de directe finale authority verplicht is."
     },
     {
       "file": "jumbo-phase1-contract-validation.yml",

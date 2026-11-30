@@ -1,5 +1,7 @@
 """Fail-closed change-aware native iOS Draft-group planner."""
 import difflib
+import io
+import zipfile
 import json
 import os
 from pathlib import Path
@@ -72,6 +74,51 @@ def api(path, token):
     with urlopen(request, timeout=12) as response:
         return json.load(response)
 
+
+def batch_jobs(run, jobs):
+    """Read only the compact status artifact from the exact previous head/run."""
+    if not any("independent groups on one runner" in j.get("name","") for j in jobs):
+        return jobs
+    repo,token=os.environ["GITHUB_REPOSITORY"],os.environ["GH_TOKEN"]
+    records=api(f"/repos/{repo}/actions/runs/{run['id']}/artifacts?name=inhuis-ios-group-results",token)["artifacts"]
+    if len(records)!=1 or records[0].get("expired") or records[0].get("size_in_bytes",0)>65536:
+        return None
+    endpoint=os.environ.get("GITHUB_API_URL","https://api.github.com")
+    request=Request(f"{endpoint}/repos/{repo}/actions/artifacts/{records[0]['id']}/zip",
+        headers={"Accept":"application/vnd.github+json","User-Agent":"inhuis-ios-ci-planner"})
+    # Do not forward the GitHub credential to the artifact storage redirect.
+    request.add_unredirected_header("Authorization","Bearer "+token)
+    with urlopen(request,timeout=15) as response:
+        payload=response.read(65537)
+    if len(payload)>65536:
+        return None
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        if archive.namelist()!=["group-results.json"] or archive.getinfo("group-results.json").file_size>65536:
+            return None
+        summary=json.loads(archive.read("group-results.json"))
+    if summary["head"]!=run["head_sha"] or summary["run_id"]!=str(run["id"]):
+        return None
+    selected,carried,results=summary["selected"],summary["carried"],summary["results"]
+    if not isinstance(selected,list) or not isinstance(carried,list) or set(selected)&set(carried):
+        return None
+    if set(selected)|set(carried)!=set(GROUPS) or set(results)!=set(selected):
+        return None
+    batch=[j for j in jobs if "independent groups on one runner" in j.get("name","")]
+    if len(batch)!=1 or batch[0].get("conclusion") not in ("success","failure"):
+        return None
+    if any(type(results[g].get("exit_code")) is not int for g in selected):
+        return None
+    has_failed=any(results[g]["exit_code"]!=0 for g in selected)
+    if has_failed!=(batch[0]["conclusion"]=="failure"):
+        return None
+    others=[dict(j) for j in jobs if j not in batch]
+    # Packaging jobs may only be skipped by a successful, proven Draft plan.
+    for j in others:
+        if j.get("conclusion")=="skipped" and (j.get("name")=="simulator" or "Compile unsigned physical iPhone" in j.get("name","")):
+            j["conclusion"]="success"
+    return others+[{"name":"independent group ("+g+")",
+        "conclusion":"success" if g in carried or results[g]["exit_code"]==0 else "failure"} for g in GROUPS]
+
 def previous_jobs(parent):
     repo, token = os.environ.get("GITHUB_REPOSITORY", ""), os.environ.get("GH_TOKEN", "")
     if not token or not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
@@ -86,8 +133,8 @@ def previous_jobs(parent):
         if latest.get("status") != "completed":
             return None
         jobs = api(f"/repos/{repo}/actions/runs/{latest['id']}/jobs?per_page=100", token)["jobs"]
-        return jobs if 0 < len(jobs) < 100 else None
-    except (OSError, ValueError, KeyError, TypeError):
+        return batch_jobs(latest,jobs) if 0 < len(jobs) < 100 else None
+    except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile):
         return None
 
 def previous_failures(jobs):
@@ -103,7 +150,7 @@ def previous_failures(jobs):
                 failed.add(group)
         elif conclusion not in ("success", "skipped"):
             return None
-    return failed if seen else None
+    return failed | (set(GROUPS)-seen) if seen else None
 
 def git(*args):
     return subprocess.check_output(["git", *args], text=True, stderr=subprocess.DEVNULL).strip()
@@ -139,7 +186,9 @@ def main():
     groups, device, simulator, reason = plan()
     if not groups or any(g not in (*GROUPS, "full") for g in groups):
         raise RuntimeError("Invalid plan")
+    carried = [g for g in GROUPS if g not in groups] if groups != ["full"] else []
     values = dict(groups=json.dumps(groups, separators=(",", ":")),
+                  carried=json.dumps(carried, separators=(",", ":")),
                   device=str(device).lower(), simulator=str(simulator).lower())
     print("INHUIS_IOS_DRAFT_PLAN", json.dumps({
         "groups": groups, "device": device, "simulator": simulator, "reason": reason}))

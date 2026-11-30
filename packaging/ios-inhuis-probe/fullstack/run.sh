@@ -1,45 +1,44 @@
 #!/usr/bin/env bash
-# Disposable GitHub macOS runner only. No PO laptop, production or shared database.
+# Only disposable GitHub-hosted macOS CI. No PO laptop or production data.
 set -euo pipefail
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_OS:-}" == macOS && -n "${RUNNER_TEMP:-}" ]]
 cd "$GITHUB_WORKSPACE"
-export IOS_CI_GROUP="${IOS_CI_GROUP:-full}"
-case "$IOS_CI_GROUP" in full|account|shopping|inventory|kassa|almost|native) ;; *) echo 'Unknown iOS test group'; exit 1;; esac
-SECONDS=0
 umask 077
-export IOS_CI_TMP
-IOS_CI_TMP=$(mktemp -d "$RUNNER_TEMP/inhuis-ios-runtime.XXXXXX")
-IOS_CI_TMP=$(cd "$IOS_CI_TMP" && pwd -P)
-export IOS_CI_EVIDENCE="$RUNNER_TEMP/inhuis-ios-fullstack-evidence"
-mkdir -p "$IOS_CI_EVIDENCE"
+SECONDS=0
 probe="$GITHUB_WORKSPACE/packaging/ios-inhuis-probe"
 export PYTHONPATH="$GITHUB_WORKSPACE/backend"
 export PATH="$(brew --prefix postgresql@17)/bin:$PATH"
 test -x "$(command -v initdb)"
-backend_pid=""
-proxy_pid=""
-cleanup() {
+export IOS_CI_TMP
+IOS_CI_TMP=$(mktemp -d "$RUNNER_TEMP/inhuis-ios-runtime.XXXXXX")
+IOS_CI_TMP=$(cd "$IOS_CI_TMP" && pwd -P)
+shared="$IOS_CI_TMP"
+evidence="$RUNNER_TEMP/inhuis-ios-fullstack-evidence"
+mkdir -p "$evidence"
+# A validated, ordered list; never evaluate shell strings from workflow inputs.
+export IOS_CI_GROUPS_JSON="${IOS_CI_GROUPS_JSON:-}"
+if [[ -z "$IOS_CI_GROUPS_JSON" ]]; then
+    IOS_CI_GROUPS_JSON=$(python -c 'import json,os; print(json.dumps([os.environ.get("IOS_CI_GROUP","full")]))')
+fi
+groups=$(python - <<'PY'
+import json,os
+groups=json.loads(os.environ["IOS_CI_GROUPS_JSON"])
+allowed={"account","shopping","inventory","kassa","almost","native"}
+assert isinstance(groups,list) and groups and all(isinstance(g,str) for g in groups)
+assert len(groups)==len(set(groups))
+assert groups==["full"] or set(groups)<=allowed
+print(" ".join(groups))
+PY
+)
+cleanup_shared() {
     rc=$?
     trap - EXIT
-    if [[ -n "$proxy_pid" ]]; then kill "$proxy_pid" 2>/dev/null || true; fi
-    if [[ -n "$backend_pid" ]]; then kill "$backend_pid" 2>/dev/null || true; fi
-    if [[ -f "$IOS_CI_TMP/pgdata/postmaster.pid" ]]; then
-        pg_ctl -D "$IOS_CI_TMP/pgdata" -m fast -w stop || true
-    fi
-    if (( rc != 0 )); then
-        # Extract only exception classes and source locations. Raw backend logs
-        # may contain credentials or session data and must not be uploaded.
-        python "$probe/fullstack/startup_diagnostics.py" "$IOS_CI_TMP/backend.log" "$IOS_CI_EVIDENCE/backend-startup-diagnostic.txt" || true
-        echo "iOS full-stack proof stopped. Completed checkpoints:"
-        cat "$IOS_CI_EVIDENCE/native-checkpoints.json" 2>/dev/null || true
-        echo "Native driver stage trace:"
-        cat "$IOS_CI_EVIDENCE/native-stage-trace.txt" 2>/dev/null || true
-        if [[ -f "$IOS_CI_TMP/failed" ]]; then cat "$IOS_CI_TMP/failed"; fi
+    if [[ -f "$shared/pgdata/postmaster.pid" ]]; then
+        pg_ctl -D "$shared/pgdata" -m fast -w stop || rc=1
     fi
     exit "$rc"
 }
-trap cleanup EXIT
-
+trap cleanup_shared EXIT
 # Fresh, explicitly isolated local PostgreSQL with the official split-role initializer.
 export POSTGRES_USER=ios_ci_bootstrap POSTGRES_DB=inhuis_ios_ci
 export REZZERV_POSTGRES_MIGRATION_USER=rezzerv_migrator REZZERV_POSTGRES_RUNTIME_USER=rezzerv_app
@@ -95,6 +94,122 @@ print("INHUIS_IOS_EXTERNAL_FEATURES_DISABLED_GREEN")
 PY
 )
 unset MIGRATION_DATABASE_URL REZZERV_POSTGRES_MIGRATION_PASSWORD REZZERV_POSTGRES_RUNTIME_PASSWORD bootstrap_password
+
+# Migrate exactly once on the disposable cluster. Clone a clean, pre-fixture
+# template for each selected group; no database/session state crosses groups.
+# Both administrative commands explicitly target the socket inside mktemp.
+PGHOST="$shared" PGPORT=15432 createdb -U "$POSTGRES_USER" -T "$POSTGRES_DB" inhuis_ios_template
+# Prepare the simulator/CA once, but every group gets a fresh app container.
+# Trust only a new temporary CA in this disposable simulator. No ATS bypass.
+cat > "$IOS_CI_TMP/ca.cnf" <<'CONF'
+[req]
+distinguished_name=dn
+[dn]
+[v3_ca]
+basicConstraints=critical,CA:TRUE
+keyUsage=critical,keyCertSign,cRLSign
+subjectKeyIdentifier=hash
+CONF
+cat > "$IOS_CI_TMP/leaf.cnf" <<'CONF'
+[req]
+distinguished_name=dn
+[dn]
+[server]
+basicConstraints=critical,CA:FALSE
+keyUsage=critical,digitalSignature,keyEncipherment
+extendedKeyUsage=serverAuth
+subjectAltName=IP:127.0.0.1,DNS:localhost
+CONF
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Inhuis ephemeral simulator CA' -config "$IOS_CI_TMP/ca.cnf" -extensions v3_ca -keyout "$IOS_CI_TMP/ca.key" -out "$IOS_CI_TMP/ca.crt"
+openssl req -newkey rsa:2048 -nodes -subj '/CN=127.0.0.1' -config "$IOS_CI_TMP/leaf.cnf" -keyout "$IOS_CI_TMP/server.key" -out "$IOS_CI_TMP/server.csr"
+openssl x509 -req -days 1 -in "$IOS_CI_TMP/server.csr" -CA "$IOS_CI_TMP/ca.crt" -CAkey "$IOS_CI_TMP/ca.key" -CAcreateserial -extfile "$IOS_CI_TMP/leaf.cnf" -extensions server -out "$IOS_CI_TMP/server.crt"
+
+export IOS_CI_DEVICE
+IOS_CI_DEVICE=$(xcrun simctl list devices available -j | node -e 'let s="";process.stdin.on("data",x=>s+=x);process.stdin.on("end",()=>{const d=Object.entries(JSON.parse(s).devices).filter(([k])=>k.includes("iOS-26")).flatMap(([,v])=>v).find(x=>x.isAvailable&&x.name.startsWith("iPhone"));if(!d)process.exit(1);console.log(d.udid)})')
+test -n "$IOS_CI_DEVICE"
+xcrun simctl boot "$IOS_CI_DEVICE"
+xcrun simctl bootstatus "$IOS_CI_DEVICE" -b
+xcrun simctl keychain "$IOS_CI_DEVICE" add-root-cert "$IOS_CI_TMP/ca.crt"
+# Generate a CI-only config in the disposable checkout; the committed app
+# remains the offline probe. No remote host, arbitrary URL or retailer bridge.
+cd "$probe"
+APP_VERSION=$(node -p "require('./package.json').version")
+test -n "$APP_VERSION"
+# The shared build has only a public CI-loopback URL; no secrets or sessions.
+# Native/full also generate a project to compile the real XCUITest target.
+if [[ -z "${IOS_CI_PREBUILT_APP_ZIP:-}" || " $groups " == *" native "* || " $groups " == *" full "* ]]; then
+    INHUIS_IOS_ENV=test INHUIS_IOS_TEST_SERVER_URL=https://127.0.0.1:18443 INHUIS_IOS_TEST_SERVER_HOST=127.0.0.1 INHUIS_IOS_CI_LOOPBACK=true node configure-test-server.mjs
+    INHUIS_IOS_CI_LOOPBACK=true npm run build
+    npx --no-install cap add ios --packagemanager SPM
+    npx --no-install cap sync ios
+    bash prepare-native-assets.sh
+fi
+if [[ -n "${IOS_CI_PREBUILT_APP_ZIP:-}" ]]; then
+    test -f "$IOS_CI_PREBUILT_APP_ZIP"
+    mkdir -p "$shared/verified-app"
+    ditto -x -k "$IOS_CI_PREBUILT_APP_ZIP" "$shared/verified-app"
+    app="$shared/verified-app/App.app"
+else
+    xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$shared/native" CODE_SIGNING_ALLOWED=NO MARKETING_VERSION="$APP_VERSION" CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER:-1}" build
+    app="$shared/native/Build/Products/Debug-iphonesimulator/App.app"
+fi
+test -f "$app/Info.plist"
+test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = nl.inhuis.iosprobe
+test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")" = "$APP_VERSION"
+
+shared_setup_seconds=$SECONDS
+echo "INHUIS_IOS_SHARED_SETUP_SECONDS=$shared_setup_seconds"
+run_group() (
+    set -euo pipefail
+    SECONDS=0
+    export IOS_CI_GROUP="$1"
+    export IOS_CI_TMP="$shared/group-$IOS_CI_GROUP"
+    export IOS_CI_EVIDENCE="$evidence/$IOS_CI_GROUP"
+    mkdir "$IOS_CI_TMP"
+    mkdir -p "$IOS_CI_EVIDENCE"
+    cd "$GITHUB_WORKSPACE"
+    backend_pid=""
+    proxy_pid=""
+    group_cleanup() {
+        rc=$?
+        trap - EXIT
+        xcrun simctl terminate "$IOS_CI_DEVICE" nl.inhuis.iosprobe 2>/dev/null || true
+        if [[ -n "$proxy_pid" ]]; then kill "$proxy_pid" 2>/dev/null || true; wait "$proxy_pid" 2>/dev/null || true; fi
+        if [[ -n "$backend_pid" ]]; then kill "$backend_pid" 2>/dev/null || true; wait "$backend_pid" 2>/dev/null || true; fi
+        if (( rc != 0 )); then
+            python "$probe/fullstack/startup_diagnostics.py" "$IOS_CI_TMP/backend.log" "$IOS_CI_EVIDENCE/backend-startup-diagnostic.txt" || true
+            echo "iOS group $IOS_CI_GROUP failed; completed checkpoints:"
+            cat "$IOS_CI_EVIDENCE/native-checkpoints.json" 2>/dev/null || true
+            cat "$IOS_CI_EVIDENCE/native-stage-trace.txt" 2>/dev/null || true
+            if [[ -f "$IOS_CI_TMP/failed" ]]; then cat "$IOS_CI_TMP/failed"; fi
+        fi
+        printf '{"group":"%s","exit_code":%d,"total_seconds":%d}\n' "$IOS_CI_GROUP" "$rc" "$SECONDS" > "$IOS_CI_EVIDENCE/group-result.json"
+        exit "$rc"
+    }
+    trap group_cleanup EXIT
+    # Only this CI cluster and its fixed test database are touched. Do not
+    # force-drop active connections: a leak is an infrastructure failure.
+    PGHOST="$shared" PGPORT=15432 dropdb -U "$POSTGRES_USER" --if-exists "$POSTGRES_DB"
+    PGHOST="$shared" PGPORT=15432 createdb -U "$POSTGRES_USER" -T inhuis_ios_template "$POSTGRES_DB"
+    PGHOST="$shared" PGPORT=15432 psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -c 'GRANT CONNECT ON DATABASE inhuis_ios_ci TO rezzerv_app, rezzerv_migrator'
+    # Per-group storage and retailer encryption material; no cross-run cache.
+    export RECEIPT_STORAGE_ROOT="$IOS_CI_TMP/receipts/raw"
+    export RETAILER_RECEIPT_STORAGE_ROOT="$IOS_CI_TMP/retailer-receipts/raw"
+    export REZZERV_RETAILER_ACCOUNT_KEY_PATH="$IOS_CI_TMP/retailer.key"
+    mkdir -p "$RECEIPT_STORAGE_ROOT" "$RETAILER_RECEIPT_STORAGE_ROOT"
+    ln -s "$shared/ca.crt" "$IOS_CI_TMP/ca.crt"
+    ln -s "$shared/server.crt" "$IOS_CI_TMP/server.crt"
+    ln -s "$shared/server.key" "$IOS_CI_TMP/server.key"
+    # Clear browser storage and app data, not the simulator or trusted CA.
+    xcrun simctl terminate "$IOS_CI_DEVICE" nl.inhuis.iosprobe 2>/dev/null || true
+    xcrun simctl uninstall "$IOS_CI_DEVICE" nl.inhuis.iosprobe 2>/dev/null || true
+    if xcrun simctl get_app_container "$IOS_CI_DEVICE" nl.inhuis.iosprobe >/dev/null 2>&1; then
+        echo 'Failed to remove previous group app container'; exit 1
+    fi
+    (
+        cd "$GITHUB_WORKSPACE/backend"
+        python tests/tp_ci_07_onboarding_verify.py boundary
+    )
 python "$probe/fullstack/run_backend.py" > "$IOS_CI_TMP/backend.log" 2>&1 &
 backend_pid=$!
 for i in $(seq 1 120); do
@@ -128,36 +243,6 @@ f={"email":"ios-probe-"+os.environ["GITHUB_RUN_ID"]+"-"+os.environ["GITHUB_RUN_A
 print("::add-mask::"+f["password"])
 PY
 
-# Trust only a new temporary CA in this disposable simulator. No ATS bypass.
-cat > "$IOS_CI_TMP/ca.cnf" <<'CONF'
-[req]
-distinguished_name=dn
-[dn]
-[v3_ca]
-basicConstraints=critical,CA:TRUE
-keyUsage=critical,keyCertSign,cRLSign
-subjectKeyIdentifier=hash
-CONF
-cat > "$IOS_CI_TMP/leaf.cnf" <<'CONF'
-[req]
-distinguished_name=dn
-[dn]
-[server]
-basicConstraints=critical,CA:FALSE
-keyUsage=critical,digitalSignature,keyEncipherment
-extendedKeyUsage=serverAuth
-subjectAltName=IP:127.0.0.1,DNS:localhost
-CONF
-openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Inhuis ephemeral simulator CA' -config "$IOS_CI_TMP/ca.cnf" -extensions v3_ca -keyout "$IOS_CI_TMP/ca.key" -out "$IOS_CI_TMP/ca.crt"
-openssl req -newkey rsa:2048 -nodes -subj '/CN=127.0.0.1' -config "$IOS_CI_TMP/leaf.cnf" -keyout "$IOS_CI_TMP/server.key" -out "$IOS_CI_TMP/server.csr"
-openssl x509 -req -days 1 -in "$IOS_CI_TMP/server.csr" -CA "$IOS_CI_TMP/ca.crt" -CAkey "$IOS_CI_TMP/ca.key" -CAcreateserial -extfile "$IOS_CI_TMP/leaf.cnf" -extensions server -out "$IOS_CI_TMP/server.crt"
-
-export IOS_CI_DEVICE
-IOS_CI_DEVICE=$(xcrun simctl list devices available -j | node -e 'let s="";process.stdin.on("data",x=>s+=x);process.stdin.on("end",()=>{const d=Object.entries(JSON.parse(s).devices).filter(([k])=>k.includes("iOS-26")).flatMap(([,v])=>v).find(x=>x.isAvailable&&x.name.startsWith("iPhone"));if(!d)process.exit(1);console.log(d.udid)})')
-test -n "$IOS_CI_DEVICE"
-xcrun simctl boot "$IOS_CI_DEVICE"
-xcrun simctl bootstatus "$IOS_CI_DEVICE" -b
-xcrun simctl keychain "$IOS_CI_DEVICE" add-root-cert "$IOS_CI_TMP/ca.crt"
 python "$probe/fullstack/serve.py" > "$IOS_CI_TMP/proxy.log" 2>&1 &
 proxy_pid=$!
 for i in $(seq 1 30); do
@@ -169,32 +254,6 @@ done
 test "$(curl --silent --output /dev/null --write-out '%{http_code}' --cacert "$IOS_CI_TMP/ca.crt" https://127.0.0.1:18443/api/receipts/retailers/ah/connect)" = 403
 test "$(curl --silent --output /dev/null --write-out '%{http_code}' --cacert "$IOS_CI_TMP/ca.crt" -X POST https://127.0.0.1:18443/api/receipts/retailers/ah/connect)" = 403
 
-# Generate a CI-only config in the disposable checkout; the committed app
-# remains the offline probe. No remote host, arbitrary URL or retailer bridge.
-cd "$probe"
-APP_VERSION=$(node -p "require('./package.json').version")
-test -n "$APP_VERSION"
-# The shared build has only a public CI-loopback URL; no secrets or sessions.
-# Native/full also generate a project to compile the real XCUITest target.
-if [[ -z "${IOS_CI_PREBUILT_APP_ZIP:-}" || "$IOS_CI_GROUP" == native || "$IOS_CI_GROUP" == full ]]; then
-    INHUIS_IOS_ENV=test INHUIS_IOS_TEST_SERVER_URL=https://127.0.0.1:18443 INHUIS_IOS_TEST_SERVER_HOST=127.0.0.1 INHUIS_IOS_CI_LOOPBACK=true node configure-test-server.mjs
-    INHUIS_IOS_CI_LOOPBACK=true npm run build
-    npx --no-install cap add ios --packagemanager SPM
-    npx --no-install cap sync ios
-    bash prepare-native-assets.sh
-fi
-if [[ -n "${IOS_CI_PREBUILT_APP_ZIP:-}" ]]; then
-    test -f "$IOS_CI_PREBUILT_APP_ZIP"
-    mkdir -p "$IOS_CI_TMP/verified-app"
-    ditto -x -k "$IOS_CI_PREBUILT_APP_ZIP" "$IOS_CI_TMP/verified-app"
-    app="$IOS_CI_TMP/verified-app/App.app"
-else
-    xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$IOS_CI_TMP/native" CODE_SIGNING_ALLOWED=NO MARKETING_VERSION="$APP_VERSION" CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER:-1}" build
-    app="$IOS_CI_TMP/native/Build/Products/Debug-iphonesimulator/App.app"
-fi
-test -f "$app/Info.plist"
-test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = nl.inhuis.iosprobe
-test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")" = "$APP_VERSION"
 xcrun simctl install "$IOS_CI_DEVICE" "$app"
 xcrun simctl launch "$IOS_CI_DEVICE" nl.inhuis.iosprobe
 functional_start=$SECONDS
@@ -362,7 +421,7 @@ PY
 ruby "$probe/fullstack/generate-xcuitest.rb"
 xcodebuild test -project "$probe/ios/App/App.xcodeproj" -scheme InhuisNativeUITests \
   -destination "platform=iOS Simulator,id=$IOS_CI_DEVICE" \
-  -derivedDataPath "$IOS_CI_TMP/native" \
+  -derivedDataPath "$shared/native" \
   -resultBundlePath "$IOS_CI_EVIDENCE/native-physical-keyboard.xcresult" \
   CODE_SIGNING_ALLOWED=NO -parallel-testing-enabled NO \
   -only-testing:InhuisNativeUITests/InhuisNativeUITests/testNativeKeyboardAndSessionResume \
@@ -372,3 +431,47 @@ echo INHUIS_IOS_NATIVE_XCUITEST_KEYBOARD_LIFECYCLE_GREEN
 fi
 echo "INHUIS_IOS_GROUP_GREEN group=$IOS_CI_GROUP elapsed_seconds=$SECONDS"
 printf '{"group":"%s","setup_seconds":%d,"functional_and_verify_seconds":%d,"total_seconds":%d}\n' "$IOS_CI_GROUP" "$functional_start" "$((SECONDS-functional_start))" "$SECONDS" > "$IOS_CI_EVIDENCE/group-timing.json"
+
+
+)
+# Independent group failures are recorded; a bad group does not cancel later
+# groups. Each group runs with its own errexit/pipefail and isolated clone.
+batch_failed=0
+for group in $groups; do
+    set +e
+    run_group "$group"
+    rc=$?
+    set -e
+    if (( rc != 0 )); then batch_failed=1; fi
+    echo "INHUIS_IOS_GROUP_EXIT group=$group code=$rc"
+done
+export IOS_CI_SHARED_SETUP_SECONDS="$shared_setup_seconds"
+export IOS_CI_BATCH_SECONDS="$SECONDS"
+export IOS_CI_BATCH_EVIDENCE="$evidence"
+python - <<'PY'
+import json,os,subprocess
+from pathlib import Path
+root=Path(os.environ["IOS_CI_BATCH_EVIDENCE"])
+selected=json.loads(os.environ["IOS_CI_GROUPS_JSON"])
+carried=json.loads(os.environ.get("IOS_CI_CARRY_GROUPS_JSON","[]"))
+allowed={"account","shopping","inventory","kassa","almost","native"}
+assert isinstance(carried,list) and len(carried)==len(set(carried)) and set(carried)<=allowed and not set(carried)&set(selected)
+results={}
+for group in selected:
+    path=root/group/"group-result.json"
+    if not path.is_file():
+        results[group]={"exit_code":1,"missing":True}
+        continue
+    result=json.loads(path.read_text())
+    assert result["group"]==group and type(result["exit_code"]) is int
+    results[group]=result
+summary={"head":subprocess.check_output(["git","rev-parse","HEAD"],text=True,cwd=os.environ["GITHUB_WORKSPACE"]).strip(),
+    "run_id":os.environ["GITHUB_RUN_ID"],"selected":selected,"carried":carried,"results":results,
+    "shared_setup_seconds":int(os.environ["IOS_CI_SHARED_SETUP_SECONDS"]),
+    "batch_seconds":int(os.environ["IOS_CI_BATCH_SECONDS"])}
+(root/"group-results.json").write_text(json.dumps(summary,indent=2)+"\n")
+print("INHUIS_IOS_BATCH_SUMMARY",json.dumps(summary))
+if any(r["exit_code"] for r in results.values()):
+    raise SystemExit(1)
+PY
+test "$batch_failed" = 0
