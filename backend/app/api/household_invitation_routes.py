@@ -43,6 +43,7 @@ class HouseholdInvitationCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     email: str
+    link_only: bool = False
 
     @field_validator("email")
     @classmethod
@@ -162,6 +163,13 @@ def create_household_invitation_router(
                     invitee_email=payload.email,
                     created_by_user_id=context["user_id"],
                 )
+                if payload.link_only:
+                    response.headers["Cache-Control"] = "no-store"
+                    return {
+                        "ok": True,
+                        "invitation": result.invitation,
+                        "invitation_token": result.raw_token,
+                    }
                 delivery = deliver_created_household_invitation(
                     conn,
                     household_id=context["household_id"],
@@ -176,14 +184,11 @@ def create_household_invitation_router(
                     household_id=context["household_id"],
                     invitation_id=str(result.invitation["id"]),
                 )
-                # A raw bearer token is exposed only in this admin-authenticated
-                # no-store response. Subsequent list/read responses omit it.
                 response.headers["Cache-Control"] = "no-store"
                 return {
                     "ok": True,
                     "invitation": invitation,
                     "delivery": delivery.public_payload(),
-                    "invitation_token": result.raw_token,
                 }
         except InvitationTargetNotAllowedError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc

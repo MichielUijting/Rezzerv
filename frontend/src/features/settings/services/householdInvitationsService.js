@@ -34,7 +34,7 @@ export async function createHouseholdInvitation(payload) {
   const response = await fetchJsonWithAuth('/api/household/invitations', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify({ email: payload?.email }),
+    body: JSON.stringify({ email: payload?.email, link_only: true }),
   })
   return parseJson(response)
 }

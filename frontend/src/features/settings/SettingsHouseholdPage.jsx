@@ -14,7 +14,6 @@ import {
   createHouseholdInvitation,
   renewHouseholdInvitationLink,
   fetchHouseholdInvitations,
-  resendHouseholdInvitation,
   revokeHouseholdInvitation,
 } from './services/householdInvitationsService'
 import {
@@ -46,14 +45,6 @@ const INVITATION_STATUS_LABELS = {
   revoked: 'Ingetrokken',
 }
 
-const DELIVERY_STATUS_LABELS = {
-  not_sent: 'Nog niet verzonden',
-  sent: 'E-mail verzonden',
-  failed: 'Verzenden mislukt',
-  disabled: 'E-mail nog niet geactiveerd',
-  config_invalid: 'E-mailconfiguratie nog niet gereed',
-}
-
 const ASSIGNABLE_ROLE_KEYS = new Set(['household.member', 'household.admin'])
 
 function displayRoleOptionLabel(role) {
@@ -77,18 +68,6 @@ function formatDateTime(value) {
     dateStyle: 'medium',
     timeStyle: 'short',
   }).format(parsed)
-}
-
-function invitationCreatedMessage(delivery) {
-  const status = String(delivery?.status || '')
-  if (status === 'sent') return 'Uitnodiging aangemaakt en e-mail verzonden.'
-  if (status === 'disabled' || status === 'config_invalid') {
-    return 'Uitnodiging aangemaakt. E-mailverzending is nog niet geactiveerd.'
-  }
-  if (status === 'failed') {
-    return 'Uitnodiging aangemaakt. De e-mail kon niet worden verzonden; probeer dit later opnieuw.'
-  }
-  return 'Uitnodiging aangemaakt.'
 }
 
 function ConfirmRemoveModal({ member, onConfirm, onCancel, busy }) {
@@ -255,7 +234,7 @@ export default function SettingsHouseholdPage() {
       } : null)
       setInvitationForm(initialInvitationForm)
       await refreshInvitations()
-      showFeedback({ variant: 'success', message: invitationCreatedMessage(payload?.delivery) })
+      showFeedback({ variant: 'success', message: 'Uitnodigingslink aangemaakt. Deel deze met de genodigde.' })
     } catch (error) {
       showFeedback({ variant: 'error', title: 'Uitnodiging niet aangemaakt', message: error?.message || 'De uitnodiging kon niet worden aangemaakt.' })
     } finally {
@@ -292,24 +271,6 @@ export default function SettingsHouseholdPage() {
       showFeedback({ variant: 'success', message: 'Uitnodigingslink gekopieerd. Deel deze alleen met de bedoelde ontvanger.' })
     } catch {
       showFeedback({ variant: 'error', message: 'Kopiëren is niet toegestaan in deze browser. Selecteer de link en kopieer deze zelf.' })
-    }
-  }
-
-  async function handleResendInvitation(invitation) {
-    const invitationId = String(invitation?.id || '')
-    if (!invitationId) return
-    setBusyInvitationId(invitationId)
-    try {
-      await resendHouseholdInvitation(invitationId)
-      setNewInvitationLink((current) => current?.invitationId === invitationId ? null : current)
-      showFeedback({ variant: 'success', message: `Uitnodiging voor ${invitation.invitee_email} opnieuw verzonden.` })
-    } catch (error) {
-      showFeedback({ variant: 'error', title: 'Uitnodiging niet opnieuw verzonden', message: error?.message || 'De e-mail kon niet opnieuw worden verzonden.' })
-    } finally {
-      try {
-        await refreshInvitations()
-      } catch {}
-      setBusyInvitationId(null)
     }
   }
 
@@ -425,7 +386,7 @@ export default function SettingsHouseholdPage() {
                 <section className="rz-household-form-section" data-testid="household-invitations-section">
                   <div>
                     <h3 className="rz-household-section-title">Gebruiker uitnodigen</h3>
-                    <p className="rz-household-section-copy">Vul alleen het e-mailadres in. De ontvanger wordt pas Gebruiker nadat de uitnodiging met het bedoelde account is geaccepteerd.</p>
+                    <p className="rz-household-section-copy">Vul het e-mailadres in waarmee de genodigde inlogt. Maak een persoonlijke link en deel deze zelf. Inhuis verstuurt geen e-mail.</p>
                     {!canManageInvitations ? <p className="rz-household-warning rz-household-warning--subtle">Je hebt geen bevoegdheid om gebruikers uit te nodigen.</p> : null}
                   </div>
                   <form onSubmit={handleCreateInvitation} className="rz-form rz-household-invitation-form">
@@ -442,12 +403,12 @@ export default function SettingsHouseholdPage() {
                     </div>
                     <div className="rz-household-form-actions">
                       <Button type="submit" disabled={!canManageInvitations || isInvitationSaving || !String(invitationForm.email || '').trim()} data-testid="household-invitation-submit">
-                        {isInvitationSaving ? 'Uitnodigen…' : 'Uitnodiging versturen'}
+                        {isInvitationSaving ? 'Uitnodigen…' : 'Link aanmaken'}
                       </Button>
                     </div>
                   </form>
 
-                  {newInvitationLink ? (
+                  {canManageInvitations && newInvitationLink ? (
                     <div className="rz-household-invitation-share" data-testid="household-invitation-share">
                       <p className="rz-household-section-copy">
                         Persoonlijke link voor {newInvitationLink.email}. Kopieer hem nu: na het verlaten van dit scherm is hij niet meer opvraagbaar.
@@ -470,7 +431,6 @@ export default function SettingsHouseholdPage() {
                       {invitations.length === 0 ? <p className="rz-household-section-copy">Er zijn nog geen uitnodigingen voor dit huishouden.</p> : null}
                       {visibleInvitations.map((invitation) => {
                         const lifecycleStatus = String(invitation.status || '')
-                        const deliveryStatus = String(invitation.delivery_status || 'not_sent')
                         const isPending = lifecycleStatus === 'pending'
                         const isBusy = String(busyInvitationId || '') === String(invitation.id || '')
                         return (
@@ -481,20 +441,13 @@ export default function SettingsHouseholdPage() {
                                 <span className={`rz-household-status-badge rz-household-status-badge--${lifecycleStatus || 'unknown'}`} data-testid={`household-invitation-status-${invitation.id}`}>
                                   {INVITATION_STATUS_LABELS[lifecycleStatus] || lifecycleStatus || 'Onbekend'}
                                 </span>
-                                <span className="rz-household-delivery-status" data-testid={`household-invitation-delivery-${invitation.id}`}>
-                                  {DELIVERY_STATUS_LABELS[deliveryStatus] || deliveryStatus}
-                                </span>
                               </div>
                               {invitation.expires_at && isPending ? <div className="rz-household-member-meta">Geldig tot {formatDateTime(invitation.expires_at)}</div> : null}
-                              {invitation.last_delivery_error && deliveryStatus !== 'sent' ? <div className="rz-household-invitation-delivery-detail">{invitation.last_delivery_error}</div> : null}
                             </div>
                             {isPending ? (
                               <div className="rz-household-member-actions">
                                 <Button variant="secondary" onClick={() => handleRenewInvitationLink(invitation)} disabled={isBusy} data-testid={`household-invitation-new-link-${invitation.id}`}>
                                   Nieuwe link
-                                </Button>
-                                <Button variant="secondary" onClick={() => handleResendInvitation(invitation)} disabled={isBusy} data-testid={`household-invitation-resend-${invitation.id}`}>
-                                  {isBusy ? 'Bezig…' : 'Opnieuw versturen'}
                                 </Button>
                                 <Button variant="secondary" onClick={() => setInvitationToRevoke(invitation)} disabled={isBusy} data-testid={`household-invitation-revoke-${invitation.id}`}>Intrekken</Button>
                               </div>
