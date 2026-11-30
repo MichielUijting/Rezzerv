@@ -48,7 +48,10 @@
       "per_group_timing": true,
       "diagnostics": true,
       "exception": "Mandatory direct iOS authority retains full Ready/dispatch exact-candidate coverage; Draft groups internal and fail-closed",
-      "shared_setup": "one disposable macOS runner; one migrated PostgreSQL template; separate clean clone and app container per group; individual results even on failure"
+      "shared_setup": "one disposable macOS runner; one migrated PostgreSQL template; separate clean clone and app container per group; individual results even on failure",
+      "required_cheap_source_contract": "packaging/ios-inhuis-probe/fullstack/test_source_contracts.py",
+      "ordered_checkpoint_retry": true,
+      "redacted_operation_diagnostics": true
     }
   ]
 }

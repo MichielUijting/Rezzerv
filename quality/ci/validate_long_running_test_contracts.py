@@ -65,6 +65,23 @@ def audit(root=ROOT):
         for name, valid in assertions.items():
             if not valid:
                 errors.append("Required architecture missing: "+name)
+        # Execute real contract assertions, not only workflow text checks.
+        contract_path = entry.get("required_cheap_source_contract")
+        expected_contract = "packaging/ios-inhuis-probe/fullstack/test_source_contracts.py"
+        if contract_path != expected_contract or not (root / expected_contract).is_file():
+            errors.append("Missing mandatory executable source/sequence contract")
+        else:
+            try:
+                result = subprocess.run(
+                    [sys.executable, "-m", "unittest", "discover",
+                     "-s", str(root / "packaging/ios-inhuis-probe/fullstack"),
+                     "-p", "test_source_contracts.py"],
+                    cwd=root, capture_output=True, text=True, timeout=15, check=False)
+                if result.returncode:
+                    errors.append("Executable source/sequence contract failed: "+
+                                  result.stderr[-1200:])
+            except (OSError, subprocess.TimeoutExpired):
+                errors.append("Executable source/sequence contract failed to run")
     # New or edited long-running composite suites cannot evade explicit registry.
     # Unchanged legacy workflow authorities are not reclassified.
     try:

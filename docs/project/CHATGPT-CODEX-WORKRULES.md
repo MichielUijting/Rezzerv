@@ -101,3 +101,16 @@ Vóór oplevering controleert ChatGPT/Codex ten minste:
 Een nieuwe of substantieel gewijzigde kostbare samengestelde test moet in Draft gerichte herstelcycli ondersteunen: zelfstandig uitvoerbare functionele groepen, herstart van eerder falende delen, fail-closed impactplanning, snelle syntax-/contractcontroles vóór dure runners en een onafhankelijke, parallelle uitvoering waar mogelijk. Alleen met gecontroleerde bron-/SDK-/toolchain-/configuratiefingerprint mag compilatie hergebruikt worden; nooit databases, sessies, credentials of privésleutels. Bewijs de verbetering met gemeten voorbereiding, bouwtijd, functionele tijd én gebruikte runnercapaciteit. De volledige exacte eindkandidaattest blijft verplicht. Borg dit met automatische CI-validatie en motiveer uitzonderingen expliciet in de repository, niet uitsluitend in documentatie.
 
 **Aanvulling 30 november 2026:** afzonderlijke uitvoerbaarheid betekent niet een volledige Mac-runner per groep. Hergebruik binnen één wegwerp-runner de voorbereide infrastructuur, inclusief eenmaal gemigreerd schoon databasesjabloon, met per groep een afzonderlijke verse databasekopie, eigen opslag, schone appomgeving, onafhankelijke exitstatus en bewijs. Geen gegevens of sessies mogen tussen groepen worden overgenomen. Een onafhankelijke fout mag volgende groepen niet annuleren. Bewijs de netto runnerbesparing voordat de testarchitectuur wordt geaccepteerd.
+
+### Kostenbewuste herstelcyclus voor langdurige tests
+
+Voor kostbare samengestelde/native tests is een geautomatiseerde bron- en
+contractcontrole verplicht (inclusief alle latere stappen en bewijsregistratie),
+naast gericht uitvoerbare Linux- en native ontwikkelcontroles waar van toepassing.
+Kies vóór elke dure test de goedkoopste reproduceerbare fout en voer bij reparatie
+alle gerelateerde bron-/testfouten in dezelfde wijziging door. Laat reeds bewezen
+groene groepen alleen weg bij aantoonbaar geldige kandidaat- en afhankelijkheids-
+herkomst; planning met ontbrekend bewijs moet fail-closed zijn. Registreer per
+run de wachttijd, voorbereiding, build, database, simulator, functionele en
+verificatieduur afzonderlijk, en beschouw streeftijden pas gehaald na meting.
+Verminder geen formele S/M/L-, P0-, security- of F7-dekking.
