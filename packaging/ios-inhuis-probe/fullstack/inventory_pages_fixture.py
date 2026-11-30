@@ -31,7 +31,7 @@ def prepare():
                 conn.execute(text("""
                     INSERT INTO household_articles(
                       id,household_id,naam,consumable,status,updated_at)
-                    VALUES (:id,:h,:name,FALSE,'active',CURRENT_TIMESTAMP)
+                    VALUES (:id,:h,:name,0,'active',CURRENT_TIMESTAMP)
                     ON CONFLICT (id) DO UPDATE SET
                       naam=EXCLUDED.naam,updated_at=CURRENT_TIMESTAMP
                 """),{"id":aid,"h":HOUSEHOLD_ID,"name":name})
