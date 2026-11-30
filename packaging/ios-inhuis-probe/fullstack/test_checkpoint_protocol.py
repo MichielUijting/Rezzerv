@@ -23,5 +23,14 @@ class CheckpointProtocolTests(unittest.TestCase):
             with self.subTest(bad=bad):
                 self.assertEqual(classify_checkpoint(bad,self.STEPS,[],{})[0],"reject")
 
+    def test_screenshot_failure_does_not_record_checkpoint(self):
+        from pathlib import Path
+        server = Path(__file__).with_name("serve.py").read_text()
+        block = server.split('screenshot = EVIDENCE / (step + ".png")', 1)[1]
+        self.assertLess(block.index('self.json(503'), block.index('completed.append(step)'))
+        self.assertLess(block.index('screenshot.stat().st_size'), block.index('completed.append(step)'))
+        driver = Path(__file__).with_name("driver.js").read_text()
+        self.assertIn('response.status === 503 && attempt === 1', driver)
+
 if __name__ == "__main__":
     unittest.main()

@@ -231,15 +231,29 @@ class Handler(BaseHTTPRequestHandler):
                         self.json(409, {"detail": "Checkpoint evidence missing"})
                     return
                 if action != "record":
+                    print("INHUIS_IOS_CHECKPOINT_REJECTED", flush=True)
                     self.json(409, {"detail": "Unexpected or invalid checkpoint"})
                     return
                 area = data["safeArea"]
+                # Persist proof only after a real, nonempty simulator screenshot.
+                # A transient screenshot failure may be retried with the same
+                # checkpoint; no successful evidence or app action is fabricated.
+                screenshot = EVIDENCE / (step + ".png")
+                try:
+                    subprocess.run(
+                        ["xcrun", "simctl", "io", DEVICE, "screenshot", str(screenshot)],
+                        check=True, timeout=15, stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    if not screenshot.is_file() or screenshot.stat().st_size == 0:
+                        raise OSError("Empty screenshot")
+                except (OSError, subprocess.SubprocessError) as error:
+                    screenshot.unlink(missing_ok=True)
+                    print("INHUIS_IOS_SCREENSHOT_FAILED " + type(error).__name__, flush=True)
+                    self.json(503, {"detail": "Native screenshot unavailable"})
+                    return
                 with (EVIDENCE / "native-safe-area.jsonl").open("a") as evidence:
                     evidence.write(json.dumps({"step": step, "top": area["top"], "bottom": area["bottom"]}) + "\n")
-                subprocess.run(
-                    ["xcrun", "simctl", "io", DEVICE, "screenshot", str(EVIDENCE / (step + ".png"))],
-                    check=True, timeout=30,
-                )
                 completed.append(step)
                 (EVIDENCE / "native-checkpoints.json").write_text(json.dumps(completed, indent=2))
                 acknowledged[step] = signature

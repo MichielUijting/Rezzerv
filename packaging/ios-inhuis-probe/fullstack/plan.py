@@ -133,6 +133,69 @@ def api(path, token):
         return json.load(response)
 
 
+def partial_shard_jobs(run, jobs):
+    """Recover only actual successful group results from completed shard artifacts.
+
+    Missing or cancelled shards remain failed/unproven. This is Draft planning
+    evidence only; the final aggregate gate still requires every group.
+    """
+    repo, token = os.environ["GITHUB_REPOSITORY"], os.environ["GH_TOKEN"]
+    attempt = int(run.get("run_attempt", 1))
+    records = api(f"/repos/{repo}/actions/runs/{run['id']}/artifacts?per_page=100", token)["artifacts"]
+    passed, seen = {}, set()
+    for slot in range(1, 4):
+        matching = [j for j in jobs if j.get("name") == f"iPhone functional shard ({slot})"]
+        if len(matching) != 1 or matching[0].get("conclusion") not in ("success", "failure"):
+            continue
+        artifacts = [a for a in records if a.get("name") == f"inhuis-ios-group-results-{slot}"]
+        if len(artifacts) != 1 or artifacts[0].get("expired") or not 0 < artifacts[0].get("size_in_bytes", 0) <= 65536:
+            continue
+        endpoint = os.environ.get("GITHUB_API_URL", "https://api.github.com")
+        request = Request(f"{endpoint}/repos/{repo}/actions/artifacts/{artifacts[0]['id']}/zip",
+            headers={"Accept": "application/vnd.github+json", "User-Agent": "inhuis-ios-ci-planner"})
+        request.add_unredirected_header("Authorization", "Bearer " + token)
+        with urlopen(request, timeout=15) as response:
+            payload = response.read(65537)
+        if len(payload) > 65536:
+            return None
+        with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+            if archive.namelist() != ["group-results.json"] or archive.getinfo("group-results.json").file_size > 65536:
+                return None
+            data = json.loads(archive.read("group-results.json"))
+        if (data.get("head") != run["head_sha"] or data.get("run_id") != str(run["id"])
+                or data.get("run_attempt") != attempt or data.get("slot") != slot
+                or data.get("carried") != []):
+            return None
+        selected, results = data.get("selected"), data.get("results")
+        if (not isinstance(selected, list) or not selected or len(selected) != len(set(selected))
+                or not set(selected) <= set(GROUPS) or seen & set(selected)
+                or not isinstance(results, dict) or set(results) != set(selected)):
+            return None
+        if any(not isinstance(results[g], dict) or results[g].get("group") != g
+               or type(results[g].get("exit_code")) is not int or results[g]["exit_code"] < 0 for g in selected):
+            return None
+        if any(results[g]["exit_code"] != 0 for g in selected) != (matching[0]["conclusion"] == "failure"):
+            return None
+        seen.update(selected)
+        for g in selected:
+            if results[g]["exit_code"] == 0:
+                passed[g] = {"head": run["head_sha"], "run_id": str(run["id"]), "run_attempt": attempt}
+    if not passed:
+        return None
+    # Require successful common preflight, real backend and compiled app.
+    required = ("Cheap source, syntax and contract checks",
+                "Linux real backend repeated startup and API contract",
+                "Source-fingerprinted unsigned HTTPS simulator app")
+    if any(not any(j.get("name") == name and j.get("conclusion") == "success" for j in jobs) for name in required):
+        return None
+    # Separate simulator/device failures remain unproven, not green.
+    others = [j for j in jobs if j.get("conclusion") == "success" and
+              (j.get("name") == "simulator" or "Compile unsigned physical iPhone" in j.get("name", ""))]
+    return others + [{"name": f"independent group ({g})",
+                      "conclusion": "success" if g in passed else "failure",
+                      "proof": passed.get(g)} for g in GROUPS]
+
+
 def batch_jobs(run, jobs):
     """Accept legacy one-runner proof or a validated three-shard aggregation.
 
@@ -149,7 +212,7 @@ def batch_jobs(run, jobs):
     repo, token = os.environ["GITHUB_REPOSITORY"], os.environ["GH_TOKEN"]
     records = api(f"/repos/{repo}/actions/runs/{run['id']}/artifacts?name=inhuis-ios-group-results", token)["artifacts"]
     if len(records) != 1 or records[0].get("expired") or not 0 < records[0].get("size_in_bytes", 0) <= 65536:
-        return None
+        return partial_shard_jobs(run, jobs) if shards and not old else None
     endpoint = os.environ.get("GITHUB_API_URL", "https://api.github.com")
     request = Request(f"{endpoint}/repos/{repo}/actions/artifacts/{records[0]['id']}/zip",
         headers={"Accept": "application/vnd.github+json", "User-Agent": "inhuis-ios-ci-planner"})

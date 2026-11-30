@@ -104,6 +104,33 @@ class PlanContractTests(unittest.TestCase):
         self.assertIsNone(check(dict(summary,carried=[])))
         self.assertIsNone(check(dict(summary,results={"shopping":{"exit_code":0},"almost":{"exit_code":0}})))
 
+    def test_partial_shards_preserve_only_real_green_groups(self):
+        from plan import partial_shard_jobs
+        run = {"id": 123, "head_sha": "a"*40, "run_attempt": 1}
+        jobs = [{"name": name, "conclusion": "success"} for name in (
+            "Cheap source, syntax and contract checks",
+            "Linux real backend repeated startup and API contract",
+            "Source-fingerprinted unsigned HTTPS simulator app")]
+        jobs += [{"name": "iPhone functional shard (1)", "conclusion": "failure"},
+                 {"name": "iPhone functional shard (2)", "conclusion": "cancelled"}]
+        data = {"head": run["head_sha"], "run_id": "123", "run_attempt": 1,
+                "slot": 1, "selected": ["account", "almost"], "carried": [],
+                "results": {"account": {"group":"account","exit_code":1},
+                            "almost": {"group":"almost","exit_code":0}}}
+        def check(value):
+            stream = io.BytesIO()
+            with zipfile.ZipFile(stream, "w") as archive:
+                archive.writestr("group-results.json", json.dumps(value))
+            with patch.dict("os.environ", {"GITHUB_REPOSITORY":"test/repo","GH_TOKEN":"synthetic"}), \
+                 patch("plan.api", return_value={"artifacts":[{"name":"inhuis-ios-group-results-1",
+                    "id":1,"size_in_bytes":len(stream.getvalue())}]}), \
+                 patch("plan.urlopen", return_value=io.BytesIO(stream.getvalue())):
+                return partial_shard_jobs(run, jobs)
+        self.assertEqual(previous_failures(check(data)), set(GROUPS)-{"almost"})
+        self.assertIsNone(check(dict(data, run_attempt=2)))
+        self.assertIsNone(check(dict(data, head="b"*40)))
+        self.assertIsNone(check(dict(data, carried=["shopping"])))
+
     def test_latest_completed_ancestor_skips_cancelled_intermediate_head(self):
         older = {"id":88,"name":"Inhuis iOS isolated feasibility",
                  "path":".github/workflows/ios-inhuis-feasibility.yml@refs/pull/736/merge",

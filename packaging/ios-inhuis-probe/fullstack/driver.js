@@ -146,6 +146,10 @@ async function checkpoint(name) {
         method:'POST', headers:{'Content-Type':'application/json'},
         body, signal:AbortSignal.timeout(20000),
       })
+      if (response.status === 503 && attempt === 1) {
+        await sleep(400)
+        continue
+      }
       if (!response.ok) throw Error('Checkpoint rejected with HTTP ' + response.status)
       return
     } catch (error) {
