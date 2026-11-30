@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "long_running_tests": [
+    {
+      "workflow": ".github/workflows/ios-inhuis-feasibility.yml",
+      "category": "isolated_native_functional",
+      "groups": {
+        "account": [
+          "01-login",
+          "02-registration",
+          "03-onboarding",
+          "04-login-after-logout",
+          "05-dashboard",
+          "06-voorraad",
+          "07-bijna-op",
+          "08-instellingen"
+        ],
+        "shopping": [
+          "09-winkelen",
+          "10-instellingen-opslaan",
+          "11-meer"
+        ],
+        "inventory": [
+          "12-gevulde-voorraad",
+          "13-artikeldetail",
+          "14-uitpakken",
+          "15-uitpakken-verwerkt"
+        ],
+        "kassa": [
+          "16-kassa-bonnen",
+          "17-kassa-regel",
+          "18-kassa-goedgekeurd"
+        ],
+        "almost": [
+          "19-bijna-op-gevuld",
+          "20-bijna-op-herberekend",
+          "21-netwerk-herstel"
+        ],
+        "native": [
+          "00-native-ready"
+        ]
+      },
+      "mandatory_full": true,
+      "draft_rerun_failed": true,
+      "preflight_before_macos": true,
+      "independent_fail_fast": false,
+      "reusable_unsigned_build": true,
+      "per_group_timing": true,
+      "diagnostics": true,
+      "exception": "Mandatory direct iOS authority retains full Ready/dispatch exact-candidate coverage; Draft groups internal and fail-closed",
+      "shared_setup": "at most three independent disposable macOS runners; one migrated PostgreSQL template and CA within each runner; fresh PostgreSQL clone, app and session per group; one verified native build shared across runners; fail-closed exact candidate aggregation",
+      "required_cheap_source_contract": "packaging/ios-inhuis-probe/fullstack/test_source_contracts.py",
+      "ordered_checkpoint_retry": true,
+      "redacted_operation_diagnostics": true,
+      "required_linux_backend_gate": "backend-startup",
+      "shared_backend_runtime": "packaging/ios-inhuis-probe/fullstack/backend_runtime.sh",
+      "max_parallel_functional_runners": 3,
+      "nonempty_dynamic_matrix": true,
+      "runner_local_shared_setup": true,
+      "fresh_group_database_app_and_session": true,
+      "backend_and_native_compilation_parallel_after_preflight": true,
+      "exact_head_run_attempt_and_group_aggregation": true,
+      "source_lineage_provenance_for_carried_groups": true,
+      "runner_capacity_and_duration_metrics": true,
+      "final_all_independent_groups": true
+    }
+  ]
+}

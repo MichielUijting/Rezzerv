@@ -1,0 +1,139 @@
+# Inhuis — geïsoleerde iOS-haalbaarheidsproef
+
+TEST_LEVEL_PROVISIONAL: L
+Reden: nieuw native platform en CI-build, onbekende packagingpaden.
+
+Deze eerste increment is een afzonderlijke Capacitor 8.6.0 iOS-simulatorproef met
+bundle-ID nl.inhuis.iosprobe. Het is geen nieuwe versie van de reguliere Inhuis-app
+en gebruikt uitsluitend lokale fixtures. Geen echte Inhuis-login, winkelbezoek,
+kassabonimport, accounts, backend, data, cookies, certificaten of signing.
+De technische fixture is geen nieuw productie-UI-patroon.
+
+De macOS-workflow genereert het Xcode-project met Swift Package Manager, bouwt voor
+iOS Simulator zonder distributieondertekening en probeert het resultaat te installeren
+en te starten in een beschikbare iPhone-simulator. Een launch bewijst nog niet de
+visuele of functionele werking. Het buildartifact is niet installeerbaar op een iPhone.
+De npm-lock uit de eerste geslaagde run is nu vastgelegd; CI controleert
+SHA-256 024d91b39541d49cbb9a4cd0722c949049a4e237cc757780fdc3661fd3b27512
+voordat npm ci draait. Directe npm-versies
+zijn exact gelijk aan de bestaande Android Capacitor-versies; geen Android-plugin
+wordt geïnstalleerd. De proef heeft eigen versie 0.1.0; de reguliere versie blijft
+ongewijzigd tijdens deze Draft-increment.
+
+## Volgende acceptatiestappen binnen deze Draft
+
+1. Native build, simulatorlaunch en visuele navigatie bewijzen.
+2. Gedeelde Inhuis-frontend en veilige HTTPS/Tailscale-testserverroute beoordelen.
+   Eerst een geïsoleerde testomgeving waarin echte winkelintegraties ook server-side
+   uitgeschakeld zijn. Geen kopie van de Android-retailerbrug.
+3. Echte Inhuis-testlogin en bestaande navigatie op iOS bewijzen; sessies,
+   toetsenbord, veilige schermranden en lifecycle controleren. Geen auth-bypass.
+4. Testresultaten documenteren, normale gates en eventuele versiesync afronden.
+   F7 Full uitsluitend op de finale kandidaat. Geen productiepublicatie, merge
+   of signing/TestFlight zonder toepasselijke afzonderlijke PO-GO.
+
+Camera/barcodes, volledige iPhone-functionele acceptatie en de gesimuleerde
+winkelbrowser volgen na deze basisproef. Echte winkelintegraties blijven uit
+tot de benodigde toestemming en technische toegangsvoorwaarden zijn bevestigd.
+
+## Tweede increment: echte Inhuis-schermen in een geïsoleerde simulator
+
+De bestaande offline proef blijft intact. Een afzonderlijke macOS CI-job bouwt
+de ongewijzigde gedeelde frontend en start de echte server-session backend
+op een nieuwe PostgreSQL 17 database in RUNNER_TEMP, met de bestaande
+split-role initializer, Alembic-preflight en onboarding-databaseverificatie.
+De migratorcredential wordt niet aan de backend meegegeven.
+
+De testomgeving is alleen bereikbaar op loopback. Een per run gegenereerde
+CA wordt alleen in de wegwerp-iPhone-simulator vertrouwd; ATS/TLS worden niet
+uitgeschakeld. De iOS server.url wordt uitsluitend in de tijdelijke checkout
+gegenereerd. De proxy blokkeert echte winkelmutaties en externe redirects.
+Automatische retailerimport en externe productzoekfuncties worden via de
+bestaande platformflags uitgeschakeld; Python DNS/socket-egress wordt geblokkeerd.
+Dit is geen algemene OS-netwerksandbox. Geen echte accounts of integratiekeys.
+
+Een CI-only DOM-driver in de echte native WKWebView bedient de bestaande
+registratie-, later-koppelen-, logout- en login-knoppen; controleert server-
+sessies, zichtbare mobiele pagina's en de bestaande PostgreSQL-authority;
+en legt acht screenshots vast. Het driver-script wordt alleen door de
+tijdelijke HTTPS-server toegevoegd; het komt niet in een productiebuild.
+De navigatie naar modules gebruikt de bestaande routes. Dit bewijst geen
+fysieke touch-/toetsenbordinteractie, camera, barcode, gevulde Voorraad of
+winkelbrowser. Een simulatorscreenshot is pas bewijs na een groene checkpoint.
+
+MacOS-serverdependencycompatibiliteit, TLS-trust, de daadwerkelijke native
+schermtests en lock-checksum moeten op de nieuwe kandidaat nog groen worden.
+De lokale Tailscale-/fysieke iPhone-route en Apple-distributie blijven open.
+Er wordt geen echte winkelintegratie, productieomgeving of publicatie geactiveerd.
+
+## Derde increment: native iOS veilige schermranden
+
+De gedeelde frontend activeert viewport-fit=cover uitsluitend in de native iOS Capacitor WebView. De bestaande centrale mobiele header en actiebalk gebruiken de WebKit safe-area-insets; registratie, login en horizontale padding zijn aanvullend afgeschermd. De native checkpoints controleren positieve insets en de positie van header- en navigatiebediening. Geen vaste notch-afmetingen en geen Android- of desktopoverride. Fysieke touch, toetsenbord en overige modules blijven afzonderlijk te testen.
+
+## Vierde increment (deel 1): functionele native testuitbreiding
+
+De acht bestaande checkpoints blijven behouden. De native driver voegt boodschappen handmatig toe, wijzigt hoeveelheid en winkelwagenstatus, leest de serverstatus terug en slaat een Bijna-op-instelling op. Meer wordt geopend en gesloten. De bestaande P0 Uitpakken-fixture levert een afzonderlijk synthetisch huishouden, gevulde Voorraad en een canonieke dagartikelbon; de native UI verwerkt de bon en de bestaande P0 PostgreSQL-verifier controleert de eindtoestand. De proxy staat uitsluitend de noodzakelijke testwrites toe. Geen echte winkelaccounts of externe verbinding. DOM-focus en invoer zijn geen bewijs van fysieke iOS-toetsenbordinteractie. Kassa, voorraadcorrectie, gevulde Bijna op en fysieke toetsenbordinteractie blijven afzonderlijke uitbreidingen.
+
+## Vierde increment (deel 2): winkels en instellingen
+
+De CI-only native WKWebView-driver controleert voortaan naast toevoegen en ophogen
+ook het terugplaatsen van een winkelwagenartikel, opnieuw afvinken, een tweede
+synthetisch artikel verwijderen en de boodschappenlijst afronden. Na iedere
+mutatie wordt via de bestaande geauthenticeerde API de echte servertoestand
+gecontroleerd. De test staat alleen mutaties van de afgesloten boodschappenlijst
+toe; winkelaccounts en retailer-import blijven geblokkeerd.
+
+De Bijna-op-instelling wordt na opslaan ook na weg- en terugnavigeren opnieuw
+uit het bestaande invoerveld en van de server uitgelezen. Dit bewijst behoud
+van de gewijzigde waarde binnen de tijdelijke iOS-sessie. Native toetsenbord-
+en fysieke iPhone-bediening zijn hiermee nog niet bewezen.
+
+## Canonieke iOS-regressie: Kassa en Bijna op
+
+De geïsoleerde iPhone-simulatortest bevat nu ook synthetische Kassa- en Bijna-op-fixtures
+uit de bestaande P0-testvoorzieningen. De test bedient de zichtbare mobiele
+bonregel- en voorraadbediening en toetst daarna de werkelijke PostgreSQL-gegevens.
+Kassa is beperkt tot precies twee testbonnen; een nieuwe bonregel is uitsluitend
+synthetisch. Bijna op controleert de drempelovergang (1 naar 4) en historisch
+herberekende mutatievolgorde. Externe winkelintegraties blijven ontoegankelijk.
+Deze DOM-driver is géén native toetsenbordtest.
+
+## Native toetsenbord- en sessiecontrole met XCUITest
+
+De geïsoleerde macOS-CI kan na de WebView-test een aparte native XCUITest-bundel
+genereren voor het al gebouwde Inhuis iOS-project. Deze gebruikt echte
+tik- en typehandelingen via Apple's toegankelijkheidslaag: zoeken,
+numerieke/decimale voorraad invoeren, zichtbaarheid ten opzichte van het
+iOS-toetsenbord en terugkeer naar de bestaande sessie na onderbreken en hervatten.
+De test mag niet worden verward met simulatorbewijs voordat de native XCTest
+op de definitieve kandidaat aantoonbaar slaagt. De bundel krijgt geen signing,
+retailerrechten of toegang tot een andere backend dan de bestaande tijdelijke CI.
+
+## Native Voorraad — gevulde serverpaginering en zoeken
+
+Een apart, uitsluitend op tijdelijke macOS-CI toegelaten fixture maakt twaalf
+reguliere synthetische voorraadartikelen naast het bestaande canonieke dagartikel.
+De iPhone-simulator bedient vervolgens de echte paginering 1/2 → 2/2 → 1/2,
+zoekt naar een artikel op pagina 2 via de serverzoekfunctie en opent het dagartikel.
+Het opzetten van de fixture is fail-closed bij elke andere database/CI-omgeving.
+De werking geldt pas als bewezen wanneer de bijbehorende native fullstack-job groen is.
+
+## Veilige simulatie van een tijdelijke netwerkonderbreking
+
+De tijdelijke CI-HTTPS-proxy kan voor dezelfde geïsoleerde, ingelogde
+iOS-simulator kort een 503-afwezigheid van de backend simuleren. De test gaat
+daarna **via de mobiele navigatie** naar Voorraad en controleert een
+begrijpelijke foutmelding. Nadat de proxy hersteld is, wordt dezelfde
+sessie opnieuw gecontroleerd en moet Voorraad op de echte PostgreSQL-data
+herladen. De toggler is uitsluitend toegankelijk via de lokale testorigin en
+de CI-code; hij wijzigt geen server, databank, ATS of TLS-configuratie.
+
+## Lokale foutpagina bij niet bereikbare externe testserver
+
+Capacitor `server.errorPath=offline.html` laat indien een remote HTTPS-navigatie
+mislukt een lokaal gebundelde Nederlandse foutpagina zien met de optie
+**Opnieuw proberen** naar uitsluitend het expliciet geconfigureerde HTTPS-origin.
+De foutpagina bevat geen login, gekoppelde retailer, API-sleutel of externe
+scripts. WebKit toont deze foutpagina bij sommige DNS-/TLS-fouten mogelijk
+niet of pas na een systeemtimeout; dit **is nog geen bewezen fysieke offline-
+ervaring** en vereist aparte acceptatie op een echte iPhone.

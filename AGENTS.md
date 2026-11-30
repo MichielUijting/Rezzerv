@@ -361,3 +361,24 @@ machineleesbare bron `quality/ci/change_risk_policy.json`.
   bestaand contract of padfilter verplicht blijft.
 - Het testniveau bepaalt uitsluitend de vereiste regressieset en geeft nooit
   automatisch merge- of release-autorisatie.
+
+## Langdurige samengestelde tests
+
+Nieuwe of ingrijpend gewijzigde langdurige ketentests moeten zelfstandig uitvoerbare functionele testgroepen, gerichte Draft-hertests inclusief eerder mislukte groepen, goedkope preflight vóór kostbare runners, onafhankelijke uitvoering zonder vroegtijdige annulering (`fail-fast: false` bij een matrix, of expliciet geteste afzonderlijke groepsresultaten in een gedeelde runner), veilig op bron-/buildconfig-/SDK-/toolchainfingerprint gebaseerd buildhergebruik, meetbare groeps- en totale doorlooptijden, specifieke foutregistratie en een verplichte volledige finale kandidaatvalidatie hebben. Productiegegevens, credentials, databasevolumes en privésleutels mogen nooit via buildcache worden gedeeld. Uitzonderingen worden vooraf technisch gemotiveerd en geregistreerd in `quality/ci/long_running_test_contracts.json`; `quality/ci/validate_long_running_test_contracts.py` controleert dit blokkerend in CI. Bestaande veiligheids- en releasegates mogen niet vervallen.
+
+Vóór iedere kostbare native CI-run moeten de broncontracten van de volledige testketen,
+checkpointvolgorde, diagnose-allowlists en de actuele UI-selectors automatisch zijn
+gecontroleerd. Een gerichte mislukking wordt eerst op de goedkoopste relevante testlaag
+onderzocht. Hergebruik van groene resultaten vereist traceerbare bewijsherkomst en
+ongewijzigde relevante afhankelijkheden; ontbrekend of ongeldig bewijs is nooit groen.
+Behoud de volledige exacte eindkandidaatacceptatie voor risiconiveau L.
+
+**iOS-autoriteit PR #736:** Maximaal drie niet-lege parallelle functionele macOS-runners
+zijn toegestaan wanneer een gemeenschappelijke runner onnodig serieel is.
+Binnen iedere runner blijven één migratie-/simulatorvoorbereiding en afzonderlijke
+schone groepsdatabases, sessies en appinstallaties verplicht. Onafhankelijke
+native-compilatie en Linux-validatie starten na goedkope preflight parallel.
+Elke runner publiceert een uniek resultaat; een afzonderlijke finale aggregatie
+weigert ontbrekende/dubbele resultaten, andere head-/run-/attemptidentiteit of
+onbewezen groene carries. Op de definitieve kandidaat blijven alle zes groepen
+verplicht. Meet naast doorlooptijd ook de totale runnercapaciteit.
