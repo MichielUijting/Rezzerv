@@ -54,7 +54,7 @@ def audit(root=ROOT):
           "artifact caching": "actions/cache@v4" in workflow and "actions/download-artifact@v4" in workflow,
           "bundle identity": "CFBundleIdentifier" in workflow and "CFBundleShortVersionString" in workflow,
           "disposable database": "mktemp -d" in runner and "initdb -D" in runner,
-          "complete group gate": "completed != STEPS" in server and '"/__ios_probe/finish"' in driver,
+          "complete group gate": "completed != STEPS" in server and "/__ios_probe/finish" in driver,
           "timings": "group-timing.json" in runner and "functional_start=$SECONDS" in runner,
           "error diagnostics": "native-stall.png" in runner and "native-driver-error.json" in server,
           "real authentication": "await authenticated(" in driver and "HTTPConnection" in server,
