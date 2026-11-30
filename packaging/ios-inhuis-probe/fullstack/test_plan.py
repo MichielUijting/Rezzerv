@@ -25,6 +25,19 @@ class PlanContractTests(unittest.TestCase):
         self.assertEqual(changed_driver_groups(CODE, new), {"shopping"})
         self.assertEqual(classify_delta([DRIVER], CODE, new), {"shopping"})
 
+    def test_reviewed_app_modules_have_bounded_native_impact(self):
+        self.assertEqual(classify_delta(["frontend/src/features/kassa/MobileKassa.jsx"]), {"kassa"})
+        self.assertEqual(classify_delta(["frontend/src/features/onboarding/OnboardingPage.jsx"]), {"account"})
+        self.assertEqual(classify_delta(["frontend/src/features/shopping/MobileShopping.jsx"]), {"shopping"})
+        self.assertEqual(classify_delta(["frontend/src/features/almostOut/MobileAlmostOut.jsx"]), {"almost"})
+        self.assertEqual(classify_delta(["frontend/src/features/articles/MobileArticlePage.jsx"]), {"inventory", "almost"})
+        self.assertEqual(classify_delta(["backend/tests/p0_kassa_review_fixture.py"]), {"kassa"})
+        self.assertEqual(classify_delta(["frontend/src/features/kassa/MobileKassa.jsx",
+                                         "frontend/src/features/shopping/MobileShopping.jsx"]), {"kassa", "shopping"})
+        self.assertIsNone(classify_delta(["frontend/src/features/kassa/NewUnsafePath.txt"]))
+        self.assertIsNone(classify_delta(["backend/app/main.py"]))
+        self.assertIsNone(classify_delta(["frontend/src/lib/authSession.js"]))
+
     def test_test_only_paths_have_no_native_group_impact(self):
         self.assertEqual(classify_delta(['packaging/ios-inhuis-probe/fullstack/test_safe_evidence.py']), set())
         self.assertEqual(classify_delta([DRIVER,'packaging/ios-inhuis-probe/fullstack/test_source_contracts.py'],CODE,CODE.replace('shopping-input','shopping-input-new')),{'shopping'})

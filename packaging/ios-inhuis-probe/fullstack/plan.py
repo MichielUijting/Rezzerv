@@ -51,6 +51,33 @@ def changed_driver_groups(before, after):
         groups.update(touched)
     return groups or None
 
+# Only reviewed module-local sources are eligible for a targeted rerun.
+# New, moved, shared or cross-cutting sources always invalidate every group.
+MODULE_IMPACTS = (
+    ("frontend/src/features/onboarding/", {"account"}),
+    ("frontend/src/features/shopping/", {"shopping"}),
+    ("frontend/src/features/kassa/", {"kassa"}),
+    ("frontend/src/features/almostOut/", {"almost"}),
+)
+EXACT_IMPACTS = {
+    "frontend/src/features/articles/MobileArticlePage.jsx": {"inventory", "almost"},
+    "frontend/src/features/articles/mobileArticleDetailModel.js": {"inventory", "almost"},
+    "frontend/src/features/articles/mobileArticleDetail.css": {"inventory", "almost"},
+    "frontend/src/features/settings/SettingsAlmostOutPage.jsx": {"account", "shopping", "almost"},
+    "frontend/src/features/settings/services/almostOutSettingsService.js": {"account", "shopping", "almost"},
+    "backend/tests/p0_unpacking_fixture.py": {"inventory"},
+    "backend/tests/p0_inventory_correction_fixture.py": {"inventory"},
+    "backend/tests/p0_kassa_review_fixture.py": {"kassa"},
+    "backend/tests/p0_almost_out_recalculation_fixture.py": {"almost"},
+}
+def known_module_impact(path):
+    if path in EXACT_IMPACTS:
+        return set(EXACT_IMPACTS[path])
+    for prefix, groups in MODULE_IMPACTS:
+        if path.startswith(prefix) and (path.endswith(".jsx") or path.endswith(".js") or path.endswith(".css")):
+            return set(groups)
+    return None
+
 def classify_delta(paths, before=None, after=None):
     selected = set()
     for path in paths:
@@ -62,9 +89,13 @@ def classify_delta(paths, before=None, after=None):
                 return None
             selected.update(group)
         elif re.fullmatch(r'packaging/ios-inhuis-probe/fullstack/test_[A-Za-z0-9_-]+[.]py', path):
+            # Pure test-side additions never change the production simulator.
             continue
         else:
-            return None
+            impact = known_module_impact(path)
+            if impact is None:
+                return None
+            selected.update(impact)
     return selected
 
 def api(path, token):

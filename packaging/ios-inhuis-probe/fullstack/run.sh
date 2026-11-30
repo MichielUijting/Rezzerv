@@ -193,7 +193,7 @@ run_group() (
         fi
         printf '{"group":"%s","exit_code":%d,"total_seconds":%d}\n' "$IOS_CI_GROUP" "$rc" "$SECONDS" > "$IOS_CI_EVIDENCE/group-result.json"
         printf '{"group":"%s","exit_code":%d,"database_seconds":%d,"backend_seconds":%d,"fixtures_seconds":%d,"https_seconds":%d,"simulator_install_seconds":%d,"functional_and_verify_seconds":%d,"total_seconds":%d}\n' \
-            "$IOS_CI_GROUP" "$rc" "$database_ready_seconds" "$((backend_ready_seconds-database_ready_seconds))" "$((fixtures_ready_seconds-backend_ready_seconds))" "$((https_ready_seconds-fixtures_ready_seconds))" "$((functional_start-https_ready_seconds))" "$((SECONDS-functional_start))" "$SECONDS" > "$IOS_CI_EVIDENCE/group-timing.json"
+            "$IOS_CI_GROUP" "$rc" "$database_ready_seconds" "$((backend_ready_seconds > database_ready_seconds ? backend_ready_seconds-database_ready_seconds : 0))" "$((fixtures_ready_seconds > backend_ready_seconds ? fixtures_ready_seconds-backend_ready_seconds : 0))" "$((https_ready_seconds > fixtures_ready_seconds ? https_ready_seconds-fixtures_ready_seconds : 0))" "$((functional_start > https_ready_seconds ? functional_start-https_ready_seconds : 0))" "$((functional_start > 0 ? SECONDS-functional_start : 0))" "$SECONDS" > "$IOS_CI_EVIDENCE/group-timing.json"
         exit "$rc"
     }
     trap group_cleanup EXIT
