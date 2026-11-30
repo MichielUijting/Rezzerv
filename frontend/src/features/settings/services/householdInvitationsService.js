@@ -54,3 +54,11 @@ export async function revokeHouseholdInvitation(invitationId) {
   })
   return parseJson(response)
 }
+
+export async function renewHouseholdInvitationLink(invitationId) {
+  const response = await fetchJsonWithAuth(`/api/household/invitations/${encodeURIComponent(invitationId)}/new-link`, {
+    method: 'POST',
+    headers: { Accept: 'application/json' },
+  })
+  return parseJson(response)
+}

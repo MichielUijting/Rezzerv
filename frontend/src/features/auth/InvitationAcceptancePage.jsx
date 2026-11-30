@@ -4,6 +4,7 @@ import Header from '../../ui/Header.jsx'
 import Card from '../../ui/Card.jsx'
 import Input from '../../ui/Input.jsx'
 import Button from '../../ui/Button.jsx'
+import InvitationInstallOptions from './InvitationInstallOptions.jsx'
 import { apiPost } from '../../lib/apiClient.js'
 import { clearAuthSession, fetchAuthContext } from '../../lib/authSession.js'
 
@@ -144,7 +145,7 @@ export default function InvitationAcceptancePage() {
 
   return (
     <div className="rz-screen" data-testid="invitation-acceptance-page">
-      <Header title="Uitnodiging" />
+      <Header title="Start Inhuis" />
       <div className="rz-content">
         <div className="rz-content-inner">
           <Card className="rz-card-login">
@@ -156,6 +157,15 @@ export default function InvitationAcceptancePage() {
                   Je bent uitgenodigd voor <strong>{preview.household_name}</strong> als Gebruiker.
                   De uitnodiging is gericht aan <strong>{preview.invitee_email_masked}</strong>.
                 </p>
+                <Input
+                  label="Huishouden"
+                  value={preview.household_name}
+                  readOnly
+                  aria-readonly="true"
+                  data-testid="invitation-household-readonly"
+                />
+                <p>De naam van het huishouden is door de uitnodigende beheerder ingesteld en kan hier niet worden gewijzigd.</p>
+                <InvitationInstallOptions />
 
                 {authenticatedCorrectAccount ? (
                   <div className="rz-form" data-testid="invitation-authenticated-actions">
@@ -193,7 +203,7 @@ export default function InvitationAcceptancePage() {
                     ) : (
                       <form className="rz-form" onSubmit={registerAndAccept} data-testid="invitation-register-form">
                         <p style={{ marginTop: 0 }}>
-                          Dit account wordt direct gebruiker binnen het uitgenodigde huishouden; er wordt geen extra leeg huishouden aangemaakt.
+                          Start Inhuis in het uitgenodigde huishouden. Er wordt geen extra leeg huishouden aangemaakt.
                         </p>
                         <Input label="E-mail" type="email" value={email} onChange={(e) => setEmail(e.target.value)} required data-testid="invitation-register-email" />
                         <Input label="Wachtwoord" type="password" value={password} onChange={(e) => setPassword(e.target.value)} required data-testid="invitation-register-password" />

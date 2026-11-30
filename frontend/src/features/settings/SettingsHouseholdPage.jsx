@@ -12,6 +12,7 @@ import {
 } from './services/householdMembersService'
 import {
   createHouseholdInvitation,
+  renewHouseholdInvitationLink,
   fetchHouseholdInvitations,
   resendHouseholdInvitation,
   revokeHouseholdInvitation,
@@ -23,6 +24,12 @@ import {
 import './settingsHousehold.css'
 
 const initialInvitationForm = { email: '' }
+
+// Only an administrator receives the one-time token after creation or renewal.
+// Keep the URL in component state, never in persistent browser storage.
+function invitationLinkFromToken(token) {
+  return token ? `${window.location.origin}/uitnodiging/${encodeURIComponent(token)}` : ''
+}
 
 const ROLE_LABELS = {
   'household.viewer': 'Gebruiker',
@@ -133,6 +140,7 @@ export default function SettingsHouseholdPage() {
   useEffect(() => { if (memberPage > memberPageCount) setMemberPage(memberPageCount) }, [memberPage, memberPageCount])
   useEffect(() => { if (invitationPage > invitationPageCount) setInvitationPage(invitationPageCount) }, [invitationPage, invitationPageCount])
   const [invitationForm, setInvitationForm] = useState(initialInvitationForm)
+  const [newInvitationLink, setNewInvitationLink] = useState(null)
   const [isLoading, setIsLoading] = useState(true)
   const [isSaving, setIsSaving] = useState(false)
   const [isInvitationSaving, setIsInvitationSaving] = useState(false)
@@ -239,6 +247,12 @@ export default function SettingsHouseholdPage() {
     setIsInvitationSaving(true)
     try {
       const payload = await createHouseholdInvitation({ email: invitationForm.email })
+      const url = invitationLinkFromToken(payload?.invitation_token)
+      setNewInvitationLink(url ? {
+        url,
+        email: String(payload?.invitation?.invitee_email || invitationForm.email),
+        invitationId: String(payload?.invitation?.id || ''),
+      } : null)
       setInvitationForm(initialInvitationForm)
       await refreshInvitations()
       showFeedback({ variant: 'success', message: invitationCreatedMessage(payload?.delivery) })
@@ -249,12 +263,45 @@ export default function SettingsHouseholdPage() {
     }
   }
 
+  async function handleRenewInvitationLink(invitation) {
+    const invitationId = String(invitation?.id || '')
+    if (!invitationId) return
+    setBusyInvitationId(invitationId)
+    try {
+      const payload = await renewHouseholdInvitationLink(invitationId)
+      const url = invitationLinkFromToken(payload?.invitation_token)
+      if (!url) throw new Error('De nieuwe link is niet ontvangen. Probeer het opnieuw.')
+      setNewInvitationLink({
+        url,
+        email: String(invitation.invitee_email || ''),
+        invitationId,
+      })
+      await refreshInvitations()
+      showFeedback({ variant: 'success', message: 'Nieuwe uitnodigingslink aangemaakt. De vorige link is niet meer geldig.' })
+    } catch (error) {
+      showFeedback({ variant: 'error', title: 'Link niet vernieuwd', message: error?.message || 'De link kon niet worden vernieuwd.' })
+    } finally {
+      setBusyInvitationId(null)
+    }
+  }
+
+  async function copyInvitationLink() {
+    if (!newInvitationLink?.url) return
+    try {
+      await navigator.clipboard.writeText(newInvitationLink.url)
+      showFeedback({ variant: 'success', message: 'Uitnodigingslink gekopieerd. Deel deze alleen met de bedoelde ontvanger.' })
+    } catch {
+      showFeedback({ variant: 'error', message: 'Kopiëren is niet toegestaan in deze browser. Selecteer de link en kopieer deze zelf.' })
+    }
+  }
+
   async function handleResendInvitation(invitation) {
     const invitationId = String(invitation?.id || '')
     if (!invitationId) return
     setBusyInvitationId(invitationId)
     try {
       await resendHouseholdInvitation(invitationId)
+      setNewInvitationLink((current) => current?.invitationId === invitationId ? null : current)
       showFeedback({ variant: 'success', message: `Uitnodiging voor ${invitation.invitee_email} opnieuw verzonden.` })
     } catch (error) {
       showFeedback({ variant: 'error', title: 'Uitnodiging niet opnieuw verzonden', message: error?.message || 'De e-mail kon niet opnieuw worden verzonden.' })
@@ -272,6 +319,7 @@ export default function SettingsHouseholdPage() {
     setBusyInvitationId(String(currentInvitation.id))
     try {
       await revokeHouseholdInvitation(currentInvitation.id)
+      setNewInvitationLink((current) => current?.invitationId === String(currentInvitation.id) ? null : current)
       await refreshInvitations()
       setInvitationToRevoke(null)
       showFeedback({ variant: 'success', message: `Uitnodiging voor ${currentInvitation.invitee_email} ingetrokken.` })
@@ -399,6 +447,23 @@ export default function SettingsHouseholdPage() {
                     </div>
                   </form>
 
+                  {newInvitationLink ? (
+                    <div className="rz-household-invitation-share" data-testid="household-invitation-share">
+                      <p className="rz-household-section-copy">
+                        Persoonlijke link voor {newInvitationLink.email}. Kopieer hem nu: na het verlaten van dit scherm is hij niet meer opvraagbaar.
+                        Deel hem uitsluitend met de genodigde. De ontvanger moet de Inhuis-server kunnen bereiken.
+                      </p>
+                      <Input
+                        label="Uitnodigingslink"
+                        value={newInvitationLink.url}
+                        readOnly
+                        onFocus={(event) => event.target.select()}
+                        data-testid="household-invitation-link"
+                      />
+                      <Button type="button" onClick={copyInvitationLink} data-testid="household-invitation-copy-link">Link kopiëren</Button>
+                    </div>
+                  ) : null}
+
                   {canManageInvitations ? (
                     <div className="rz-household-invitations-list" data-testid="household-invitations-list">
                       <h4 className="rz-household-invitations-title">Uitnodigingen</h4>
@@ -425,6 +490,9 @@ export default function SettingsHouseholdPage() {
                             </div>
                             {isPending ? (
                               <div className="rz-household-member-actions">
+                                <Button variant="secondary" onClick={() => handleRenewInvitationLink(invitation)} disabled={isBusy} data-testid={`household-invitation-new-link-${invitation.id}`}>
+                                  Nieuwe link
+                                </Button>
                                 <Button variant="secondary" onClick={() => handleResendInvitation(invitation)} disabled={isBusy} data-testid={`household-invitation-resend-${invitation.id}`}>
                                   {isBusy ? 'Bezig…' : 'Opnieuw versturen'}
                                 </Button>
