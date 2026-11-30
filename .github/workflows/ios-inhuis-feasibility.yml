@@ -168,9 +168,78 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  native-app:
+    name: Source-fingerprinted unsigned HTTPS simulator app
+    needs: preflight
+    runs-on: macos-26
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: packaging/ios-inhuis-probe
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: packaging/ios-inhuis-probe/package-lock.json
+      - name: Compute build fingerprint from native sources, Xcode and SDK
+        id: fingerprint
+        run: |
+          set -euo pipefail
+          {
+            xcodebuild -version
+            xcrun --sdk iphonesimulator --show-sdk-version
+            printf '%s\n' 'unsigned-https-loopback-debug'
+            git -C "$GITHUB_WORKSPACE" ls-files -z packaging/ios-inhuis-probe | while IFS= read -r -d '' path; do
+              case "$path" in
+                packaging/ios-inhuis-probe/fullstack/*|packaging/ios-inhuis-probe/probe.test.mjs) continue;;
+              esac
+              shasum -a 256 "$GITHUB_WORKSPACE/$path"
+            done
+          } > "$RUNNER_TEMP/inhuis-native-build-input.txt"
+          echo "key=$(shasum -a 256 "$RUNNER_TEMP/inhuis-native-build-input.txt" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        id: native-cache
+        with:
+          path: ${{ runner.temp }}/inhuis-ios-native/App.zip
+          key: inhuis-ios-ci-macos26-${{ steps.fingerprint.outputs.key }}
+      - name: Build and archive app on cache miss
+        if: steps.native-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          INHUIS_IOS_ENV=test INHUIS_IOS_TEST_SERVER_URL=https://127.0.0.1:18443 INHUIS_IOS_TEST_SERVER_HOST=127.0.0.1 INHUIS_IOS_CI_LOOPBACK=true node configure-test-server.mjs
+          INHUIS_IOS_CI_LOOPBACK=true npm run build
+          npx --no-install cap add ios --packagemanager SPM
+          npx --no-install cap sync ios
+          bash prepare-native-assets.sh
+          version=$(node -p "require('./package.json').version")
+          xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/ios-build" CODE_SIGNING_ALLOWED=NO MARKETING_VERSION="$version" CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER:-1}" build
+          mkdir -p "$RUNNER_TEMP/inhuis-ios-native"
+          ditto -c -k --sequesterRsrc --keepParent "$RUNNER_TEMP/ios-build/Build/Products/Debug-iphonesimulator/App.app" "$RUNNER_TEMP/inhuis-ios-native/App.zip"
+      - name: Validate reused app identity
+        run: |
+          set -euo pipefail
+          unzip -t "$RUNNER_TEMP/inhuis-ios-native/App.zip" >/dev/null
+          mkdir -p "$RUNNER_TEMP/check-ios"
+          ditto -x -k "$RUNNER_TEMP/inhuis-ios-native/App.zip" "$RUNNER_TEMP/check-ios"
+          app="$RUNNER_TEMP/check-ios/App.app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = nl.inhuis.iosprobe
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")" = "$(node -p "require('./package.json').version")"
+          echo "INHUIS_IOS_SOURCE_FINGERPRINT=${{ steps.fingerprint.outputs.key }} cache_hit=${{ steps.native-cache.outputs.cache-hit }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: inhuis-ios-shared-app
+          path: ${{ runner.temp }}/inhuis-ios-native/App.zip
+          if-no-files-found: error
+          retention-days: 2
+
   native-fullstack:
     name: Real Inhuis on iPhone simulator (isolated HTTPS) (${{ matrix.group }})
-    needs: preflight
+    needs: [preflight, native-app]
     strategy:
       fail-fast: false
       matrix:
@@ -181,9 +250,17 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: inhuis-ios-shared-app
+          path: ${{ runner.temp }}/inhuis-ios-native
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            packaging/ios-inhuis-probe/package-lock.json
+            frontend/package-lock.json
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -209,6 +286,7 @@ jobs:
       - name: Run independent real iOS functional group
         env:
           IOS_CI_GROUP: ${{ matrix.group }}
+          IOS_CI_PREBUILT_APP_ZIP: ${{ runner.temp }}/inhuis-ios-native/App.zip
         run: bash packaging/ios-inhuis-probe/fullstack/run.sh
       - name: Preserve native screenshots and verified checkpoint evidence
         if: always()

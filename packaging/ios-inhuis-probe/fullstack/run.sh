@@ -172,18 +172,32 @@ test "$(curl --silent --output /dev/null --write-out '%{http_code}' --cacert "$I
 # Generate a CI-only config in the disposable checkout; the committed app
 # remains the offline probe. No remote host, arbitrary URL or retailer bridge.
 cd "$probe"
-INHUIS_IOS_ENV=test INHUIS_IOS_TEST_SERVER_URL=https://127.0.0.1:18443 INHUIS_IOS_TEST_SERVER_HOST=127.0.0.1 INHUIS_IOS_CI_LOOPBACK=true node configure-test-server.mjs
-INHUIS_IOS_CI_LOOPBACK=true npm run build
-npx --no-install cap add ios --packagemanager SPM
-npx --no-install cap sync ios
-bash prepare-native-assets.sh
 APP_VERSION=$(node -p "require('./package.json').version")
 test -n "$APP_VERSION"
-xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$IOS_CI_TMP/native" CODE_SIGNING_ALLOWED=NO MARKETING_VERSION="$APP_VERSION" CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER:-1}" build
-app="$IOS_CI_TMP/native/Build/Products/Debug-iphonesimulator/App.app"
+# The shared build has only a public CI-loopback URL; no secrets or sessions.
+# Native/full also generate a project to compile the real XCUITest target.
+if [[ -z "${IOS_CI_PREBUILT_APP_ZIP:-}" || "$IOS_CI_GROUP" == native || "$IOS_CI_GROUP" == full ]]; then
+    INHUIS_IOS_ENV=test INHUIS_IOS_TEST_SERVER_URL=https://127.0.0.1:18443 INHUIS_IOS_TEST_SERVER_HOST=127.0.0.1 INHUIS_IOS_CI_LOOPBACK=true node configure-test-server.mjs
+    INHUIS_IOS_CI_LOOPBACK=true npm run build
+    npx --no-install cap add ios --packagemanager SPM
+    npx --no-install cap sync ios
+    bash prepare-native-assets.sh
+fi
+if [[ -n "${IOS_CI_PREBUILT_APP_ZIP:-}" ]]; then
+    test -f "$IOS_CI_PREBUILT_APP_ZIP"
+    mkdir -p "$IOS_CI_TMP/verified-app"
+    ditto -x -k "$IOS_CI_PREBUILT_APP_ZIP" "$IOS_CI_TMP/verified-app"
+    app="$IOS_CI_TMP/verified-app/App.app"
+else
+    xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$IOS_CI_TMP/native" CODE_SIGNING_ALLOWED=NO MARKETING_VERSION="$APP_VERSION" CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER:-1}" build
+    app="$IOS_CI_TMP/native/Build/Products/Debug-iphonesimulator/App.app"
+fi
+test -f "$app/Info.plist"
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = nl.inhuis.iosprobe
+test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")" = "$APP_VERSION"
 xcrun simctl install "$IOS_CI_DEVICE" "$app"
 xcrun simctl launch "$IOS_CI_DEVICE" nl.inhuis.iosprobe
+functional_start=$SECONDS
 # A stage that no longer advances is an actionable failure, not an eight-minute
 # generic timeout. Never print the DOM, cookies or application API responses.
 last_progress=""
@@ -207,6 +221,7 @@ for i in $(seq 1 240); do
     if [[ "$i" == 240 ]]; then echo 'Native checkpoint timeout'; exit 1; fi
     sleep 2
 done
+echo "INHUIS_IOS_GROUP_RUNTIME group=$IOS_CI_GROUP setup_s=$functional_start ui_s=$((SECONDS-functional_start))"
 cat "$IOS_CI_TMP/proxy.log"
 screens_full="01-login 02-registration 03-onboarding 04-login-after-logout 05-dashboard 06-voorraad 07-bijna-op 08-instellingen 09-winkelen 10-instellingen-opslaan 11-meer 12-gevulde-voorraad 13-artikeldetail 14-uitpakken 15-uitpakken-verwerkt 16-kassa-bonnen 17-kassa-regel 18-kassa-goedgekeurd 19-bijna-op-gevuld 20-bijna-op-herberekend 21-netwerk-herstel"
 case "$IOS_CI_GROUP" in
@@ -345,3 +360,4 @@ grep -F '** TEST SUCCEEDED **' "$IOS_CI_EVIDENCE/native-xcuitest-output.txt"
 echo INHUIS_IOS_NATIVE_XCUITEST_KEYBOARD_LIFECYCLE_GREEN
 fi
 echo "INHUIS_IOS_GROUP_GREEN group=$IOS_CI_GROUP elapsed_seconds=$SECONDS"
+printf '{"group":"%s","setup_seconds":%d,"functional_and_verify_seconds":%d,"total_seconds":%d}\n' "$IOS_CI_GROUP" "$functional_start" "$((SECONDS-functional_start))" "$SECONDS" > "$IOS_CI_EVIDENCE/group-timing.json"
