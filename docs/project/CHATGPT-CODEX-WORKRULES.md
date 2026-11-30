@@ -114,3 +114,19 @@ herkomst; planning met ontbrekend bewijs moet fail-closed zijn. Registreer per
 run de wachttijd, voorbereiding, build, database, simulator, functionele en
 verificatieduur afzonderlijk, en beschouw streeftijden pas gehaald na meting.
 Verminder geen formele S/M/L-, P0-, security- of F7-dekking.
+
+### PO-uitzondering: tot drie parallelle iOS-functionele runners (PR #736)
+
+De eerder genoemde voorkeur voor één runner is geen maximum voor de volledige
+testketen. Bij onafhankelijke functionele groepen mag de planner maximaal drie
+gelijktijdige macOS-runners selecteren, uitsluitend met niet-lege groepsselecties
+en met `fail-fast: false`. De gemeenschappelijke database-/CA-/simulatorstart
+gebeurt eenmaal **per runner**, waarna elke groep een eigen schone databasekopie,
+opslag, sessie en appinstallatie ontvangt. Een gerichte herhaling van uitsluitend
+Uitpakken en Kassa deelt ze over twee runners. Alle zes groepen blijven vereist
+voor de exacte finale kandidaat. Groene carries vereisen exact geverifieerde
+bronrun, kandidaat, attempt en ongewijzigde relevante afhankelijkheden; de
+eindaggregatie moet ontbreken, duplicatie en statusconflicten fail-closed weigeren.
+Dezelfde native app mag op meerdere runners worden gebruikt als alleen de
+gevalideerde buildfingerprint overeenkomt. Linux- en native-compilatiegates
+lopen zelfstandig parallel na de goedkope preflight.

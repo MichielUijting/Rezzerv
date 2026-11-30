@@ -50,21 +50,33 @@ def audit(root=ROOT):
           "shared migrated test database": "inhuis_ios_template" in runtime and "createdb -U" in runtime and "dropdb -U" in runtime and "prepare_ci_template" in runner,
           "Linux real backend gate": "needs: [preflight, backend-startup, native-app]" in workflow and "linux_backend_startup.sh" in workflow and "start_ci_backend" in linux and "maintenance_operations" in linux and "linux_api_contract.py" in linux,
           "clean app group isolation": "simctl uninstall" in runner and "get_app_container" in runner,
-          "group selection": "IOS_CI_GROUPS_JSON: ${{ needs.preflight.outputs.groups }}" in workflow,
-          "shared setup evidence": "shared_setup_seconds" in runner and "inhuis-ios-group-results" in workflow,
+          "group selection": "IOS_CI_GROUPS_JSON: ${{ toJSON(matrix.groups) }}" in workflow and "fromJSON(needs.preflight.outputs.matrix)" in workflow,
+          "shared setup evidence": "shared_setup_seconds" in runner and "inhuis-ios-group-results-" in workflow,
           "fail-closed Draft": "return list(GROUPS), True, True" in planner,
           "failed groups included": "selected.update(failed)" in planner,
-          "full final test": 'return ["full"], True, True' in planner,
+          "full final test": 'return list(GROUPS), True, True, "final or manual:' in planner,
           "fingerprint toolchain": "xcodebuild -version" in workflow and "show-sdk-version" in workflow,
-          "fingerprint build recipe": 'shasum -a 256 "$GITHUB_WORKSPACE/.github/workflows/ios-inhuis-feasibility.yml"' in workflow,
+          "fingerprint build recipe": 'shasum -a 256 "$GITHUB_WORKSPACE/$path"' in workflow and 'fullstack/*|packaging/ios-inhuis-probe/probe.test.mjs' in workflow,
           "artifact caching": "actions/cache@v4" in workflow and "actions/download-artifact@v4" in workflow,
           "bundle identity": "CFBundleIdentifier" in workflow and "CFBundleShortVersionString" in workflow,
           "disposable database": "mktemp -d" in runner and "initdb -D" in runner,
           "complete group gate": "completed != STEPS" in server and "/__ios_probe/finish" in driver,
           "timings": "group-timing.json" in runner and "functional_start=$SECONDS" in runner,
+          "parallel three-shard ceiling": "fail-fast: false" in workflow and "fromJSON(needs.preflight.outputs.matrix)" in workflow and "def shard_matrix(groups)" in planner,
+          "no empty functional runner": '"include": [' in planner and "if row" in planner,
+          "independent technical validations": "native-app:" in workflow and "needs: preflight" in workflow,
+          "exact evidence aggregator": "aggregate-ios-proof:" in workflow and "aggregate.py" in workflow and "carry_proofs" in planner,
+          "runner-specific result identity": "inhuis-ios-group-results-${{ matrix.slot }}" in workflow and "IOS_CI_RUNNER_SLOT" in runner,
+          "no workflow hash in native build inputs": 'shasum -a 256 "$GITHUB_WORKSPACE/.github/workflows/ios-inhuis-feasibility.yml"' not in workflow,
           "error diagnostics": "native-stall.png" in runner and "native-driver-error.json" in server,
           "real authentication": "await authenticated(" in driver and "HTTPConnection" in server,
         }
+        if (entry.get("max_parallel_functional_runners") != 3
+                or not entry.get("exact_head_run_attempt_and_group_aggregation")
+                or not entry.get("source_lineage_provenance_for_carried_groups")
+                or not entry.get("fresh_group_database_app_and_session")
+                or not entry.get("final_all_independent_groups")):
+            errors.append("Required three-shard architecture contract missing")
         for name, valid in assertions.items():
             if not valid:
                 errors.append("Required architecture missing: "+name)

@@ -20,6 +20,10 @@ class PolicyTest(unittest.TestCase):
             b'{"inventory_id":"p0-unpacking-day-article-inventory","article_name":"Bananen","event_type":"adjustment","note":"Exact aantal aangepast via mobiel artikeldetail.","quantity":3.75}'))
         self.assertTrue(allowed_api("PUT", "/api/household/almost-out-settings"))
         self.assertTrue(allowed_api("POST", "/api/purchase-import-batches/p0-unpacking-day-article-batch/process"))
+        review = "/api/purchase-import-lines/p0-unpacking-day-article-line/review"
+        self.assertTrue(allowed_api("POST", review, b'{"review_decision":"selected"}'))
+        self.assertFalse(allowed_api("POST", review, b'{"review_decision":"approved"}'))
+        self.assertFalse(allowed_api("POST", "/api/purchase-import-lines/other/review", b'{"review_decision":"selected"}'))
         self.assertFalse(allowed_api("POST", "/api/purchase-import-batches/other/process"))
         self.assertFalse(allowed_api("DELETE", "/api/shopping-list/items/../../other"))
         self.assertFalse(allowed_api("POST", "/api/shopping-list/complete?external=1"))

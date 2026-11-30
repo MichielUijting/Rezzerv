@@ -3,7 +3,7 @@ from unittest.mock import patch
 import io
 import json
 import zipfile
-from plan import DRIVER, NATIVE, GROUPS, classify_delta, changed_driver_groups, previous_failures, batch_jobs, previous_jobs
+from plan import DRIVER, NATIVE, RUNNER, GROUPS, classify_delta, changed_driver_groups, previous_failures, batch_jobs, previous_jobs, shard_matrix, same_functional_runner
 
 CODE = """async function run() {
  const shared = 1
@@ -20,6 +20,23 @@ run().catch(console.error)
 """
 
 class PlanContractTests(unittest.TestCase):
+    def test_parallel_runner_planning(self):
+        self.assertEqual(shard_matrix(["inventory", "kassa"])["include"],
+                         [{"slot": 1, "groups": ["inventory"]},
+                          {"slot": 2, "groups": ["kassa"]}])
+        shards = shard_matrix(list(GROUPS))["include"]
+        self.assertEqual(len(shards), 3)
+        self.assertEqual(shards[0]["groups"], ["account", "almost"])
+        self.assertEqual(shards[1]["groups"], ["native", "shopping"])
+        self.assertEqual(shards[2]["groups"], ["inventory", "kassa"])
+        self.assertEqual(classify_delta([".github/workflows/ios-inhuis-feasibility.yml"]), set())
+        before = "echo shared\nrun_group() (\n  echo run\n)\n# Independent group failures\necho old"
+        after = before.replace("echo old", "echo new")
+        self.assertTrue(same_functional_runner(before, after))
+        self.assertEqual(classify_delta([RUNNER], before_runner=before, after_runner=after), set())
+        self.assertIsNone(classify_delta([RUNNER], before_runner=before,
+                                        after_runner=after.replace("echo run", "echo changed")))
+
     def test_targeted_shopping(self):
         new = CODE.replace("shopping-input", "shopping-input-new")
         self.assertEqual(changed_driver_groups(CODE, new), {"shopping"})

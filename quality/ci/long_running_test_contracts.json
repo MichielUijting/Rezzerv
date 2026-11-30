@@ -48,12 +48,21 @@
       "per_group_timing": true,
       "diagnostics": true,
       "exception": "Mandatory direct iOS authority retains full Ready/dispatch exact-candidate coverage; Draft groups internal and fail-closed",
-      "shared_setup": "one disposable macOS runner; one migrated PostgreSQL template; separate clean clone and app container per group; individual results even on failure",
+      "shared_setup": "at most three independent disposable macOS runners; one migrated PostgreSQL template and CA within each runner; fresh PostgreSQL clone, app and session per group; one verified native build shared across runners; fail-closed exact candidate aggregation",
       "required_cheap_source_contract": "packaging/ios-inhuis-probe/fullstack/test_source_contracts.py",
       "ordered_checkpoint_retry": true,
       "redacted_operation_diagnostics": true,
       "required_linux_backend_gate": "backend-startup",
-      "shared_backend_runtime": "packaging/ios-inhuis-probe/fullstack/backend_runtime.sh"
+      "shared_backend_runtime": "packaging/ios-inhuis-probe/fullstack/backend_runtime.sh",
+      "max_parallel_functional_runners": 3,
+      "nonempty_dynamic_matrix": true,
+      "runner_local_shared_setup": true,
+      "fresh_group_database_app_and_session": true,
+      "backend_and_native_compilation_parallel_after_preflight": true,
+      "exact_head_run_attempt_and_group_aggregation": true,
+      "source_lineage_provenance_for_carried_groups": true,
+      "runner_capacity_and_duration_metrics": true,
+      "final_all_independent_groups": true
     }
   ]
 }

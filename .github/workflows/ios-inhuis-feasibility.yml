@@ -25,6 +25,8 @@ jobs:
       device: ${{ steps.plan.outputs.device }}
       simulator: ${{ steps.plan.outputs.simulator }}
       carried: ${{ steps.plan.outputs.carried }}
+      carry_proofs: ${{ steps.plan.outputs.carry_proofs }}
+      matrix: ${{ steps.plan.outputs.matrix }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -96,7 +98,7 @@ jobs:
           IOS_CI_BOOTSTRAP_PASSWORD: ci-only-${{ github.run_id }}-${{ github.run_attempt }}
         run: bash packaging/ios-inhuis-probe/fullstack/linux_backend_startup.sh
   simulator:
-    needs: [preflight, backend-startup]
+    needs: preflight
     if: needs.preflight.outputs.simulator == 'true'
     runs-on: macos-26
     timeout-minutes: 35
@@ -160,7 +162,7 @@ jobs:
           retention-days: 7
 
   device-compile:
-    needs: [preflight, backend-startup]
+    needs: preflight
     if: needs.preflight.outputs.device == 'true'
     name: Compile unsigned physical iPhone target (not installable)
     runs-on: macos-26
@@ -212,7 +214,7 @@ jobs:
 
   native-app:
     name: Source-fingerprinted unsigned HTTPS simulator app
-    needs: [preflight, backend-startup]
+    needs: preflight
     if: needs.preflight.outputs.groups != '[]'
     runs-on: macos-26
     timeout-minutes: 40
@@ -236,7 +238,6 @@ jobs:
             xcodebuild -version
             xcrun --sdk iphonesimulator --show-sdk-version
             printf '%s\n' 'unsigned-https-loopback-debug' 'https://127.0.0.1:18443'
-            shasum -a 256 "$GITHUB_WORKSPACE/.github/workflows/ios-inhuis-feasibility.yml"
             git -C "$GITHUB_WORKSPACE" ls-files -z packaging/ios-inhuis-probe | while IFS= read -r -d '' path; do
               case "$path" in
                 packaging/ios-inhuis-probe/fullstack/*|packaging/ios-inhuis-probe/probe.test.mjs) continue;;
@@ -282,9 +283,12 @@ jobs:
           retention-days: 2
 
   native-fullstack:
-    name: Real Inhuis on iPhone simulator (isolated HTTPS) - independent groups on one runner
+    name: iPhone functional shard (${{ matrix.slot }})
     needs: [preflight, backend-startup, native-app]
     if: needs.preflight.outputs.groups != '[]'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.preflight.outputs.matrix) }}
     runs-on: macos-26
     timeout-minutes: 65
     steps:
@@ -320,7 +324,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: frontend/dist
-          key: ios-frontend-dist-${{ runner.os }}-${{ runner.arch }}-node22-${{ hashFiles('frontend/src/**', 'frontend/public/**', 'frontend/package.json', 'frontend/package-lock.json', 'frontend/index.html', 'frontend/vite.config.*', '.github/workflows/ios-inhuis-feasibility.yml') }}
+          key: ios-frontend-dist-${{ runner.os }}-${{ runner.arch }}-node22-${{ hashFiles('frontend/src/**', 'frontend/public/**', 'frontend/package.json', 'frontend/package-lock.json', 'frontend/index.html', 'frontend/vite.config.*') }}
       - name: Build frontend only when source/toolchain fingerprint changed
         working-directory: frontend
         run: |
@@ -349,15 +353,16 @@ jobs:
           if ! test -x "$(brew --prefix postgresql@17)/bin/initdb"; then brew install postgresql@17; fi
       - name: Run selected independent groups with one shared CI setup
         env:
-          IOS_CI_GROUPS_JSON: ${{ needs.preflight.outputs.groups }}
-          IOS_CI_CARRY_GROUPS_JSON: ${{ needs.preflight.outputs.carried }}
+          IOS_CI_GROUPS_JSON: ${{ toJSON(matrix.groups) }}
+          IOS_CI_CARRY_GROUPS_JSON: '[]'
+          IOS_CI_RUNNER_SLOT: ${{ matrix.slot }}
           IOS_CI_PREBUILT_APP_ZIP: ${{ runner.temp }}/inhuis-ios-native/App.zip
         run: bash packaging/ios-inhuis-probe/fullstack/run.sh
       - name: Preserve native screenshots and verified checkpoint evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: inhuis-ios-fullstack-batch-${{ github.event.pull_request.head.sha || github.sha }}
+          name: inhuis-ios-fullstack-batch-${{ matrix.slot }}-${{ github.event.pull_request.head.sha || github.sha }}
           path: ${{ runner.temp }}/inhuis-ios-fullstack-evidence/
           if-no-files-found: warn
           retention-days: 7
@@ -366,7 +371,47 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: inhuis-ios-group-results
+          name: inhuis-ios-group-results-${{ matrix.slot }}
           path: ${{ runner.temp }}/inhuis-ios-fullstack-evidence/group-results.json
+          if-no-files-found: warn
+          retention-days: 7
+
+  aggregate-ios-proof:
+    name: Aggregate exact iPhone group evidence
+    needs: [preflight, backend-startup, native-app, native-fullstack]
+    if: always() && needs.preflight.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/download-artifact@v4
+        if: needs.preflight.outputs.groups != '[]'
+        with:
+          pattern: inhuis-ios-group-results-*
+          path: ${{ runner.temp }}/inhuis-ios-run-results
+          merge-multiple: false
+      - name: Validate every runner and all original green attestations
+        env:
+          IOS_CI_SELECTED: ${{ needs.preflight.outputs.groups }}
+          IOS_CI_CARRIED: ${{ needs.preflight.outputs.carried }}
+          IOS_CI_CARRY_PROOFS: ${{ needs.preflight.outputs.carry_proofs }}
+          IOS_CI_MATRIX: ${{ needs.preflight.outputs.matrix }}
+          IOS_CI_BACKEND_STATUS: ${{ needs.backend-startup.result }}
+          IOS_CI_APP_STATUS: ${{ needs.native-app.result }}
+          IOS_CI_FUNCTIONAL_STATUS: ${{ needs.native-fullstack.result }}
+          IOS_CI_RESULT_ROOT: ${{ runner.temp }}/inhuis-ios-run-results
+          IOS_CI_AGGREGATE_OUTPUT: ${{ runner.temp }}/inhuis-ios-aggregate/group-results.json
+          IOS_CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          python packaging/ios-inhuis-probe/fullstack/aggregate.py
+      - name: Publish compact independently verified proof
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: inhuis-ios-group-results
+          path: ${{ runner.temp }}/inhuis-ios-aggregate/group-results.json
           if-no-files-found: warn
           retention-days: 7

@@ -40,6 +40,14 @@ def allowed_api(method, target, body=b""):
         except (ValueError, UnicodeError):
             return False
     if not u.query:
+        # The real Uitpakken UI records a selected review decision before processing.
+        # Permit that one synthetic line and no generic review write.
+        if method == "POST" and path == "/api/purchase-import-lines/p0-unpacking-day-article-line/review":
+            import json
+            try:
+                return json.loads(body) == {"review_decision": "selected"}
+            except (ValueError, TypeError):
+                return False
         if method == "POST" and path in {
             "/api/receipts/f3-kassa-receipt-l4-review-uncertain/approve",
             "/api/receipts/f3-kassa-receipt-l4-review-financial/approve",

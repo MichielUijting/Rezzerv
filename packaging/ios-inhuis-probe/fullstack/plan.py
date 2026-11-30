@@ -13,6 +13,17 @@ from urllib.parse import quote
 GROUPS = ("account", "shopping", "inventory", "kassa", "almost", "native")
 DRIVER = "packaging/ios-inhuis-probe/fullstack/driver.js"
 NATIVE = "packaging/ios-inhuis-probe/fullstack/NativeInputUITests.swift"
+RUNNER = "packaging/ios-inhuis-probe/fullstack/run.sh"
+# Changes to these files must pass the cheap preflight but do not alter a
+# functional group's existing runtime inputs or its persisted data.
+ORCHESTRATION_ONLY = frozenset({
+    ".github/workflows/ios-inhuis-feasibility.yml",
+    "packaging/ios-inhuis-probe/fullstack/plan.py",
+    "packaging/ios-inhuis-probe/fullstack/aggregate.py",
+    "quality/ci/long_running_test_contracts.json",
+    "quality/ci/validate_long_running_test_contracts.py",
+    "AGENTS.md", "docs/project/CHATGPT-CODEX-WORKRULES.md",
+})
 STAGE_GROUP = {
     **dict.fromkeys(("initial", "register", "after-onboarding", "logout",
         "login-after-logout", "dashboard", "inventory", "almost-out", "settings"), "account"),
@@ -78,7 +89,15 @@ def known_module_impact(path):
             return set(groups)
     return None
 
-def classify_delta(paths, before=None, after=None):
+def same_functional_runner(before, after):
+    """Only proof packaging after the group's closing subshell may change."""
+    marker = "\n)\n# Independent group failures"
+    if not before or not after or marker not in before or marker not in after:
+        return False
+    return before.split(marker, 1)[0] == after.split(marker, 1)[0]
+
+
+def classify_delta(paths, before=None, after=None, before_runner=None, after_runner=None):
     selected = set()
     for path in paths:
         if path == NATIVE:
@@ -88,6 +107,11 @@ def classify_delta(paths, before=None, after=None):
             if group is None:
                 return None
             selected.update(group)
+        elif path == RUNNER and same_functional_runner(before_runner, after_runner):
+            # The shared setup, group code, and isolation are byte-identical.
+            continue
+        elif path in ORCHESTRATION_ONLY:
+            continue
         elif re.fullmatch(r'packaging/ios-inhuis-probe/fullstack/test_[A-Za-z0-9_-]+[.]py', path):
             # Pure test-side additions never change the production simulator.
             continue
@@ -110,51 +134,97 @@ def api(path, token):
 
 
 def batch_jobs(run, jobs):
-    """Read only the compact status artifact from the exact previous head/run."""
-    if not any("independent groups on one runner" in j.get("name","") for j in jobs):
+    """Accept legacy one-runner proof or a validated three-shard aggregation.
+
+    A carried name by itself is never green. New carried proof references must
+    identify a previously executed successful group on an unchanged lineage.
+    """
+    old = [j for j in jobs if "independent groups on one runner" in j.get("name", "")]
+    shards = [j for j in jobs if "iPhone functional shard (" in j.get("name", "")]
+    aggregation = [j for j in jobs if j.get("name") == "Aggregate exact iPhone group evidence"]
+    if not old and not shards and not aggregation:
         return jobs
-    repo,token=os.environ["GITHUB_REPOSITORY"],os.environ["GH_TOKEN"]
-    records=api(f"/repos/{repo}/actions/runs/{run['id']}/artifacts?name=inhuis-ios-group-results",token)["artifacts"]
-    if len(records)!=1 or records[0].get("expired") or records[0].get("size_in_bytes",0)>65536:
+    if len(old) > 1 or len(shards) > 3 or (old and shards):
         return None
-    endpoint=os.environ.get("GITHUB_API_URL","https://api.github.com")
-    request=Request(f"{endpoint}/repos/{repo}/actions/artifacts/{records[0]['id']}/zip",
-        headers={"Accept":"application/vnd.github+json","User-Agent":"inhuis-ios-ci-planner"})
-    # Do not forward the GitHub credential to the artifact storage redirect.
-    request.add_unredirected_header("Authorization","Bearer "+token)
-    with urlopen(request,timeout=15) as response:
-        payload=response.read(65537)
-    if len(payload)>65536:
+    repo, token = os.environ["GITHUB_REPOSITORY"], os.environ["GH_TOKEN"]
+    records = api(f"/repos/{repo}/actions/runs/{run['id']}/artifacts?name=inhuis-ios-group-results", token)["artifacts"]
+    if len(records) != 1 or records[0].get("expired") or not 0 < records[0].get("size_in_bytes", 0) <= 65536:
+        return None
+    endpoint = os.environ.get("GITHUB_API_URL", "https://api.github.com")
+    request = Request(f"{endpoint}/repos/{repo}/actions/artifacts/{records[0]['id']}/zip",
+        headers={"Accept": "application/vnd.github+json", "User-Agent": "inhuis-ios-ci-planner"})
+    request.add_unredirected_header("Authorization", "Bearer " + token)
+    with urlopen(request, timeout=15) as response:
+        payload = response.read(65537)
+    if len(payload) > 65536:
         return None
     with zipfile.ZipFile(io.BytesIO(payload)) as archive:
-        if archive.namelist()!=["group-results.json"] or archive.getinfo("group-results.json").file_size>65536:
+        if archive.namelist() != ["group-results.json"] or archive.getinfo("group-results.json").file_size > 65536:
             return None
-        summary=json.loads(archive.read("group-results.json"))
-    if summary["head"]!=run["head_sha"] or summary["run_id"]!=str(run["id"]):
+        summary = json.loads(archive.read("group-results.json"))
+    if summary["head"] != run["head_sha"] or summary["run_id"] != str(run["id"]):
         return None
-    selected,carried,results=summary["selected"],summary["carried"],summary["results"]
-    if not isinstance(selected,list) or not isinstance(carried,list) or set(selected)&set(carried):
-        return None
-    if set(selected)|set(carried)!=set(GROUPS) or set(results)!=set(selected):
-        return None
-    batch=[j for j in jobs if "independent groups on one runner" in j.get("name","")]
-    if len(batch)!=1 or batch[0].get("conclusion") not in ("success","failure"):
+    selected, carried, results = summary["selected"], summary["carried"], summary["results"]
+    if (not isinstance(selected, list) or not isinstance(carried, list)
+            or len(selected) != len(set(selected)) or len(carried) != len(set(carried))
+            or set(selected) & set(carried) or set(selected) | set(carried) != set(GROUPS)
+            or set(results) != set(selected)):
         return None
     if any(type(results[g].get("exit_code")) is not int for g in selected):
         return None
-    has_failed=any(results[g]["exit_code"]!=0 for g in selected)
-    if has_failed!=(batch[0]["conclusion"]=="failure"):
+    has_failed = any(results[g]["exit_code"] != 0 for g in selected)
+    if old:
+        if len(old) != 1 or old[0].get("conclusion") not in ("success", "failure"):
+            return None
+        if has_failed != (old[0]["conclusion"] == "failure"):
+            return None
+    if shards or aggregation:
+        if len(aggregation) != 1 or aggregation[0].get("conclusion") not in ("success", "failure"):
+            return None
+        if any(j.get("conclusion") not in ("success", "failure") for j in shards):
+            return None
+        if has_failed and not any(j.get("conclusion") == "failure" for j in shards):
+            return None
+        if not has_failed and any(j.get("conclusion") != "success" for j in shards):
+            return None
+        if has_failed != (aggregation[0]["conclusion"] == "failure"):
+            return None
+        if summary.get("run_attempt") != int(run.get("run_attempt", 1)):
+            return None
+    provenance = summary.get("provenance", {})
+    if not isinstance(provenance, dict):
         return None
-    others=[dict(j) for j in jobs if j not in batch]
-    # Packaging jobs may only be skipped by a successful, proven Draft plan.
+    others = [dict(j) for j in jobs if j not in old and j not in shards and j not in aggregation]
     for j in others:
-        if j.get("conclusion")=="skipped" and (j.get("name")=="simulator" or "Compile unsigned physical iPhone" in j.get("name","")):
-            j["conclusion"]="success"
-    # The previous schema carried a group name but no originating green-run
-    # attestation. It is NOT proof of success on the current source lineage.
-    # A direct green group can be carried; a name-only carry must run again.
-    return others+[{"name":"independent group ("+g+")",
-        "conclusion":"success" if g in selected and results[g]["exit_code"]==0 else "failure"} for g in GROUPS]
+        if j.get("conclusion") == "skipped" and (j.get("name") == "simulator" or "Compile unsigned physical iPhone" in j.get("name", "")):
+            j["conclusion"] = "success"
+    groups = []
+    for group in GROUPS:
+        passed = group in selected and results[group]["exit_code"] == 0
+        origin = None
+        if passed:
+            origin = {"head": run["head_sha"], "run_id": str(run["id"]),
+                      "run_attempt": int(run.get("run_attempt", 1))}
+        elif group in carried:
+            proof = provenance.get(group)
+            if (isinstance(proof, dict) and re.fullmatch(r"[a-f0-9]{40}", str(proof.get("head", "")))
+                    and str(proof.get("run_id", "")).isdigit()
+                    and type(proof.get("run_attempt")) is int and proof["run_attempt"] >= 1):
+                try:
+                    git("merge-base", "--is-ancestor", proof["head"], run["head_sha"])
+                    paths = git("diff", "--name-only", proof["head"], run["head_sha"]).splitlines()
+                    before = git("show", proof["head"] + ":" + DRIVER) if DRIVER in paths else None
+                    after = git("show", run["head_sha"] + ":" + DRIVER) if DRIVER in paths else None
+                    before_runner = git("show", proof["head"] + ":" + RUNNER) if RUNNER in paths else None
+                    after_runner = git("show", run["head_sha"] + ":" + RUNNER) if RUNNER in paths else None
+                    impact = classify_delta(paths, before, after, before_runner, after_runner)
+                    if impact is not None and group not in impact:
+                        passed, origin = True, proof
+                except (OSError, ValueError, subprocess.CalledProcessError):
+                    pass
+        groups.append({"name": f"independent group ({group})",
+                       "conclusion": "success" if passed else "failure", "proof": origin})
+    return others + groups
 
 def previous_jobs(head):
     """Use the newest completed ancestor with real group evidence.
@@ -215,10 +285,26 @@ def previous_failures(jobs):
 def git(*args):
     return subprocess.check_output(["git", *args], text=True, stderr=subprocess.DEVNULL).strip()
 
+def shard_matrix(groups):
+    """At most three non-empty macOS runners, with two fixes run concurrently."""
+    chosen = set(groups)
+    if not chosen <= set(GROUPS) or len(chosen) != len(groups):
+        raise ValueError("Invalid group selection")
+    if len(groups) <= 3:
+        allocations = [[g] for g in groups]
+    else:
+        allocations = [[g for g in slot if g in chosen]
+                       for slot in (("account", "almost"), ("native", "shopping"),
+                                    ("inventory", "kassa"))]
+    return {"include": [{"slot": i + 1, "groups": row}
+                        for i, row in enumerate(allocations) if row]}
+
+
 def plan():
     if os.environ.get("GITHUB_EVENT_NAME") != "pull_request" or os.environ.get(
         "IOS_CI_IS_DRAFT", "").lower() != "true":
-        return ["full"], True, True, "final or manual: complete proof"
+        return list(GROUPS), True, True, "final or manual: exact-candidate complete proof", {}
+    fallback = (list(GROUPS), True, True, "no completed ancestor with valid group proof", {})
     try:
         head = git("rev-parse", "HEAD")
         parents = git("rev-list", "--parents", "-n", "1", "HEAD").split()[1:]
@@ -226,36 +312,56 @@ def plan():
             raise ValueError("invalid parent or head")
         evidence = previous_jobs(head)
         if evidence is None:
-            return list(GROUPS), True, True, "no completed ancestor with valid group proof"
+            return fallback
         jobs, anchor = evidence
         paths = git("diff", "--name-only", anchor, head).splitlines()
         before = git("show", anchor + ":" + DRIVER) if DRIVER in paths else None
         after = Path(DRIVER).read_text() if DRIVER in paths else None
-        selected = classify_delta(paths, before, after)
+        before_runner = git("show", anchor + ":" + RUNNER) if RUNNER in paths else None
+        after_runner = Path(RUNNER).read_text() if RUNNER in paths else None
+        selected = classify_delta(paths, before, after, before_runner, after_runner)
         failed = previous_failures(jobs)
         if selected is None or failed is None:
-            return list(GROUPS), True, True, "unproven impact/prior result: all groups"
+            return list(GROUPS), True, True, "unproven impact/prior result: all groups", {}
         selected.update(failed)
+        origins = {g: j["proof"] for g in GROUPS for j in jobs
+                   if j.get("name") == f"independent group ({g})"
+                   and j.get("conclusion") == "success" and j.get("proof")}
+        # Never skip a group without explicit source-run attestation.
+        selected.update(set(GROUPS) - set(origins))
         physical_green = any("Compile unsigned physical iPhone" in j.get("name", "")
             and j.get("conclusion") == "success" for j in jobs)
         offline_green = any(j.get("name") == "simulator"
             and j.get("conclusion") == "success" for j in jobs)
-        return [g for g in GROUPS if g in selected], not physical_green, not offline_green, "targeted tests plus prior failures"
+        groups = [g for g in GROUPS if g in selected]
+        proof = {g: origins[g] for g in GROUPS if g not in selected}
+        return groups, not physical_green, not offline_green, "targeted tests plus prior failures", proof
     except (OSError, ValueError, subprocess.CalledProcessError):
-        return list(GROUPS), True, True, "planning error: all groups"
+        return list(GROUPS), True, True, "planning error: all groups", {}
+
 
 def main():
-    groups, device, simulator, reason = plan()
-    if any(g not in (*GROUPS, "full") for g in groups):
+    groups, device, simulator, reason, proof = plan()
+    if any(g not in GROUPS for g in groups):
         raise RuntimeError("Invalid plan")
     if not groups and reason != "targeted tests plus prior failures":
         raise RuntimeError("Unproven empty Draft selection")
-    carried = [g for g in GROUPS if g not in groups] if groups != ["full"] else []
+    carried = [g for g in GROUPS if g not in groups]
+    if set(carried) != set(proof):
+        raise RuntimeError("Carried groups require exact provenance")
+    matrix = shard_matrix(groups)
+    if [g for row in matrix["include"] for g in row["groups"]] != (
+            [g for row in (("account", "almost"), ("native", "shopping"), ("inventory", "kassa"))
+             for g in row if g in groups] if len(groups) > 3 else list(groups)):
+        raise RuntimeError("Incomplete matrix")
     values = dict(groups=json.dumps(groups, separators=(",", ":")),
                   carried=json.dumps(carried, separators=(",", ":")),
+                  carry_proofs=json.dumps(proof, separators=(",", ":")),
+                  matrix=json.dumps(matrix, separators=(",", ":")),
                   device=str(device).lower(), simulator=str(simulator).lower())
     print("INHUIS_IOS_DRAFT_PLAN", json.dumps({
-        "groups": groups, "device": device, "simulator": simulator, "reason": reason}))
+        "groups": groups, "carried": carried, "matrix": matrix,
+        "device": device, "simulator": simulator, "reason": reason}))
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as file:
             for key, value in values.items():

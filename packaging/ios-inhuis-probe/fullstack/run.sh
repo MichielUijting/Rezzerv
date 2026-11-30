@@ -399,7 +399,7 @@ import json,os,subprocess
 from pathlib import Path
 root=Path(os.environ["IOS_CI_BATCH_EVIDENCE"])
 selected=json.loads(os.environ["IOS_CI_GROUPS_JSON"])
-carried=json.loads(os.environ.get("IOS_CI_CARRY_GROUPS_JSON","[]"))
+carried=[]  # Carried groups are independently attested by the aggregate job.
 allowed={"account","shopping","inventory","kassa","almost","native"}
 assert isinstance(carried,list) and len(carried)==len(set(carried)) and set(carried)<=allowed and not set(carried)&set(selected)
 results={}
@@ -412,7 +412,8 @@ for group in selected:
     assert result["group"]==group and type(result["exit_code"]) is int
     results[group]=result
 summary={"head":subprocess.check_output(["git","rev-parse","HEAD"],text=True,cwd=os.environ["GITHUB_WORKSPACE"]).strip(),
-    "run_id":os.environ["GITHUB_RUN_ID"],"selected":selected,"carried":carried,"results":results,
+    "run_id":os.environ["GITHUB_RUN_ID"],"run_attempt":int(os.environ["GITHUB_RUN_ATTEMPT"]),
+    "slot":int(os.environ["IOS_CI_RUNNER_SLOT"]),"selected":selected,"carried":carried,"results":results,
     "shared_setup_seconds":int(os.environ["IOS_CI_SHARED_SETUP_SECONDS"]),
     "batch_seconds":int(os.environ["IOS_CI_BATCH_SECONDS"]),
     "timings":{g:json.loads((root/g/"group-timing.json").read_text()) for g in selected

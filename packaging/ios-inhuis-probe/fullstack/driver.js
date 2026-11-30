@@ -528,7 +528,12 @@ async function run() {
     const selection = await element('receipt-line-select-'+line)
     if (!selection.checked) selection.click()
     await click('receipt-process-button')
-    const dialog = await waitFor(()=>Array.from(document.querySelectorAll('[role="dialog"]')).find(x=>visible(x)&&/Verwerking afgerond|Geselecteerde artikelen verwerkt/.test(x.textContent)),'unpack confirmation')
+    // A denied test-proxy write is an error, never a successful processing acknowledgement.
+    const dialog = await waitFor(() => {
+      const current = Array.from(document.querySelectorAll('[role="dialog"]')).find(visible)
+      if (current && /Fout|Verwerking deels mislukt/.test(current.textContent)) throw Error('Unpack reported an error instead of processing')
+      return current && /Verwerking afgerond|Geselecteerde artikelen verwerkt/.test(current.textContent) && current
+    },'unpack confirmation')
     const ok = Array.from(dialog.querySelectorAll('button')).find(x=>x.textContent.trim()==='OK')
     if (!ok) throw Error('Unpack confirmation missing')
     ok.click()
@@ -564,25 +569,31 @@ async function run() {
     const firstOpen = await waitFor(() => { const b = firstCard.querySelector('button.rz-mobile-unpack-main'); return visible(b) && !b.disabled && b }, 'Kassa first receipt open')
     firstOpen.click()
     await element('mobile-kassa-detail')
-    let input = null
-    for (let i = 0; i < 20 && !input; i++) {
-      input = Array.from(document.querySelectorAll('.rz-mobile-kassa-edit-line input[type="text"]'))
-        .find(x => x.value.trim().toLowerCase() === original.trim().toLowerCase())
-      if (input) break
+    // Text is not an identity: two receipt lines may contain the same product name.
+    const target = () => id('mobile-kassa-line-'+lineId)
+    for (let i = 0; i < 20 && !visible(target()); i++) {
       const next = Array.from(document.querySelectorAll('[aria-label="Paginering Bonregels"] button'))
         .find(x => x.textContent.trim() === '+' && !x.disabled)
       if (!next) break
       next.click()
-      await sleep(300)
+      await waitFor(() => document.querySelector('[aria-label="Paginering Bonregels"]'), 'Kassa next page loaded')
+      await sleep(250)
     }
-    if (!input) throw Error('Canonical Kassa review line not visible')
+    const exactRow = await element('mobile-kassa-line-'+lineId)
+    const input = exactRow.querySelector('input[type="text"]')
+    if (!(input instanceof HTMLInputElement) || input.value.trim().toLowerCase() !== original.trim().toLowerCase())
+      throw Error('Canonical Kassa review line identity or label mismatch')
+    const corrected = original+' - iOS gecontroleerd'
     input.focus()
-    await fillNode(input, original+' - iOS gecontroleerd')
+    await fillNode(input, corrected)
     input.blur()
     const receipt = async (id) => json('/api/receipts/'+encodeURIComponent(id))
     const receiptLines = r => Array.isArray(r?.lines) ? r.lines : Array.isArray(r?.receipt_lines) ? r.receipt_lines : []
-    await waitFor(async () => receiptLines(await receipt(uncertain)).some(x =>
-      String(x.id || x.receipt_line_id) === String(lineId) && x.is_validated === true), 'Kassa line PATCH')
+    await waitFor(async () => {
+      const saved = receiptLines(await receipt(uncertain)).find(x => String(x.id || x.receipt_line_id) === String(lineId))
+      return saved?.is_validated === true
+        && String(saved?.corrected_raw_label || saved?.display_label || saved?.raw_label || '') === corrected
+    }, 'Kassa line PATCH')
     await checkpoint('17-kassa-regel')
     const button = (name) => Array.from(document.querySelectorAll('main button'))
       .find(x => visible(x) && !x.disabled && x.textContent.trim() === name)

@@ -372,3 +372,13 @@ gecontroleerd. Een gerichte mislukking wordt eerst op de goedkoopste relevante t
 onderzocht. Hergebruik van groene resultaten vereist traceerbare bewijsherkomst en
 ongewijzigde relevante afhankelijkheden; ontbrekend of ongeldig bewijs is nooit groen.
 Behoud de volledige exacte eindkandidaatacceptatie voor risiconiveau L.
+
+**iOS-autoriteit PR #736:** Maximaal drie niet-lege parallelle functionele macOS-runners
+zijn toegestaan wanneer een gemeenschappelijke runner onnodig serieel is.
+Binnen iedere runner blijven één migratie-/simulatorvoorbereiding en afzonderlijke
+schone groepsdatabases, sessies en appinstallaties verplicht. Onafhankelijke
+native-compilatie en Linux-validatie starten na goedkope preflight parallel.
+Elke runner publiceert een uniek resultaat; een afzonderlijke finale aggregatie
+weigert ontbrekende/dubbele resultaten, andere head-/run-/attemptidentiteit of
+onbewezen groene carries. Op de definitieve kandidaat blijven alle zes groepen
+verplicht. Meet naast doorlooptijd ook de totale runnercapaciteit.
