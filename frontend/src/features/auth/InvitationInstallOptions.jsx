@@ -13,10 +13,13 @@ function isInstalled() {
   return Boolean(window.matchMedia?.('(display-mode: standalone)').matches || window.navigator.standalone)
 }
 
-export default function InvitationInstallOptions() {
+export default function InvitationInstallOptions({ encodedToken }) {
   const [installPrompt, setInstallPrompt] = useState(() => deferredInstallPrompt)
   const [installed, setInstalled] = useState(isInstalled)
   const [installPending, setInstallPending] = useState(false)
+  const [prepared, setPrepared] = useState(false)
+  const [prepareError, setPrepareError] = useState(false)
+  const [nativeShell, setNativeShell] = useState(() => Boolean(window.__inhuisNativeShell))
   const isAppleMobile = /iPad|iPhone|iPod/.test(window.navigator.userAgent)
 
   useEffect(() => {
@@ -28,16 +31,33 @@ export default function InvitationInstallOptions() {
       setInstalled(true)
       setInstallPrompt(null)
     }
+    const onNativeShell = () => setNativeShell(true)
+    window.addEventListener('inhuis-native-shell-ready', onNativeShell)
     window.addEventListener('beforeinstallprompt', onPrompt)
     window.addEventListener('appinstalled', onInstalled)
     return () => {
+      window.removeEventListener('inhuis-native-shell-ready', onNativeShell)
       window.removeEventListener('beforeinstallprompt', onPrompt)
       window.removeEventListener('appinstalled', onInstalled)
     }
   }, [])
 
+  async function prepareInstallation() {
+    setInstallPending(true)
+    setPrepareError(false)
+    try {
+      const result = await fetch('/api/household/invitations/accept/' + encodedToken + '/prepare-install', {
+        method: 'POST', credentials: 'same-origin', cache: 'no-store',
+        headers: { 'X-Inhuis-Install': '1', Accept: 'application/json' },
+      })
+      if (!result.ok) throw Error('prepare failed')
+      setPrepared(true)
+    } catch { setPrepareError(true) }
+    finally { setInstallPending(false) }
+  }
+
   async function requestInstallation() {
-    if (!installPrompt) return
+    if (!installPrompt || !prepared) return
     const event = installPrompt
     deferredInstallPrompt = null
     setInstallPrompt(null)
@@ -54,14 +74,20 @@ export default function InvitationInstallOptions() {
 
   return (
     <section data-testid="invitation-install-options" aria-label="Inhuis installeren" style={{ display: 'grid', gap: 8, marginBottom: 16 }}>
-      {installed ? (
+      {installed || nativeShell ? (
         <p data-testid="invitation-already-installed">Je gebruikt de geïnstalleerde Inhuis-app.</p>
       ) : (
         <>
           <p style={{ margin: 0 }}>
             Je kunt Inhuis op je apparaat installeren of direct in de browser gebruiken. Installeren vereist jouw toestemming.
           </p>
-          {installPrompt ? (
+          {!prepared && window.isSecureContext ? (
+            <Button type="button" onClick={prepareInstallation} disabled={installPending} data-testid="invitation-prepare-install">
+              {installPending ? 'Bezig…' : 'Installatie voorbereiden'}
+            </Button>
+          ) : null}
+          {prepareError ? <p>Installatieoverdracht kon niet worden voorbereid. Probeer opnieuw of ga hier verder.</p> : null}
+          {prepared && installPrompt ? (
             <Button type="button" onClick={requestInstallation} disabled={installPending} data-testid="invitation-install-button">
               {installPending ? 'Installatie openen…' : 'Inhuis installeren'}
             </Button>
@@ -77,8 +103,8 @@ export default function InvitationInstallOptions() {
             </p>
           )}
           <p style={{ margin: 0 }}>
-            Blijf op deze uitnodigingspagina voor het aanmelden. Als de geïnstalleerde app op het inlogscherm start,
-            open dan deze uitnodigingslink opnieuw in de app of browser.
+            {prepared ? 'Open Inhuis binnen 15 minuten na installatie. De uitnodiging wordt hervat als de browser de beveiligde gegevens deelt.' : 'Bereid de installatie voor om de uitnodiging bij de eerste start te hervatten.'}
+            {' '}Als het platform geen gegevens deelt, open de oorspronkelijke uitnodigingslink opnieuw. Voor de Android-testapp kun je de link ook in het beveiligde startscherm plakken.
           </p>
         </>
       )}

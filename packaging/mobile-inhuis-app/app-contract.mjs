@@ -63,3 +63,16 @@ export function lidlNativeEventAllowed(event, run, data) {
     data.data && INHUIS_NATIVE_LIDL_TYPES.includes(data.data.type) &&
     data.data.request_id === run.requestId)
 }
+
+// A user may explicitly paste an invitation into the Android setup screen.
+// A previously configured origin may never be silently replaced by the link.
+export function secureInvitationUrl(value, trustedOrigin = null) {
+  try {
+    const url = new URL(String(value || '').trim())
+    const origin = secureInhuisUrl(url.origin)
+    if (!origin || url.username || url.password || url.search || url.hash ||
+        !/^\/uitnodiging\/[A-Za-z0-9_-]{43}$/.test(url.pathname) ||
+        (trustedOrigin && origin !== trustedOrigin)) return null
+    return { origin, url: origin + url.pathname }
+  } catch { return null }
+}

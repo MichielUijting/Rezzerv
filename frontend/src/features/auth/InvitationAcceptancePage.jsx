@@ -30,6 +30,7 @@ export default function InvitationAcceptancePage() {
     let cancelled = false
     async function load() {
       setLoading(true)
+      setPreview(null)
       setError('')
       try {
         const response = await fetch(`/api/household/invitations/accept/${encodedToken}`, {
@@ -42,7 +43,10 @@ export default function InvitationAcceptancePage() {
           setMode(data?.account_exists ? 'login' : 'register')
         }
       } catch (err) {
-        if (!cancelled) setError(err?.message || 'Deze uitnodiging is niet geldig.')
+        if (!cancelled) {
+          setPreview(null)
+          setError(err?.message || 'Deze uitnodiging is niet geldig.')
+        }
       } finally {
         if (!cancelled) setLoading(false)
       }
@@ -165,7 +169,7 @@ export default function InvitationAcceptancePage() {
                   data-testid="invitation-household-readonly"
                 />
                 <p>De naam van het huishouden is door de uitnodigende beheerder ingesteld en kan hier niet worden gewijzigd.</p>
-                <InvitationInstallOptions />
+                <InvitationInstallOptions key={encodedToken} encodedToken={encodedToken} />
 
                 {authenticatedCorrectAccount ? (
                   <div className="rz-form" data-testid="invitation-authenticated-actions">
@@ -203,7 +207,7 @@ export default function InvitationAcceptancePage() {
                     ) : (
                       <form className="rz-form" onSubmit={registerAndAccept} data-testid="invitation-register-form">
                         <p style={{ marginTop: 0 }}>
-                          Start Inhuis in het uitgenodigde huishouden. Er wordt geen extra leeg huishouden aangemaakt.
+                          Start Inhuis in het uitgenodigde huishouden; er wordt geen extra leeg huishouden aangemaakt.
                         </p>
                         <Input label="E-mail" type="email" value={email} onChange={(e) => setEmail(e.target.value)} required data-testid="invitation-register-email" />
                         <Input label="Wachtwoord" type="password" value={password} onChange={(e) => setPassword(e.target.value)} required data-testid="invitation-register-password" />

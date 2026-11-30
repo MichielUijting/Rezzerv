@@ -73,3 +73,8 @@ controleert de daadwerkelijke AndroidManifest-versienaam via de officiële aapt-
 Dit voorkomt dat de Android-installer een andere versie toont en maakt een
 correcte versiecode-volgorde mogelijk. Installatie over een bestaande app is
 nog steeds afhankelijk van een overeenkomende ondertekeningssleutel.
+
+
+## Huishouduitnodiging (PR 739)
+
+De bestaande Android-testapp accepteert na een expliciete gebruikersactie ook de volledige HTTPS-uitnodigingslink in het startscherm. Alleen de eerder geconfigureerde origin wordt geaccepteerd als die al bekend is; bij eerste gebruik is de expliciet ingevoerde link de gekozen server. Alleen de origin blijft bewaard, niet het uitnodigingstoken. Het WebView opent direct de servergestuurde uitnodigingsonboarding. Een APK-installatie of automatisch openen vanuit een bericht is hiermee nog niet bewezen: Android App Links vereisen een geverifieerd domein en vaste signing-identiteit; de huidige testdistributie heeft die productievoorziening nog niet. Geen custom URI-scheme met bearer token of onveilige HTTP-fallback.

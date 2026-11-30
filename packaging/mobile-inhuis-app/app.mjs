@@ -5,7 +5,7 @@ import {
   acceptJumboState, jumboTransition, jumboOpenLoginScript, acceptJumboAction,
 } from './probe.mjs'
 import {
-  secureInhuisUrl, validShellMessage, jumboNativeEventAllowed, lidlNativeEventAllowed,
+  secureInhuisUrl, secureInvitationUrl, validShellMessage, jumboNativeEventAllowed, lidlNativeEventAllowed,
   validNativeAhLaunch, nativeAhReturn,
 } from './app-contract.mjs'
 
@@ -612,15 +612,17 @@ async function handleLidlMessage(event) {
 
 async function startInhuis(url) {
   if (opening || inhuis) return
-  const origin = secureInhuisUrl(url)
-  if (!origin) { say('Voer het HTTPS-adres van Inhuis in, zonder extra pad of gegevens.'); return }
+  const stored = secureInhuisUrl(localStorage.getItem('inhuis-secure-origin'))
+  const invitation = secureInvitationUrl(url, stored)
+  const origin = invitation?.origin || secureInhuisUrl(url)
+  if (!origin) { say('Gebruik het beveiligde Inhuis-adres of een geldige uitnodigingslink van je bestaande Inhuis-omgeving.'); return }
   if (!Capacitor.isNativePlatform() || Capacitor.getPlatform() !== 'android') {
     say('Deze app kan uitsluitend als native Android-testapp starten.'); return
   }
   opening = true; button.disabled = true
   try {
     const view = await InAppBrowser.openWebView({
-      url: origin, javascriptBridgeOrigins: [origin],
+      url: invitation?.url || origin, javascriptBridgeOrigins: [origin],
       allowScreenshotsFromWebPage: false, preventDeeplink: true,
       persistWebViewData: true, visibleTitle: false,
       openBlankTargetInWebView: true,
@@ -628,7 +630,8 @@ async function startInhuis(url) {
     if (typeof view.id !== 'string' || !view.id) throw Error('Missing Inhuis WebView')
     inhuis = { id: view.id, origin, channel: crypto.randomUUID() }
     localStorage.setItem('inhuis-secure-origin', origin)
-    say('Inhuis geopend. Meld je aan bij Inhuis en kies Mijn winkelkoppelingen.')
+    input.value = origin
+    say(invitation ? 'Uitnodiging geopend. Volg de onboarding in Inhuis.' : 'Inhuis geopend. Meld je aan bij Inhuis en kies Mijn winkelkoppelingen.')
     await advertiseInhuisBridge()
   } catch {
     inhuis = null

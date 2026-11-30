@@ -67,6 +67,30 @@ import SettingsGuard from './SettingsGuard'
 import SuperuserGuard from './SuperuserGuard.jsx'
 import MobileAppChrome from '../MobileAppChrome.jsx'
 
+function InvitationStartupRoute() {
+  const navigate = useNavigate()
+  React.useEffect(() => {
+    let cancelled = false
+    async function resume() {
+      const standalone = Boolean(window.matchMedia?.('(display-mode: standalone)').matches || window.navigator.standalone)
+      let target = '/login'
+      if (standalone) {
+        try {
+          const result = await fetch('/api/household/invitations/accept/resume-install', {
+            credentials: 'same-origin', cache: 'no-store',
+          })
+          const data = result.ok ? await result.json() : null
+          if (/^\/uitnodiging\/[A-Za-z0-9_-]{43}$/.test(data?.invitation_path || '')) target = data.invitation_path
+        } catch { /* Ordinary login remains available. */ }
+      }
+      if (!cancelled) navigate(target, { replace: true })
+    }
+    void resume()
+    return () => { cancelled = true }
+  }, [navigate])
+  return null
+}
+
 function LoginRoute() {
   const navigate = useNavigate()
   async function handleLogin() {
@@ -217,7 +241,7 @@ const router = createBrowserRouter([
   { path: '/wachtwoord-herstellen', element: <ResetPasswordPage /> },
   { path: '/uitnodiging/:token', element: <InvitationAcceptancePage /> },
   { path: '/reset-session', element: <ResetSessionRoute /> },
-  { path: '/', element: <Navigate to="/login" replace /> },
+  { path: '/', element: <InvitationStartupRoute /> },
   { path: '/onboarding', element: <Protected><OnboardingRoute /></Protected> },
   { path: '/onboarding/winkels', element: <ProtectedPermission permission="household_settings.manage" message="Alleen de beheerder kan winkels aansluiten."><OnboardingStoresRoute /></ProtectedPermission> },
   { path: '/home', element: <Protected allowNone><HomePage /></Protected> },

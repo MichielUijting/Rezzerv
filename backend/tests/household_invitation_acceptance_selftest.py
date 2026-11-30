@@ -115,6 +115,25 @@ def run() -> int:
             assert 'household_id' not in body
         checks.append('public_preview_is_token_bound_and_minimally_disclosing')
 
+        with TestClient(app, base_url="https://testserver") as installer:
+            resume_url = "/api/household/invitations/accept/resume-install"
+            prepare_url = f"/api/household/invitations/accept/{existing_token}/prepare-install"
+            assert installer.get(resume_url).json()["invitation_path"] is None
+            assert installer.post(prepare_url).status_code == 403
+            assert installer.post(prepare_url, headers={"X-Inhuis-Install": "1", "Sec-Fetch-Site": "cross-site"}).status_code == 403
+            prepared = installer.post(prepare_url, headers={"X-Inhuis-Install": "1"})
+            assert prepared.status_code == 200, prepared.text
+            assert prepared.headers["cache-control"] == "no-store"
+            cookie = prepared.headers["set-cookie"].lower()
+            assert all(flag in cookie for flag in ("httponly", "secure", "samesite=strict", "max-age=900"))
+            assert existing_token not in prepared.text
+            resumed = installer.get(resume_url)
+            assert resumed.json()["invitation_path"] == "/uitnodiging/" + existing_token
+            assert resumed.headers["cache-control"] == "no-store"
+            assert installer.get(resume_url).json()["invitation_path"] is None
+            assert installer.get(f"/api/household/invitations/accept/{existing_token}").status_code == 200
+        checks.append("secure_install_handoff_is_short_lived_one_time_and_does_not_consume_invitation")
+
         wrong_session = _session(engine, 'wrong-user', 'hh-own')
         with TestClient(app) as wrong_client:
             _set_test_session_cookie(wrong_client, wrong_session)

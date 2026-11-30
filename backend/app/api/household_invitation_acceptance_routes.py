@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 from fastapi import APIRouter, HTTPException, Request, Response, status
 from pydantic import BaseModel, ConfigDict, field_validator
 from sqlalchemy.engine import Engine
@@ -27,6 +29,15 @@ from app.services.server_session_service import (
     resolve_server_session,
     rotate_active_household,
 )
+
+
+INSTALL_COOKIE = "inhuis_invitation_install"
+INSTALL_COOKIE_PATH = "/api/household/invitations/accept"
+INSTALL_TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_-]{43}")
+
+
+def _clear_install_cookie(response: Response) -> None:
+    response.delete_cookie(INSTALL_COOKIE, path=INSTALL_COOKIE_PATH, secure=True, httponly=True, samesite="strict")
 
 
 class InvitationRegistrationRequest(BaseModel):
@@ -89,8 +100,43 @@ def create_household_invitation_acceptance_router(
     configuration = configuration or session_api_configuration_from_environment()
     router = APIRouter(tags=["household-invitation-acceptance"])
 
+    @router.get("/api/household/invitations/accept/resume-install")
+    def resume_installation(request: Request, response: Response):
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        raw_token = request.cookies.get(INSTALL_COOKIE, "")
+        if not INSTALL_TOKEN_PATTERN.fullmatch(raw_token):
+            return {"invitation_path": None}
+        _clear_install_cookie(response)
+        try:
+            with engine.begin() as conn:
+                preview_household_invitation(conn, raw_token=raw_token)
+        except (InvitationNotFoundError, InvitationConflictError, InvitationTargetNotAllowedError):
+            return {"invitation_path": None}
+        return {"invitation_path": "/uitnodiging/" + raw_token}
+
+    @router.post("/api/household/invitations/accept/{raw_token}/prepare-install")
+    def prepare_installation(raw_token: str, request: Request, response: Response):
+        # Explicit same-origin script action only. Never transfer via query strings,
+        # localStorage, external app schemes, or a store referrer.
+        if request.headers.get("X-Inhuis-Install") != "1" or request.headers.get("Sec-Fetch-Site") not in (None, "same-origin"):
+            raise HTTPException(status_code=403, detail="Open de uitnodiging in Inhuis")
+        if not INSTALL_TOKEN_PATTERN.fullmatch(raw_token):
+            raise HTTPException(status_code=404, detail="Uitnodiging niet gevonden")
+        try:
+            with engine.begin() as conn:
+                preview_household_invitation(conn, raw_token=raw_token)
+            response.headers["Cache-Control"] = "no-store"
+            response.set_cookie(INSTALL_COOKIE, raw_token, max_age=900, path=INSTALL_COOKIE_PATH,
+                                secure=True, httponly=True, samesite="strict")
+            return {"ok": True}
+        except Exception as exc:
+            _raise_acceptance_http_error(exc)
+
     @router.get("/api/household/invitations/accept/{raw_token}")
-    def preview_invitation(raw_token: str, request: Request):
+    def preview_invitation(raw_token: str, request: Request, response: Response):
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Referrer-Policy"] = "no-referrer"
         try:
             with engine.begin() as conn:
                 preview = preview_household_invitation(conn, raw_token=raw_token)
@@ -143,6 +189,7 @@ def create_household_invitation_acceptance_router(
                 payload["active_household_name"] = accepted.household_name
                 payload["invitation_accepted"] = True
                 payload["membership_id"] = accepted.membership_id
+            _clear_install_cookie(response)
             _set_session_cookie(response, raw_new_session_id, configuration)
             return payload
         except HTTPException:
@@ -186,6 +233,7 @@ def create_household_invitation_acceptance_router(
                 session_payload["invitation_accepted"] = True
                 session_payload["membership_id"] = accepted.membership_id
                 session_payload["invitation_preview"] = invitation_preview
+            _clear_install_cookie(response)
             _set_session_cookie(response, raw_session_id, configuration)
             return session_payload
         except HTTPException:

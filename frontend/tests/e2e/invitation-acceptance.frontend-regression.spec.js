@@ -86,6 +86,8 @@ test('new-account invitation UI posts only to invitation-specific registration',
 
   await page.goto(`/uitnodiging/${newAccountToken}`)
   await expect(page.getByTestId('invitation-register-form')).toBeVisible()
+  await expect(page.getByTestId('invitation-household-readonly')).toHaveValue('Samen thuis')
+  await expect(page.getByTestId('invitation-household-readonly')).not.toBeEditable()
   await expect(page.getByText('er wordt geen extra leeg huishouden aangemaakt', { exact: false })).toBeVisible()
 
   await page.getByTestId('invitation-register-email').fill('new-person@example.com')
@@ -104,4 +106,23 @@ test('new-account invitation UI posts only to invitation-specific registration',
     password: 'NewPersonPassword123',
   })
   expect(genericRegistrationCalled).toBe(false)
+})
+
+
+test('standalone startup resumes only a valid prepared invitation', async ({ page }) => {
+  const token = 'a'.repeat(43)
+  await page.addInitScript(() => {
+    const original = window.matchMedia.bind(window)
+    window.matchMedia = query => query === '(display-mode: standalone)' ? { matches: true } : original(query)
+  })
+  await page.route('**/api/household/invitations/accept/resume-install', route => route.fulfill({
+    json: { invitation_path: '/uitnodiging/' + token },
+  }))
+  await page.route('**/api/household/invitations/accept/' + token, route => route.fulfill({
+    json: { status: 'pending', household_name: 'Samen thuis', account_exists: false, authenticated: false, invitee_email_masked: 'a***@example.com' },
+  }))
+  await page.goto('/')
+  await expect(page.getByTestId('invitation-household-readonly')).toHaveValue('Samen thuis')
+  await expect(page.getByTestId('invitation-register-form')).toBeVisible()
+  await expect(page.getByTestId('invitation-already-installed')).toBeVisible()
 })
