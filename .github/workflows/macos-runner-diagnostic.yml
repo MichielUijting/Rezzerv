@@ -1,0 +1,30 @@
+# TEST_LEVEL_PROVISIONAL: L — isolated CI diagnostic, not a release gate.
+name: Isolated macOS runner diagnostic
+on:
+  push:
+    branches:
+      - codex/diagnose-macos-runner-20261130
+    paths:
+      - .github/workflows/macos-runner-diagnostic.yml
+permissions: {}
+jobs:
+  same-runner:
+    name: macos-26 minimal probe
+    runs-on: macos-26
+    timeout-minutes: 3
+    steps:
+      - name: Report macOS and Xcode
+        run: |
+          echo RUNNER_ALLOCATED
+          sw_vers
+          xcodebuild -version
+  alternative-runner:
+    name: macos-15 minimal comparison
+    runs-on: macos-15
+    timeout-minutes: 3
+    steps:
+      - name: Report macOS and Xcode
+        run: |
+          echo RUNNER_ALLOCATED
+          sw_vers
+          xcodebuild -version
