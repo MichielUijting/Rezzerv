@@ -96,7 +96,7 @@ jobs:
           IOS_CI_BOOTSTRAP_PASSWORD: ci-only-${{ github.run_id }}-${{ github.run_attempt }}
         run: bash packaging/ios-inhuis-probe/fullstack/linux_backend_startup.sh
   simulator:
-    needs: preflight
+    needs: [preflight, backend-startup]
     if: needs.preflight.outputs.simulator == 'true'
     runs-on: macos-26
     timeout-minutes: 35
@@ -160,7 +160,7 @@ jobs:
           retention-days: 7
 
   device-compile:
-    needs: preflight
+    needs: [preflight, backend-startup]
     if: needs.preflight.outputs.device == 'true'
     name: Compile unsigned physical iPhone target (not installable)
     runs-on: macos-26

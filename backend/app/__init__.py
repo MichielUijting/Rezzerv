@@ -44,9 +44,11 @@ def install_runtime_compatibility_patches(module) -> None:
         return
 
     def cleanup_diagnosis():
-        if not has_canonical_receipt_parser_diagnosis_routes(module.app):
-            raise RuntimeError("Canonical receipt diagnosis routes missing")
-        deduplicate_receipt_parser_diagnosis_routes(module.app)
+        # The old parser-diagnosis endpoints are no longer mounted by the
+        # active application. This is optional legacy duplicate cleanup, not
+        # a required startup route. Never mount or remove a sole legacy route.
+        if has_canonical_receipt_parser_diagnosis_routes(module.app):
+            deduplicate_receipt_parser_diagnosis_routes(module.app)
 
     # Three optional parser imports in the old polling code no longer exist.
     # Retain the two extant compatibility shims. Inventory wrapping precedes
