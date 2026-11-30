@@ -8,6 +8,18 @@ final class InhuisNativeUITests: XCTestCase {
         continueAfterFailure = false
     }
 
+    // Real taps and keystrokes, with explicit keyboard and field-value proof.
+    private func focusKeyboard(_ field: XCUIElement, in app: XCUIApplication) {
+        XCTAssertTrue(field.waitForExistence(timeout: 20), "Native input missing")
+        XCTAssertTrue(field.isHittable, "Native input is not hittable")
+        field.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let keyboard = app.keyboards.firstMatch
+        if !keyboard.waitForExistence(timeout: 5) {
+            field.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        }
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 10), "Native iOS keyboard did not open")
+    }
+
     func testNativeKeyboardAndSessionResume() throws {
         let app = XCUIApplication(bundleIdentifier: "nl.inhuis.iosprobe")
         app.launch()
@@ -20,10 +32,12 @@ final class InhuisNativeUITests: XCTestCase {
         let more = app.buttons["Meer"]
         if password.waitForExistence(timeout: 10) {
             XCTAssertTrue(email.exists, "Login email field missing")
-            email.tap()
-            email.typeText(NativeFixture.email)
-            password.tap()
-            password.typeText(NativeFixture.password)
+            focusKeyboard(email, in: app)
+            app.typeText(NativeFixture.email)
+            XCTAssertTrue((email.value as? String) == NativeFixture.email, "Native login email was not entered exactly")
+            focusKeyboard(password, in: app)
+            app.typeText(NativeFixture.password)
+            XCTAssertTrue(((password.value as? String) ?? "").count >= NativeFixture.password.count, "Native password input was not populated")
             let submit = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Inloggen")).firstMatch
             XCTAssertTrue(submit.waitForExistence(timeout: 10), "Login action missing")
             submit.tap()
@@ -42,10 +56,9 @@ final class InhuisNativeUITests: XCTestCase {
             }
         }
         XCTAssertTrue(search.waitForExistence(timeout: 20), "Real Almost-out search input missing")
-        search.tap()
         let keyboard = app.keyboards.firstMatch
-        XCTAssertTrue(keyboard.waitForExistence(timeout: 10), "Native iOS keyboard did not open")
-        search.typeText("iOS")
+        focusKeyboard(search, in: app)
+        app.typeText("iOS")
         XCTAssertTrue(String(describing: search.value ?? "").contains("iOS"), "Native typed search not retained")
         XCTAssertLessThan(search.frame.maxY, keyboard.frame.minY, "Keyboard obscures the search field")
 
@@ -77,13 +90,13 @@ final class InhuisNativeUITests: XCTestCase {
             NSPredicate(format: "label CONTAINS %@", "Tik om aan te passen")
         ).firstMatch
         XCTAssertTrue(decimal.waitForExistence(timeout: 20), "Exact quantity input missing")
-        decimal.tap()
+        focusKeyboard(decimal, in: app)
         XCTAssertTrue(keyboard.waitForExistence(timeout: 10), "Native numeric/decimal keyboard did not open")
         // QuantityStepper selects the existing value on focus. Require exact
         // replacement, not an appended string that happens to contain 4.0.
         let separator = Locale.current.decimalSeparator ?? "."
         let typed = NativeFixture.quantity + separator + "0"
-        decimal.typeText(typed)
+        app.typeText(typed)
         XCTAssertEqual(String(describing: decimal.value ?? "").replacingOccurrences(of: ",", with: "."), NativeFixture.quantity + ".0", "Native decimal input was not replaced exactly")
         XCTAssertLessThan(decimal.frame.maxY, keyboard.frame.minY, "Keyboard obscures decimal input")
         // Commit the semantically unchanged quantity, so no extra stock mutation is created.

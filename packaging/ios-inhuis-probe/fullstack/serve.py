@@ -158,9 +158,11 @@ class Handler(BaseHTTPRequestHandler):
             self.json(200, {"ready": True})
             return
         if path == "/__ios_probe/fixture" and self.command == "GET":
+            print("INHUIS_IOS_BOOT_PHASE=fixture", flush=True)
             self.json(200, FIXTURE)
             return
         if path == "/__ios_probe/driver.js" and self.command == "GET":
+            print("INHUIS_IOS_BOOT_PHASE=driver", flush=True)
             self.reply(200, DRIVER, "text/javascript; charset=utf-8")
             return
         if path == "/__ios_probe/trace" and self.command == "POST":
@@ -274,6 +276,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if not (TMP / "native-ui-mode").exists():
             html = html.replace("</body>", '<script type="module" src="/__ios_probe/driver.js"></script></body>', 1)
+        print("INHUIS_IOS_BOOT_PHASE=html", flush=True)
         self.reply(200, html.encode(), "text/html; charset=utf-8")
 
     do_GET = do_HEAD = do_POST = do_PUT = do_PATCH = do_DELETE = handle_request

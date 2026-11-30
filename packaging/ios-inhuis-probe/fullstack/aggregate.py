@@ -154,5 +154,9 @@ if __name__ == "__main__":
     try:
         main()
     except (OSError, KeyError, ValueError, TypeError, json.JSONDecodeError) as error:
-        print("INHUIS_IOS_AGGREGATE_REJECTED", type(error).__name__)
+        # Print only our fixed validation reasons, not arbitrary JSON/file
+        # exception text, paths or artifact contents.
+        message = str(error)
+        reason = message if type(error) is ValueError and message.startswith("IOS_AGGREGATE_FAIL_CLOSED: ") else type(error).__name__
+        print("INHUIS_IOS_AGGREGATE_REJECTED", reason)
         sys.exit(1)

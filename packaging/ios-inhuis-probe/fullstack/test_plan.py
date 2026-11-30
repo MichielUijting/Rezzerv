@@ -27,7 +27,7 @@ class PlanContractTests(unittest.TestCase):
         shards = shard_matrix(list(GROUPS))["include"]
         self.assertEqual(len(shards), 3)
         self.assertEqual(shards[0]["groups"], ["account", "almost"])
-        self.assertEqual(shards[1]["groups"], ["native", "shopping"])
+        self.assertEqual(shards[1]["groups"], ["shopping", "native"])
         self.assertEqual(shards[2]["groups"], ["inventory", "kassa"])
         self.assertEqual(classify_delta([".github/workflows/ios-inhuis-feasibility.yml"]), set())
         before = "echo shared\nrun_group() (\n  echo run\n)\n# Independent group failures\necho old"

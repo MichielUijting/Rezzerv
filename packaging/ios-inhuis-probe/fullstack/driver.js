@@ -40,10 +40,11 @@ async function fillNode(node, value) {
   node.dispatchEvent(new Event('change', { bubbles: true }))
 }
 async function trace(stage) {
-  await fetch('/__ios_probe/trace', {
+  const response = await fetch('/__ios_probe/trace', {
     method:'POST', headers:{'Content-Type':'application/json'},
     body:JSON.stringify({stage}), signal:AbortSignal.timeout(15000),
   })
+  if (!response.ok) throw Error('Stage trace rejected')
 }
 // Measure both coordinate spaces. On WKWebView the visible viewport can
 // remain reduced or displaced after an input has lost DOM focus.
@@ -154,7 +155,7 @@ async function checkpoint(name) {
   }
 }
 async function json(path) {
-  const response = await fetch(path, {credentials:'same-origin',cache:'no-store'})
+  const response = await fetch(path, {credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(20000)})
   lastApi = {scope:apiScope(path),status:response.status}
   if (!response.ok) throw Error('Unexpected read status ' + response.status)
   return response.json()

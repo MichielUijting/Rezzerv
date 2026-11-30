@@ -89,7 +89,7 @@ class AggregateContracts(unittest.TestCase):
         groups = list(GROUPS)
         matrix = {"include": [
             {"slot": 1, "groups": ["account", "almost"]},
-            {"slot": 2, "groups": ["native", "shopping"]},
+            {"slot": 2, "groups": ["shopping", "native"]},
             {"slot": 3, "groups": ["inventory", "kassa"]},
         ]}
         for shard in matrix["include"]:

@@ -294,7 +294,7 @@ def shard_matrix(groups):
         allocations = [[g] for g in groups]
     else:
         allocations = [[g for g in slot if g in chosen]
-                       for slot in (("account", "almost"), ("native", "shopping"),
+                       for slot in (("account", "almost"), ("shopping", "native"),
                                     ("inventory", "kassa"))]
     return {"include": [{"slot": i + 1, "groups": row}
                         for i, row in enumerate(allocations) if row]}
@@ -351,7 +351,7 @@ def main():
         raise RuntimeError("Carried groups require exact provenance")
     matrix = shard_matrix(groups)
     if [g for row in matrix["include"] for g in row["groups"]] != (
-            [g for row in (("account", "almost"), ("native", "shopping"), ("inventory", "kassa"))
+            [g for row in (("account", "almost"), ("shopping", "native"), ("inventory", "kassa"))
              for g in row if g in groups] if len(groups) > 3 else list(groups)):
         raise RuntimeError("Incomplete matrix")
     values = dict(groups=json.dumps(groups, separators=(",", ":")),
