@@ -192,7 +192,8 @@ jobs:
           {
             xcodebuild -version
             xcrun --sdk iphonesimulator --show-sdk-version
-            printf '%s\n' 'unsigned-https-loopback-debug'
+            printf '%s\n' 'unsigned-https-loopback-debug' 'https://127.0.0.1:18443'
+            shasum -a 256 "$GITHUB_WORKSPACE/.github/workflows/ios-inhuis-feasibility.yml"
             git -C "$GITHUB_WORKSPACE" ls-files -z packaging/ios-inhuis-probe | while IFS= read -r -d '' path; do
               case "$path" in
                 packaging/ios-inhuis-probe/fullstack/*|packaging/ios-inhuis-probe/probe.test.mjs) continue;;
@@ -217,7 +218,7 @@ jobs:
           npx --no-install cap sync ios
           bash prepare-native-assets.sh
           version=$(node -p "require('./package.json').version")
-          xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/ios-build" CODE_SIGNING_ALLOWED=NO MARKETING_VERSION="$version" CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER:-1}" build
+          xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/ios-build" CODE_SIGNING_ALLOWED=NO MARKETING_VERSION="$version" CURRENT_PROJECT_VERSION=1 build
           mkdir -p "$RUNNER_TEMP/inhuis-ios-native"
           ditto -c -k --sequesterRsrc --keepParent "$RUNNER_TEMP/ios-build/Build/Products/Debug-iphonesimulator/App.app" "$RUNNER_TEMP/inhuis-ios-native/App.zip"
       - name: Validate reused app identity
