@@ -11,12 +11,19 @@ import "./features/settings/settingsMobile.css";
 import "./ui/typography.css";
 import "./ui/theme.css";
 import "./textColorPolicy.css";
+import "./app/nativeIosSafeArea.css";
 
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import App from './App.jsx'
 import { initializePrimaryColorPreference } from './ui/primaryColorPreference.js'
 import { initializeFontScalePreference } from './ui/fontScalePreference.js'
+
+// Enable edge-to-edge safe-area values only in the native iOS WebView.
+if (window.Capacitor?.isNativePlatform?.() && window.Capacitor?.getPlatform?.() === "ios") {
+  document.documentElement.dataset.nativeIos = "true"
+  document.querySelector('meta[name="viewport"]')?.setAttribute("content", "width=device-width, initial-scale=1.0, viewport-fit=cover")
+}
 
 initializePrimaryColorPreference()
 initializeFontScalePreference()
