@@ -29,6 +29,7 @@ async function fill(name, value) {
   return fillNode(await element(name), value)
 }
 async function fillNode(node, value) {
+  sessionStorage.setItem('ios-ci-keyboard-interaction','1')
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(node, value)
   node.dispatchEvent(new Event('input', { bubbles: true }))
   node.dispatchEvent(new Event('change', { bubbles: true }))
@@ -126,8 +127,10 @@ async function checkpoint(name) {
     throw Error('Native iOS context missing')
   }
   if (window.innerWidth > 720 || window.innerWidth < 200) throw Error('Not mobile')
-  const current = await awaitRestoredViewport(name)
+  const keyboardChangedViewport = sessionStorage.getItem('ios-ci-keyboard-interaction') === '1'
+  const current = keyboardChangedViewport ? await awaitRestoredViewport(name) : viewportGeometry()
   const safeArea = assertSafeArea(name, current)
+  if (keyboardChangedViewport) sessionStorage.removeItem('ios-ci-keyboard-interaction')
   mark('checkpoint submission')
   const response = await fetch('/__ios_probe/checkpoint', {
     method: 'POST', headers: {'Content-Type':'application/json'},
@@ -206,12 +209,36 @@ async function articleDetail(fixture) {
   // This driver can verify DOM focus/blur, not the physical native keyboard.
   move('unpacking','/kassabonnen/batch/'+encodeURIComponent(fixture.unpack.batch_id))
 }
+async function finish() {
+  mark('group completion confirmation')
+  const response = await fetch('/__ios_probe/finish', {method:'POST',
+    headers:{'Content-Type':'application/json'}, body:JSON.stringify({complete:true}),
+    signal:AbortSignal.timeout(15000)})
+  if (!response.ok) throw Error('Group completion refused')
+  sessionStorage.setItem('ios-ci-stage','complete')
+}
 async function run() {
   if (location.origin !== 'https://127.0.0.1:18443') throw Error('Wrong origin')
-  const stage = sessionStorage.getItem('ios-ci-stage') || 'initial'
+  const fixture = await json('/__ios_probe/fixture')
+  const group = fixture.group || 'full'
+  const firstStages = {full:'initial',account:'initial',shopping:'shopping-login',
+    inventory:'fixture-login',kassa:'kassa-login',almost:'almost-login',native:'native-login'}
+  if (!Object.hasOwn(firstStages,group)) throw Error('Unknown isolated group')
+  const stage = sessionStorage.getItem('ios-ci-stage') || firstStages[group]
   mark('stage '+stage)
   await trace(stage)
-  const fixture = await json('/__ios_probe/fixture')
+  // Store a strict full-screen baseline before any input and independently of
+  // which test group first enters the app. Never infer it after typing.
+  if (!sessionStorage.getItem('ios-ci-viewport-baseline')) {
+    const baseline = viewportGeometry()
+    if (Math.abs(baseline.scale-1)>0.01 ||
+        Math.abs(baseline.visualHeight-baseline.innerHeight)>1 ||
+        Math.abs(baseline.offsetTop)>1 || Math.abs(baseline.offsetLeft)>1) {
+      throw Error('Initial full viewport not established')
+    }
+    sessionStorage.setItem('ios-ci-viewport-baseline', JSON.stringify(baseline))
+  }
+  if (group === 'shopping') fixture.email = fixture.unpack.email
   if (stage === 'initial') {
     await element('login-page')
     const unauthenticated = await fetch('/api/session',{cache:'no-store'})
@@ -297,6 +324,7 @@ async function run() {
       throw Error('A real store connection was selected')
     }
     await checkpoint('08-instellingen')
+    if (group === 'account') return finish()
     move('shopping','/winkelen')
   } else if (stage === 'shopping') {
     checkpointName = '09-winkelen'
@@ -406,12 +434,24 @@ async function run() {
     await waitFor(() => id('almost-out-shopping-days')?.value === saved, 'settings after reopening')
     const confirmed = await json('/api/household/almost-out-settings')
     if (String(confirmed.shopping_days) !== saved) throw Error('Reopened settings differ from server')
+    if (group === 'shopping') return finish()
     move('fixture-logout','/instellingen/mijn-account')
   } else if (stage === 'fixture-logout') {
     checkpointName = '12-gevulde-voorraad'
     await element('settings-my-account-page')
     sessionStorage.setItem('ios-ci-stage','fixture-login')
     await click('my-account-logout')
+  } else if (stage === 'shopping-login') {
+    checkpointName = '09-winkelen'
+    await element('login-page')
+    if ((await fetch('/api/session',{cache:'no-store'})).status !== 401)
+      throw Error('Shopping fixture login not anonymous')
+    await fill('login-email',fixture.unpack.email)
+    await fill('login-password',fixture.unpack.password)
+    await click('login-submit')
+    await waitFor(() => location.pathname === '/home','Shopping fixture login')
+    await authenticated(fixture.unpack.email)
+    move('shopping','/winkelen')
   } else if (stage === 'fixture-login') {
     checkpointName = '12-gevulde-voorraad'
     await element('login-page')
@@ -471,6 +511,7 @@ async function run() {
     if (!ok) throw Error('Unpack confirmation missing')
     ok.click()
     await checkpoint('15-uitpakken-verwerkt')
+    if (group === 'inventory') return finish()
     move('kassa-logout','/instellingen/mijn-account')
   } else if (stage === 'kassa-logout') {
     checkpointName = '16-kassa-bonnen'
@@ -541,12 +582,30 @@ async function run() {
     button('Bon goedkeuren').click()
     await waitFor(async () => (await receipt(financial)).parse_status === 'approved_override', 'Kassa financial approval')
     await checkpoint('18-kassa-goedgekeurd')
+    if (group === 'kassa') return finish()
     move('almost-logout','/instellingen/mijn-account')
   } else if (stage === 'almost-logout') {
     checkpointName = '19-bijna-op-gevuld'
     await element('settings-my-account-page')
     sessionStorage.setItem('ios-ci-stage','almost-login')
     await click('my-account-logout')
+  } else if (stage === 'native-login') {
+    checkpointName = '00-native-ready'
+    await element('login-page')
+    if ((await fetch('/api/session',{cache:'no-store'})).status !== 401)
+      throw Error('Native fixture login not anonymous')
+    await fill('login-email',fixture.almost_out.email)
+    await fill('login-password',fixture.almost_out.password)
+    await click('login-submit')
+    await waitFor(() => location.pathname === '/home','Native fixture login')
+    await authenticated(fixture.almost_out.email)
+    move('native-ready','/bijna-op')
+  } else if (stage === 'native-ready') {
+    checkpointName = '00-native-ready'
+    await authenticated(fixture.almost_out.email)
+    await element('mobile-almost-out-page')
+    await checkpoint('00-native-ready')
+    await finish()
   } else if (stage === 'almost-login') {
     checkpointName = '19-bijna-op-gevuld'
     await element('login-page')
@@ -629,7 +688,7 @@ async function run() {
     await element('mobile-inventory-page')
     await element('mobile-inventory-open-detail-'+fixture.almost_out.article_id)
     await checkpoint('21-netwerk-herstel')
-    sessionStorage.setItem('ios-ci-stage','complete')
+    await finish()
   } else if (stage !== 'complete') {
     throw Error('Unknown CI stage')
   }

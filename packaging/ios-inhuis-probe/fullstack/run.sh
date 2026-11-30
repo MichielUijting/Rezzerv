@@ -3,6 +3,9 @@
 set -euo pipefail
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_OS:-}" == macOS && -n "${RUNNER_TEMP:-}" ]]
 cd "$GITHUB_WORKSPACE"
+export IOS_CI_GROUP="${IOS_CI_GROUP:-full}"
+case "$IOS_CI_GROUP" in full|account|shopping|inventory|kassa|almost|native) ;; *) echo 'Unknown iOS test group'; exit 1;; esac
+SECONDS=0
 umask 077
 export IOS_CI_TMP
 IOS_CI_TMP=$(mktemp -d "$RUNNER_TEMP/inhuis-ios-runtime.XXXXXX")
@@ -205,9 +208,22 @@ for i in $(seq 1 240); do
     sleep 2
 done
 cat "$IOS_CI_TMP/proxy.log"
-for name in 01-login 02-registration 03-onboarding 04-login-after-logout 05-dashboard 06-voorraad 07-bijna-op 08-instellingen 09-winkelen 10-instellingen-opslaan 11-meer 12-gevulde-voorraad 13-artikeldetail 14-uitpakken 15-uitpakken-verwerkt 16-kassa-bonnen 17-kassa-regel 18-kassa-goedgekeurd 19-bijna-op-gevuld 20-bijna-op-herberekend 21-netwerk-herstel; do
+screens_full="01-login 02-registration 03-onboarding 04-login-after-logout 05-dashboard 06-voorraad 07-bijna-op 08-instellingen 09-winkelen 10-instellingen-opslaan 11-meer 12-gevulde-voorraad 13-artikeldetail 14-uitpakken 15-uitpakken-verwerkt 16-kassa-bonnen 17-kassa-regel 18-kassa-goedgekeurd 19-bijna-op-gevuld 20-bijna-op-herberekend 21-netwerk-herstel"
+case "$IOS_CI_GROUP" in
+  full) screenshots="$screens_full";;
+  account) screenshots="01-login 02-registration 03-onboarding 04-login-after-logout 05-dashboard 06-voorraad 07-bijna-op 08-instellingen";;
+  shopping) screenshots="09-winkelen 10-instellingen-opslaan 11-meer";;
+  inventory) screenshots="12-gevulde-voorraad 13-artikeldetail 14-uitpakken 15-uitpakken-verwerkt";;
+  kassa) screenshots="16-kassa-bonnen 17-kassa-regel 18-kassa-goedgekeurd";;
+  almost) screenshots="19-bijna-op-gevuld 20-bijna-op-herberekend 21-netwerk-herstel";;
+  native) screenshots="00-native-ready";;
+esac
+for name in $screenshots; do
     test -s "$IOS_CI_EVIDENCE/$name.png"
 done
+# Verify each group's own canonical PostgreSQL end state; no dependency
+# on having successfully run another functional group on this runner.
+if [[ "$IOS_CI_GROUP" == full || "$IOS_CI_GROUP" == account ]]; then
 # Reuse the existing real PostgreSQL authority to prove persisted onboarding.
 cd "$GITHUB_WORKSPACE/backend"
 export L4_EMAIL L4_HOUSEHOLD_NAME
@@ -223,6 +239,8 @@ with engine.begin() as conn:
     assert not is_platform_feature_enabled(conn, "external_product_search")
 print("INHUIS_IOS_EXTERNAL_FEATURES_REMAIN_DISABLED_GREEN")
 PY
+fi
+if [[ "$IOS_CI_GROUP" == full || "$IOS_CI_GROUP" == inventory ]]; then
 python tests/p0_unpacking_fixture.py verify | tee "$IOS_CI_EVIDENCE/unpacking-proof.txt"
 grep -F P0_UNPACKING_POSTGRESQL_GREEN "$IOS_CI_EVIDENCE/unpacking-proof.txt"
 python - <<'PY' | tee "$IOS_CI_EVIDENCE/inventory-history-proof.txt"
@@ -246,6 +264,8 @@ with engine.begin() as conn:
 print('INHUIS_IOS_INVENTORY_HISTORY_POSTGRESQL_GREEN')
 PY
 grep -F INHUIS_IOS_INVENTORY_HISTORY_POSTGRESQL_GREEN "$IOS_CI_EVIDENCE/inventory-history-proof.txt"
+fi
+if [[ "$IOS_CI_GROUP" == full || "$IOS_CI_GROUP" == kassa ]]; then
 export P0_KASSA_REVIEW_UNCERTAIN_LINE_ID
 P0_KASSA_REVIEW_UNCERTAIN_LINE_ID=$(python -c 'import json,os; print(json.load(open(os.environ["IOS_CI_TMP"]+"/fixture.json"))["kassa"]["uncertain_line_id"])')
 python tests/p0_kassa_review_fixture.py verify | tee "$IOS_CI_EVIDENCE/kassa-proof.txt"
@@ -264,6 +284,8 @@ with engine.begin() as conn:
     assert len(items) == 1 and bool(items[0]['is_validated']) and float(items[0]['quantity']) == 1, items
 print('INHUIS_IOS_KASSA_MANUAL_LINE_POSTGRESQL_GREEN')
 PY
+fi
+if [[ "$IOS_CI_GROUP" == full || "$IOS_CI_GROUP" == almost ]]; then
 # Verify the canonical P0 almost-out historical replay using the actual
 # production mobile-action note rather than the desktop browser-action note.
 python - <<'PY' | tee "$IOS_CI_EVIDENCE/almost-out-proof.txt"
@@ -304,6 +326,8 @@ with engine.begin() as conn:
 print('INHUIS_IOS_ALMOST_OUT_CANONICAL_POSTGRESQL_GREEN')
 PY
 grep -F INHUIS_IOS_ALMOST_OUT_CANONICAL_POSTGRESQL_GREEN "$IOS_CI_EVIDENCE/almost-out-proof.txt"
+fi
+if [[ "$IOS_CI_GROUP" == full || "$IOS_CI_GROUP" == native ]]; then
 # Now switch off the JavaScript driver in this temporary server and exercise
 # native UI controls with XCTest against the SAME isolated, authenticated app.
 touch "$IOS_CI_TMP/native-ui-mode"
@@ -319,4 +343,5 @@ xcodebuild test -project "$probe/ios/App/App.xcodeproj" -scheme InhuisNativeUITe
   | tee "$IOS_CI_EVIDENCE/native-xcuitest-output.txt"
 grep -F '** TEST SUCCEEDED **' "$IOS_CI_EVIDENCE/native-xcuitest-output.txt"
 echo INHUIS_IOS_NATIVE_XCUITEST_KEYBOARD_LIFECYCLE_GREEN
-echo INHUIS_IOS_NATIVE_FULLSTACK_GREEN
+fi
+echo "INHUIS_IOS_GROUP_GREEN group=$IOS_CI_GROUP elapsed_seconds=$SECONDS"

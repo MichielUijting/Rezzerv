@@ -24,13 +24,22 @@ EVIDENCE = Path(os.environ["IOS_CI_EVIDENCE"])
 DEVICE = os.environ["IOS_CI_DEVICE"]
 FIXTURE = json.loads((TMP / "fixture.json").read_text())
 DRIVER = Path(__file__).with_name("driver.js").read_bytes()
-STEPS = [
+FULL_STEPS = [
     "01-login", "02-registration", "03-onboarding", "04-login-after-logout",
     "05-dashboard", "06-voorraad", "07-bijna-op", "08-instellingen",
     "09-winkelen", "10-instellingen-opslaan", "11-meer", "12-gevulde-voorraad", "13-artikeldetail", "14-uitpakken", "15-uitpakken-verwerkt",
     "16-kassa-bonnen", "17-kassa-regel", "18-kassa-goedgekeurd",
     "19-bijna-op-gevuld", "20-bijna-op-herberekend", "21-netwerk-herstel",
 ]
+GROUP_STEPS = {"full": FULL_STEPS, "account": FULL_STEPS[:8],
+    "shopping": FULL_STEPS[8:11], "inventory": FULL_STEPS[11:15],
+    "kassa": FULL_STEPS[15:18], "almost": FULL_STEPS[18:],
+    "native": ["00-native-ready"]}
+GROUP = os.environ.get("IOS_CI_GROUP", "full")
+if GROUP not in GROUP_STEPS:
+    raise SystemExit("Unrecognized iOS CI group")
+STEPS = GROUP_STEPS[GROUP]
+FIXTURE["group"] = GROUP
 lock = threading.Lock()
 completed = []
 failed = False
@@ -139,6 +148,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.json(403, {"detail": "Invalid trace origin"})
                 return
             stages = {"initial", "register", "after-onboarding", "logout",
+                      "shopping-login", "native-login", "native-ready",
                       "login-after-logout", "dashboard", "inventory", "almost-out", "settings", "complete",
                       "shopping", "settings-save", "settings-reopen", "more", "fixture-logout", "fixture-login", "filled-inventory", "article-detail", "unpacking", "kassa-logout", "kassa-login", "kassa-review",
                       "almost-logout", "almost-login", "almost-inventory", "almost-article", "almost-before", "almost-after", "almost-confirm",
@@ -154,6 +164,21 @@ class Handler(BaseHTTPRequestHandler):
                 with (EVIDENCE / "native-stage-trace.txt").open("a") as trace:
                     trace.write(stage + "\n")
                 print("INHUIS_IOS_NATIVE_STAGE=" + stage, flush=True)
+            self.json(200, {"ok": True})
+            return
+        if path == "/__ios_probe/finish" and self.command == "POST":
+            if self.headers.get("Origin") != ORIGIN:
+                self.json(403, {"detail": "Invalid finish origin"})
+                return
+            try:
+                valid = json.loads(self.read_body()) == {"complete": True}
+            except (ValueError, TypeError):
+                valid = False
+            with lock:
+                if not valid or failed or completed != STEPS or (TMP / "done").exists():
+                    self.json(409, {"detail": "Incomplete independent group"})
+                    return
+                (TMP / "done").write_text("complete")
             self.json(200, {"ok": True})
             return
         if path in ("/__ios_probe/checkpoint", "/__ios_probe/error") and self.command == "POST":
@@ -193,8 +218,6 @@ class Handler(BaseHTTPRequestHandler):
                 completed.append(step)
                 (EVIDENCE / "native-checkpoints.json").write_text(json.dumps(completed, indent=2))
                 print("INHUIS_IOS_NATIVE_CHECKPOINT=" + step, flush=True)
-                if completed == STEPS:
-                    (TMP / "done").write_text("complete")
                 self.json(200, {"ok": True})
             return
         if path.startswith("/api/"):
