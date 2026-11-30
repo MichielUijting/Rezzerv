@@ -173,6 +173,7 @@ jobs:
   native-app:
     name: Source-fingerprinted unsigned HTTPS simulator app
     needs: preflight
+    if: needs.preflight.outputs.groups != '[]'
     runs-on: macos-26
     timeout-minutes: 40
     defaults:
@@ -243,6 +244,7 @@ jobs:
   native-fullstack:
     name: Real Inhuis on iPhone simulator (isolated HTTPS) - independent groups on one runner
     needs: [preflight, native-app]
+    if: needs.preflight.outputs.groups != '[]'
     runs-on: macos-26
     timeout-minutes: 65
     steps:

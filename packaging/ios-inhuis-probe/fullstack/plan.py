@@ -61,9 +61,11 @@ def classify_delta(paths, before=None, after=None):
             if group is None:
                 return None
             selected.update(group)
+        elif re.fullmatch(r'packaging/ios-inhuis-probe/fullstack/test_[A-Za-z0-9_-]+[.]py', path):
+            continue
         else:
             return None
-    return selected or None
+    return selected
 
 def api(path, token):
     endpoint = os.environ.get("GITHUB_API_URL", "https://api.github.com")
@@ -213,8 +215,10 @@ def plan():
 
 def main():
     groups, device, simulator, reason = plan()
-    if not groups or any(g not in (*GROUPS, "full") for g in groups):
+    if any(g not in (*GROUPS, "full") for g in groups):
         raise RuntimeError("Invalid plan")
+    if not groups and reason != "targeted tests plus prior failures":
+        raise RuntimeError("Unproven empty Draft selection")
     carried = [g for g in GROUPS if g not in groups] if groups != ["full"] else []
     values = dict(groups=json.dumps(groups, separators=(",", ":")),
                   carried=json.dumps(carried, separators=(",", ":")),

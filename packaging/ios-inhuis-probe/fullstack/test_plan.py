@@ -25,6 +25,11 @@ class PlanContractTests(unittest.TestCase):
         self.assertEqual(changed_driver_groups(CODE, new), {"shopping"})
         self.assertEqual(classify_delta([DRIVER], CODE, new), {"shopping"})
 
+    def test_test_only_paths_have_no_native_group_impact(self):
+        self.assertEqual(classify_delta(['packaging/ios-inhuis-probe/fullstack/test_safe_evidence.py']), set())
+        self.assertEqual(classify_delta([DRIVER,'packaging/ios-inhuis-probe/fullstack/test_source_contracts.py'],CODE,CODE.replace('shopping-input','shopping-input-new')),{'shopping'})
+        self.assertIsNone(classify_delta(['packaging/ios-inhuis-probe/fullstack/serve.py']))
+
     def test_shared_and_unknown_fail_closed(self):
         self.assertIsNone(changed_driver_groups(CODE, CODE.replace("shared = 1", "shared = 2")))
         self.assertIsNone(classify_delta(["frontend/src/App.jsx"]))
