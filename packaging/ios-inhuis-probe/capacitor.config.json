@@ -1,9 +1,0 @@
-{
-  "appId": "nl.inhuis.iosprobe",
-  "appName": "Inhuis",
-  "webDir": "dist",
-  "server": {
-    "cleartext": false,
-    "errorPath": "offline.html"
-  }
-}

@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from pathlib import Path
 import unittest
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[2]
 APP = ROOT / "backend/app"
 
 
