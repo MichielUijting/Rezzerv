@@ -1,12 +1,20 @@
 import { useEffect, useState } from 'react'
 import Button from '../../ui/Button.jsx'
 
+// Capture before React mounts or the invitation preview finishes loading.
+let deferredInstallPrompt = null
+window.addEventListener('beforeinstallprompt', (event) => {
+  event.preventDefault()
+  deferredInstallPrompt = event
+})
+window.addEventListener('appinstalled', () => { deferredInstallPrompt = null })
+
 function isInstalled() {
   return Boolean(window.matchMedia?.('(display-mode: standalone)').matches || window.navigator.standalone)
 }
 
 export default function InvitationInstallOptions() {
-  const [installPrompt, setInstallPrompt] = useState(null)
+  const [installPrompt, setInstallPrompt] = useState(() => deferredInstallPrompt)
   const [installed, setInstalled] = useState(isInstalled)
   const [installPending, setInstallPending] = useState(false)
   const isAppleMobile = /iPad|iPhone|iPod/.test(window.navigator.userAgent)
@@ -31,11 +39,14 @@ export default function InvitationInstallOptions() {
   async function requestInstallation() {
     if (!installPrompt) return
     const event = installPrompt
+    deferredInstallPrompt = null
     setInstallPrompt(null)
     setInstallPending(true)
     try {
       await event.prompt()
       await event.userChoice
+    } catch {
+      // Browser refusal falls back to the manual installation instructions.
     } finally {
       setInstallPending(false)
     }

@@ -2166,3 +2166,8 @@ In **Mijn winkelkoppelingen** komt `Status` vóór `Laatst bijgewerkt` op deskto
 
 ### Mobiele winkelonboarding: minimale handelingen (25 november 2026)
 Na de bestaande winkelkeuze toont Inhuis alleen de noodzakelijke handeling. De mobiele bladwijzernaam wordt via de paginatitel voorbereid; bij de start wordt kopieren geprobeerd binnen de gebruikersklik. Bij weigering blijft handmatig kopieren beschikbaar. Een gecombineerde bladwijzer kiest uitsluitend de exacte Jumbo- of Lidl-origin en behoudt de bestaande importbevestiging. Een browsersessiehint mag installatie-instructies overslaan, maar is geen koppelbewijs. De Jumbo-periode blijft vooralsnog in de bladwijzer vastgelegd; bij een periodewijziging moet deze opnieuw worden ingesteld. Desktop blijft ongewijzigd.
+
+
+### Persoonlijke huishoud-uitnodigingslink — 30 november 2026
+
+Binnen Gebruikers & rollen gebruikt de beheerder de bestaande Input- en Button-componenten voor het accountadres, **Link aanmaken**, **Link kopiëren**, **Nieuwe link** en **Intrekken**. De persoonlijke URL staat tijdelijk in een alleen-lezen veld in een compact, responsief deelpaneel; geen e-mailactie of verzendstatus. Feedback gebruikt de centrale Melding-overlay. De uitnodigingspagina gebruikt de bestaande Header, Card en Input; Huishouden is alleen-lezen en toont de server-bevestigde naam. Installatie blijft een expliciete gebruikersactie met bestaande Button en korte platforminstructies. Geen nieuwe globale design tokens of navigatiepatronen.
