@@ -5,6 +5,7 @@ const id = name => document.querySelector('[data-testid="' + name + '"]')
 const visible = element => Boolean(element?.getClientRects().length && !element.hidden)
 let checkpointName = '01-login'
 let operation = 'initialization'
+let geometry = null
 function mark(label) { operation = label }
 
 async function waitFor(predicate, label) {
@@ -38,7 +39,55 @@ async function trace(stage) {
     body:JSON.stringify({stage}), signal:AbortSignal.timeout(15000),
   })
 }
-function assertSafeArea(name) {
+// Measure both coordinate spaces. On WKWebView the visible viewport can
+// remain reduced or displaced after an input has lost DOM focus.
+function viewportGeometry() {
+  const v = window.visualViewport
+  if (!v) throw Error('Visual viewport unavailable')
+  return {innerHeight:window.innerHeight, innerWidth:window.innerWidth,
+    visualHeight:v.height, visualWidth:v.width, offsetTop:v.offsetTop,
+    offsetLeft:v.offsetLeft, scale:v.scale}
+}
+function viewportRestored(current, baseline) {
+  return ['innerHeight','innerWidth','visualHeight','visualWidth','offsetTop','offsetLeft']
+    .every(key => Number.isFinite(current[key]) && Math.abs(current[key]-baseline[key])<=1)
+    && Number.isFinite(current.scale) && Math.abs(current.scale-baseline.scale)<=0.01
+}
+function navigationBottomLimit(current, bottom) {
+  return Math.min(current.innerHeight, current.offsetTop+current.visualHeight)-bottom+1
+}
+async function awaitRestoredViewport(name) {
+  mark('viewport restoration')
+  // The first checkpoint has no keyboard interaction. Subsequent pages use
+  // that same simulator's baseline, not a guessed iPhone screen size.
+  const baselineKey = 'ios-ci-viewport-baseline'
+  let baseline = JSON.parse(sessionStorage.getItem(baselineKey) || 'null')
+  const focused = document.activeElement
+  if (focused?.matches('input, textarea, select, [contenteditable="true"]')) focused.blur()
+  if (name === '01-login' && !baseline) {
+    baseline = viewportGeometry()
+    if (!viewportRestored(baseline, baseline) || Math.abs(baseline.scale-1)>0.01 ||
+        Math.abs(baseline.visualHeight-baseline.innerHeight)>1 ||
+        Math.abs(baseline.offsetTop)>1) throw Error('Initial full viewport not established')
+    sessionStorage.setItem(baselineKey, JSON.stringify(baseline))
+  }
+  if (!baseline) throw Error('Initial viewport baseline missing')
+  // Require a continuous stable interval, not a longer unconditional sleep.
+  // Do not permit an undersized viewport or weaken the safe-area assertion.
+  let stableSince = null
+  const deadline = Date.now()+10000
+  while (Date.now()<deadline) {
+    const current = viewportGeometry()
+    geometry = {...current, baselineHeight:baseline.visualHeight}
+    if (viewportRestored(current, baseline)) {
+      if (stableSince === null) stableSince = Date.now()
+      if (Date.now()-stableSince >= 500) return current
+    } else stableSince = null
+    await sleep(100)
+  }
+  throw Error('Full viewport did not recover after input')
+}
+function assertSafeArea(name, current) {
   if (document.documentElement.dataset.nativeIos !== 'true') throw Error('Native safe-area mode missing')
   const probe = document.createElement('div')
   probe.style.cssText = 'position:fixed;visibility:hidden;padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom)'
@@ -47,6 +96,8 @@ function assertSafeArea(name) {
   const bottom = parseFloat(getComputedStyle(probe).paddingBottom)
   probe.remove()
   if (!(top > 0 && bottom > 0)) throw Error('Expected nonzero iPhone safe area')
+  mark('safe area header')
+  geometry = {...current, topInset:top, bottomInset:bottom}
   const header = document.querySelector('.rz-mobile-app-header')
   if (header && visible(header)) {
     for (const node of header.querySelectorAll('.rz-mobile-module-header-leading, .rz-mobile-module-header-brand')) {
@@ -54,9 +105,13 @@ function assertSafeArea(name) {
     }
     const nav = id('mobile-global-bottom-nav')
     if (!visible(nav)) throw Error('Global bottom navigation missing')
-    for (const node of nav.querySelectorAll('.rz-mobile-action-bar-item')) {
-      if (node.getBoundingClientRect().bottom > window.innerHeight - bottom + 1) throw Error('Action overlaps native home indicator')
-    }
+    mark('safe area bottom navigation')
+    const items = Array.from(nav.querySelectorAll('.rz-mobile-action-bar-item'))
+    if (!items.length || items.some(node => !visible(node))) throw Error('Navigation items missing')
+    const actionBottom = Math.max(...items.map(node => node.getBoundingClientRect().bottom))
+    const allowedBottom = navigationBottomLimit(current, bottom)
+    geometry = {...geometry, actionBottom, allowedBottom, navBottom:nav.getBoundingClientRect().bottom}
+    if (actionBottom > allowedBottom) throw Error('Action overlaps native home indicator')
   }
   if (name === '02-registration') {
     const header = document.querySelector('[data-testid="register-page"] .rz-header')
@@ -71,8 +126,9 @@ async function checkpoint(name) {
     throw Error('Native iOS context missing')
   }
   if (window.innerWidth > 720 || window.innerWidth < 200) throw Error('Not mobile')
-  await sleep(750)
-  const safeArea = assertSafeArea(name)
+  const current = await awaitRestoredViewport(name)
+  const safeArea = assertSafeArea(name, current)
+  mark('checkpoint submission')
   const response = await fetch('/__ios_probe/checkpoint', {
     method: 'POST', headers: {'Content-Type':'application/json'},
     body: JSON.stringify({step:name, native:'ios', width:window.innerWidth,safeArea}),
@@ -583,6 +639,6 @@ run().catch(async error => {
   console.error('iOS CI driver failed at ' + checkpointName + ': ' + error.name)
   try {
     await fetch('/__ios_probe/error',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({step:checkpointName, operation, kind:error instanceof TypeError ? 'TypeError' : error instanceof Error ? 'Error' : 'Unknown', line: Number(String(error?.stack || '').match(/driver\.js:(\d+):\d+/)?.[1] || 0)}),signal:AbortSignal.timeout(15000)})
+      body:JSON.stringify({step:checkpointName, operation, geometry, kind:error instanceof TypeError ? 'TypeError' : error instanceof Error ? 'Error' : 'Unknown', line: Number(String(error?.stack || '').match(/driver\.js:(\d+):\d+/)?.[1] || 0)}),signal:AbortSignal.timeout(15000)})
   } catch { /* host timeout still fails closed */ }
 })

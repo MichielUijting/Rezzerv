@@ -4,6 +4,7 @@ import { readFileSync, mkdtempSync, cpSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
+import { runInNewContext } from 'node:vm'
 import { nextScreen, platformEvidence } from './probe.mjs'
 import { validatedTestServer } from './server-target.mjs'
 test('local navigation round trip and restart', () => {
@@ -71,4 +72,23 @@ test('CI loopback config and offline build share explicit authorization', () => 
     assert.equal(built.status,0,built.stderr)
     assert.match(readFileSync(join(dir,'dist/offline.html'),'utf8'),/href="https:\/\/127\.0\.0\.1:18443"/)
   } finally { rmSync(dir,{recursive:true,force:true}) }
+})
+
+// Exercise the exact pure geometry functions used by the native driver.
+test('native viewport restoration rejects reduced, displaced and zoomed viewports', () => {
+  const driver = readFileSync(new URL('./fullstack/driver.js', import.meta.url), 'utf8')
+  const start = driver.indexOf('function viewportRestored(')
+  const end = driver.indexOf('async function awaitRestoredViewport(', start)
+  assert.ok(start >= 0 && end > start)
+  const { viewportRestored, navigationBottomLimit } = runInNewContext(
+    driver.slice(start, end) + '\n;({viewportRestored,navigationBottomLimit})')
+  const full = {innerHeight:844,innerWidth:390,visualHeight:844,visualWidth:390,offsetTop:0,offsetLeft:0,scale:1}
+  assert.equal(viewportRestored(full,full),true)
+  for (const changed of [{visualHeight:510},{innerHeight:510},{offsetTop:40},{scale:1.2},{visualWidth:320}]) {
+    assert.equal(viewportRestored({...full,...changed},full),false)
+  }
+  assert.equal(viewportRestored({...full,visualHeight:843.5},full),true)
+  assert.equal(navigationBottomLimit(full,34),811)
+  assert.equal(navigationBottomLimit({...full,visualHeight:510,offsetTop:20},34),497)
+  assert.ok(812 > navigationBottomLimit(full,34))
 })
