@@ -3,7 +3,7 @@ from unittest.mock import patch
 import io
 import json
 import zipfile
-from plan import DRIVER, NATIVE, GROUPS, classify_delta, changed_driver_groups, previous_failures, batch_jobs
+from plan import DRIVER, NATIVE, GROUPS, classify_delta, changed_driver_groups, previous_failures, batch_jobs, previous_jobs
 
 CODE = """async function run() {
  const shared = 1
@@ -63,10 +63,39 @@ class PlanContractTests(unittest.TestCase):
                  patch("plan.api",return_value={"artifacts":[{"id":1,"size_in_bytes":len(stream.getvalue())}]}), \
                  patch("plan.urlopen",return_value=io.BytesIO(stream.getvalue())):
                 return batch_jobs(run,jobs)
-        self.assertEqual(previous_failures(check(summary)),{"almost"})
+        # Without source-run provenance a name-only carried result is unproven.
+        self.assertEqual(previous_failures(check(summary)),set(GROUPS)-{"shopping"})
         self.assertIsNone(check(dict(summary,head="b"*40)))
         self.assertIsNone(check(dict(summary,carried=[])))
         self.assertIsNone(check(dict(summary,results={"shopping":{"exit_code":0},"almost":{"exit_code":0}})))
+
+    def test_latest_completed_ancestor_skips_cancelled_intermediate_head(self):
+        older = {"id":88,"name":"Inhuis iOS isolated feasibility",
+                 "path":".github/workflows/ios-inhuis-feasibility.yml@refs/pull/736/merge",
+                 "head_sha":"a"*40,"status":"completed","created_at":"2026-11-29T22:00:00Z"}
+        unrelated = {**older,"id":87,"head_sha":"f"*40,
+                     "created_at":"2026-11-30T09:00:00Z"}
+        expected_jobs = [{"name":"independent group ("+g+")",
+                          "conclusion":"success"} for g in GROUPS]
+        def fake_api(path, token):
+            if "workflows/ios-inhuis-feasibility.yml/runs" in path:
+                return {"workflow_runs":[unrelated, older]}
+            return {"jobs":[{"name":"dummy"}]}
+        def fake_git(*args):
+            if args[:2]==("merge-base","--is-ancestor") and args[2]=="f"*40:
+                raise __import__("subprocess").CalledProcessError(1,args)
+            return ""
+        with patch.dict("os.environ",{"GITHUB_REPOSITORY":"test/repo",
+                 "GH_TOKEN":"dummy","GITHUB_HEAD_REF":"codex/test"}), \\
+             patch("plan.api",side_effect=fake_api), \\
+             patch("plan.git",side_effect=fake_git), \\
+             patch("plan.batch_jobs",return_value=expected_jobs):
+            self.assertEqual(previous_jobs("b"*40), (expected_jobs,"a"*40))
+
+    def test_previous_evidence_unknown_branch_fails_closed(self):
+        with patch.dict("os.environ",{"GITHUB_REPOSITORY":"test/repo",
+                 "GH_TOKEN":"dummy","GITHUB_HEAD_REF":"../../secrets"}):
+            self.assertIsNone(previous_jobs("b"*40))
 
 if __name__ == "__main__":
     unittest.main()

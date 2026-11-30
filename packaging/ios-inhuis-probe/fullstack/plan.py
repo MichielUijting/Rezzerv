@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 from urllib.request import Request, urlopen
+from urllib.parse import quote
 
 GROUPS = ("account", "shopping", "inventory", "kassa", "almost", "native")
 DRIVER = "packaging/ios-inhuis-probe/fullstack/driver.js"
@@ -116,25 +117,50 @@ def batch_jobs(run, jobs):
     for j in others:
         if j.get("conclusion")=="skipped" and (j.get("name")=="simulator" or "Compile unsigned physical iPhone" in j.get("name","")):
             j["conclusion"]="success"
+    # The previous schema carried a group name but no originating green-run
+    # attestation. It is NOT proof of success on the current source lineage.
+    # A direct green group can be carried; a name-only carry must run again.
     return others+[{"name":"independent group ("+g+")",
-        "conclusion":"success" if g in carried or results[g]["exit_code"]==0 else "failure"} for g in GROUPS]
+        "conclusion":"success" if g in selected and results[g]["exit_code"]==0 else "failure"} for g in GROUPS]
 
-def previous_jobs(parent):
+def previous_jobs(head):
+    """Use the newest completed ancestor with real group evidence.
+
+    A cancelled intermediate Draft run is not a proof source, but it also
+    must not force all six groups to run when a usable earlier run exists.
+    """
     repo, token = os.environ.get("GITHUB_REPOSITORY", ""), os.environ.get("GH_TOKEN", "")
-    if not token or not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
+    branch = os.environ.get("GITHUB_HEAD_REF", "")
+    if (not token or not re.fullmatch(r"[\\w.-]+/[\\w.-]+", repo)
+            or not re.fullmatch(r"[A-Za-z0-9_./-]{1,200}", branch)):
         return None
     try:
-        runs = api(f"/repos/{repo}/actions/runs?head_sha={parent}&per_page=30", token)["workflow_runs"]
-        ours = [run for run in runs if run.get("name") == "Inhuis iOS isolated feasibility"
-                and run.get("path", "").split("@")[0].endswith("/ios-inhuis-feasibility.yml")]
-        if not ours:
-            return None
-        latest = max(ours, key=lambda run: (run.get("created_at", ""), run.get("run_attempt", 1)))
-        if latest.get("status") != "completed":
-            return None
-        jobs = api(f"/repos/{repo}/actions/runs/{latest['id']}/jobs?per_page=100", token)["jobs"]
-        return batch_jobs(latest,jobs) if 0 < len(jobs) < 100 else None
-    except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile):
+        runs = api(f"/repos/{repo}/actions/workflows/ios-inhuis-feasibility.yml/runs"
+                   f"?branch={quote(branch, safe='')}&status=completed&per_page=70",
+                   token)["workflow_runs"]
+        ours = sorted((run for run in runs
+            if run.get("name") == "Inhuis iOS isolated feasibility"
+            and run.get("path", "").split("@")[0].endswith("/ios-inhuis-feasibility.yml")
+            and run.get("status") == "completed"
+            and re.fullmatch(r"[0-9a-f]{40}", str(run.get("head_sha", "")))
+            and run["head_sha"] != head),
+            key=lambda run: (run.get("created_at", ""), run.get("run_attempt", 1)),
+            reverse=True)
+        for run in ours:
+            try:
+                git("merge-base", "--is-ancestor", run["head_sha"], head)
+            except subprocess.CalledProcessError:
+                continue
+            jobs = api(f"/repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100",
+                       token)["jobs"]
+            if not 0 < len(jobs) < 100:
+                continue
+            parsed = batch_jobs(run, jobs)
+            if previous_failures(parsed) is not None:
+                return parsed, run["head_sha"]
+        return None
+    except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile,
+            subprocess.CalledProcessError):
         return None
 
 def previous_failures(jobs):
@@ -164,12 +190,14 @@ def plan():
         parents = git("rev-list", "--parents", "-n", "1", "HEAD").split()[1:]
         if len(parents) != 1 or head != os.environ.get("IOS_CI_HEAD_SHA"):
             raise ValueError("invalid parent or head")
-        parent = parents[0]
-        paths = git("diff", "--name-only", parent, head).splitlines()
-        before = git("show", parent + ":" + DRIVER) if DRIVER in paths else None
+        evidence = previous_jobs(head)
+        if evidence is None:
+            return list(GROUPS), True, True, "no completed ancestor with valid group proof"
+        jobs, anchor = evidence
+        paths = git("diff", "--name-only", anchor, head).splitlines()
+        before = git("show", anchor + ":" + DRIVER) if DRIVER in paths else None
         after = Path(DRIVER).read_text() if DRIVER in paths else None
         selected = classify_delta(paths, before, after)
-        jobs = previous_jobs(parent)
         failed = previous_failures(jobs)
         if selected is None or failed is None:
             return list(GROUPS), True, True, "unproven impact/prior result: all groups"
