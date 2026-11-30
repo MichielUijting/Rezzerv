@@ -35,9 +35,19 @@ final class InhuisNativeUITests: XCTestCase {
             focusKeyboard(email, in: app)
             app.typeText(NativeFixture.email)
             XCTAssertTrue((email.value as? String) == NativeFixture.email, "Native login email was not entered exactly")
+            // The email keyboard can remain open while WebKit is still
+            // transferring focus. Target the actual secure element, rather
+            // than typing into whichever responder currently owns the app.
             focusKeyboard(password, in: app)
-            app.typeText(NativeFixture.password)
-            XCTAssertTrue(((password.value as? String) ?? "").count >= NativeFixture.password.count, "Native password input was not populated")
+            password.typeText(NativeFixture.password)
+            let populated = NSPredicate { _, _ in
+                ((password.value as? String) ?? "").count >= NativeFixture.password.count
+            }
+            let populatedExpectation = XCTNSPredicateExpectation(predicate: populated, object: password)
+            XCTAssertEqual(XCTWaiter.wait(for: [populatedExpectation], timeout: 10), .completed,
+                           "Native password input was not populated")
+            XCTAssertEqual(email.value as? String, NativeFixture.email,
+                           "Native password entry changed the email field")
             let submit = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Inloggen")).firstMatch
             XCTAssertTrue(submit.waitForExistence(timeout: 10), "Login action missing")
             submit.tap()

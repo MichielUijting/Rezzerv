@@ -81,6 +81,17 @@ class SourceArchitectureContractTests(unittest.TestCase):
         self.assertIn("receipt_lines", kassa)
         self.assertIn("receipt_lines", self.driver)
 
+    def test_native_password_targets_secure_field_and_preserves_login_proof(self):
+        swift = (PROBE / "NativeInputUITests.swift").read_text(encoding="utf-8")
+        self.assertIn("password.typeText(NativeFixture.password)", swift)
+        self.assertNotIn("app.typeText(NativeFixture.password)", swift)
+        self.assertIn("Native password input was not populated", swift)
+        self.assertIn("Native password entry changed the email field", swift)
+        self.assertIn("XCTWaiter.wait(for: [populatedExpectation]", swift)
+        self.assertLess(swift.index("password.typeText(NativeFixture.password)"),
+                        swift.index("submit.tap()"))
+        self.assertIn("Authenticated Inhuis navigation did not survive suspend/resume", swift)
+
     def test_registration_and_unpacking_preserve_native_assertions(self):
         register = self.driver.split("stage === 'register'", 1)[1].split("stage ===", 1)[0]
         self.assertIn("parseFloat(style.paddingTop) > 0 && parseFloat(style.paddingBottom) > 0", register)
