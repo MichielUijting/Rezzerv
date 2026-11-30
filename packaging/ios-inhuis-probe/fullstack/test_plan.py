@@ -86,9 +86,9 @@ class PlanContractTests(unittest.TestCase):
                 raise __import__("subprocess").CalledProcessError(1,args)
             return ""
         with patch.dict("os.environ",{"GITHUB_REPOSITORY":"test/repo",
-                 "GH_TOKEN":"dummy","GITHUB_HEAD_REF":"codex/test"}), \\
-             patch("plan.api",side_effect=fake_api), \\
-             patch("plan.git",side_effect=fake_git), \\
+                 "GH_TOKEN":"dummy","GITHUB_HEAD_REF":"codex/test"}), \
+             patch("plan.api",side_effect=fake_api), \
+             patch("plan.git",side_effect=fake_git), \
              patch("plan.batch_jobs",return_value=expected_jobs):
             self.assertEqual(previous_jobs("b"*40), (expected_jobs,"a"*40))
 

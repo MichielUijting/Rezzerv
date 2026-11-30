@@ -131,7 +131,7 @@ def previous_jobs(head):
     """
     repo, token = os.environ.get("GITHUB_REPOSITORY", ""), os.environ.get("GH_TOKEN", "")
     branch = os.environ.get("GITHUB_HEAD_REF", "")
-    if (not token or not re.fullmatch(r"[\\w.-]+/[\\w.-]+", repo)
+    if (not token or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo)
             or not re.fullmatch(r"[A-Za-z0-9_./-]{1,200}", branch)):
         return None
     try:
