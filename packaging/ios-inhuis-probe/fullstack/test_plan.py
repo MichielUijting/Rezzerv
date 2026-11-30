@@ -1,5 +1,9 @@
 import unittest
-from plan import DRIVER, NATIVE, GROUPS, classify_delta, changed_driver_groups, previous_failures
+from unittest.mock import patch
+import io
+import json
+import zipfile
+from plan import DRIVER, NATIVE, GROUPS, classify_delta, changed_driver_groups, previous_failures, batch_jobs
 
 CODE = """async function run() {
  const shared = 1
@@ -34,10 +38,35 @@ class PlanContractTests(unittest.TestCase):
         jobs = [{"name":"Real Inhuis on iPhone simulator (isolated HTTPS) (account)", "conclusion":"failure"},
                 {"name":"Real Inhuis on iPhone simulator (isolated HTTPS) (shopping)", "conclusion":"success"},
                 {"name":"Cheap source, syntax and contract checks", "conclusion":"success"}]
+        self.assertEqual(previous_failures(jobs), set(GROUPS)-{"shopping"})
+        jobs += [{"name":f"independent group ({g})","conclusion":"success"} for g in GROUPS if g not in ("account","shopping")]
         self.assertEqual(previous_failures(jobs), {"account"})
         self.assertIsNone(previous_failures(None))
         self.assertIsNone(previous_failures([{"name":"Old monolithic iOS", "conclusion":"failure"}]))
         self.assertEqual(len(GROUPS), 6)
+
+
+    def test_batch_artifact_exact_head_and_results(self):
+        run={"id":1234,"head_sha":"a"*40}
+        jobs=[{"name":"Real Inhuis on iPhone simulator (isolated HTTPS) - independent groups on one runner","conclusion":"failure"},
+              {"name":"Cheap source, syntax and contract checks","conclusion":"success"},
+              {"name":"simulator","conclusion":"skipped"}]
+        summary={"head":run["head_sha"],"run_id":str(run["id"]),
+                 "selected":["shopping","almost"],
+                 "carried":[g for g in GROUPS if g not in ("shopping","almost")],
+                 "results":{"shopping":{"exit_code":0},"almost":{"exit_code":1}}}
+        def check(data):
+            stream=io.BytesIO()
+            with zipfile.ZipFile(stream,"w") as archive:
+                archive.writestr("group-results.json",json.dumps(data))
+            with patch.dict("os.environ",{"GITHUB_REPOSITORY":"test/repo","GH_TOKEN":"synthetic"}), \
+                 patch("plan.api",return_value={"artifacts":[{"id":1,"size_in_bytes":len(stream.getvalue())}]}), \
+                 patch("plan.urlopen",return_value=io.BytesIO(stream.getvalue())):
+                return batch_jobs(run,jobs)
+        self.assertEqual(previous_failures(check(summary)),{"almost"})
+        self.assertIsNone(check(dict(summary,head="b"*40)))
+        self.assertIsNone(check(dict(summary,carried=[])))
+        self.assertIsNone(check(dict(summary,results={"shopping":{"exit_code":0},"almost":{"exit_code":0}})))
 
 if __name__ == "__main__":
     unittest.main()
