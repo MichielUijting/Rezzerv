@@ -99,6 +99,7 @@ unset MIGRATION_DATABASE_URL REZZERV_POSTGRES_MIGRATION_PASSWORD REZZERV_POSTGRE
 # template for each selected group; no database/session state crosses groups.
 # Both administrative commands explicitly target the socket inside mktemp.
 PGHOST="$shared" PGPORT=15432 createdb -U "$POSTGRES_USER" -T "$POSTGRES_DB" inhuis_ios_template
+postgres_init_seconds=$SECONDS
 # Prepare the simulator/CA once, but every group gets a fresh app container.
 # Trust only a new temporary CA in this disposable simulator. No ATS bypass.
 cat > "$IOS_CI_TMP/ca.cnf" <<'CONF'
@@ -130,6 +131,7 @@ test -n "$IOS_CI_DEVICE"
 xcrun simctl boot "$IOS_CI_DEVICE"
 xcrun simctl bootstatus "$IOS_CI_DEVICE" -b
 xcrun simctl keychain "$IOS_CI_DEVICE" add-root-cert "$IOS_CI_TMP/ca.crt"
+simulator_prep_end_seconds=$SECONDS
 # Generate a CI-only config in the disposable checkout; the committed app
 # remains the offline probe. No remote host, arbitrary URL or retailer bridge.
 cd "$probe"
@@ -159,6 +161,7 @@ test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Inf
 
 shared_setup_seconds=$SECONDS
 echo "INHUIS_IOS_SHARED_SETUP_SECONDS=$shared_setup_seconds"
+echo "INHUIS_IOS_PHASE_SECONDS postgres=$postgres_init_seconds simulator_and_ca=$((simulator_prep_end_seconds-postgres_init_seconds)) app_prep=$((shared_setup_seconds-simulator_prep_end_seconds))"
 run_group() (
     set -euo pipefail
     SECONDS=0
@@ -170,6 +173,11 @@ run_group() (
     cd "$GITHUB_WORKSPACE"
     backend_pid=""
     proxy_pid=""
+    database_ready_seconds=0
+    backend_ready_seconds=0
+    fixtures_ready_seconds=0
+    https_ready_seconds=0
+    functional_start=0
     group_cleanup() {
         rc=$?
         trap - EXIT
@@ -184,6 +192,8 @@ run_group() (
             if [[ -f "$IOS_CI_TMP/failed" ]]; then cat "$IOS_CI_TMP/failed"; fi
         fi
         printf '{"group":"%s","exit_code":%d,"total_seconds":%d}\n' "$IOS_CI_GROUP" "$rc" "$SECONDS" > "$IOS_CI_EVIDENCE/group-result.json"
+        printf '{"group":"%s","exit_code":%d,"database_seconds":%d,"backend_seconds":%d,"fixtures_seconds":%d,"https_seconds":%d,"simulator_install_seconds":%d,"functional_and_verify_seconds":%d,"total_seconds":%d}\n' \
+            "$IOS_CI_GROUP" "$rc" "$database_ready_seconds" "$((backend_ready_seconds-database_ready_seconds))" "$((fixtures_ready_seconds-backend_ready_seconds))" "$((https_ready_seconds-fixtures_ready_seconds))" "$((functional_start-https_ready_seconds))" "$((SECONDS-functional_start))" "$SECONDS" > "$IOS_CI_EVIDENCE/group-timing.json"
         exit "$rc"
     }
     trap group_cleanup EXIT
@@ -192,6 +202,7 @@ run_group() (
     PGHOST="$shared" PGPORT=15432 dropdb -U "$POSTGRES_USER" --if-exists "$POSTGRES_DB"
     PGHOST="$shared" PGPORT=15432 createdb -U "$POSTGRES_USER" -T inhuis_ios_template "$POSTGRES_DB"
     PGHOST="$shared" PGPORT=15432 psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -c 'GRANT CONNECT ON DATABASE inhuis_ios_ci TO rezzerv_app, rezzerv_migrator'
+    database_ready_seconds=$SECONDS
     # Per-group storage and retailer encryption material; no cross-run cache.
     export RECEIPT_STORAGE_ROOT="$IOS_CI_TMP/receipts/raw"
     export RETAILER_RECEIPT_STORAGE_ROOT="$IOS_CI_TMP/retailer-receipts/raw"
@@ -219,6 +230,7 @@ for i in $(seq 1 120); do
     sleep 2
 done
 curl --silent --fail http://127.0.0.1:18000/api/health | python -c 'import json,sys; d=json.load(sys.stdin); assert d.get("datastore") == "postgresql", d'
+backend_ready_seconds=$SECONDS
 # Fresh test fixture credentials only; no source or screenshot contains a real password.
 python - <<'PY'
 import json, os, secrets
@@ -242,6 +254,7 @@ f={"email":"ios-probe-"+os.environ["GITHUB_RUN_ID"]+"-"+os.environ["GITHUB_RUN_A
 (Path(os.environ["IOS_CI_TMP"])/"fixture.json").write_text(json.dumps(f))
 print("::add-mask::"+f["password"])
 PY
+fixtures_ready_seconds=$SECONDS
 
 python "$probe/fullstack/serve.py" > "$IOS_CI_TMP/proxy.log" 2>&1 &
 proxy_pid=$!
@@ -253,6 +266,7 @@ done
 # Assert that a live shop launch is denied before it reaches the backend.
 test "$(curl --silent --output /dev/null --write-out '%{http_code}' --cacert "$IOS_CI_TMP/ca.crt" https://127.0.0.1:18443/api/receipts/retailers/ah/connect)" = 403
 test "$(curl --silent --output /dev/null --write-out '%{http_code}' --cacert "$IOS_CI_TMP/ca.crt" -X POST https://127.0.0.1:18443/api/receipts/retailers/ah/connect)" = 403
+https_ready_seconds=$SECONDS
 
 xcrun simctl install "$IOS_CI_DEVICE" "$app"
 xcrun simctl launch "$IOS_CI_DEVICE" nl.inhuis.iosprobe
@@ -434,7 +448,7 @@ grep -F '** TEST SUCCEEDED **' "$IOS_CI_EVIDENCE/native-xcuitest-output.txt"
 echo INHUIS_IOS_NATIVE_XCUITEST_KEYBOARD_LIFECYCLE_GREEN
 fi
 echo "INHUIS_IOS_GROUP_GREEN group=$IOS_CI_GROUP elapsed_seconds=$SECONDS"
-printf '{"group":"%s","setup_seconds":%d,"functional_and_verify_seconds":%d,"total_seconds":%d}\n' "$IOS_CI_GROUP" "$functional_start" "$((SECONDS-functional_start))" "$SECONDS" > "$IOS_CI_EVIDENCE/group-timing.json"
+# group_cleanup always persists phase timing, including on a failing group.
 
 
 )
@@ -472,7 +486,9 @@ for group in selected:
 summary={"head":subprocess.check_output(["git","rev-parse","HEAD"],text=True,cwd=os.environ["GITHUB_WORKSPACE"]).strip(),
     "run_id":os.environ["GITHUB_RUN_ID"],"selected":selected,"carried":carried,"results":results,
     "shared_setup_seconds":int(os.environ["IOS_CI_SHARED_SETUP_SECONDS"]),
-    "batch_seconds":int(os.environ["IOS_CI_BATCH_SECONDS"])}
+    "batch_seconds":int(os.environ["IOS_CI_BATCH_SECONDS"]),
+    "timings":{g:json.loads((root/g/"group-timing.json").read_text()) for g in selected
+               if (root/g/"group-timing.json").is_file()}}
 (root/"group-results.json").write_text(json.dumps(summary,indent=2)+"\n")
 print("INHUIS_IOS_BATCH_SUMMARY",json.dumps(summary))
 if any(r["exit_code"] for r in results.values()):

@@ -112,6 +112,18 @@ class Handler(BaseHTTPRequestHandler):
             for k, v in response.getheaders():
                 if k.lower() in ("set-cookie", "location"):
                     selected.append((k, v))
+            # Fixed operation classes and status only; never print URL, user,
+            # receipt body, cookies, response body or credentials.
+            path = urlsplit(self.path).path
+            scope = None
+            if (self.command == "POST" and path.startswith("/api/household-articles/")
+                    and path.endswith("/inventory-events")):
+                scope = "inventory_write"
+            elif (self.command in ("POST", "PATCH") and path.startswith("/api/receipts/")
+                    and ("/approve" in path or "/lines" in path)):
+                scope = "kassa_write"
+            if scope:
+                print(f"INHUIS_IOS_API_RESULT scope={scope} status={response.status}", flush=True)
             self.reply(response.status, payload,
                        response.getheader("Content-Type", "application/json"), selected)
         finally:
