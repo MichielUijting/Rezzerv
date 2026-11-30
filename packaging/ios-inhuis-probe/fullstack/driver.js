@@ -250,7 +250,7 @@ async function run() {
     const itemId = row.dataset.testid.slice('mobile-shopping-item-'.length)
     await click('mobile-shopping-quantity-'+itemId+'-increase')
     await waitFor(() => id('mobile-shopping-quantity-'+itemId+'-value')?.textContent.trim()==='2','shopping quantity')
-    row.click()
+    await click('mobile-shopping-item-'+itemId)
     await waitFor(() => id('mobile-shopping-cart')?.textContent.includes(name),'checked shopping item')
     const list = await json('/api/shopping-list')
     if (!list.items.some(x=>x.article_name===name && Number(x.quantity)===2 && x.checked)) throw Error('Shopping persistence failed')
@@ -258,13 +258,14 @@ async function run() {
     // verify the backend after each change rather than trusting optimistic UI.
     await click('mobile-shopping-item-'+itemId)
     await waitFor(() => id('mobile-shopping-to-buy')?.textContent.includes(name), 'return shopping item')
-    if (!(await json('/api/shopping-list')).items.some(x => x.id === itemId && !x.checked)) {
+    if (!(await json('/api/shopping-list')).items.some(x => String(x.id) === itemId && !x.checked)) {
       throw Error('Returning shopping item was not persisted')
     }
     await click('mobile-shopping-item-'+itemId)
     await waitFor(() => id('mobile-shopping-cart')?.textContent.includes(name), 'move item back into cart')
     const temporary = 'Inhuis iOS verwijderproef'
-    await fillNode(input, temporary)
+    const nextInput = await waitFor(() => document.querySelector('input[aria-label="Artikel toevoegen"]:not(:disabled)'), 'shopping input unlocked')
+    await fillNode(nextInput, temporary)
     const second = await waitFor(() => Array.from(document.querySelectorAll('[data-testid="mobile-shopping-candidate-list"] button, [data-testid="mobile-shopping-candidate-list"] [role="option"]')).find(x => visible(x) && x.textContent.includes('Toevoegen: '+temporary)), 'second shopping candidate')
     second.click()
     const temporaryRow = await waitFor(() => Array.from(document.querySelectorAll('[data-testid^="mobile-shopping-item-"]')).find(x => visible(x) && x.textContent.includes(temporary)), 'temporary shopping row')
@@ -275,7 +276,7 @@ async function run() {
     if (!deleteConfirm) throw Error('Shopping delete confirmation missing')
     deleteConfirm.click()
     await waitFor(() => !id('mobile-shopping-delete-'+temporaryId), 'shopping deletion')
-    if ((await json('/api/shopping-list')).items.some(x => x.id === temporaryId)) {
+    if ((await json('/api/shopping-list')).items.some(x => String(x.id) === temporaryId)) {
       throw Error('Deleted shopping item remained in PostgreSQL')
     }
     await click('mobile-shopping-complete')
@@ -296,9 +297,7 @@ async function run() {
     const target = Number(before.shopping_days)===12 ? 13 : 12
     await fill('almost-out-shopping-days',String(target))
     await click('almost-out-settings-save')
-    await waitFor(() => !id('almost-out-settings-save').disabled,'settings saved')
-    const after = await json('/api/household/almost-out-settings')
-    if (Number(after.shopping_days)!==target) throw Error('Settings persistence failed')
+    await waitFor(async () => Number((await json('/api/household/almost-out-settings')).shopping_days) === target && !id('almost-out-settings-save')?.disabled,'settings saved to backend')
     sessionStorage.setItem('ios-ci-shopping-days', String(target))
     await checkpoint('10-instellingen-opslaan')
     move('more','/home')
@@ -317,7 +316,7 @@ async function run() {
     await click('mobile-global-bottom-nav-meer')
     const reopened = await element('mobile-more-dialog')
     const destination = id('mobile-more-dialog-instellingen') ||
-      Array.from(reopened.querySelectorAll('[data-testid^="mobile-more-dialog-"]')).find(x => visible(x))
+      Array.from(reopened.querySelectorAll('[data-testid^="mobile-more-dialog-"]')).find(x => visible(x) && !['mobile-more-dialog-kassa','mobile-more-dialog-kassabonnen'].includes(x.dataset.testid))
     if (!destination) throw Error('Meer has no accessible module')
     const startPath = location.pathname
     destination.click()
@@ -362,24 +361,27 @@ async function run() {
     await authenticated(fixture.unpack.email)
     await element('mobile-inventory-page')
     const article = fixture.unpack.article_id
-    const paging = await waitFor(()=>document.querySelector('[aria-label="Paginering Voorraad"]'),'inventory paginator')
-    const pageIndicator = () => paging.querySelector('[aria-current="page"]')?.getAttribute('aria-label')
-    await waitFor(() => pageIndicator() === 'Pagina 1 van 2', 'server-side inventory page count')
-    const nextPage = Array.from(paging.querySelectorAll('button')).find(x=>x.textContent.trim()==='+')
+    const paging = () => document.querySelector('[aria-label="Paginering Voorraad"]')
+    await waitFor(paging,'inventory paginator')
+    const pageIndicator = () => paging()?.querySelector('[aria-current="page"]')?.getAttribute('aria-label')
+    await waitFor(() => pageIndicator() === 'Pagina 1 van 2' && document.querySelector('[aria-label="Voorraadartikelen"]')?.getAttribute('aria-busy') === 'false', 'server-side inventory page count')
+    const nextPage = Array.from(paging().querySelectorAll('button')).find(x=>x.textContent.trim()==='+')
     if (!nextPage || nextPage.disabled) throw Error('Inventory next page unavailable')
     nextPage.click()
-    await waitFor(() => pageIndicator() === 'Pagina 2 van 2', 'server-side page two')
+    await waitFor(() => pageIndicator() === 'Pagina 2 van 2' && document.querySelector('[aria-label="Voorraadartikelen"]')?.getAttribute('aria-busy') === 'false', 'server-side page two')
     const last = await element('mobile-inventory-open-detail-'+fixture.paging.last_article_id)
     if (!last.textContent.includes(fixture.paging.last_name)) throw Error('Second inventory page identity mismatch')
-    const previousPage = Array.from(paging.querySelectorAll('button')).find(x=>x.textContent.trim()==='-')
+    const previousPage = Array.from(paging().querySelectorAll('button')).find(x=>x.textContent.trim()==='-')
     if (!previousPage || previousPage.disabled) throw Error('Inventory previous page unavailable')
     previousPage.click()
-    await waitFor(() => pageIndicator() === 'Pagina 1 van 2', 'inventory first page restored')
+    await waitFor(() => pageIndicator() === 'Pagina 1 van 2' && document.querySelector('[aria-label="Voorraadartikelen"]')?.getAttribute('aria-busy') === 'false', 'inventory first page restored')
     const search = await waitFor(()=>document.querySelector('[data-testid="mobile-inventory-page"] input[type="search"]'),'inventory search')
     await fillNode(search,fixture.paging.last_name)
+    await waitFor(() => document.querySelector('[aria-label="Voorraadartikelen"]')?.getAttribute('aria-busy') === 'false' && visible(id('mobile-inventory-open-detail-'+fixture.paging.last_article_id)) && document.querySelectorAll('[data-testid^="mobile-inventory-open-detail-"]').length === 1, 'filtered server page loaded')
     const searched = await element('mobile-inventory-open-detail-'+fixture.paging.last_article_id)
     if (!searched.textContent.includes(fixture.paging.last_name)) throw Error('Inventory search did not filter server-side')
     await fillNode(search,fixture.unpack.article_name)
+    await waitFor(() => document.querySelector('[aria-label="Voorraadartikelen"]')?.getAttribute('aria-busy') === 'false' && visible(id('mobile-inventory-open-detail-'+article)), 'filtered fixture article loaded')
     const row = await element('mobile-inventory-open-detail-'+article)
     if (!row.textContent.includes(fixture.unpack.article_name)) throw Error('Fixture stock missing')
     await checkpoint('12-gevulde-voorraad')
@@ -419,7 +421,7 @@ async function run() {
     await click('login-submit')
     await waitFor(() => location.pathname === '/home','Kassa login')
     await authenticated(fixture.kassa.email)
-    move('kassa-review','/kassa')
+    move('kassa-review','/kassa?view=bonnen')
   } else if (stage === 'kassa-review') {
     checkpointName = '16-kassa-bonnen'
     await authenticated(fixture.kassa.email)
@@ -461,8 +463,7 @@ async function run() {
     await element('mobile-kassa-detail')
     if (!button('Artikel toevoegen')) throw Error('Kassa add button missing')
     button('Artikel toevoegen').click()
-    const save = button('Artikel opslaan')
-    if (!save) throw Error('Kassa add form missing')
+    const save = await waitFor(() => button('Artikel opslaan'), 'Kassa add form')
     const inputs = Array.from(save.parentElement.querySelectorAll('input'))
     if (inputs.length !== 5) throw Error('Kassa add form shape changed')
     for (const [i,value] of ['Inhuis iOS synthetische kassaregel','1','stuks','0','0'].entries())
@@ -528,7 +529,7 @@ async function run() {
   } else if (stage === 'almost-confirm') {
     checkpointName = '20-bijna-op-herberekend'
     await element('mobile-almost-out-page')
-    await waitFor(() => !visible(id('mobile-almost-out-open-detail-'+fixture.almost_out.article_id)), 'Almost-out article disappears')
+    await waitFor(() => !visible(id('mobile-almost-out-open-detail-'+fixture.almost_out.article_id)) && document.body.innerText.includes('Er zijn op dit moment geen artikelen die aangevuld moeten worden.'), 'Loaded almost-out projection no longer includes article')
     await checkpoint('20-bijna-op-herberekend')
     move('network-offline','/bijna-op')
   } else if (stage === 'network-offline') {

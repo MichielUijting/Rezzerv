@@ -62,8 +62,12 @@ final class InhuisNativeUITests: XCTestCase {
         XCTAssertTrue(decimal.waitForExistence(timeout: 20), "Exact quantity input missing")
         decimal.tap()
         XCTAssertTrue(keyboard.waitForExistence(timeout: 10), "Native numeric/decimal keyboard did not open")
-        decimal.typeText("4.0")
-        XCTAssertTrue(String(describing: decimal.value ?? "").contains("4.0"), "Native decimal input was not entered")
+        // QuantityStepper selects the existing value on focus. Require exact
+        // replacement, not an appended string that happens to contain 4.0.
+        let separator = Locale.current.decimalSeparator ?? "."
+        let typed = "4" + separator + "0"
+        decimal.typeText(typed)
+        XCTAssertEqual(String(describing: decimal.value ?? "").replacingOccurrences(of: ",", with: "."), "4.0", "Native decimal input was not replaced exactly")
         XCTAssertLessThan(decimal.frame.maxY, keyboard.frame.minY, "Keyboard obscures decimal input")
         // Commit the semantically unchanged quantity, so no extra stock mutation is created.
         app.staticTexts["Actuele voorraad"].firstMatch.tap()

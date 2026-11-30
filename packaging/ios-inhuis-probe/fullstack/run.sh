@@ -170,7 +170,7 @@ test "$(curl --silent --output /dev/null --write-out '%{http_code}' --cacert "$I
 # remains the offline probe. No remote host, arbitrary URL or retailer bridge.
 cd "$probe"
 INHUIS_IOS_ENV=test INHUIS_IOS_TEST_SERVER_URL=https://127.0.0.1:18443 INHUIS_IOS_TEST_SERVER_HOST=127.0.0.1 INHUIS_IOS_CI_LOOPBACK=true node configure-test-server.mjs
-npm run build
+INHUIS_IOS_CI_LOOPBACK=true npm run build
 npx --no-install cap add ios --packagemanager SPM
 npx --no-install cap sync ios
 bash prepare-native-assets.sh
@@ -291,8 +291,8 @@ grep -F INHUIS_IOS_ALMOST_OUT_CANONICAL_POSTGRESQL_GREEN "$IOS_CI_EVIDENCE/almos
 # Now switch off the JavaScript driver in this temporary server and exercise
 # native UI controls with XCTest against the SAME isolated, authenticated app.
 touch "$IOS_CI_TMP/native-ui-mode"
-gem list --installed --exact xcodeproj --version 1.28.1 >/dev/null ||
-  gem install --user-install xcodeproj --version 1.28.1 --no-document
+gem list --installed --exact xcodeproj --version 1.27.0 >/dev/null ||
+  gem install --user-install xcodeproj --version 1.27.0 --no-document
 ruby "$probe/fullstack/generate-xcuitest.rb"
 xcodebuild test -project "$probe/ios/App/App.xcodeproj" -scheme InhuisNativeUITests \
   -destination "platform=iOS Simulator,id=$IOS_CI_DEVICE" \

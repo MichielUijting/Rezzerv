@@ -1,6 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, mkdtempSync, cpSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { spawnSync } from 'node:child_process'
 import { nextScreen, platformEvidence } from './probe.mjs'
 import { validatedTestServer } from './server-target.mjs'
 test('local navigation round trip and restart', () => {
@@ -50,4 +53,22 @@ test('offline fixture has no network, forms or external browser capability', () 
   assert.equal(config.server.allowNavigation,undefined)
   const pkg=JSON.parse(readFileSync(new URL('./package.json',import.meta.url),'utf8'))
   assert.deepEqual(Object.keys(pkg.dependencies).sort(),['@capacitor/core','@capacitor/ios'])
+})
+
+// Exercise the exact two-command CI configuration/build handoff in a disposable copy.
+test('CI loopback config and offline build share explicit authorization', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'inhuis-ios-target-'))
+  try {
+    for (const file of ['build.mjs','configure-test-server.mjs','server-target.mjs','capacitor.config.json','offline-template.html','index.html','probe.mjs','app.mjs','style.css']) {
+      cpSync(new URL('./'+file, import.meta.url), join(dir,file))
+    }
+    const env = {...process.env, GITHUB_ACTIONS:'true',RUNNER_OS:'macOS',INHUIS_IOS_ENV:'test',INHUIS_IOS_TEST_SERVER_URL:'https://127.0.0.1:18443',INHUIS_IOS_TEST_SERVER_HOST:'127.0.0.1',INHUIS_IOS_CI_LOOPBACK:'true'}
+    const run = (file, overrides={}) => spawnSync(process.execPath,[file],{cwd:dir,env:{...env,...overrides},encoding:'utf8'})
+    assert.equal(run('configure-test-server.mjs').status,0)
+    assert.notEqual(run('build.mjs',{INHUIS_IOS_CI_LOOPBACK:'false'}).status,0)
+    assert.notEqual(run('build.mjs',{RUNNER_OS:'Linux'}).status,0)
+    const built = run('build.mjs')
+    assert.equal(built.status,0,built.stderr)
+    assert.match(readFileSync(join(dir,'dist/offline.html'),'utf8'),/href="https:\/\/127\.0\.0\.1:18443"/)
+  } finally { rmSync(dir,{recursive:true,force:true}) }
 })
