@@ -127,7 +127,7 @@ function assertSafeArea(name, current) {
 }
 async function checkpoint(name) {
   checkpointName = name
-  mark('checkpoint '+name)
+  mark('checkpoint validation')
   if (window.Capacitor?.getPlatform?.() !== 'ios' || !window.Capacitor?.isNativePlatform?.()) {
     throw Error('Native iOS context missing')
   }
@@ -247,7 +247,7 @@ async function run() {
     inventory:'fixture-login',kassa:'kassa-login',almost:'almost-login',native:'native-login'}
   if (!Object.hasOwn(firstStages,group)) throw Error('Unknown isolated group')
   const stage = sessionStorage.getItem('ios-ci-stage') || firstStages[group]
-  mark('stage '+stage)
+  mark('stage transition')
   await trace(stage)
   // Store a strict full-screen baseline before any input and independently of
   // which test group first enters the app. Never infer it after typing.
