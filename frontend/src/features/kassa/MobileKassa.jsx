@@ -652,7 +652,7 @@ export default function MobileKassa({ scannerProvider = 'inhuis' }) {
                   </div>
                 ) : null}
                 {linePagination.pageItems.map((line, index) => (
-                  <div key={String(line.id || line.receipt_line_id || index)} className="rz-mobile-kassa-edit-line" data-testid={`mobile-kassa-line-${String(line.id || line.receipt_line_id || index)}`}>
+                  <div key={String(line.id || line.receipt_line_id || index)} className="rz-mobile-kassa-edit-line">
                     <label className="rz-mobile-kassa-select"><input type="checkbox" checked={selectedLineIds.includes(String(line.id || line.receipt_line_id))} onChange={(event) => setSelectedLineIds((current) => event.target.checked ? [...current, String(line.id || line.receipt_line_id)] : current.filter((id) => id !== String(line.id || line.receipt_line_id)))} /> Regel {index + 1}</label>
                     {[
                       ['Artikel', 'article_name', line.normalized_label || line.display_label || line.article_name || line.raw_label || ''],
