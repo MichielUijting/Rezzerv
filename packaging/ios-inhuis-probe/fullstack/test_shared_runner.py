@@ -8,12 +8,16 @@ RUNNER = Path(__file__).with_name("run.sh")
 
 class SharedRunnerTests(unittest.TestCase):
     def test_bash_and_embedded_python_syntax(self):
-        source = RUNNER.read_text()
-        subprocess.run(["bash","-n",str(RUNNER)],check=True)
-        fragments = re.findall(r"<<'PY'[^\n]*\n(.*?)\nPY(?:\n|$)",source,re.S)
-        self.assertGreaterEqual(len(fragments),10)
-        for i,fragment in enumerate(fragments):
-            compile(fragment,f"run.sh python block {i+1}","exec")
+        count = 0
+        for path in (RUNNER, RUNNER.with_name("backend_runtime.sh"), RUNNER.with_name("linux_backend_startup.sh")):
+            source = path.read_text()
+            subprocess.run(["bash", "-n", str(path)], check=True)
+            fragments = re.findall(r"<<'PY'[^\n]*\n(.*?)\nPY(?:\n|$)", source, re.S)
+            for i, fragment in enumerate(fragments):
+                compile(fragment, f"{path.name} python block {i+1}", "exec")
+            count += len(fragments)
+        self.assertGreaterEqual(count, 9)
+        compile(RUNNER.with_name("prepare_fixtures.py").read_text(), "prepare_fixtures.py", "exec")
 
     def test_independent_failures_do_not_cancel_later_groups(self):
         source=RUNNER.read_text()
@@ -35,11 +39,14 @@ run_group() (
 
     def test_single_migration_and_clean_group_clones(self):
         source=RUNNER.read_text()
-        self.assertEqual(source.count("python -m app.schema_migration_preflight"),1)
+        helper = RUNNER.with_name("backend_runtime.sh").read_text()
+        self.assertEqual(helper.count("python -m app.schema_migration_preflight"),1)
         self.assertEqual(source.count('xcrun simctl boot "$IOS_CI_DEVICE"'),1)
         begin=source.index("run_group() (")
-        self.assertLess(source.index('createdb -U "$POSTGRES_USER" -T "$POSTGRES_DB" inhuis_ios_template'),begin)
-        self.assertGreater(source.index('createdb -U "$POSTGRES_USER" -T inhuis_ios_template "$POSTGRES_DB"'),begin)
+        self.assertLess(source.index("prepare_ci_template"),begin)
+        self.assertGreater(source.index("clone_ci_database"),begin)
+        self.assertIn('createdb -U "$POSTGRES_USER" -T "$POSTGRES_DB" inhuis_ios_template',helper)
+        self.assertIn('createdb -U "$POSTGRES_USER" -T inhuis_ios_template "$POSTGRES_DB"',helper)
         self.assertGreater(source.index('simctl uninstall "$IOS_CI_DEVICE"'),begin)
 
 if __name__ == "__main__":

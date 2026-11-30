@@ -55,6 +55,46 @@ jobs:
           IOS_CI_IS_DRAFT: ${{ github.event.pull_request.draft }}
           IOS_CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: python packaging/ios-inhuis-probe/fullstack/plan.py
+  backend-startup:
+    name: Linux real backend repeated startup and API contract
+    needs: preflight
+    if: needs.preflight.outputs.groups != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: inhuis_ios_ci
+          POSTGRES_USER: ios_ci_bootstrap
+          POSTGRES_PASSWORD: ci-only-${{ github.run_id }}-${{ github.run_attempt }}
+        ports:
+          - 15432:5432
+        options: >-
+          --health-cmd "pg_isready -U ios_ci_bootstrap -d inhuis_ios_ci"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Install backend and PostgreSQL client
+        run: |
+          set -euo pipefail
+          if ! command -v psql >/dev/null || ! command -v createdb >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql-client
+          fi
+          python -m pip install -r backend/requirements.txt
+      - name: Repeat backend startup and affected API mutations
+        env:
+          IOS_CI_STARTUP_ONLY: 'true'
+          IOS_CI_BOOTSTRAP_PASSWORD: ci-only-${{ github.run_id }}-${{ github.run_attempt }}
+        run: bash packaging/ios-inhuis-probe/fullstack/linux_backend_startup.sh
   simulator:
     needs: preflight
     if: needs.preflight.outputs.simulator == 'true'
@@ -172,7 +212,7 @@ jobs:
 
   native-app:
     name: Source-fingerprinted unsigned HTTPS simulator app
-    needs: preflight
+    needs: [preflight, backend-startup]
     if: needs.preflight.outputs.groups != '[]'
     runs-on: macos-26
     timeout-minutes: 40
@@ -243,7 +283,7 @@ jobs:
 
   native-fullstack:
     name: Real Inhuis on iPhone simulator (isolated HTTPS) - independent groups on one runner
-    needs: [preflight, native-app]
+    needs: [preflight, backend-startup, native-app]
     if: needs.preflight.outputs.groups != '[]'
     runs-on: macos-26
     timeout-minutes: 65

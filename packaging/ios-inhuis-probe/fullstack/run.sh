@@ -40,65 +40,17 @@ cleanup_shared() {
 }
 trap cleanup_shared EXIT
 # Fresh, explicitly isolated local PostgreSQL with the official split-role initializer.
-export POSTGRES_USER=ios_ci_bootstrap POSTGRES_DB=inhuis_ios_ci
-export REZZERV_POSTGRES_MIGRATION_USER=rezzerv_migrator REZZERV_POSTGRES_RUNTIME_USER=rezzerv_app
-export REZZERV_POSTGRES_MIGRATION_PASSWORD REZZERV_POSTGRES_RUNTIME_PASSWORD
-REZZERV_POSTGRES_MIGRATION_PASSWORD=$(openssl rand -hex 24)
-REZZERV_POSTGRES_RUNTIME_PASSWORD=$(openssl rand -hex 24)
+source "$probe/fullstack/backend_runtime.sh"
+configure_ci_roles
 bootstrap_password=$(openssl rand -hex 24)
-for value in "$bootstrap_password" "$REZZERV_POSTGRES_MIGRATION_PASSWORD" "$REZZERV_POSTGRES_RUNTIME_PASSWORD"; do echo "::add-mask::$value"; done
+echo "::add-mask::$bootstrap_password"
 printf '%s\n' "$bootstrap_password" > "$IOS_CI_TMP/bootstrap-password"
 initdb -D "$IOS_CI_TMP/pgdata" -U "$POSTGRES_USER" --auth-local=trust --auth-host=scram-sha-256 --pwfile="$IOS_CI_TMP/bootstrap-password"
 pg_ctl -D "$IOS_CI_TMP/pgdata" -l "$IOS_CI_TMP/postgres.log" -o "-h 127.0.0.1 -p 15432 -k $IOS_CI_TMP" -w start
-PGHOST="$IOS_CI_TMP" PGPORT=15432 createdb -U "$POSTGRES_USER" "$POSTGRES_DB"
-PGHOST="$IOS_CI_TMP" PGPORT=15432 sh docker/postgresql/init-roles.sh
-export DATABASE_URL="postgresql://rezzerv_app:$REZZERV_POSTGRES_RUNTIME_PASSWORD@127.0.0.1:15432/inhuis_ios_ci"
-export MIGRATION_DATABASE_URL="postgresql://rezzerv_migrator:$REZZERV_POSTGRES_MIGRATION_PASSWORD@127.0.0.1:15432/inhuis_ios_ci"
-export DATABASE_SSLMODE=disable MIGRATION_DATABASE_SSLMODE=disable REZZERV_DATASTORE_POLICY=postgresql-only
-# The canonical session entrypoint requires household 0 on a fresh CI database.
-# Only this disposable GitHub test runner may enable the existing fixture switch.
-export REZZERV_ENV=test REZZERV_SESSION_COOKIE_SECURE=true REZZERV_PROVISION_TEST_HOUSEHOLD_ZERO=true
-export REZZERV_EMAIL_ENABLED=false REZZERV_RESEND_API_KEY="" REZZERV_GMAIL_CLIENT_ID="" REZZERV_GMAIL_CLIENT_SECRET=""
-export REZZERV_APP_BASE_URL=https://127.0.0.1:18443
-export REZZERV_RECEIPT_STARTUP_REMBG_WARMUP=false REZZERV_RECEIPT_STARTUP_PADDLE_WARMUP=false REZZERV_RECEIPT_STARTUP_OCR_WARMUP=false
-# Mirror the canonical independent raw/sources/debug storage trees.
-export RECEIPT_STORAGE_ROOT="$IOS_CI_TMP/receipts/raw"
-export RETAILER_RECEIPT_STORAGE_ROOT="$IOS_CI_TMP/retailer-receipts/raw"
-mkdir -p "$RECEIPT_STORAGE_ROOT" "$RETAILER_RECEIPT_STORAGE_ROOT"
-# Check the actual application storage authority before starting the backend.
-python - <<'PY'
-from app.services.consumer_account_file_deletion_service import _root, _category_roots
-roots = [path for _, path in _category_roots(_root())]
-assert len(roots) == 6 and len(set(roots)) == 6
-assert all(a not in b.parents for a in roots for b in roots if a != b)
-print("INHUIS_IOS_RECEIPT_STORAGE_BOUNDARY_GREEN")
-PY
-export REZZERV_RETAILER_ACCOUNT_KEY_PATH="$IOS_CI_TMP/retailer.key"
-export REZZERV_RETAILER_ACCOUNT_KEY="" REZZERV_GS1_MPM_SHARE_API_KEY="" REZZERV_IN_HUIS_DEMO_SCANNER_API_KEY=""
-export REZZERV_SUPERGEBRUIKER_PASSWORD
-REZZERV_SUPERGEBRUIKER_PASSWORD=$(openssl rand -hex 24)
-echo "::add-mask::$REZZERV_SUPERGEBRUIKER_PASSWORD"
-(
-    cd backend
-    python -m app.schema_migration_preflight
-    unset MIGRATION_DATABASE_URL REZZERV_POSTGRES_MIGRATION_PASSWORD
-    python tests/tp_ci_07_onboarding_verify.py boundary
-    python - <<'PY'
-from app.db import engine
-from app.services.platform_feature_flag_service import set_platform_feature_flag, is_platform_feature_enabled
-with engine.begin() as conn:
-    for flag in ("retailer_auto_import", "external_product_search"):
-        set_platform_feature_flag(conn, flag, enabled=False, updated_by="ios-ci")
-        assert not is_platform_feature_enabled(conn, flag)
-print("INHUIS_IOS_EXTERNAL_FEATURES_DISABLED_GREEN")
-PY
-)
-unset MIGRATION_DATABASE_URL REZZERV_POSTGRES_MIGRATION_PASSWORD REZZERV_POSTGRES_RUNTIME_PASSWORD bootstrap_password
-
-# Migrate exactly once on the disposable cluster. Clone a clean, pre-fixture
-# template for each selected group; no database/session state crosses groups.
-# Both administrative commands explicitly target the socket inside mktemp.
-PGHOST="$shared" PGPORT=15432 createdb -U "$POSTGRES_USER" -T "$POSTGRES_DB" inhuis_ios_template
+export IOS_CI_PG_ADMIN_HOST="$shared"
+pg_admin createdb -U "$POSTGRES_USER" "$POSTGRES_DB"
+prepare_ci_template
+unset bootstrap_password
 postgres_init_seconds=$SECONDS
 # Prepare the simulator/CA once, but every group gets a fresh app container.
 # Trust only a new temporary CA in this disposable simulator. No ATS bypass.
@@ -178,6 +130,8 @@ run_group() (
     fixtures_ready_seconds=0
     https_ready_seconds=0
     functional_start=0
+    active_phase=database
+    phase_started=0
     group_cleanup() {
         rc=$?
         trap - EXIT
@@ -185,6 +139,8 @@ run_group() (
         if [[ -n "$proxy_pid" ]]; then kill "$proxy_pid" 2>/dev/null || true; wait "$proxy_pid" 2>/dev/null || true; fi
         if [[ -n "$backend_pid" ]]; then kill "$backend_pid" 2>/dev/null || true; wait "$backend_pid" 2>/dev/null || true; fi
         if (( rc != 0 )); then
+            echo "INHUIS_IOS_FAILED_PHASE group=$IOS_CI_GROUP phase=$active_phase seconds=$((SECONDS-phase_started))"
+            grep -E '^INHUIS_IOS_API_RESULT scope=(inventory_write|kassa_write) status=[1-5][0-9][0-9]$' "$IOS_CI_TMP/proxy.log" 2>/dev/null || true
             python "$probe/fullstack/startup_diagnostics.py" "$IOS_CI_TMP/backend.log" "$IOS_CI_EVIDENCE/backend-startup-diagnostic.txt" || true
             echo "iOS group $IOS_CI_GROUP failed; completed checkpoints:"
             cat "$IOS_CI_EVIDENCE/native-checkpoints.json" 2>/dev/null || true
@@ -199,15 +155,10 @@ run_group() (
     trap group_cleanup EXIT
     # Only this CI cluster and its fixed test database are touched. Do not
     # force-drop active connections: a leak is an infrastructure failure.
-    PGHOST="$shared" PGPORT=15432 dropdb -U "$POSTGRES_USER" --if-exists "$POSTGRES_DB"
-    PGHOST="$shared" PGPORT=15432 createdb -U "$POSTGRES_USER" -T inhuis_ios_template "$POSTGRES_DB"
-    PGHOST="$shared" PGPORT=15432 psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -c 'GRANT CONNECT ON DATABASE inhuis_ios_ci TO rezzerv_app, rezzerv_migrator'
+    clone_ci_database
     database_ready_seconds=$SECONDS
     # Per-group storage and retailer encryption material; no cross-run cache.
-    export RECEIPT_STORAGE_ROOT="$IOS_CI_TMP/receipts/raw"
-    export RETAILER_RECEIPT_STORAGE_ROOT="$IOS_CI_TMP/retailer-receipts/raw"
-    export REZZERV_RETAILER_ACCOUNT_KEY_PATH="$IOS_CI_TMP/retailer.key"
-    mkdir -p "$RECEIPT_STORAGE_ROOT" "$RETAILER_RECEIPT_STORAGE_ROOT"
+    configure_group_storage
     ln -s "$shared/ca.crt" "$IOS_CI_TMP/ca.crt"
     ln -s "$shared/server.crt" "$IOS_CI_TMP/server.crt"
     ln -s "$shared/server.key" "$IOS_CI_TMP/server.key"
@@ -217,44 +168,17 @@ run_group() (
     if xcrun simctl get_app_container "$IOS_CI_DEVICE" nl.inhuis.iosprobe >/dev/null 2>&1; then
         echo 'Failed to remove previous group app container'; exit 1
     fi
-    (
-        cd "$GITHUB_WORKSPACE/backend"
-        python tests/tp_ci_07_onboarding_verify.py boundary
-    )
-python "$probe/fullstack/run_backend.py" > "$IOS_CI_TMP/backend.log" 2>&1 &
-backend_pid=$!
-for i in $(seq 1 120); do
-    if curl --silent --fail http://127.0.0.1:18000/api/health >/dev/null; then break; fi
-    kill -0 "$backend_pid" 2>/dev/null || { echo 'Backend exited before health'; exit 1; }
-    if [[ "$i" == 120 ]]; then echo 'Backend health timeout'; exit 1; fi
-    sleep 2
-done
-curl --silent --fail http://127.0.0.1:18000/api/health | python -c 'import json,sys; d=json.load(sys.stdin); assert d.get("datastore") == "postgresql", d'
+    check_group_boundary
+    active_phase=backend
+    phase_started=$SECONDS
+    start_ci_backend
 backend_ready_seconds=$SECONDS
-# Fresh test fixture credentials only; no source or screenshot contains a real password.
-python - <<'PY'
-import json, os, secrets
-from pathlib import Path
-import sys
-sys.path.insert(0, str(Path(os.environ["GITHUB_WORKSPACE"])/"backend"/"tests"))
-from p0_unpacking_fixture import prepare
-from p0_kassa_review_fixture import prepare as prepare_kassa
-from p0_almost_out_recalculation_fixture import prepare as prepare_almost_out
-sys.path.insert(0,str(Path(os.environ["GITHUB_WORKSPACE"])/"packaging"/"ios-inhuis-probe"/"fullstack"))
-from inventory_pages_fixture import prepare as prepare_inventory_pages
-unpack = prepare()
-kassa = prepare_kassa()
-almost_out = prepare_almost_out()
-paging = prepare_inventory_pages()
-print("::add-mask::"+unpack["password"])
-print("::add-mask::"+kassa["password"])
-print("::add-mask::"+almost_out["password"])
-f={"email":"ios-probe-"+os.environ["GITHUB_RUN_ID"]+"-"+os.environ["GITHUB_RUN_ATTEMPT"]+"@example.com",
-   "password":"Ios-"+secrets.token_urlsafe(24)+"!9", "household":"Inhuis iOS CI test", "unpack":unpack, "kassa":kassa, "almost_out":almost_out, "paging":paging}
-(Path(os.environ["IOS_CI_TMP"])/"fixture.json").write_text(json.dumps(f))
-print("::add-mask::"+f["password"])
-PY
+active_phase=fixtures
+phase_started=$SECONDS
+python "$probe/fullstack/prepare_fixtures.py"
 fixtures_ready_seconds=$SECONDS
+active_phase=https
+phase_started=$SECONDS
 
 python "$probe/fullstack/serve.py" > "$IOS_CI_TMP/proxy.log" 2>&1 &
 proxy_pid=$!
@@ -267,10 +191,14 @@ done
 test "$(curl --silent --output /dev/null --write-out '%{http_code}' --cacert "$IOS_CI_TMP/ca.crt" https://127.0.0.1:18443/api/receipts/retailers/ah/connect)" = 403
 test "$(curl --silent --output /dev/null --write-out '%{http_code}' --cacert "$IOS_CI_TMP/ca.crt" -X POST https://127.0.0.1:18443/api/receipts/retailers/ah/connect)" = 403
 https_ready_seconds=$SECONDS
+active_phase=simulator_install
+phase_started=$SECONDS
 
 xcrun simctl install "$IOS_CI_DEVICE" "$app"
 xcrun simctl launch "$IOS_CI_DEVICE" nl.inhuis.iosprobe
 functional_start=$SECONDS
+active_phase=functional_and_verify
+phase_started=$SECONDS
 # A stage that no longer advances is an actionable failure, not an eight-minute
 # generic timeout. Never print the DOM, cookies or application API responses.
 last_progress=""

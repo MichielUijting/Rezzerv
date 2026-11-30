@@ -29,6 +29,8 @@ def audit(root=ROOT):
             driver = (root/"packaging/ios-inhuis-probe/fullstack/driver.js").read_text()
             server = (root/"packaging/ios-inhuis-probe/fullstack/serve.py").read_text()
             runner = (root/"packaging/ios-inhuis-probe/fullstack/run.sh").read_text()
+            runtime = (root/"packaging/ios-inhuis-probe/fullstack/backend_runtime.sh").read_text()
+            linux = (root/"packaging/ios-inhuis-probe/fullstack/linux_backend_startup.sh").read_text()
             planner = (root/"packaging/ios-inhuis-probe/fullstack/plan.py").read_text()
         except OSError:
             errors.append("Registered suite has missing runner or workflow: "+path)
@@ -45,7 +47,8 @@ def audit(root=ROOT):
           "Linux preflight": "runs-on: ubuntu-latest" in workflow and "needs: preflight" in workflow,
           "syntax checks": "node --check packaging/ios-inhuis-probe/fullstack/driver.js" in workflow,
           "independent groups": "run_group()" in runner and "batch_failed=0" in runner and "group-result.json" in runner,
-          "shared migrated test database": "inhuis_ios_template" in runner and "createdb -U" in runner and "dropdb -U" in runner,
+          "shared migrated test database": "inhuis_ios_template" in runtime and "createdb -U" in runtime and "dropdb -U" in runtime and "prepare_ci_template" in runner,
+          "Linux real backend gate": "needs: [preflight, backend-startup, native-app]" in workflow and "linux_backend_startup.sh" in workflow and "start_ci_backend" in linux and "maintenance_operations" in linux and "linux_api_contract.py" in linux,
           "clean app group isolation": "simctl uninstall" in runner and "get_app_container" in runner,
           "group selection": "IOS_CI_GROUPS_JSON: ${{ needs.preflight.outputs.groups }}" in workflow,
           "shared setup evidence": "shared_setup_seconds" in runner and "inhuis-ios-group-results" in workflow,

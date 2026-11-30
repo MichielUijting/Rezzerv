@@ -20042,3 +20042,8 @@ install_household_alias_policy(sys.modules[__name__])
 # Delayed, bounded OFF photo fill never blocks reads or overwrites present images.
 from app.services.catalog_photo_refresh_service import register_catalog_photo_refresh
 register_catalog_photo_refresh(app, engine)
+
+# Compatibility installers must see the complete route graph. Do not race
+# partially imported functions or mutate middleware from daemon threads.
+from app import install_runtime_compatibility_patches
+install_runtime_compatibility_patches(sys.modules[__name__])

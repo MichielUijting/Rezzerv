@@ -36,6 +36,13 @@ def summarize(raw):
             for marker in SAFE_MESSAGES:
                 if marker in line:
                     result.append("diagnostic: " + marker.strip())
+            installer = re.search(r"Startup-installatie mislukt: ([a-z_]{1,48})$", line)
+            if installer and installer[1] in {
+                "parser_quality", "ocr_preprocessing", "inventory_location", "unpacking_location",
+                "unpacking_guard", "product_write_guard", "share_import_guard", "diagnosis_cleanup",
+                "gmail_guard", "resend_guard", "direct_inventory_approval",
+            }:
+                result.append("startup installer: " + installer[1])
             missing = re.search(r"No module named '([A-Za-z0-9_.]+)'", line)
             if missing:
                 result.append("missing module: " + missing[1])
