@@ -68,6 +68,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
   const [storeOnboardingBusy, setStoreOnboardingBusy] = useState(false)
   const lidlOnboardingQueueIdRef = useRef(null)
   const lastStoreAttemptRef = useRef('')
+  const nativeAutoOpenedRef = useRef('')
   const [connectionHelpOpen, setConnectionHelpOpen] = useState(() => new URLSearchParams(window.location.search).has('ah'))
   const [latestImportDates, setLatestImportDates] = useState({})
   const [historySummary, setHistorySummary] = useState(null)
@@ -454,13 +455,14 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       return
     }
     jumboReturningRef.current = false
-    if (mobileRetailer && !nativeJumbo) {
+    nativeAutoOpenedRef.current = ''
+    if (mobileRetailer && !nativeJumboShell()) {
       const value = universalBookmarklet
       if (value && !hasMobileBookmarkletSetup(setupKeys[code])) {
         setPreparedCopy(preparedPromise ? { value, promise: preparedPromise } : null)
       } else setPreparedCopy(null)
     }
-    setSetupHelpStore(nativeJumbo && ['jumbo', 'lidl'].includes(code) ? '' : code)
+    setSetupHelpStore(nativeJumboShell() ? '' : code)
     setActiveProvider(code)
   }
 
@@ -1279,6 +1281,31 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
     }
   }, [showFeedback])
 
+  // The Android bridge is injected after a fresh document loads (including
+  // the AH return). Start only once the real bridge, persisted selection,
+  // receipt handlers and import period are ready. Never auto-open a popup
+  // in Chrome, a PWA or the iOS probe.
+  useEffect(() => {
+    if (!onboardingMode || !nativeJumbo || !nativeJumboShell() || isLoading ||
+        !storeOnboarding?.available || !storeOnboarding.selected.includes(activeProvider) ||
+        ['success', 'empty'].includes(storeOnboarding.results?.[activeProvider]) ||
+        !['jumbo', 'lidl'].includes(activeProvider) ||
+        nativeAutoOpenedRef.current === activeProvider) return
+    if (activeProvider === 'lidl' && (!lidlWindow || lidlWindowSaving)) return
+    nativeAutoOpenedRef.current = activeProvider
+    setSetupHelpStore('')
+    if (activeProvider === 'jumbo') {
+      if (nativeJumboTransportRef.current) return
+      setJumboPhase('waiting')
+      setJumboProgress(null)
+      setJumboPocProgress('Jumbo wordt geopend. Inhuis haalt de bonnen daarna automatisch op.')
+      setJumboPocResult(null)
+      setJumboImportCandidate(null)
+      if (!openJumboFromInhuis()) setJumboPhase('failed')
+    } else if (!nativeLidlTransportRef.current) {
+      void openLidlWithSavedPeriod()
+    }
+  }, [onboardingMode, nativeJumbo, isLoading, activeProvider, storeOnboarding, lidlWindow, lidlWindowSaving])
 
   useEffect(() => {
     const hash = String(window.location.hash || '')

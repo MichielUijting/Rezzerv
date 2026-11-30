@@ -308,3 +308,16 @@ assert.match(connections, /nativeAutomatic=\{nativeJumbo\}/)
 
 assert.match(connections, /if \(beforeAdvance\) \{\s+if \(confirmed.results\?\.\[provider\] !== result\) throw new Error[^\n]+\s+beforeAdvance\(\)/)
 assert.match(connections, /lidlOnboardingRun.id, finishNative\)/)
+
+// Native onboarding must actually launch each retailer after the bridge and
+// persisted selection are ready, including a late bridge after AH navigation.
+const nativeAuto = connections.slice(connections.indexOf('// The Android bridge is injected'), connections.indexOf('const hash = String(window.location.hash', connections.indexOf('// The Android bridge is injected')))
+assert.match(nativeAuto, /!nativeJumboShell\(\)/)
+assert.match(nativeAuto, /!storeOnboarding\.selected\.includes\(activeProvider\)/)
+assert.match(nativeAuto, /nativeAutoOpenedRef\.current === activeProvider/)
+assert.match(nativeAuto, /nativeAutoOpenedRef\.current = activeProvider/)
+assert.match(nativeAuto, /setSetupHelpStore\(''\)/)
+assert.match(nativeAuto, /openJumboFromInhuis\(\)/)
+assert.match(nativeAuto, /openLidlWithSavedPeriod\(\)/)
+assert.match(nativeAuto, /!lidlWindow \|\| lidlWindowSaving/)
+assert.match(connections, /window\.addEventListener\('inhuis-native-shell-ready', refresh\)/)

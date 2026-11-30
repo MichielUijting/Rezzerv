@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'packaging/mobile-inhuis-app/**'
+      - 'frontend/src/features/storeConnections/**'
+      - 'frontend/tests/onboarding-store-connections.contract.mjs'
       - '.github/workflows/android-inhuis-testapp.yml'
   workflow_dispatch:
 permissions:
@@ -34,6 +36,7 @@ jobs:
           node tests/native-jumbo-transport.contract.mjs
           node tests/native-lidl-transport.contract.mjs
           node tests/native-ah-transport.contract.mjs
+          node tests/onboarding-store-connections.contract.mjs
           node tests/lidl-web-receipt-bridge.contract.mjs
           node tests/jumbo-receipt-poc-bridge.contract.mjs
       - name: Install locked dependencies and audit
