@@ -40,6 +40,22 @@ def allowed_api(method, target, body=b""):
         except (ValueError, UnicodeError):
             return False
     if not u.query:
+        # The canonical Uitpakken fixture needs these two authorized batch
+        # operations to resolve Direct consumption before and after processing.
+        # The article operation also ensures the fixture's Direct location;
+        # never permit arbitrary households, article IDs, or line IDs.
+        unpack_batches = {
+            "/api/households/p0-unpacking-household/articles/inventory-handling/batch":
+                {"household_article_ids": ["canonical-day-bananas"]},
+            "/api/households/p0-unpacking-household/purchase-import-lines/inventory-handling-overrides/batch":
+                {"purchase_import_line_ids": ["p0-unpacking-day-article-line"]},
+        }
+        if method == "POST" and path in unpack_batches:
+            import json
+            try:
+                return json.loads(body) == unpack_batches[path]
+            except (ValueError, TypeError):
+                return False
         # The real Uitpakken UI records a selected review decision before processing.
         # Permit that one synthetic line and no generic review write.
         if method == "POST" and path == "/api/purchase-import-lines/p0-unpacking-day-article-line/review":

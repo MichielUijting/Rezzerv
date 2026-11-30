@@ -81,6 +81,19 @@ class SourceArchitectureContractTests(unittest.TestCase):
         self.assertIn("receipt_lines", kassa)
         self.assertIn("receipt_lines", self.driver)
 
+    def test_registration_and_unpacking_preserve_native_assertions(self):
+        register = self.driver.split("stage === 'register'", 1)[1].split("stage ===", 1)[0]
+        self.assertIn("parseFloat(style.paddingTop) > 0 && parseFloat(style.paddingBottom) > 0", register)
+        self.assertLess(register.index("return ready"), register.index("checkpoint('02-registration')"))
+        self.assertIn("if (!(top > 0 && bottom > 0)) throw Error", self.driver)
+        unpack = self.driver.split("stage === 'unpacking'", 1)[1].split("stage ===", 1)[0]
+        self.assertIn("textContent.includes('Direct')", unpack)
+        self.assertIn("?.checked", unpack)
+        self.assertIn("Niet alle geselecteerde regels zijn compleet", unpack)
+        self.assertIn("Verwerking afgerond|Geselecteerde artikelen verwerkt", unpack)
+        self.assertIn("!visible(id('receipt-line-'+line))", unpack)
+        self.assertLess(unpack.index("ok.click()"), unpack.index("checkpoint('15-uitpakken-verwerkt')"))
+
     def test_linux_fixture_boundary_and_public_receipt_contract(self):
         def load_function(path, name):
             node = next(n for n in ast.parse(path.read_text()).body

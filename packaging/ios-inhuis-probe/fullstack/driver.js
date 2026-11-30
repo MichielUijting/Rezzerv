@@ -271,6 +271,17 @@ async function run() {
   } else if (stage === 'register') {
     checkpointName = '02-registration'
     await element('register-page')
+    // A real document navigation can briefly report zero WebKit safe-area
+    // values. Wait for the same nonzero insets already required by checkpoint.
+    await waitFor(() => {
+      const probe = document.createElement('div')
+      probe.style.cssText = 'position:fixed;visibility:hidden;padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom)'
+      document.body.appendChild(probe)
+      const style = getComputedStyle(probe)
+      const ready = parseFloat(style.paddingTop) > 0 && parseFloat(style.paddingBottom) > 0
+      probe.remove()
+      return ready
+    }, 'register-page')
     await checkpoint('02-registration')
     await fill('register-email',fixture.email)
     await fill('register-password',fixture.password)
@@ -525,19 +536,26 @@ async function run() {
     await element('mobile-unpack-detail-page')
     const line = fixture.unpack.line_id
     await element('receipt-line-'+line)
+    // Match the canonical P0 browser proof: wait for the real Direct destination.
+    await waitFor(() => visible(id('receipt-line-location-select-'+line)) &&
+      id('receipt-line-location-select-'+line).textContent.includes('Direct'), 'receipt-line-'+line)
     await checkpoint('14-uitpakken')
     const selection = await element('receipt-line-select-'+line)
     if (!selection.checked) selection.click()
+    await waitFor(() => id('receipt-line-select-'+line)?.checked, 'receipt-line-select-'+line)
     await click('receipt-process-button')
     // A denied test-proxy write is an error, never a successful processing acknowledgement.
     const dialog = await waitFor(() => {
-      const current = Array.from(document.querySelectorAll('[role="dialog"]')).find(visible)
-      if (current && /Fout|Verwerking deels mislukt/.test(current.textContent)) throw Error('Unpack reported an error instead of processing')
-      return current && /Verwerking afgerond|Geselecteerde artikelen verwerkt/.test(current.textContent) && current
+      const dialogs = Array.from(document.querySelectorAll('[role="dialog"]')).filter(visible)
+      if (dialogs.some(node => /Fout|Verwerking deels mislukt|Niet alle geselecteerde regels zijn compleet/.test(node.textContent))) {
+        throw Error('Unpack reported an error or incomplete selection instead of processing')
+      }
+      return dialogs.find(node => /Verwerking afgerond|Geselecteerde artikelen verwerkt/.test(node.textContent))
     },'unpack confirmation')
     const ok = Array.from(dialog.querySelectorAll('button')).find(x=>x.textContent.trim()==='OK')
     if (!ok) throw Error('Unpack confirmation missing')
     ok.click()
+    await waitFor(() => !visible(id('receipt-line-'+line)), 'unpack confirmation')
     await checkpoint('15-uitpakken-verwerkt')
     if (group === 'inventory') return finish()
     move('kassa-logout','/instellingen/mijn-account')

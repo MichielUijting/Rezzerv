@@ -71,7 +71,7 @@ print("INHUIS_IOS_EXTERNAL_FEATURES_DISABLED_GREEN")
 PY
     )
     unset MIGRATION_DATABASE_URL REZZERV_POSTGRES_MIGRATION_PASSWORD REZZERV_POSTGRES_RUNTIME_PASSWORD
-    
+
     # Migrate exactly once on the disposable cluster. Clone a clean, pre-fixture
     # template for each selected group; no database/session state crosses groups.
     # Both administrative commands explicitly target the socket inside mktemp.

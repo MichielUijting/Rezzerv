@@ -32,6 +32,24 @@ class PolicyTest(unittest.TestCase):
         self.assertFalse(allowed_api("POST", "/api/household-articles/canonical-day-bananas/inventory-events",
             b'{"inventory_id":"other","article_name":"Bananen","event_type":"adjustment","quantity":3.75}'))
 
+    def test_canonical_unpacking_batch_reads_are_exact_fixture_only(self):
+        for suffix, payload, wrong in (
+            ("articles/inventory-handling/batch",
+             b'{"household_article_ids":["canonical-day-bananas"]}',
+             b'{"household_article_ids":["other"]}'),
+            ("purchase-import-lines/inventory-handling-overrides/batch",
+             b'{"purchase_import_line_ids":["p0-unpacking-day-article-line"]}',
+             b'{"purchase_import_line_ids":["other"]}'),
+        ):
+            path = "/api/households/p0-unpacking-household/" + suffix
+            self.assertTrue(allowed_api("POST", path, payload))
+            self.assertFalse(allowed_api("POST", path, wrong))
+            self.assertFalse(allowed_api("POST", path, b'{}'))
+            self.assertFalse(allowed_api("POST", path, payload[:-1] + b',"extra":true}'))
+            self.assertFalse(allowed_api("POST", path.replace("p0-unpacking-household", "other"), payload))
+            self.assertFalse(allowed_api("POST", path + "?extra=1", payload))
+            self.assertFalse(allowed_api("PUT", path, payload))
+
     def test_canonical_kassa_mutations(self):
         self.assertTrue(allowed_api("POST", "/api/receipts/f3-kassa-receipt-l4-review-uncertain/approve"))
         self.assertTrue(allowed_api("POST", "/api/receipts/f3-kassa-receipt-l4-review-financial/approve"))

@@ -37,6 +37,20 @@ run_group() (
         self.assertNotIn("finished=shopping",result.stdout)
         self.assertIn("finished=inventory",result.stdout)
 
+    def test_almost_cold_launch_retry_is_bounded_and_pre_driver_only(self):
+        source = RUNNER.read_text()
+        block = source.split('almost_launch_retried=0', 1)[1].split('checkpoint_count=0', 1)[0]
+        self.assertIn('"$IOS_CI_GROUP" == almost', block)
+        self.assertIn('"$almost_launch_retried" == 0', block)
+        self.assertIn("! grep -q '^INHUIS_IOS_BOOT_PHASE='", block)
+        self.assertIn('! -e "$IOS_CI_EVIDENCE/native-stage-trace.txt"', block)
+        self.assertIn('! -e "$IOS_CI_TMP/failed"', block)
+        self.assertIn('! -e "$IOS_CI_TMP/done"', block)
+        self.assertIn('almost_launch_retried=1', block)
+        self.assertIn('simctl launch --terminate-running-process', block)
+        self.assertIn('for i in $(seq 1 240)', block)
+        self.assertNotIn('unchanged_polls=0', block)
+
     def test_single_migration_and_clean_group_clones(self):
         source=RUNNER.read_text()
         helper = RUNNER.with_name("backend_runtime.sh").read_text()
