@@ -7,12 +7,17 @@ HOUSEHOLD_ID = "p0-unpacking-household"
 PREFIX = "ios-ci-inventory-page-"
 NAME = "iOS Voorraadproef"
 
+def isolated_environment(env):
+    return (env.get("GITHUB_ACTIONS") == "true"
+            and (env.get("RUNNER_OS") == "macOS"
+                 or (env.get("RUNNER_OS") == "Linux" and env.get("IOS_CI_STARTUP_ONLY") == "true"))
+            and env.get("REZZERV_ENV") == "test"
+            and env.get("POSTGRES_DB") == "inhuis_ios_ci"
+            and "127.0.0.1:15432/inhuis_ios_ci" in env.get("DATABASE_URL", ""))
+
+
 def prepare():
-    if not (os.environ.get("GITHUB_ACTIONS") == "true"
-            and os.environ.get("RUNNER_OS") == "macOS"
-            and os.environ.get("REZZERV_ENV") == "test"
-            and os.environ.get("POSTGRES_DB") == "inhuis_ios_ci"
-            and "127.0.0.1:15432/inhuis_ios_ci" in os.environ.get("DATABASE_URL", "")):
+    if not isolated_environment(os.environ):
         raise RuntimeError("Refusing inventory seeding outside isolated iOS CI")
     engine = create_postgresql_runtime_test_engine()
     try:

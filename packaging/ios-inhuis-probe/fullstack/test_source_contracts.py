@@ -81,6 +81,30 @@ class SourceArchitectureContractTests(unittest.TestCase):
         self.assertIn("receipt_lines", kassa)
         self.assertIn("receipt_lines", self.driver)
 
+    def test_linux_fixture_boundary_and_public_receipt_contract(self):
+        def load_function(path, name):
+            node = next(n for n in ast.parse(path.read_text()).body
+                        if isinstance(n, ast.FunctionDef) and n.name == name)
+            namespace = {}
+            exec(compile(ast.Module(body=[node], type_ignores=[]), str(path), "exec"), namespace)
+            return namespace[name]
+        allowed = load_function(PROBE / "inventory_pages_fixture.py", "isolated_environment")
+        env = {"GITHUB_ACTIONS":"true", "RUNNER_OS":"Linux", "IOS_CI_STARTUP_ONLY":"true",
+               "REZZERV_ENV":"test", "POSTGRES_DB":"inhuis_ios_ci",
+               "DATABASE_URL":"postgresql://rezzerv_app@127.0.0.1:15432/inhuis_ios_ci"}
+        self.assertTrue(allowed(env))
+        for key in ("GITHUB_ACTIONS", "IOS_CI_STARTUP_ONLY", "REZZERV_ENV", "POSTGRES_DB", "DATABASE_URL"):
+            self.assertFalse(allowed(dict(env, **{key:"invalid"})), key)
+        self.assertTrue(allowed(dict(env, RUNNER_OS="macOS", IOS_CI_STARTUP_ONLY="")))
+        approved = load_function(PROBE / "linux_api_contract.py", "approved_receipt")
+        self.assertTrue(approved({"approved_at":"2026-01-01", "po_norm_status":"controlled"}))
+        self.assertFalse(approved({"approved_at":None, "parse_status":"approved"}))
+        status = (ROOT / "backend/app/services/receipt_ssot_status.py").read_text()
+        self.assertIn('payload.pop("parse_status", None)', status)
+        self.assertNotIn(".parse_status ===", self.driver)
+        self.assertIn("verify()", (PROBE / "linux_api_contract.py").read_text())
+        self.assertIn("p0_kassa_review_fixture.py verify", (PROBE / "run.sh").read_text())
+
 
 if __name__ == "__main__":
     unittest.main()

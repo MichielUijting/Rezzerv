@@ -7,6 +7,12 @@ from pathlib import Path
 import sys
 from policy import allowed_api
 
+def approved_receipt(payload):
+    # The public SSOT deliberately strips internal parse_status. The
+    # canonical PostgreSQL verifier below checks the exact stored states.
+    return isinstance(payload, dict) and bool(payload.get("approved_at"))
+
+
 def main():
     if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("IOS_CI_STARTUP_ONLY") != "true":
         raise SystemExit("Isolated Linux CI only")
@@ -67,10 +73,10 @@ def main():
         second = "/api/receipts/"+f["financial_receipt_id"]
         request("receipt_edit","PATCH",first+"/lines/"+f["uncertain_line_id"],{"article_name":f["uncertain_product"]+" - iOS gecontroleerd","is_validated":True})
         request("first_approve","POST",first+"/approve")
-        assert request("first_receipt","GET",first)["parse_status"] == "approved"
+        assert approved_receipt(request("first_receipt","GET",first)), "First approval not persisted"
         request("receipt_add","POST",second+"/lines",{"article_name":"Inhuis iOS synthetische kassaregel","quantity":1,"unit":"stuks","unit_price":0,"line_total":0,"is_validated":True})
         request("second_approve","POST",second+"/approve")
-        assert request("second_receipt","GET",second)["parse_status"] == "approved_override"
+        assert approved_receipt(request("second_receipt","GET",second)), "Financial approval not persisted"
         os.environ["P0_KASSA_REVIEW_UNCERTAIN_LINE_ID"] = f["uncertain_line_id"]
         verify()
     elif group == "almost":
