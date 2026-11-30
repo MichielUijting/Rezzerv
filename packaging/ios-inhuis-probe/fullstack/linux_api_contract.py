@@ -13,6 +13,24 @@ def approved_receipt(payload):
     return isinstance(payload, dict) and bool(payload.get("approved_at"))
 
 
+SAFE_API_ERRORS = {
+    "Voorraadmutatie vereist een expliciete ruimte of sublocatie": "legacy_location_required",
+    "Geen geldige locatie beschikbaar voor voorraadmutatie": "location_missing",
+    "Een hoofdruimte is verplicht voor dit huishouden": "global_location_required",
+    "Een exacte voorraadlocatie is verplicht voor dit huishouden": "exact_location_required",
+    "Aantal moet groter zijn dan 0": "positive_quantity_required",
+    "Aantal moet voor aankoop en afboeken een geheel getal zijn": "integer_quantity_required",
+}
+
+
+def safe_api_error(raw):
+    try:
+        detail = json.loads(raw).get("detail")
+        return SAFE_API_ERRORS.get(detail, "unclassified") if isinstance(detail, str) else "unclassified"
+    except (ValueError, AttributeError, TypeError):
+        return "unclassified"
+
+
 def main():
     if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("IOS_CI_STARTUP_ONLY") != "true":
         raise SystemExit("Isolated Linux CI only")
@@ -36,7 +54,7 @@ def main():
             raw = response.read()
             print(f"INHUIS_IOS_LINUX_API stage={label} status={response.status}",flush=True)
             if not 200 <= response.status < 300:
-                raise RuntimeError("API failed: " + label)
+                raise RuntimeError("API failed: " + label + " reason=" + safe_api_error(raw))
             for key,value in response.getheaders():
                 if key.lower() == "set-cookie":
                     cookies = SimpleCookie()
@@ -67,6 +85,22 @@ def main():
             request(label,"POST","/api/household-articles/"+f["article_id"]+"/inventory-events",{"inventory_id":INVENTORY_ID,"article_name":f["article_name"],"quantity":quantity,"event_type":kind,"note":note})
             actual = stock()
             assert actual == expected, f"{label}: expected {expected}, observed {actual}"
+        # Prove the same persisted history that the iOS UI reads later.
+        from sqlalchemy import text
+        from app.db import engine
+        with engine.begin() as conn:
+            rows = conn.execute(text("""
+                SELECT note, count(*) AS n FROM inventory_events
+                WHERE household_id=:household AND household_article_id=:article
+                  AND source='manual_inventory_api'
+                GROUP BY note
+            """), {"household":f["household_id"], "article":f["article_id"]}).mappings().all()
+        assert {r["note"]:int(r["n"]) for r in rows} == {
+            "Voorraad verhoogd via mobiel artikeldetail.":1,
+            "Voorraad verlaagd via mobiel artikeldetail.":1,
+            "Exact aantal aangepast via mobiel artikeldetail.":2,
+        }, "Inventory mutation history mismatch"
+        print("INHUIS_IOS_LINUX_INVENTORY_HISTORY_GREEN")
     elif group == "kassa":
         from p0_kassa_review_fixture import verify
         first = "/api/receipts/"+f["uncertain_receipt_id"]

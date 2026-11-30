@@ -66,7 +66,21 @@ def _canonical_event_location(
     )
 
     if is_manual_existing_row_mutation:
-        configuration = resolve_household_product_configuration(conn, household_id)
+        try:
+            configuration = resolve_household_product_configuration(conn, household_id)
+        except LookupError:
+            # Legacy households can have real, owned stock rows before a
+            # canonical configuration exists. Editing that existing NULL/NULL
+            # row does not create a location or accept a caller-supplied one.
+            # Keep the legacy guard for every other kind of location/event.
+            if not candidate.get("space_id") and not candidate.get("sublocation_id"):
+                return {
+                    "location_id": None,
+                    "space_id": None,
+                    "sublocation_id": None,
+                    "location_label": "",
+                }
+            raise
         if configuration.location_tracking_level == LOCATION_NONE:
             # The row may still contain a location from an older household setup.
             # For an explicitly locationless household that persisted location is
