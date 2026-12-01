@@ -25,6 +25,8 @@ ORCHESTRATION_ONLY = frozenset({
     "AGENTS.md", "docs/project/CHATGPT-CODEX-WORKRULES.md",
     "scripts/ci/draft_workflow_router.py",
     "quality/ci/draft_ci_workflow_inventory.json",
+    # Browser-only regression spec is not imported by the native test runtime.
+    "frontend/tests/e2e/store-import-progress.frontend-regression.spec.js",
 })
 STAGE_GROUP = {
     **dict.fromkeys(("initial", "register", "after-onboarding", "logout",
@@ -211,6 +213,10 @@ def batch_jobs(run, jobs):
         return jobs
     if len(old) > 1 or len(shards) > 3 or (old and shards):
         return None
+    # An interrupted shard cannot have complete aggregate proof. Recover only
+    # independently verified successful shards from this same attempt instead.
+    if shards and not old and any(j.get("conclusion") in ("cancelled", "timed_out", "skipped", "startup_failure") for j in shards):
+        return partial_shard_jobs(run, jobs)
     repo, token = os.environ["GITHUB_REPOSITORY"], os.environ["GH_TOKEN"]
     records = api(f"/repos/{repo}/actions/runs/{run['id']}/artifacts?name=inhuis-ios-group-results", token)["artifacts"]
     if len(records) != 1 or records[0].get("expired") or not 0 < records[0].get("size_in_bytes", 0) <= 65536:

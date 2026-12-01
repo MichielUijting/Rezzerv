@@ -131,6 +131,43 @@ class PlanContractTests(unittest.TestCase):
         self.assertIsNone(check(dict(data, head="b"*40)))
         self.assertIsNone(check(dict(data, carried=["shopping"])))
 
+    def test_interrupted_third_shard_recovers_four_green_groups(self):
+        run = {"id": 123, "head_sha": "a" * 40, "run_attempt": 1}
+        jobs = [{"name": name, "conclusion": "success"} for name in (
+            "Cheap source, syntax and contract checks",
+            "Linux real backend repeated startup and API contract",
+            "Source-fingerprinted unsigned HTTPS simulator app",
+            "simulator", "Compile unsigned physical iPhone target (not installable)")]
+        jobs += [{"name": "iPhone functional shard (1)", "conclusion": "success"},
+                 {"name": "iPhone functional shard (2)", "conclusion": "success"},
+                 {"name": "iPhone functional shard (3)", "conclusion": "cancelled"},
+                 {"name": "Aggregate exact iPhone group evidence", "conclusion": "failure"}]
+        blobs = {}
+        records = []
+        for slot, groups in ((1, ["account", "almost"]), (2, ["shopping", "native"])):
+            data = {"head": run["head_sha"], "run_id": "123", "run_attempt": 1,
+                    "slot": slot, "selected": groups, "carried": [],
+                    "results": {g: {"group": g, "exit_code": 0} for g in groups}}
+            stream = io.BytesIO()
+            with zipfile.ZipFile(stream, "w") as archive:
+                archive.writestr("group-results.json", json.dumps(data))
+            blobs[slot] = stream.getvalue()
+            records.append({"name": f"inhuis-ios-group-results-{slot}", "id": slot,
+                            "size_in_bytes": len(blobs[slot])})
+        def download(request, **kwargs):
+            return io.BytesIO(blobs[int(request.full_url.split("/")[-2])])
+        with patch.dict("os.environ", {"GITHUB_REPOSITORY": "test/repo", "GH_TOKEN": "synthetic"}), \
+             patch("plan.api", return_value={"artifacts": records}), \
+             patch("plan.urlopen", side_effect=download):
+            parsed = batch_jobs(run, jobs)
+        self.assertEqual(previous_failures(parsed), {"inventory", "kassa"})
+        self.assertEqual({j["name"] for j in parsed if j.get("proof")},
+                         {"independent group (account)", "independent group (almost)",
+                          "independent group (shopping)", "independent group (native)"})
+        self.assertEqual(classify_delta(["packaging/ios-inhuis-probe/fullstack/plan.py",
+            "frontend/tests/e2e/store-import-progress.frontend-regression.spec.js"]), set())
+        self.assertIsNone(classify_delta(["frontend/src/features/storeConnections/ImportProgress.jsx"]))
+
     def test_latest_completed_ancestor_skips_cancelled_intermediate_head(self):
         older = {"id":88,"name":"Inhuis iOS isolated feasibility",
                  "path":".github/workflows/ios-inhuis-feasibility.yml@refs/pull/736/merge",
