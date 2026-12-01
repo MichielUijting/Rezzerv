@@ -33,9 +33,39 @@ final class InhuisNativeUITests: XCTestCase {
         if password.waitForExistence(timeout: 10) {
             XCTAssertTrue(email.exists, "Login email field missing")
             focusKeyboard(email, in: app)
-            email.typeText(NativeFixture.email)
+            // WebKit can rebuild its accessibility snapshot during keyboard
+            // transitions. Wait for the field to be genuinely available and
+            // use short native keystroke sequences rather than a single burst.
             let exactEmail = NSPredicate { _, _ in
                 (email.value as? String) == NativeFixture.email
+            }
+            let initialValue = (email.value as? String) ?? ""
+            let placeholder = email.placeholderValue ?? ""
+            if !initialValue.isEmpty && initialValue != placeholder {
+                email.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue,
+                                      count: initialValue.count))
+            }
+            let emptyEmail = NSPredicate { _, _ in
+                let value = (email.value as? String) ?? ""
+                return value.isEmpty || value == (email.placeholderValue ?? "")
+            }
+            let emptyExpectation = XCTNSPredicateExpectation(predicate: emptyEmail, object: email)
+            XCTAssertEqual(XCTWaiter.wait(for: [emptyExpectation], timeout: 10), .completed,
+                           "Native login email could not be cleared")
+            // Confirm every typed prefix. No JavaScript injection, no cookies
+            // and no acceptance of a partial or incorrect address.
+            var entered = ""
+            for character in NativeFixture.email {
+                let key = String(character)
+                email.typeText(key)
+                entered.append(character)
+                let prefix = entered
+                let prefixPredicate = NSPredicate { _, _ in
+                    (email.value as? String) == prefix
+                }
+                let prefixExpectation = XCTNSPredicateExpectation(predicate: prefixPredicate, object: email)
+                XCTAssertEqual(XCTWaiter.wait(for: [prefixExpectation], timeout: 10), .completed,
+                               "Native login email keystroke did not persist at position \(prefix.count)")
             }
             let emailExpectation = XCTNSPredicateExpectation(predicate: exactEmail, object: email)
             XCTAssertEqual(XCTWaiter.wait(for: [emailExpectation], timeout: 10), .completed,

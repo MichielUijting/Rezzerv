@@ -198,6 +198,22 @@ class PlanContractTests(unittest.TestCase):
                 return result
             self.assertEqual(previous_failures(cumulative_evidence(runs, head, unknown_recent)[0]), {"inventory"})
 
+    def test_native_only_repair_keeps_independent_physical_compile(self):
+        from plan import cumulative_evidence
+        old, head = "a"*40, "b"*40
+        run = {"head_sha": old, "id": 1}
+        physical = {"name": "Compile unsigned physical iPhone target (not installable)",
+                    "conclusion": "success"}
+        jobs = [physical] + [{"name": f"independent group ({g})",
+                  "conclusion": "success", "evidence_state": "green",
+                  "proof": {"head": old, "run_id": "1", "run_attempt": 1}}
+                 for g in GROUPS]
+        with patch("plan.git", return_value=""), patch("plan.proof_impact", return_value={"native"}):
+            parsed, anchor = cumulative_evidence([run], head, lambda _: jobs)
+        self.assertEqual(anchor, head)
+        self.assertIn(physical, parsed)
+        self.assertEqual(previous_failures(parsed), {"native"})
+
     def test_native_retry_change_has_only_native_impact(self):
         from pathlib import Path
         from plan import native_resolution_only

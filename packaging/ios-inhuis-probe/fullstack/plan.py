@@ -391,7 +391,12 @@ def cumulative_evidence(runs, head, load):
             name = job.get("name", "")
             group = next((g for g in GROUPS if name == f"independent group ({g})"), None)
             if group is None:
-                if job.get("conclusion") == "success" and not impact:
+                # The physical compile does not include the native XCTest
+                # source or native-only package-resolution runner block.
+                # Other impacts remain conservative.
+                physical_only = ("Compile unsigned physical iPhone" in name
+                                 and impact == {"native"})
+                if job.get("conclusion") == "success" and (not impact or physical_only):
                     auxiliary.setdefault(name, job)
                 continue
             if group in resolved or group in blocked:

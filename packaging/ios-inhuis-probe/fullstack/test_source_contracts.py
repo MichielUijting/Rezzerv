@@ -81,9 +81,22 @@ class SourceArchitectureContractTests(unittest.TestCase):
         self.assertIn("receipt_lines", kassa)
         self.assertIn("receipt_lines", self.driver)
 
+    def test_simulator_lock_is_bound_to_candidate_not_stale_literal(self):
+        workflow = (PROBE.parents[2] / ".github/workflows/ios-inhuis-feasibility.yml").read_text(encoding="utf-8")
+        step = workflow.split("Verify the captured dependency lock and audit", 1)[1].split("- name:", 1)[0]
+        self.assertIn("git show HEAD:packaging/ios-inhuis-probe/package-lock.json", step)
+        self.assertEqual(step.count("shasum -a 256 -c -"), 2)
+        self.assertIn("npm audit --audit-level=high", step)
+        self.assertLess(step.index("shasum -a 256 -c -"), step.index("npm ci"))
+        self.assertGreater(step.rindex("shasum -a 256 -c -"), step.index("npm audit"))
+
     def test_native_password_targets_secure_field_and_preserves_login_proof(self):
         swift = (PROBE / "NativeInputUITests.swift").read_text(encoding="utf-8")
-        self.assertIn("email.typeText(NativeFixture.email)", swift)
+        self.assertIn("for character in NativeFixture.email", swift)
+        self.assertIn("email.typeText(key)", swift)
+        self.assertIn("XCTWaiter.wait(for: [prefixExpectation]", swift)
+        self.assertIn("(email.value as? String) == prefix", swift)
+        self.assertIn("(email.value as? String) == NativeFixture.email", swift)
         self.assertNotIn("app.typeText(NativeFixture.email)", swift)
         self.assertIn("XCTWaiter.wait(for: [emailExpectation]", swift)
         self.assertIn("password.typeText(NativeFixture.password)", swift)

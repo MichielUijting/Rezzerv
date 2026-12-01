@@ -147,9 +147,15 @@ jobs:
         run: npm test
       - name: Verify the captured dependency lock and audit
         run: |
-          echo '024d91b39541d49cbb9a4cd0722c949049a4e237cc757780fdc3661fd3b27512  package-lock.json' | shasum -a 256 -c -
+          set -euo pipefail
+          # Verify against the immutable candidate's tracked lock, not a stale
+          # literal checksum that must be manually updated on security fixes.
+          expected=$(git show HEAD:packaging/ios-inhuis-probe/package-lock.json | shasum -a 256 | awk '{print $1}')
+          test -n "$expected"
+          printf '%s  package-lock.json\n' "$expected" | shasum -a 256 -c -
           npm ci --no-audit --no-fund
           npm audit --audit-level=high
+          printf '%s  package-lock.json\n' "$expected" | shasum -a 256 -c -
       - name: Generate native iOS project
         run: |
           xcodebuild -version
