@@ -114,7 +114,14 @@ def main():
         os.environ["P0_KASSA_REVIEW_UNCERTAIN_LINE_ID"] = f["uncertain_line_id"]
         verify()
     elif group == "almost":
+        from test_shopping_list_active_creation import verify_competing_active_list_creation
+        verify_competing_active_list_creation()
         assert stock() == float(f["initial_quantity"])
+        request("almost_transfer_add","POST","/api/shopping-list/items",{"article_name":f["article_name"],"source_type":"household_article","source_id":f["article_id"]})
+        request("almost_transfer_mark","POST","/api/households/"+f["household_id"]+"/almost-out/mark-in-shopping",{"article_ids":[f["article_id"]]})
+        items = request("almost_transfer_read","GET","/api/shopping-list")["items"]
+        assert sum(x["source_id"] == f["article_id"] and x["source_type"] == "household_article" and not x["checked"] for x in items) == 1
+        request("almost_transfer_restore","POST","/api/households/"+f["household_id"]+"/almost-out/restore")
         request("almost_correction","POST","/api/household-articles/"+f["article_id"]+"/inventory-events",{"inventory_id":f["inventory_id"],"article_name":f["article_name"],"quantity":float(f["target_quantity"]),"event_type":"adjustment","note":"Exact aantal aangepast via mobiel artikeldetail."})
         assert stock() == float(f["target_quantity"])
     print("INHUIS_IOS_LINUX_API_GROUP_GREEN",group)
