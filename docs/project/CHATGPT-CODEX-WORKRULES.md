@@ -130,3 +130,7 @@ eindaggregatie moet ontbreken, duplicatie en statusconflicten fail-closed weiger
 Dezelfde native app mag op meerdere runners worden gebruikt als alleen de
 gevalideerde buildfingerprint overeenkomt. Linux- en native-compilatiegates
 lopen zelfstandig parallel na de goedkope preflight.
+
+
+### Platformspecifieke CI (PR #736)
+Native Android en iOS worden tijdens Draft via de centrale schedule-first router ingepland. Alleen aantoonbaar niet-relevante platformpaden mogen worden uitgesloten; onbekende gedeelde runtime-impact blijft fail-closed. Eerdere rode of nog actieve authorities worden opnieuw geselecteerd; de iOS-groepsplanner hergebruikt uitsluitend gecontroleerde bronbewijzen en herhaalt getroffen of mislukte groepen. Android behoudt alle protocol-, beveiligings- en APK-controles. Ready en handmatige finale platformvalidatie behouden de volledige toepasselijke padcontracten, zonder Draft-carry als finale F7-proof. Een andere of geparkeerde PR mag nooit als blokkade voor deze kandidaat worden gebruikt. Geen automatische release of merge. Meet werkelijk bespaarde tijd en runnercapaciteit.

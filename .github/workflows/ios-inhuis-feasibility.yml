@@ -1,20 +1,35 @@
 name: Inhuis iOS isolated feasibility
+# draft-ci-router: routed
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types:
+      - ready_for_review
     paths:
       - 'packaging/ios-inhuis-probe/**'
       - 'frontend/**'
       - 'backend/**'
       - 'quality/ci/draft_ci_workflow_inventory.json'
+      - 'quality/ci/long_running_test_contracts.json'
+      - 'quality/ci/validate_long_running_test_contracts.py'
+      - 'scripts/ci/draft_workflow_router.py'
       - '.github/workflows/ios-inhuis-feasibility.yml'
   workflow_dispatch:
+    inputs:
+      router_draft:
+        description: Verified Draft router dispatch (manual defaults to full proof)
+        type: boolean
+        default: false
+      router_pr:
+        description: Draft PR number
+        type: string
+        default: ''
 permissions:
   contents: read
   actions: read
+  pull-requests: read
 concurrency:
-  group: inhuis-ios-pr-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.event.pull_request.draft }}
+  group: inhuis-ios-pr-${{ github.event.pull_request.number || inputs.router_pr || github.run_id }}
+  cancel-in-progress: false
 jobs:
   preflight:
     name: Cheap source, syntax and contract checks
@@ -54,7 +69,9 @@ jobs:
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
-          IOS_CI_IS_DRAFT: ${{ github.event.pull_request.draft }}
+          IOS_CI_IS_DRAFT: ${{ github.event.pull_request.draft || inputs.router_draft || false }}
+          IOS_CI_ROUTER_PR: ${{ inputs.router_pr || '' }}
+          IOS_CI_BRANCH: ${{ github.head_ref || github.ref_name }}
           IOS_CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: python packaging/ios-inhuis-probe/fullstack/plan.py
   backend-startup:

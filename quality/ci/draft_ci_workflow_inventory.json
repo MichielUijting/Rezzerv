@@ -4,9 +4,9 @@
   "baseline_head": "2f7466633601b668a68113c417193bd8c983126b",
   "workflow_count": 194,
   "counts": {
-    "already_routed": 118,
+    "already_routed": 120,
     "migrated_in_pr734": 24,
-    "mandatory_direct": 20,
+    "mandatory_direct": 18,
     "other_exception": 32
   },
   "workflows": [
@@ -22,8 +22,8 @@
     },
     {
       "file": "android-inhuis-testapp.yml",
-      "category": "mandatory_direct",
-      "reason": "PR #732: bestaande zelfstandige native Android protocol-, beveiligings- en APK-buildcontrole; behoud directe PR-trigger en handmatige exacte kandidaatbuild."
+      "category": "already_routed",
+      "reason": "PR #736: centrale schedule-first Draft-router; relevante platformpaden, eerdere rode authority, directe Ready en handmatige volledige kandidaatcontrole."
     },
     {
       "file": "archived-receipt-purge-platform-authorization.yml",
@@ -405,8 +405,8 @@
     },
     {
       "file": "ios-inhuis-feasibility.yml",
-      "category": "mandatory_direct",
-      "reason": "Verplichte directe iOS-authority met ingebouwde fail-closed Draft-groepsplanner (fullstack/plan.py), zes onafhankelijke groepen op één gedeelde disposable macOS-runner met afzonderlijke databaseklonen, goedkope Linux-preflight voor macOS, volledige Ready/handmatige integrale eindcontrole; geen signing of publicatie. De exception blijft omdat de directe finale authority verplicht is."
+      "category": "already_routed",
+      "reason": "PR #736: centrale schedule-first Draft-router; relevante platformpaden, eerdere rode authority, directe Ready en handmatige volledige kandidaatcontrole."
     },
     {
       "file": "jumbo-phase1-contract-validation.yml",

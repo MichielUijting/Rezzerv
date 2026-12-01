@@ -23,6 +23,8 @@ ORCHESTRATION_ONLY = frozenset({
     "quality/ci/long_running_test_contracts.json",
     "quality/ci/validate_long_running_test_contracts.py",
     "AGENTS.md", "docs/project/CHATGPT-CODEX-WORKRULES.md",
+    "scripts/ci/draft_workflow_router.py",
+    "quality/ci/draft_ci_workflow_inventory.json",
 })
 STAGE_GROUP = {
     **dict.fromkeys(("initial", "register", "after-onboarding", "logout",
@@ -296,7 +298,7 @@ def previous_jobs(head):
     must not force all six groups to run when a usable earlier run exists.
     """
     repo, token = os.environ.get("GITHUB_REPOSITORY", ""), os.environ.get("GH_TOKEN", "")
-    branch = os.environ.get("GITHUB_HEAD_REF", "")
+    branch = os.environ.get("GITHUB_HEAD_REF") or os.environ.get("IOS_CI_BRANCH", "")
     if (not token or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo)
             or not re.fullmatch(r"[A-Za-z0-9_./-]{1,200}", branch)
             or ".." in branch or branch.startswith("/") or branch.endswith("/")):
@@ -363,9 +365,30 @@ def shard_matrix(groups):
                         for i, row in enumerate(allocations) if row]}
 
 
+def verified_draft():
+    if os.environ.get("IOS_CI_IS_DRAFT", "").lower() != "true":
+        return False
+    if os.environ.get("GITHUB_EVENT_NAME") == "pull_request":
+        return True
+    if os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch":
+        return False
+    number = os.environ.get("IOS_CI_ROUTER_PR", "")
+    if not number.isdigit():
+        return False
+    try:
+        repo = os.environ["GITHUB_REPOSITORY"]
+        pr = api(f"/repos/{repo}/pulls/{number}", os.environ["GH_TOKEN"])
+        head = pr["head"]
+        return (pr["state"] == "open" and pr["draft"] is True
+                and head["sha"] == os.environ["IOS_CI_HEAD_SHA"]
+                and head["ref"] == os.environ["IOS_CI_BRANCH"]
+                and head["repo"]["full_name"] == repo)
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
 def plan():
-    if os.environ.get("GITHUB_EVENT_NAME") != "pull_request" or os.environ.get(
-        "IOS_CI_IS_DRAFT", "").lower() != "true":
+    if not verified_draft():
         return list(GROUPS), True, True, "final or manual: exact-candidate complete proof", {}
     fallback = (list(GROUPS), True, True, "no completed ancestor with valid group proof", {})
     try:

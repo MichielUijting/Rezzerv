@@ -345,6 +345,27 @@ def cancel_superseded(repo: str, token: str, number: int, branch: str, old_sha: 
     return cancelled
 
 
+# Native iOS probe does not use Android retailer bridges or desktop-only
+# article administration. These reviewed paths remain covered by their own
+# frontend/backend authorities and by the full Ready path contract.
+IOS_DRAFT_EXCLUDED = (
+    "frontend/src/features/storeConnections/**",
+    "frontend/tests/*lidl*contract.mjs",
+    "frontend/tests/*jumbo*contract.mjs",
+    "frontend/tests/*native-ah*contract.mjs",
+    "frontend/tests/onboarding-store-connections.contract.mjs",
+    "frontend/src/features/articleSynonyms/**",
+    "frontend/src/features/externalDatabases/**",
+)
+
+def platform_path_matches(workflow, path, *, draft):
+    if not path_matches(path, list(workflow["paths"])):
+        return False
+    if draft and workflow["file"] == "ios-inhuis-feasibility.yml":
+        return not any(path_matches(path, [pattern]) for pattern in IOS_DRAFT_EXCLUDED)
+    return True
+
+
 def build_plan(
     *,
     repo: str,
@@ -374,8 +395,7 @@ def build_plan(
 
     if not version_only_delta:
         for workflow in workflows:
-            patterns = list(workflow["paths"])
-            if any(path_matches(path, patterns) for path in files):
+            if any(platform_path_matches(workflow, path, draft=draft) for path in files):
                 selected[str(workflow["name"])] = workflow
 
     previous_failed: list[str] = []
@@ -598,6 +618,18 @@ jobs:
             assert str(exc) == "unexpected API error"
         else:
             raise AssertionError("Unexpected cancellation error was swallowed")
+    ios = fixture("ios-inhuis-feasibility", ["frontend/**", "backend/**", "packaging/ios-inhuis-probe/**"])
+    android = fixture("android-inhuis-testapp", ["packaging/mobile-inhuis-app/**", "frontend/src/features/storeConnections/**"])
+    for path in ("frontend/src/features/storeConnections/StoreConnectionsPage.jsx",
+                 "frontend/tests/lidl-web-receipt-bridge.contract.mjs",
+                 "frontend/src/features/articleSynonyms/ArticleSynonymsPage.jsx"):
+        assert not platform_path_matches(ios, path, draft=True)
+        assert platform_path_matches(ios, path, draft=False)
+    for path in ("frontend/src/features/unknown/New.jsx", "backend/app/api/router.py",
+                 "packaging/ios-inhuis-probe/app.mjs"):
+        assert platform_path_matches(ios, path, draft=True)
+    assert not platform_path_matches(android, "packaging/ios-inhuis-probe/app.mjs", draft=True)
+    assert platform_path_matches(android, "frontend/src/features/storeConnections/StoreConnectionsPage.jsx", draft=True)
     print("DRAFT_CI_ROUTER_PLANNER_AND_CANCEL_CONTRACT_GREEN")
     print("DRAFT_CI_ROUTER_SELF_TEST_GREEN")
 
@@ -661,7 +693,8 @@ def main() -> int:
             args.repo,
             f"actions/workflows/{urllib.parse.quote(file_name)}/dispatches",
             token,
-            {"ref": args.head_ref},
+            {"ref": args.head_ref, **({"inputs": {"router_draft": "true", "router_pr": str(args.pr_number)}}
+                if file_name == "ios-inhuis-feasibility.yml" and draft and args.pr_number else {})},
         )
         print(f"ROUTER_DISPATCHED={file_name}")
 
