@@ -390,3 +390,20 @@ Native Android en iOS worden tijdens Draft via de centrale schedule-first router
 
 ### Fail-first vrijgave native platformtests
 Tijdens Draft worden geselecteerde goedkopere authorities eerst ingepland. De kostbare iOS-authority wordt pas vrijgegeven na groen bewijs op dezelfde head-SHA voor alle geselecteerde voorafgaande authorities. Rood, annulering, ontbrekend bewijs of timeout blokkeren de vrijgave; geen groenverklaring of omzeiling. De native preflight controleert ook gedeelde onboarding-/kleurcontracten en Android/iOS dependency-audits vóór macOS. De Android-build blijft achter eigen contracttests en securityaudit. Definitieve Ready/F7-dekking blijft verplicht.
+
+
+### Cumulatief bewijs bij infrastructuuruitval (Draft)
+Voor iedere onafhankelijke testgroep mag een nieuwere, geverifieerde groene
+bronattestatie uit dezelfde branch en een compatibele voorouderconfiguratie
+worden gecombineerd met andere groene bronattestaties. De exacte oorsprong
+(head, run, poging en groep) blijft traceerbaar; relevante bron-/testwijzigingen,
+werkelijk uitgevoerde rode tests en oncontroleerbare nieuwere resultaten blokkeren
+hergebruik. Alleen aantoonbaar niet gestarte jobs (geen stappen of runner) zijn
+geen nieuwe testobservatie. De iOS-planner controleert oorspronkelijke
+runnerartefacten, niet alleen workflowconclusies of geërfde groene labels.
+Ontbrekend/verlopen bewijs blijft ongetest. De goedkope Linux-eindcontrole
+publiceert de volledige dekking en herkomst. Compact bewijs wordt 90 dagen
+bewaard voor zover GitHub-repositorybeleid dit toestaat. Deze aanpak is de
+standaard voor uitbreiding naar Android en reguliere CI; geen dekking of
+securitygate vervalt. Ready/handmatige finale validatie en F7 Full blijven
+onder hun bestaande exacte-kandidaatcontract verplicht; geen merge/release-GO.

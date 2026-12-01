@@ -101,6 +101,49 @@ def same_functional_runner(before, after):
     return before.split(marker, 1)[0] == after.split(marker, 1)[0]
 
 
+def native_resolution_only(before, after):
+    """Recognize only insertion/removal of the reviewed native-only retry block.
+
+    The common runner, every other group, and the actual XCTest command
+    must remain byte-identical. An arbitrary native shell edit is not exempt.
+    """
+    if not before or not after:
+        return False
+    start = '# Resolve pinned Swift packages before running any native UI actions. A\n'
+    end = 'done\nxcodebuild test -project'
+    def normalize(source):
+        if start not in source:
+            return source
+        if source.count(start) != 1:
+            return None
+        left, right = source.split(start, 1)
+        if end not in right or not left.endswith('ruby "$probe/fullstack/generate-xcuitest.rb"\n'):
+            return None
+        block, tail = right.split(end, 1)
+        expected = r"""# transient release-asset HTTP 618 must not force a repeat of the UI test.
+# Never retry XCTest itself or suppress a dependency/checksum failure.
+for resolve_attempt in 1 2 3; do
+    if xcodebuild -resolvePackageDependencies -project "$probe/ios/App/App.xcodeproj" \
+        -scheme InhuisNativeUITests -derivedDataPath "$shared/native" \
+        > "$IOS_CI_EVIDENCE/native-package-resolution.txt" 2>&1; then
+        cat "$IOS_CI_EVIDENCE/native-package-resolution.txt"
+        break
+    else
+        resolve_rc=$?
+    fi
+    cat "$IOS_CI_EVIDENCE/native-package-resolution.txt"
+    if [[ "$resolve_attempt" == 3 ]] || ! grep -Eq 'badResponseStatusCode\(618\)' "$IOS_CI_EVIDENCE/native-package-resolution.txt"; then
+        exit "$resolve_rc"
+    fi
+    echo "INHUIS_IOS_NATIVE_PACKAGE_HTTP_618_RETRY attempt=$resolve_attempt"
+    sleep "$((resolve_attempt * 10))"
+"""
+        # Exact reviewed block, not a generic shell-pattern allowlist.
+        return left + 'xcodebuild test -project' + tail if block == expected else None
+    a, b = normalize(before), normalize(after)
+    return a is not None and b is not None and a == b and before != after
+
+
 def classify_delta(paths, before=None, after=None, before_runner=None, after_runner=None):
     selected = set()
     for path in paths:
@@ -111,6 +154,8 @@ def classify_delta(paths, before=None, after=None, before_runner=None, after_run
             if group is None:
                 return None
             selected.update(group)
+        elif path == RUNNER and native_resolution_only(before_runner, after_runner):
+            selected.add("native")
         elif path == RUNNER and same_functional_runner(before_runner, after_runner):
             # The shared setup, group code, and isolation are byte-identical.
             continue
@@ -146,13 +191,26 @@ def partial_shard_jobs(run, jobs):
     repo, token = os.environ["GITHUB_REPOSITORY"], os.environ["GH_TOKEN"]
     attempt = int(run.get("run_attempt", 1))
     records = api(f"/repos/{repo}/actions/runs/{run['id']}/artifacts?per_page=100", token)["artifacts"]
-    passed, seen = {}, set()
+    passed, seen, failed = {}, set(), set()
+    uncertain = False
     for slot in range(1, 4):
         matching = [j for j in jobs if j.get("name") == f"iPhone functional shard ({slot})"]
-        if len(matching) != 1 or matching[0].get("conclusion") not in ("success", "failure"):
+        if not matching:
+            continue
+        if len(matching) != 1:
+            return None
+        job = matching[0]
+        if job.get("conclusion") not in ("success", "failure"):
+            # Only a job with no execution steps AND no assigned runner
+            # can be treated as not having tested the software at all.
+            if not (job.get("conclusion") in ("cancelled", "timed_out", "startup_failure", "skipped")
+                    and not job.get("steps") and not job.get("runner_id")
+                    and not job.get("runner_name")):
+                uncertain = True
             continue
         artifacts = [a for a in records if a.get("name") == f"inhuis-ios-group-results-{slot}"]
         if len(artifacts) != 1 or artifacts[0].get("expired") or not 0 < artifacts[0].get("size_in_bytes", 0) <= 65536:
+            uncertain = True
             continue
         endpoint = os.environ.get("GITHUB_API_URL", "https://api.github.com")
         request = Request(f"{endpoint}/repos/{repo}/actions/artifacts/{artifacts[0]['id']}/zip",
@@ -184,8 +242,8 @@ def partial_shard_jobs(run, jobs):
         for g in selected:
             if results[g]["exit_code"] == 0:
                 passed[g] = {"head": run["head_sha"], "run_id": str(run["id"]), "run_attempt": attempt}
-    if not passed:
-        return None
+            else:
+                failed.add(g)
     # Require successful common preflight, real backend and compiled app.
     required = ("Cheap source, syntax and contract checks",
                 "Linux real backend repeated startup and API contract",
@@ -197,7 +255,10 @@ def partial_shard_jobs(run, jobs):
               (j.get("name") == "simulator" or "Compile unsigned physical iPhone" in j.get("name", ""))]
     return others + [{"name": f"independent group ({g})",
                       "conclusion": "success" if g in passed else "failure",
-                      "proof": passed.get(g)} for g in GROUPS]
+                      "proof": passed.get(g),
+                      "evidence_state": ("green" if g in passed else
+                          "failed" if g in failed else "unknown" if uncertain else "not_executed")}
+                     for g in GROUPS]
 
 
 def batch_jobs(run, jobs):
@@ -297,12 +358,64 @@ def batch_jobs(run, jobs):
                        "conclusion": "success" if passed else "failure", "proof": origin})
     return others + groups
 
-def previous_jobs(head):
-    """Use the newest completed ancestor with real group evidence.
+def proof_impact(origin, head):
+    paths = git("diff", "--name-only", origin, head).splitlines()
+    before = git("show", origin + ":" + DRIVER) if DRIVER in paths else None
+    after = git("show", head + ":" + DRIVER) if DRIVER in paths else None
+    before_runner = git("show", origin + ":" + RUNNER) if RUNNER in paths else None
+    after_runner = git("show", head + ":" + RUNNER) if RUNNER in paths else None
+    return classify_delta(paths, before, after, before_runner, after_runner)
 
-    A cancelled intermediate Draft run is not a proof source, but it also
-    must not force all six groups to run when a usable earlier run exists.
+
+def cumulative_evidence(runs, head, load):
+    """Newest actual observation wins; never resurrect a failed/unknown test.
+
+    A missing unstarted job is not an observation. Verify original group
+    artifacts, not carried summaries, against their own head/run/attempt.
     """
+    resolved, blocked, auxiliary = {}, set(), {}
+    for run in runs:
+        try:
+            git("merge-base", "--is-ancestor", run["head_sha"], head)
+        except subprocess.CalledProcessError:
+            continue
+        impact = proof_impact(run["head_sha"], head)
+        if impact is None:
+            # Unknown or shared change: no older evidence is safe.
+            break
+        parsed = load(run)
+        if parsed is None:
+            # Unverifiable newer execution must not be hidden by old green.
+            break
+        for job in parsed:
+            name = job.get("name", "")
+            group = next((g for g in GROUPS if name == f"independent group ({g})"), None)
+            if group is None:
+                if job.get("conclusion") == "success" and not impact:
+                    auxiliary.setdefault(name, job)
+                continue
+            if group in resolved or group in blocked:
+                continue
+            state = job.get("evidence_state")
+            if group in impact:
+                blocked.add(group)
+            elif state == "green" and job.get("proof"):
+                resolved[group] = job
+            elif state != "not_executed":
+                blocked.add(group)
+        if len(set(resolved) | blocked) == len(GROUPS):
+            break
+    if not resolved:
+        return None
+    # Return current head: compatibility was checked individually at origin.
+    # Do not advertise skipped/unknown groups as successful.
+    return list(auxiliary.values()) + [
+        resolved.get(g, {"name": f"independent group ({g})", "conclusion": "failure"})
+        for g in GROUPS], head
+
+
+def previous_jobs(head):
+    """Collect independently attested green groups across completed runs."""
     repo, token = os.environ.get("GITHUB_REPOSITORY", ""), os.environ.get("GH_TOKEN", "")
     branch = os.environ.get("GITHUB_HEAD_REF") or os.environ.get("IOS_CI_BRANCH", "")
     if (not token or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo)
@@ -318,22 +431,26 @@ def previous_jobs(head):
             and run.get("path", "").split("@")[0].endswith("/ios-inhuis-feasibility.yml")
             and run.get("status") == "completed"
             and re.fullmatch(r"[0-9a-f]{40}", str(run.get("head_sha", "")))
-            and run["head_sha"] != head),
+            and str(run.get("id")) != os.environ.get("GITHUB_RUN_ID")),
             key=lambda run: (run.get("created_at", ""), run.get("run_attempt", 1)),
             reverse=True)
-        for run in ours:
-            try:
-                git("merge-base", "--is-ancestor", run["head_sha"], head)
-            except subprocess.CalledProcessError:
-                continue
-            jobs = api(f"/repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100",
+        def load(run):
+            attempt = int(run.get("run_attempt", 1))
+            jobs = api(f"/repos/{repo}/actions/runs/{run['id']}/attempts/{attempt}/jobs?per_page=100",
                        token)["jobs"]
             if not 0 < len(jobs) < 100:
-                continue
-            parsed = batch_jobs(run, jobs)
-            if previous_failures(parsed) is not None:
-                return parsed, run["head_sha"]
-        return None
+                return None
+            if any(j.get("name", "").startswith("iPhone functional shard (") for j in jobs):
+                return partial_shard_jobs(run, jobs)
+            # A carry-only workflow has no fresh group observations. It
+            # may not manufacture evidence; continue to original runs.
+            if any(j.get("name") == "Cheap source, syntax and contract checks"
+                   and j.get("conclusion") == "success" for j in jobs):
+                if all(j.get("conclusion") in ("success", "skipped") for j in jobs):
+                    return [{"name": f"independent group ({g})", "conclusion": "failure",
+                             "evidence_state": "not_executed"} for g in GROUPS]
+            return None
+        return cumulative_evidence(ours, head, load)
     except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile,
             subprocess.CalledProcessError):
         return None

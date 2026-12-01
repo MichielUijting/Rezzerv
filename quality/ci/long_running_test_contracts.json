@@ -62,7 +62,9 @@
       "exact_head_run_attempt_and_group_aggregation": true,
       "source_lineage_provenance_for_carried_groups": true,
       "runner_capacity_and_duration_metrics": true,
-      "final_all_independent_groups": true
+      "final_all_independent_groups": true,
+      "cumulative_original_group_evidence": true,
+      "unstarted_runner_not_observation": true
     }
   ]
 }

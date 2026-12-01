@@ -403,7 +403,7 @@ jobs:
           name: inhuis-ios-group-results-${{ matrix.slot }}
           path: ${{ runner.temp }}/inhuis-ios-fullstack-evidence/group-results.json
           if-no-files-found: warn
-          retention-days: 7
+          retention-days: 90
 
   aggregate-ios-proof:
     name: Aggregate exact iPhone group evidence
@@ -443,4 +443,4 @@ jobs:
           name: inhuis-ios-group-results
           path: ${{ runner.temp }}/inhuis-ios-aggregate/group-results.json
           if-no-files-found: warn
-          retention-days: 7
+          retention-days: 90

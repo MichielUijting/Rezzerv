@@ -168,28 +168,46 @@ class PlanContractTests(unittest.TestCase):
             "frontend/tests/e2e/store-import-progress.frontend-regression.spec.js"]), set())
         self.assertIsNone(classify_delta(["frontend/src/features/storeConnections/ImportProgress.jsx"]))
 
-    def test_latest_completed_ancestor_skips_cancelled_intermediate_head(self):
-        older = {"id":88,"name":"Inhuis iOS isolated feasibility",
-                 "path":".github/workflows/ios-inhuis-feasibility.yml@refs/pull/736/merge",
-                 "head_sha":"a"*40,"status":"completed","created_at":"2026-11-29T22:00:00Z"}
-        unrelated = {**older,"id":87,"head_sha":"f"*40,
-                     "created_at":"2026-11-30T09:00:00Z"}
-        expected_jobs = [{"name":"independent group ("+g+")",
-                          "conclusion":"success"} for g in GROUPS]
-        def fake_api(path, token):
-            if "workflows/ios-inhuis-feasibility.yml/runs" in path:
-                return {"workflow_runs":[unrelated, older]}
-            return {"jobs":[{"name":"dummy"}]}
-        def fake_git(*args):
-            if args[:2]==("merge-base","--is-ancestor") and args[2]=="f"*40:
-                raise __import__("subprocess").CalledProcessError(1,args)
-            return ""
-        with patch.dict("os.environ",{"GITHUB_REPOSITORY":"test/repo",
-                 "GH_TOKEN":"dummy","GITHUB_HEAD_REF":"codex/test"}), \
-             patch("plan.api",side_effect=fake_api), \
-             patch("plan.git",side_effect=fake_git), \
-             patch("plan.batch_jobs",return_value=expected_jobs):
-            self.assertEqual(previous_jobs("b"*40), (expected_jobs,"a"*40))
+    def test_cumulative_green_across_runs_and_unstarted_job(self):
+        from plan import cumulative_evidence
+        old, recent, head = "a"*40, "b"*40, "c"*40
+        runs = [{"head_sha": recent, "id": 2}, {"head_sha": old, "id": 1}]
+        def observations(run):
+            green = {"account", "shopping", "almost", "native"} if run["id"] == 2 else {"inventory", "kassa"}
+            return [{"name": f"independent group ({g})",
+                     "conclusion": "success" if g in green else "failure",
+                     "evidence_state": "green" if g in green else "not_executed",
+                     "proof": {"head": run["head_sha"], "run_id": str(run["id"]), "run_attempt": 1} if g in green else None}
+                    for g in GROUPS]
+        with patch("plan.git", return_value=""), patch("plan.proof_impact",
+                side_effect=lambda origin, target: {"native"} if origin == old else set()):
+            jobs, anchor = cumulative_evidence(runs, head, observations)
+            self.assertEqual(anchor, head)
+            self.assertEqual(previous_failures(jobs), set())
+            self.assertEqual(next(j["proof"]["head"] for j in jobs if j["name"].endswith("(inventory)")), old)
+            def failed_recent(run):
+                result = observations(run)
+                if run["id"] == 2:
+                    next(j for j in result if j["name"].endswith("(inventory)"))["evidence_state"] = "failed"
+                return result
+            self.assertEqual(previous_failures(cumulative_evidence(runs, head, failed_recent)[0]), {"inventory"})
+            def unknown_recent(run):
+                result = observations(run)
+                if run["id"] == 2:
+                    next(j for j in result if j["name"].endswith("(inventory)"))["evidence_state"] = "unknown"
+                return result
+            self.assertEqual(previous_failures(cumulative_evidence(runs, head, unknown_recent)[0]), {"inventory"})
+
+    def test_native_retry_change_has_only_native_impact(self):
+        from pathlib import Path
+        from plan import native_resolution_only
+        after = (Path(__file__).parent / "run.sh").read_text()
+        start = '# Resolve pinned Swift packages before running any native UI actions. A\n'
+        left, right = after.split(start, 1)
+        before = left + "xcodebuild test -project" + right.split("done\nxcodebuild test -project", 1)[1]
+        self.assertTrue(native_resolution_only(before, after))
+        self.assertEqual(classify_delta([RUNNER], before_runner=before, after_runner=after), {"native"})
+        self.assertIsNone(classify_delta([RUNNER], before_runner=before, after_runner=after.replace("resolve_attempt in 1 2 3", "resolve_attempt in 1 2")))
 
     def test_previous_evidence_unknown_branch_fails_closed(self):
         with patch.dict("os.environ",{"GITHUB_REPOSITORY":"test/repo",

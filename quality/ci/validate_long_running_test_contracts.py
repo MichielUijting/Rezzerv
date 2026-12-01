@@ -65,6 +65,7 @@ def audit(root=ROOT):
           "parallel three-shard ceiling": "fail-fast: false" in workflow and "fromJSON(needs.preflight.outputs.matrix)" in workflow and "def shard_matrix(groups)" in planner,
           "no empty functional runner": '"include": [' in planner and "if row" in planner,
           "independent technical validations": "native-app:" in workflow and "needs: preflight" in workflow,
+          "cumulative original evidence": "def cumulative_evidence(" in planner and "partial_shard_jobs(run, jobs)" in planner and "proof_impact(" in planner and "not_executed" in planner and "retention-days: 90" in workflow,
           "exact evidence aggregator": "aggregate-ios-proof:" in workflow and "aggregate.py" in workflow and "carry_proofs" in planner,
           "runner-specific result identity": "inhuis-ios-group-results-${{ matrix.slot }}" in workflow and "IOS_CI_RUNNER_SLOT" in runner,
           "no workflow hash in native build inputs": 'shasum -a 256 "$GITHUB_WORKSPACE/.github/workflows/ios-inhuis-feasibility.yml"' not in workflow,
