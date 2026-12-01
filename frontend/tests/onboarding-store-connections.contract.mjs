@@ -321,3 +321,15 @@ assert.match(nativeAuto, /openJumboFromInhuis\(\)/)
 assert.match(nativeAuto, /openLidlWithSavedPeriod\(\)/)
 assert.match(nativeAuto, /!lidlWindow \|\| lidlWindowSaving/)
 assert.match(connections, /window\.addEventListener\('inhuis-native-shell-ready', refresh\)/)
+
+// One shared progress component per provider; native onboarding never renders
+// the regular retailer controls. Existing browser onboarding stays available.
+assert.match(connections, /activeProvider === 'jumbo' && !\(onboardingMode && nativeJumbo\)/)
+assert.match(connections, /activeProvider === 'lidl' && !\(onboardingMode && nativeJumbo\)/)
+for (const provider of ['Albert Heijn', 'Jumbo', 'Lidl']) {
+  assert.equal(connections.split('<ImportProgress store="' + provider + '"').length, 2)
+}
+const sharedProgress = read('../src/features/storeConnections/ImportProgress.jsx')
+assert.match(sharedProgress, /accentColor: 'var\(--color-ui-primary, #005F6A\)'/)
+assert.match(sharedProgress, /<progress aria-label=/)
+assert.match(connections, /setAhProgress\(\{ processed: processed \+ skipped, total: found \}\)/)

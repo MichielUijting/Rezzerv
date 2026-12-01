@@ -84,3 +84,6 @@ assert.match(historicalPanel, /historical-stock-recalculate/)
 assert.match(historicalPanel, /Bestaande bonnen opnieuw controleren/)
 assert.match(historicalPanel, /historical-stock-outcome/)
 assert.match(historicalPanel, /history-recalculate/)
+
+assert.match(appSource, /inhuisMessages = inhuisMessages\.then\(\(\) => handleInhuisMessage\(event\)\)/)
+assert.match(appSource, /jumbo === run && run\.scriptInjected\) await InAppBrowser\.hide/)
