@@ -409,6 +409,18 @@ def build_plan(
                 selected[name] = by_name[name]
                 previous_failed.append(name)
 
+    # A withheld iOS run has no run record on the preceding SHA. Requeue it
+    # when the previous router failed, provided the complete PR impacts iOS.
+    if draft and action == "synchronize" and before_sha and before_sha != "0" * 40:
+        previous_router = previous_runs.get("Draft CI targeted router", {})
+        if previous_router.get("conclusion") in RETRY_CONCLUSIONS:
+            for workflow in workflows:
+                if workflow["file"] == "ios-inhuis-feasibility.yml" and any(
+                    platform_path_matches(workflow, path, draft=True)
+                    for path in changed_files(base_sha, head_sha)
+                ):
+                    selected[str(workflow["name"])] = workflow
+
     current_runs = latest_runs_by_name(repo, head_sha, token)
     dispatch_targets: list[dict] = []
     skipped_existing: list[dict] = []

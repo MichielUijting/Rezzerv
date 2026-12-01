@@ -330,6 +330,7 @@ for (const provider of ['Albert Heijn', 'Jumbo', 'Lidl']) {
   assert.equal(connections.split('<ImportProgress store="' + provider + '"').length, 2)
 }
 const sharedProgress = read('../src/features/storeConnections/ImportProgress.jsx')
-assert.match(sharedProgress, /accentColor: 'var\(--color-ui-primary, #005F6A\)'/)
+assert.match(sharedProgress, /accentColor: 'var\(--color-ui-primary\)'/)
+assert.doesNotMatch(sharedProgress, /#005F6A/i)
 assert.match(sharedProgress, /<progress aria-label=/)
 assert.match(connections, /setAhProgress\(\{ processed: processed \+ skipped, total: found \}\)/)
