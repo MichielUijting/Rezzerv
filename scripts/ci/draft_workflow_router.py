@@ -643,6 +643,22 @@ jobs:
     assert not platform_path_matches(android, "packaging/ios-inhuis-probe/app.mjs", draft=True)
     assert platform_path_matches(android, "frontend/src/features/storeConnections/StoreConnectionsPage.jsx", draft=True)
     exact = {"head_sha": "new", "head_branch": "task", "status": "completed", "conclusion": "success"}
+    native = {"file": "ios-inhuis-feasibility.yml", "name": "Inhuis iOS isolated feasibility"}
+    native_only = {"dispatch_targets": [native], "skipped_existing": []}
+    prerequisites = platform_prerequisite_names(native_only, native)
+    assert set(prerequisites) == set(NATIVE_DIRECT_PREREQUISITES)
+    assert native["name"] not in prerequisites
+    assert "Draft CI targeted router" not in prerequisites
+    with patch.object(module, "current_draft", return_value=True), \
+         patch.object(module, "latest_runs_by_name", return_value={n: exact for n in prerequisites}):
+        assert wait_for_platform_prerequisites("owner/repo", "test", "new", "task", 1, prerequisites)
+    with patch.object(module, "current_draft", return_value=True), \
+         patch.object(module, "latest_runs_by_name", return_value={n: dict(exact, conclusion="failure") for n in prerequisites}):
+        assert not wait_for_platform_prerequisites("owner/repo", "test", "new", "task", 1, prerequisites)
+    mixed = {"dispatch_targets": [native, {"file": "android-inhuis-testapp.yml", "name": "Android"}],
+             "skipped_existing": [{"name": "Frontend"}]}
+    assert set(platform_prerequisite_names(mixed, native)) == set(prerequisites) | {"Android", "Frontend"}
+
     with patch.object(module, "current_draft", return_value=True), \
          patch.object(module, "latest_runs_by_name", return_value={"A": exact, "B": exact}):
         assert wait_for_platform_prerequisites("owner/repo", "test", "new", "task", 1, ["A", "B"])
@@ -653,6 +669,27 @@ jobs:
         assert not wait_for_platform_prerequisites("owner/repo", "test", "new", "task", 1, ["A"])
     print("DRAFT_CI_ROUTER_PLANNER_AND_CANCEL_CONTRACT_GREEN")
     print("DRAFT_CI_ROUTER_SELF_TEST_GREEN")
+
+
+# Always-on direct checks are independent of this router, including when
+# the only selected routed authority is iOS. Never wait on the router itself.
+NATIVE_DIRECT_PREREQUISITES = (
+    "Change risk classification",
+    "Incremental CI carry-forward validation",
+    "PostgreSQL test infrastructure boundary",
+    "UI styleguide governance validation",
+    "Release version sync validation",
+    "P0 residual matrix closure",
+)
+
+
+def platform_prerequisite_names(plan, native):
+    names = set(NATIVE_DIRECT_PREREQUISITES)
+    names.update(str(x["name"]) for x in plan["dispatch_targets"]
+                 if x["file"] != native["file"])
+    names.update(str(x["name"]) for x in plan["skipped_existing"]
+                 if x["name"] != native["name"])
+    return sorted(names)
 
 
 def wait_for_platform_prerequisites(repo, token, sha, branch, number, names):
@@ -731,8 +768,8 @@ def main() -> int:
     targets = sorted(plan["dispatch_targets"], key=lambda item: item["file"] == "ios-inhuis-feasibility.yml")
     for item in targets:
         if draft and item["file"] == "ios-inhuis-feasibility.yml":
-            prerequisites = [str(x["name"]) for x in targets if x["file"] != item["file"]]
-            prerequisites += [str(x["name"]) for x in plan["skipped_existing"] if x["name"] != item["name"]]
+            prerequisites = platform_prerequisite_names(plan, item)
+            print("ROUTER_NATIVE_PREREQUISITES=" + ",".join(prerequisites))
             if not wait_for_platform_prerequisites(args.repo, token, args.head_sha,
                     args.head_ref, args.pr_number, prerequisites):
                 print("ROUTER_NATIVE_BLOCKED=ios-inhuis-feasibility.yml")
