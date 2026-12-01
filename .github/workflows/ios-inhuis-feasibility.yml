@@ -65,6 +65,18 @@ jobs:
           bash -n packaging/ios-inhuis-probe/fullstack/run.sh
           cd packaging/ios-inhuis-probe
           npm test
+      - name: Check shared onboarding and platform dependency security before macOS
+        run: |
+          set -euo pipefail
+          cd frontend
+          node tests/inhuis-primary-color.contract.mjs
+          node tests/onboarding-choice-visibility.contract.mjs
+          cd ../packaging/mobile-inhuis-app
+          npm ci --no-audit --no-fund
+          npm audit --audit-level=high
+          cd ../ios-inhuis-probe
+          npm ci --no-audit --no-fund
+          npm audit --audit-level=high
       - name: Plan isolated groups from head delta and prior failures
         id: plan
         env:

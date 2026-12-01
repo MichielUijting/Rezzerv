@@ -630,8 +630,40 @@ jobs:
         assert platform_path_matches(ios, path, draft=True)
     assert not platform_path_matches(android, "packaging/ios-inhuis-probe/app.mjs", draft=True)
     assert platform_path_matches(android, "frontend/src/features/storeConnections/StoreConnectionsPage.jsx", draft=True)
+    exact = {"head_sha": "new", "head_branch": "task", "status": "completed", "conclusion": "success"}
+    with patch.object(module, "current_draft", return_value=True), \
+         patch.object(module, "latest_runs_by_name", return_value={"A": exact, "B": exact}):
+        assert wait_for_platform_prerequisites("owner/repo", "test", "new", "task", 1, ["A", "B"])
+    with patch.object(module, "current_draft", return_value=True), \
+         patch.object(module, "latest_runs_by_name", return_value={"A": dict(exact, conclusion="failure")}):
+        assert not wait_for_platform_prerequisites("owner/repo", "test", "new", "task", 1, ["A"])
+    with patch.object(module, "current_draft", return_value=False):
+        assert not wait_for_platform_prerequisites("owner/repo", "test", "new", "task", 1, ["A"])
     print("DRAFT_CI_ROUTER_PLANNER_AND_CANCEL_CONTRACT_GREEN")
     print("DRAFT_CI_ROUTER_SELF_TEST_GREEN")
+
+
+def wait_for_platform_prerequisites(repo, token, sha, branch, number, names):
+    # Bounded by router job timeout; never treat missing/skipped/cancelled as green.
+    # Keep polling on cheap Linux rather than reserving a macOS runner.
+    names = set(names)
+    if not number or not names:
+        return False
+    for attempt in range(90):
+        if not current_draft(repo, token, number, branch, sha):
+            return False
+        runs = latest_runs_by_name(repo, sha, token)
+        relevant = [runs.get(name, {}) for name in names]
+        if any(run.get("status") == "completed" and run.get("conclusion") != "success"
+               for run in relevant):
+            return False
+        if all(run.get("head_sha") == sha and run.get("head_branch") == branch
+               and run.get("status") == "completed" and run.get("conclusion") == "success"
+               for run in relevant):
+            return True
+        if attempt != 89:
+            time.sleep(10)
+    return False
 
 
 def main() -> int:
@@ -681,7 +713,18 @@ def main() -> int:
     for item in plan["skipped_existing"]:
         print(f"ROUTER_REUSE_EXISTING={item['name']}:{item['status']}:{item.get('conclusion')}")
 
-    for item in plan["dispatch_targets"]:
+    # Dispatch cheap/relevant authorities first. Native iOS is released only
+    # after the exact same candidate has passed all selected prerequisites.
+    # No waiting on another branch or PR. A blocked candidate remains red.
+    targets = sorted(plan["dispatch_targets"], key=lambda item: item["file"] == "ios-inhuis-feasibility.yml")
+    for item in targets:
+        if draft and item["file"] == "ios-inhuis-feasibility.yml":
+            prerequisites = [str(x["name"]) for x in targets if x["file"] != item["file"]]
+            prerequisites += [str(x["name"]) for x in plan["skipped_existing"] if x["name"] != item["name"]]
+            if not wait_for_platform_prerequisites(args.repo, token, args.head_sha,
+                    args.head_ref, args.pr_number, prerequisites):
+                print("ROUTER_NATIVE_BLOCKED=ios-inhuis-feasibility.yml")
+                raise RuntimeError("Native iOS withheld: relevant exact-candidate prerequisite failed or remains unproven")
         if draft and args.pr_number and not current_draft(args.repo, token, args.pr_number, args.head_ref, args.head_sha):
             raise RuntimeError("Draft candidate changed before dispatch")
         existing = latest_runs_by_name(args.repo, args.head_sha, token).get(str(item["name"]), {})

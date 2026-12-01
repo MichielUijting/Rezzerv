@@ -386,3 +386,7 @@ verplicht. Meet naast doorlooptijd ook de totale runnercapaciteit.
 
 ### Platformspecifieke CI (PR #736)
 Native Android en iOS worden tijdens Draft via de centrale schedule-first router ingepland. Alleen aantoonbaar niet-relevante platformpaden mogen worden uitgesloten; onbekende gedeelde runtime-impact blijft fail-closed. Eerdere rode of nog actieve authorities worden opnieuw geselecteerd; de iOS-groepsplanner hergebruikt uitsluitend gecontroleerde bronbewijzen en herhaalt getroffen of mislukte groepen. Android behoudt alle protocol-, beveiligings- en APK-controles. Ready en handmatige finale platformvalidatie behouden de volledige toepasselijke padcontracten, zonder Draft-carry als finale F7-proof. Een andere of geparkeerde PR mag nooit als blokkade voor deze kandidaat worden gebruikt. Geen automatische release of merge. Meet werkelijk bespaarde tijd en runnercapaciteit.
+
+
+### Fail-first vrijgave native platformtests
+Tijdens Draft worden geselecteerde goedkopere authorities eerst ingepland. De kostbare iOS-authority wordt pas vrijgegeven na groen bewijs op dezelfde head-SHA voor alle geselecteerde voorafgaande authorities. Rood, annulering, ontbrekend bewijs of timeout blokkeren de vrijgave; geen groenverklaring of omzeiling. De native preflight controleert ook gedeelde onboarding-/kleurcontracten en Android/iOS dependency-audits vóór macOS. De Android-build blijft achter eigen contracttests en securityaudit. Definitieve Ready/F7-dekking blijft verplicht.

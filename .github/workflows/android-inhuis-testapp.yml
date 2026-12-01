@@ -48,6 +48,8 @@ jobs:
       - name: Verify Inhuis Jumbo and Lidl bridge and context contracts
         working-directory: frontend
         run: |
+          node tests/inhuis-primary-color.contract.mjs
+          node tests/onboarding-choice-visibility.contract.mjs
           node tests/jumbo-import-context.contract.mjs
           node tests/native-jumbo-transport.contract.mjs
           node tests/native-lidl-transport.contract.mjs
