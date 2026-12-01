@@ -127,6 +127,14 @@ def allowed_api(method, target, body=b""):
                         and 0 <= data["quantity"] <= 10)
             except (ValueError, TypeError, AttributeError):
                 return False
+        if method == "POST" and path == "/api/households/p0-almost-out-recalculation-household/almost-out/mark-in-shopping":
+            import json
+            try:
+                return json.loads(body) == {"article_ids": ["p0-almost-out-recalculation-article"]}
+            except (ValueError, TypeError):
+                return False
+        if method == "POST" and path == "/api/households/p0-almost-out-recalculation-household/almost-out/restore":
+            return not body
         if (method, path) in {("POST", "/api/shopping-list/items"),
                               ("POST", "/api/shopping-list/complete"),
                               ("PUT", "/api/household/almost-out-settings"),

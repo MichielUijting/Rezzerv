@@ -70,6 +70,16 @@ class PolicyTest(unittest.TestCase):
             "/api/household-articles/p0-almost-out-recalculation-article/inventory-events",
             b'{"inventory_id":"unexpected","quantity":4}'))
 
+    def test_almost_out_transfer_only_synthetic_household(self):
+        path = "/api/households/p0-almost-out-recalculation-household/almost-out/"
+        body = b'{"article_ids":["p0-almost-out-recalculation-article"]}'
+        self.assertTrue(allowed_api("POST", path + "mark-in-shopping", body))
+        self.assertFalse(allowed_api("POST", path + "mark-in-shopping", b'{"article_ids":["other"]}'))
+        self.assertFalse(allowed_api("POST", path.replace("p0-almost-out-recalculation-household", "other") + "mark-in-shopping", body))
+        self.assertTrue(allowed_api("POST", path + "restore"))
+        self.assertFalse(allowed_api("POST", path + "restore", body))
+        self.assertFalse(allowed_api("POST", path + "restore?other=1"))
+
     def test_retailer_writes_and_launch_denied(self):
         for method, path, body in [
             ("POST", "/api/receipts/retailers/ah/connect", b""),

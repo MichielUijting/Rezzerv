@@ -696,7 +696,19 @@ async function run() {
     const link = await element('mobile-almost-out-open-detail-'+fixture.almost_out.article_id)
     if (!link.textContent.includes(fixture.almost_out.article_name)) throw Error('Almost-out article absent before correction')
     await checkpoint('19-bijna-op-gevuld')
-    link.click() // Follow real UI article detail action.
+    const articleId = fixture.almost_out.article_id
+    const select = await waitFor(() => Array.from(document.querySelectorAll('input[type="checkbox"]')).find(x => visible(x) && x.getAttribute('aria-label') === 'Selecteer '+fixture.almost_out.article_name), 'Almost-out transfer selection')
+    if (!select.checked) select.click()
+    const transfer = await waitFor(() => Array.from(document.querySelectorAll('button')).find(x => visible(x) && !x.disabled && x.textContent.trim() === 'Naar Boodschappenlijst'), 'Almost-out transfer action')
+    transfer.click()
+    await waitFor(async () => (await json('/api/shopping-list')).items.some(x => x.source_type === 'household_article' && x.source_id === articleId && !x.checked), 'Almost-out transfer persisted')
+    await waitFor(() => !visible(id('mobile-almost-out-open-detail-'+articleId)), 'Almost-out transfer removed row')
+    // Restore visibility through the actual UI so the existing correction proof
+    // remains independent of the hidden flag.
+    const restore = await waitFor(() => Array.from(document.querySelectorAll('button')).find(x => visible(x) && !x.disabled && x.textContent.trim() === 'Verwijderingen ongedaan maken'), 'Almost-out restore action')
+    restore.click()
+    const restoredLink = await element('mobile-almost-out-open-detail-'+articleId)
+    restoredLink.click() // Follow real UI article detail action.
     await element('mobile-article-detail-page')
     checkpointName = '20-bijna-op-herberekend'
     const target = await element('mobile-article-stock-value')

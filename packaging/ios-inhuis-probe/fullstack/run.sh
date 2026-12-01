@@ -341,6 +341,11 @@ with engine.begin() as conn:
         household_article_id=:a AND id=:i
     """), {'h':HOUSEHOLD_ID,'a':ARTICLE_ID,'i':INVENTORY_ID}).scalar_one()
     assert Decimal(str(stock)) == TARGET_QUANTITY
+    transferred = conn.execute(text("""
+        SELECT COUNT(*) FROM shopping_list_items WHERE household_id=:h
+        AND source_type='household_article' AND source_id=:a AND checked=false
+    """), {'h':HOUSEHOLD_ID,'a':ARTICLE_ID}).scalar_one()
+    assert transferred == 1, "Expected exactly one transferred shopping item"
     rows = conn.execute(text("""
         SELECT id,event_type,source,note,old_quantity,new_quantity
         FROM inventory_events WHERE household_id=:h AND household_article_id=:a
