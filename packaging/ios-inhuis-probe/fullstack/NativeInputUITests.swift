@@ -33,8 +33,13 @@ final class InhuisNativeUITests: XCTestCase {
         if password.waitForExistence(timeout: 10) {
             XCTAssertTrue(email.exists, "Login email field missing")
             focusKeyboard(email, in: app)
-            app.typeText(NativeFixture.email)
-            XCTAssertTrue((email.value as? String) == NativeFixture.email, "Native login email was not entered exactly")
+            email.typeText(NativeFixture.email)
+            let exactEmail = NSPredicate { _, _ in
+                (email.value as? String) == NativeFixture.email
+            }
+            let emailExpectation = XCTNSPredicateExpectation(predicate: exactEmail, object: email)
+            XCTAssertEqual(XCTWaiter.wait(for: [emailExpectation], timeout: 10), .completed,
+                           "Native login email was not entered exactly")
             // The email keyboard can remain open while WebKit is still
             // transferring focus. Target the actual secure element, rather
             // than typing into whichever responder currently owns the app.

@@ -83,6 +83,9 @@ class SourceArchitectureContractTests(unittest.TestCase):
 
     def test_native_password_targets_secure_field_and_preserves_login_proof(self):
         swift = (PROBE / "NativeInputUITests.swift").read_text(encoding="utf-8")
+        self.assertIn("email.typeText(NativeFixture.email)", swift)
+        self.assertNotIn("app.typeText(NativeFixture.email)", swift)
+        self.assertIn("XCTWaiter.wait(for: [emailExpectation]", swift)
         self.assertIn("password.typeText(NativeFixture.password)", swift)
         self.assertNotIn("app.typeText(NativeFixture.password)", swift)
         self.assertIn("Native password input was not populated", swift)

@@ -205,17 +205,17 @@ phase_started=$SECONDS
 # generic timeout. Never print the DOM, cookies or application API responses.
 last_progress=""
 unchanged_polls=0
-almost_launch_retried=0
+cold_launch_retried=0
 for i in $(seq 1 240); do
     # In run 57 the second group on this runner never loaded the test HTML.
     # Retry a cold launch once, ONLY before any HTML/driver/fixture reached
     # the isolated proxy. Never retry a registration, login or mutation.
-    if [[ "$IOS_CI_GROUP" == almost && "$almost_launch_retried" == 0 ]] &&
+    if [[ "$cold_launch_retried" == 0 ]] &&
        (( i >= 20 )) &&
        ! grep -q '^INHUIS_IOS_BOOT_PHASE=' "$IOS_CI_TMP/proxy.log" &&
        [[ ! -e "$IOS_CI_EVIDENCE/native-stage-trace.txt" && ! -e "$IOS_CI_TMP/failed" && ! -e "$IOS_CI_TMP/done" ]]; then
-        almost_launch_retried=1
-        echo 'INHUIS_IOS_ALMOST_COLD_LAUNCH_RETRY_BEFORE_DRIVER'
+        cold_launch_retried=1
+        echo "INHUIS_IOS_COLD_LAUNCH_RETRY_BEFORE_DRIVER group=$IOS_CI_GROUP"
         xcrun simctl io "$IOS_CI_DEVICE" screenshot "$IOS_CI_EVIDENCE/native-before-cold-retry.png" || true
         xcrun simctl launch --terminate-running-process "$IOS_CI_DEVICE" nl.inhuis.iosprobe
         # Keep the existing overall and progress deadlines unchanged.
@@ -343,7 +343,7 @@ with engine.begin() as conn:
     assert Decimal(str(stock)) == TARGET_QUANTITY
     transferred = conn.execute(text("""
         SELECT COUNT(*) FROM shopping_list_items WHERE household_id=:h
-        AND source_type='household_article' AND source_id=:a AND checked=false
+        AND source_type='household_article' AND source_id=:a AND checked=0
     """), {'h':HOUSEHOLD_ID,'a':ARTICLE_ID}).scalar_one()
     assert transferred == 1, "Expected exactly one transferred shopping item"
     rows = conn.execute(text("""
