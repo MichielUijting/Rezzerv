@@ -148,7 +148,8 @@ def create_household_invitation_acceptance_router(
                     try:
                         current = resolve_server_session(conn, raw_session_id)
                         authenticated = True
-                        authenticated_email_matches = (
+                        authenticated_email_matches = current.context_type == "regular" and (
+                            invitation.get("invitee_email") is None or
                             str(current.email or "").strip().lower()
                             == str(invitation.get("invitee_email") or "").strip().lower()
                         )

@@ -159,7 +159,7 @@ export default function InvitationAcceptancePage() {
                 <h2 style={{ marginTop: 0 }}>Je bent uitgenodigd</h2>
                 <p>
                   Je bent uitgenodigd voor <strong>{preview.household_name}</strong> als Gebruiker.
-                  De uitnodiging is gericht aan <strong>{preview.invitee_email_masked}</strong>.
+                  {preview.invitee_email_masked ? <>De uitnodiging is gericht aan <strong>{preview.invitee_email_masked}</strong>.</> : null}
                 </p>
                 <Input
                   label="Huishouden"
@@ -173,7 +173,7 @@ export default function InvitationAcceptancePage() {
 
                 {authenticatedCorrectAccount ? (
                   <div className="rz-form" data-testid="invitation-authenticated-actions">
-                    <p>Je bent ingelogd met het account waarvoor deze uitnodiging is bedoeld.</p>
+                    <p>Je bent ingelogd. Accepteer de uitnodiging met dit account.</p>
                     <Button type="button" variant="primary" disabled={submitting} onClick={acceptCurrentSession} data-testid="invitation-accept-current">
                       {submitting ? 'Bezig...' : 'Uitnodiging accepteren'}
                     </Button>

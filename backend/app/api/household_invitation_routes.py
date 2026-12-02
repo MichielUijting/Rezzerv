@@ -42,12 +42,14 @@ from app.services.server_session_service import (
 class HouseholdInvitationCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    email: str
+    email: str | None = None
     link_only: bool = False
 
     @field_validator("email")
     @classmethod
-    def normalize_email(cls, value: str) -> str:
+    def normalize_email(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
         normalized = str(value or "").strip().lower()
         if not normalized or "@" not in normalized:
             raise ValueError("Geldig e-mailadres is verplicht")
@@ -156,7 +158,10 @@ def create_household_invitation_router(
             with engine.begin() as conn:
                 context = _actor_context(conn, request)
                 _require_invitation_management(conn, context)
-                assert_household_invitation_target_allowed(conn, payload.email)
+                if payload.email is None and not payload.link_only:
+                    raise ValueError("E-mailadres vereist voor e-mailuitnodiging")
+                if payload.email is not None:
+                    assert_household_invitation_target_allowed(conn, payload.email)
                 result = create_household_invitation(
                     conn,
                     household_id=context["household_id"],
@@ -223,10 +228,8 @@ def create_household_invitation_router(
                     household_id=context["household_id"],
                     invitation_id=invitation_id,
                 )
-                assert_household_invitation_target_allowed(
-                    conn,
-                    str(current["invitee_email"]),
-                )
+                if current["invitee_email"]:
+                    assert_household_invitation_target_allowed(conn, str(current["invitee_email"]))
                 renewed = rotate_household_invitation_link(
                     conn,
                     household_id=context["household_id"],
@@ -259,6 +262,8 @@ def create_household_invitation_router(
                     household_id=context["household_id"],
                     invitation_id=invitation_id,
                 )
+                if not current["invitee_email"]:
+                    raise ValueError("Deze uitnodiging is uitsluitend een deelbare link")
                 assert_household_invitation_target_allowed(
                     conn,
                     str(current["invitee_email"]),

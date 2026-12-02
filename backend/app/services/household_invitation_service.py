@@ -219,7 +219,7 @@ def _public_invitation(row) -> dict[str, object]:
     return {
         "id": str(data.get("id") or ""),
         "household_id": str(data.get("household_id") or ""),
-        "invitee_email": str(data.get("invitee_email") or ""),
+        "invitee_email": data.get("invitee_email"),
         "role_key": str(data.get("role_key") or INVITATION_ROLE_KEY),
         "status": str(data.get("status") or ""),
         "expires_at": _public_timestamp(data.get("expires_at")),
@@ -251,7 +251,7 @@ def create_household_invitation(
     conn: Connection,
     *,
     household_id: str,
-    invitee_email: str,
+    invitee_email: str | None,
     created_by_user_id: str,
     now: datetime | None = None,
     ttl: timedelta = DEFAULT_INVITATION_TTL,
@@ -259,7 +259,7 @@ def create_household_invitation(
     ensure_household_invitation_foundation(conn)
     normalized_household_id = str(household_id or "").strip()
     normalized_actor = str(created_by_user_id or "").strip()
-    normalized_email = _normalize_email(invitee_email)
+    normalized_email = _normalize_email(invitee_email) if invitee_email is not None else None
     if not normalized_household_id:
         raise ValueError("Huishouden ontbreekt")
     if not normalized_actor:
@@ -273,7 +273,7 @@ def create_household_invitation(
         household_id=normalized_household_id,
         now=current,
     )
-    if _membership_exists(conn, normalized_household_id, normalized_email):
+    if normalized_email is not None and _membership_exists(conn, normalized_household_id, normalized_email):
         raise InvitationConflictError("Gebruiker is al gekoppeld aan dit huishouden")
     pending = conn.execute(
         text(

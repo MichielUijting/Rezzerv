@@ -113,16 +113,18 @@ def _account_by_email(conn: Connection, email: str):
 
 def preview_household_invitation(conn: Connection, *, raw_token: str) -> dict[str, object]:
     invitation = resolve_pending_invitation_token(conn, raw_token=raw_token)
-    invitee_email = _normalize_email(str(invitation.get("invitee_email") or ""))
-    assert_household_invitation_target_allowed(conn, invitee_email)
+    invitee_email = invitation.get("invitee_email")
+    if invitee_email is not None:
+        invitee_email = _normalize_email(str(invitee_email))
+        assert_household_invitation_target_allowed(conn, invitee_email)
     household_id = str(invitation.get("household_id") or "").strip()
-    accounts = _account_by_email(conn, invitee_email)
+    accounts = _account_by_email(conn, invitee_email) if invitee_email else []
     if len(accounts) > 1:
         raise InvitationConflictError("Uitnodiging kan niet veilig aan een account worden gekoppeld")
     return {
         "status": "pending",
         "household_name": _household_name(conn, household_id),
-        "invitee_email_masked": _mask_email(invitee_email),
+        "invitee_email_masked": _mask_email(invitee_email) if invitee_email else None,
         "account_exists": len(accounts) == 1,
         "expires_at": invitation.get("expires_at"),
     }
@@ -294,8 +296,8 @@ def accept_household_invitation(
         raise ValueError("Gebruiker ontbreekt")
 
     invitation = resolve_pending_invitation_token(conn, raw_token=raw_token, now=now)
-    invitee_email = _normalize_email(str(invitation.get("invitee_email") or ""))
-    if invitee_email != normalized_email:
+    invitee_email = invitation.get("invitee_email")
+    if invitee_email is not None and _normalize_email(str(invitee_email)) != normalized_email:
         raise InvitationEmailMismatchError("Deze uitnodiging hoort bij een ander e-mailadres")
     assert_household_invitation_target_allowed(conn, normalized_email)
 
@@ -322,6 +324,7 @@ def accept_household_invitation(
             """
             UPDATE household_invitations
             SET status = 'accepted',
+                invitee_email = :accepted_email,
                 accepted_by_user_id = :user_id,
                 accepted_at = :accepted_at,
                 updated_at = :accepted_at
@@ -333,6 +336,7 @@ def accept_household_invitation(
         ),
         {
             "user_id": normalized_user_id,
+            "accepted_email": normalized_email,
             "accepted_at": accepted_at,
             "invitation_id": invitation_id,
             "household_id": household_id,
