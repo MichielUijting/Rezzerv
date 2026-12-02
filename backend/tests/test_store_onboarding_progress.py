@@ -83,6 +83,18 @@ class StoreOnboardingProgressTests(unittest.TestCase):
         seed_store_onboarding(self.conn, "first")
         seed_store_onboarding(self.conn, "second")
 
+    def test_invited_members_have_independent_selection_and_skip(self):
+        seed_store_onboarding(self.conn, "first", user_id="member-a")
+        seed_store_onboarding(self.conn, "first", user_id="member-b")
+        update_store_selection(self.conn, "first", ["ah"], user_id="member-a")
+        self.assertEqual(read_store_onboarding(self.conn, "first", user_id="member-a")["selected"], ["ah"])
+        self.assertEqual(read_store_onboarding(self.conn, "first", user_id="member-b")["selected"], [])
+        self.assertTrue(read_store_onboarding(self.conn, "first", user_id="member-b")["pending"])
+        update_store_selection(self.conn, "first", [], user_id="member-b")
+        self.assertFalse(read_store_onboarding(self.conn, "first", user_id="member-b")["pending"])
+        self.assertEqual(read_store_onboarding(self.conn, "first")["selected"], [])
+        self.assertFalse(read_store_onboarding(self.conn, "second", user_id="member-a")["available"])
+
     def test_only_new_households_have_the_state(self):
         self.assertEqual(read_store_onboarding(self.conn, "legacy"), {
             "available": False, "selected": [], "results": {},

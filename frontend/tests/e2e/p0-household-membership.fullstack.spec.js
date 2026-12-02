@@ -169,7 +169,15 @@ test('L4-02 admin invite -> accept -> permissions -> household switch -> isolati
     await memberPage.getByTestId('invitation-accept-current').click()
     const acceptResponse = await acceptResponsePromise
     expect(acceptResponse.ok()).toBeTruthy()
+    await expect(memberPage).toHaveURL(/\/onboarding\/winkels$/)
+    await expect(memberPage.getByTestId('store-onboarding-selection')).toBeVisible()
+    const personal = await memberPage.request.get('/api/onboarding/stores')
+    expect(personal.ok()).toBeTruthy()
+    expect(await personal.json()).toMatchObject({ personal: true, pending: true, selected: [], results: {} })
+    await memberPage.getByTestId('onboarding-stores-later').click()
     await expect(memberPage).toHaveURL(/\/home$/)
+    const skipped = await memberPage.request.get('/api/onboarding/stores')
+    expect(await skipped.json()).toMatchObject({ personal: true, pending: false, selected: [] })
 
     const memberInAdminHousehold = await readSession(memberPage)
     expect(memberInAdminHousehold.role).toBe('member')

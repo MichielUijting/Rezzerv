@@ -307,3 +307,27 @@ def test_direct_purchase_calendar_retains_only_observed_article_dates():
         "h-a": ["2026-11-01"], "h-b": ["2026-11-08"],
     }
     assert result["purchase_days_by_article"]["h-a"] == ["2026-11-01", "2026-11-08"]
+
+
+def test_two_members_late_history_and_shared_receipt_use_one_household_calendar():
+    """Personal source metadata must never split the canonical household stock."""
+    a = [dict(receipt(f"2026-11-{day:02}", 1, line=f"a-{day}", article="h-a"),
+              imported_by_user_id="member-a", provider=store)
+         for day, store in ((1, "ah"), (9, "jumbo"), (17, "lidl"))]
+    b = [dict(receipt(f"2026-11-{day:02}", 1, line=f"b-{day}", article="h-b"),
+              imported_by_user_id="member-b", provider=store)
+         for day, store in ((5, "lidl"), (13, "ah"))]
+    duplicate = dict(b[0], receipt_id="zz-copy", line_id="copy", imported_by_user_id="member-a")
+    group = {"h-a": ("h-a", "h-b"), "h-b": ("h-a", "h-b")}
+    modes = {"h-a": RESET, "h-b": RESET}
+    factors = {"h-a": 1, "h-b": 1}
+    initial = replay(a, modes, group, factors)
+    assert initial["purchase_cadences"]["h-a"]["average_repurchase_interval_days"] == 8
+    combined = replay(a + b + [duplicate], modes, group, factors)
+    chronological = replay(sorted(a + b + [duplicate], key=lambda row: row["purchase_date"]), modes, group, factors)
+    assert combined == chronological
+    assert combined["excluded_duplicate_receipt_lines"] == 1
+    assert combined["quantities"] == {"h-a": 1, "h-b": 0}
+    assert combined["purchase_cadences"]["h-a"] == combined["purchase_cadences"]["h-b"]
+    assert combined["purchase_cadences"]["h-a"]["purchase_day_count"] == 5
+    assert combined["purchase_cadences"]["h-a"]["average_repurchase_interval_days"] == 4
