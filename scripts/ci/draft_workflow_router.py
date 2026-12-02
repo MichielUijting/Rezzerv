@@ -345,6 +345,27 @@ def cancel_superseded(repo: str, token: str, number: int, branch: str, old_sha: 
     return cancelled
 
 
+# Native iOS probe does not use Android retailer bridges or desktop-only
+# article administration. These reviewed paths remain covered by their own
+# frontend/backend authorities and by the full Ready path contract.
+IOS_DRAFT_EXCLUDED = (
+    "frontend/src/features/storeConnections/**",
+    "frontend/tests/*lidl*contract.mjs",
+    "frontend/tests/*jumbo*contract.mjs",
+    "frontend/tests/*native-ah*contract.mjs",
+    "frontend/tests/onboarding-store-connections.contract.mjs",
+    "frontend/src/features/articleSynonyms/**",
+    "frontend/src/features/externalDatabases/**",
+)
+
+def platform_path_matches(workflow, path, *, draft):
+    if not path_matches(path, list(workflow["paths"])):
+        return False
+    if draft and workflow["file"] == "ios-inhuis-feasibility.yml":
+        return not any(path_matches(path, [pattern]) for pattern in IOS_DRAFT_EXCLUDED)
+    return True
+
+
 def build_plan(
     *,
     repo: str,
@@ -374,8 +395,7 @@ def build_plan(
 
     if not version_only_delta:
         for workflow in workflows:
-            patterns = list(workflow["paths"])
-            if any(path_matches(path, patterns) for path in files):
+            if any(platform_path_matches(workflow, path, draft=draft) for path in files):
                 selected[str(workflow["name"])] = workflow
 
     previous_failed: list[str] = []
@@ -388,6 +408,18 @@ def build_plan(
                     (run.get("status") == "completed" and run.get("conclusion") in RETRY_CONCLUSIONS)):
                 selected[name] = by_name[name]
                 previous_failed.append(name)
+
+    # A withheld iOS run has no run record on the preceding SHA. Requeue it
+    # when the previous router failed, provided the complete PR impacts iOS.
+    if draft and action == "synchronize" and before_sha and before_sha != "0" * 40:
+        previous_router = previous_runs.get("Draft CI targeted router", {})
+        if previous_router.get("conclusion") in RETRY_CONCLUSIONS:
+            for workflow in workflows:
+                if workflow["file"] == "ios-inhuis-feasibility.yml" and any(
+                    platform_path_matches(workflow, path, draft=True)
+                    for path in changed_files(base_sha, head_sha)
+                ):
+                    selected[str(workflow["name"])] = workflow
 
     current_runs = latest_runs_by_name(repo, head_sha, token)
     dispatch_targets: list[dict] = []
@@ -598,8 +630,89 @@ jobs:
             assert str(exc) == "unexpected API error"
         else:
             raise AssertionError("Unexpected cancellation error was swallowed")
+    ios = fixture("ios-inhuis-feasibility", ["frontend/**", "backend/**", "packaging/ios-inhuis-probe/**"])
+    android = fixture("android-inhuis-testapp", ["packaging/mobile-inhuis-app/**", "frontend/src/features/storeConnections/**"])
+    for path in ("frontend/src/features/storeConnections/StoreConnectionsPage.jsx",
+                 "frontend/tests/lidl-web-receipt-bridge.contract.mjs",
+                 "frontend/src/features/articleSynonyms/ArticleSynonymsPage.jsx"):
+        assert not platform_path_matches(ios, path, draft=True)
+        assert platform_path_matches(ios, path, draft=False)
+    for path in ("frontend/src/features/unknown/New.jsx", "backend/app/api/router.py",
+                 "packaging/ios-inhuis-probe/app.mjs"):
+        assert platform_path_matches(ios, path, draft=True)
+    assert not platform_path_matches(android, "packaging/ios-inhuis-probe/app.mjs", draft=True)
+    assert platform_path_matches(android, "frontend/src/features/storeConnections/StoreConnectionsPage.jsx", draft=True)
+    exact = {"head_sha": "new", "head_branch": "task", "status": "completed", "conclusion": "success"}
+    native = {"file": "ios-inhuis-feasibility.yml", "name": "Inhuis iOS isolated feasibility"}
+    native_only = {"dispatch_targets": [native], "skipped_existing": []}
+    prerequisites = platform_prerequisite_names(native_only, native)
+    assert set(prerequisites) == set(NATIVE_DIRECT_PREREQUISITES)
+    assert native["name"] not in prerequisites
+    assert "Draft CI targeted router" not in prerequisites
+    with patch.object(module, "current_draft", return_value=True), \
+         patch.object(module, "latest_runs_by_name", return_value={n: exact for n in prerequisites}):
+        assert wait_for_platform_prerequisites("owner/repo", "test", "new", "task", 1, prerequisites)
+    with patch.object(module, "current_draft", return_value=True), \
+         patch.object(module, "latest_runs_by_name", return_value={n: dict(exact, conclusion="failure") for n in prerequisites}):
+        assert not wait_for_platform_prerequisites("owner/repo", "test", "new", "task", 1, prerequisites)
+    mixed = {"dispatch_targets": [native, {"file": "android-inhuis-testapp.yml", "name": "Android"}],
+             "skipped_existing": [{"name": "Frontend"}]}
+    assert set(platform_prerequisite_names(mixed, native)) == set(prerequisites) | {"Android", "Frontend"}
+
+    with patch.object(module, "current_draft", return_value=True), \
+         patch.object(module, "latest_runs_by_name", return_value={"A": exact, "B": exact}):
+        assert wait_for_platform_prerequisites("owner/repo", "test", "new", "task", 1, ["A", "B"])
+    with patch.object(module, "current_draft", return_value=True), \
+         patch.object(module, "latest_runs_by_name", return_value={"A": dict(exact, conclusion="failure")}):
+        assert not wait_for_platform_prerequisites("owner/repo", "test", "new", "task", 1, ["A"])
+    with patch.object(module, "current_draft", return_value=False):
+        assert not wait_for_platform_prerequisites("owner/repo", "test", "new", "task", 1, ["A"])
     print("DRAFT_CI_ROUTER_PLANNER_AND_CANCEL_CONTRACT_GREEN")
     print("DRAFT_CI_ROUTER_SELF_TEST_GREEN")
+
+
+# Always-on direct checks are independent of this router, including when
+# the only selected routed authority is iOS. Never wait on the router itself.
+NATIVE_DIRECT_PREREQUISITES = (
+    "Change risk classification",
+    "Incremental CI carry-forward validation",
+    "PostgreSQL test infrastructure boundary",
+    "UI styleguide governance validation",
+    "Release version sync validation",
+    "P0 residual matrix closure",
+)
+
+
+def platform_prerequisite_names(plan, native):
+    names = set(NATIVE_DIRECT_PREREQUISITES)
+    names.update(str(x["name"]) for x in plan["dispatch_targets"]
+                 if x["file"] != native["file"])
+    names.update(str(x["name"]) for x in plan["skipped_existing"]
+                 if x["name"] != native["name"])
+    return sorted(names)
+
+
+def wait_for_platform_prerequisites(repo, token, sha, branch, number, names):
+    # Bounded by router job timeout; never treat missing/skipped/cancelled as green.
+    # Keep polling on cheap Linux rather than reserving a macOS runner.
+    names = set(names)
+    if not number or not names:
+        return False
+    for attempt in range(90):
+        if not current_draft(repo, token, number, branch, sha):
+            return False
+        runs = latest_runs_by_name(repo, sha, token)
+        relevant = [runs.get(name, {}) for name in names]
+        if any(run.get("status") == "completed" and run.get("conclusion") != "success"
+               for run in relevant):
+            return False
+        if all(run.get("head_sha") == sha and run.get("head_branch") == branch
+               and run.get("status") == "completed" and run.get("conclusion") == "success"
+               for run in relevant):
+            return True
+        if attempt != 89:
+            time.sleep(10)
+    return False
 
 
 def main() -> int:
@@ -649,7 +762,18 @@ def main() -> int:
     for item in plan["skipped_existing"]:
         print(f"ROUTER_REUSE_EXISTING={item['name']}:{item['status']}:{item.get('conclusion')}")
 
-    for item in plan["dispatch_targets"]:
+    # Dispatch cheap/relevant authorities first. Native iOS is released only
+    # after the exact same candidate has passed all selected prerequisites.
+    # No waiting on another branch or PR. A blocked candidate remains red.
+    targets = sorted(plan["dispatch_targets"], key=lambda item: item["file"] == "ios-inhuis-feasibility.yml")
+    for item in targets:
+        if draft and item["file"] == "ios-inhuis-feasibility.yml":
+            prerequisites = platform_prerequisite_names(plan, item)
+            print("ROUTER_NATIVE_PREREQUISITES=" + ",".join(prerequisites))
+            if not wait_for_platform_prerequisites(args.repo, token, args.head_sha,
+                    args.head_ref, args.pr_number, prerequisites):
+                print("ROUTER_NATIVE_BLOCKED=ios-inhuis-feasibility.yml")
+                raise RuntimeError("Native iOS withheld: relevant exact-candidate prerequisite failed or remains unproven")
         if draft and args.pr_number and not current_draft(args.repo, token, args.pr_number, args.head_ref, args.head_sha):
             raise RuntimeError("Draft candidate changed before dispatch")
         existing = latest_runs_by_name(args.repo, args.head_sha, token).get(str(item["name"]), {})
@@ -661,7 +785,8 @@ def main() -> int:
             args.repo,
             f"actions/workflows/{urllib.parse.quote(file_name)}/dispatches",
             token,
-            {"ref": args.head_ref},
+            {"ref": args.head_ref, **({"inputs": {"router_draft": "true", "router_pr": str(args.pr_number)}}
+                if file_name == "ios-inhuis-feasibility.yml" and draft and args.pr_number else {})},
         )
         print(f"ROUTER_DISPATCHED={file_name}")
 

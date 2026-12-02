@@ -18,6 +18,8 @@ install_runtime_operation_context(maintenance_engine)
 begin_startup(maintenance_engine)
 import app.main as legacy_main
 from app.main import app
+if not getattr(app.state, "_inhuis_runtime_compatibility_complete", False):
+    raise RuntimeError("Runtime compatibility installation incomplete")
 from app.api.server_session_routes import create_server_session_router
 from app.api.superuser_routes import create_superuser_router
 from app.api.superuser_household_routes import create_superuser_household_router

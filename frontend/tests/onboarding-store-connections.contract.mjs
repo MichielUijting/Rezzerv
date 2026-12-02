@@ -308,3 +308,29 @@ assert.match(connections, /nativeAutomatic=\{nativeJumbo\}/)
 
 assert.match(connections, /if \(beforeAdvance\) \{\s+if \(confirmed.results\?\.\[provider\] !== result\) throw new Error[^\n]+\s+beforeAdvance\(\)/)
 assert.match(connections, /lidlOnboardingRun.id, finishNative\)/)
+
+// Native onboarding must actually launch each retailer after the bridge and
+// persisted selection are ready, including a late bridge after AH navigation.
+const nativeAuto = connections.slice(connections.indexOf('// The Android bridge is injected'), connections.indexOf('const hash = String(window.location.hash', connections.indexOf('// The Android bridge is injected')))
+assert.match(nativeAuto, /!nativeJumboShell\(\)/)
+assert.match(nativeAuto, /!storeOnboarding\.selected\.includes\(activeProvider\)/)
+assert.match(nativeAuto, /nativeAutoOpenedRef\.current === activeProvider/)
+assert.match(nativeAuto, /nativeAutoOpenedRef\.current = activeProvider/)
+assert.match(nativeAuto, /setSetupHelpStore\(''\)/)
+assert.match(nativeAuto, /openJumboFromInhuis\(\)/)
+assert.match(nativeAuto, /openLidlWithSavedPeriod\(\)/)
+assert.match(nativeAuto, /!lidlWindow \|\| lidlWindowSaving/)
+assert.match(connections, /window\.addEventListener\('inhuis-native-shell-ready', refresh\)/)
+
+// One shared progress component per provider; native onboarding never renders
+// the regular retailer controls. Existing browser onboarding stays available.
+assert.match(connections, /activeProvider === 'jumbo' && !\(onboardingMode && nativeJumbo\)/)
+assert.match(connections, /activeProvider === 'lidl' && !\(onboardingMode && nativeJumbo\)/)
+for (const provider of ['Albert Heijn', 'Jumbo', 'Lidl']) {
+  assert.equal(connections.split('<ImportProgress store="' + provider + '"').length, 2)
+}
+const sharedProgress = read('../src/features/storeConnections/ImportProgress.jsx')
+assert.match(sharedProgress, /accentColor: 'var\(--color-ui-primary\)'/)
+assert.doesNotMatch(sharedProgress, /#005F6A/i)
+assert.match(sharedProgress, /<progress aria-label=/)
+assert.match(connections, /setAhProgress\(\{ processed: processed \+ skipped, total: found \}\)/)

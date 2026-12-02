@@ -1,8 +1,26 @@
 name: Inhuis Android native Jumbo testapp
+# draft-ci-router: routed
 on:
   pull_request:
+    types:
+      - ready_for_review
     paths:
       - 'packaging/mobile-inhuis-app/**'
+      - 'frontend/src/features/storeConnections/**'
+      - 'frontend/src/features/onboarding/**'
+      - 'frontend/src/app/router/**'
+      - 'frontend/src/lib/**'
+      - 'frontend/src/main.jsx'
+      - 'frontend/package*.json'
+      - 'backend/app/api/receipt*'
+      - 'backend/app/api/household_onboarding_routes.py'
+      - 'backend/app/services/*onboarding*'
+      - 'backend/app/services/*retailer*'
+      - 'frontend/tests/*native*contract.mjs'
+      - 'frontend/tests/*lidl*contract.mjs'
+      - 'frontend/tests/*jumbo*contract.mjs'
+      - 'frontend/tests/onboarding-store-connections.contract.mjs'
+      - 'scripts/ci/draft_workflow_router.py'
       - '.github/workflows/android-inhuis-testapp.yml'
   workflow_dispatch:
 permissions:
@@ -30,10 +48,13 @@ jobs:
       - name: Verify Inhuis Jumbo and Lidl bridge and context contracts
         working-directory: frontend
         run: |
+          node tests/inhuis-primary-color.contract.mjs
+          node tests/onboarding-choice-visibility.contract.mjs
           node tests/jumbo-import-context.contract.mjs
           node tests/native-jumbo-transport.contract.mjs
           node tests/native-lidl-transport.contract.mjs
           node tests/native-ah-transport.contract.mjs
+          node tests/onboarding-store-connections.contract.mjs
           node tests/lidl-web-receipt-bridge.contract.mjs
           node tests/jumbo-receipt-poc-bridge.contract.mjs
       - name: Install locked dependencies and audit

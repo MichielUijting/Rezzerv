@@ -361,3 +361,49 @@ machineleesbare bron `quality/ci/change_risk_policy.json`.
   bestaand contract of padfilter verplicht blijft.
 - Het testniveau bepaalt uitsluitend de vereiste regressieset en geeft nooit
   automatisch merge- of release-autorisatie.
+
+## Langdurige samengestelde tests
+
+Nieuwe of ingrijpend gewijzigde langdurige ketentests moeten zelfstandig uitvoerbare functionele testgroepen, gerichte Draft-hertests inclusief eerder mislukte groepen, goedkope preflight vóór kostbare runners, onafhankelijke uitvoering zonder vroegtijdige annulering (`fail-fast: false` bij een matrix, of expliciet geteste afzonderlijke groepsresultaten in een gedeelde runner), veilig op bron-/buildconfig-/SDK-/toolchainfingerprint gebaseerd buildhergebruik, meetbare groeps- en totale doorlooptijden, specifieke foutregistratie en een verplichte volledige finale kandidaatvalidatie hebben. Productiegegevens, credentials, databasevolumes en privésleutels mogen nooit via buildcache worden gedeeld. Uitzonderingen worden vooraf technisch gemotiveerd en geregistreerd in `quality/ci/long_running_test_contracts.json`; `quality/ci/validate_long_running_test_contracts.py` controleert dit blokkerend in CI. Bestaande veiligheids- en releasegates mogen niet vervallen.
+
+Vóór iedere kostbare native CI-run moeten de broncontracten van de volledige testketen,
+checkpointvolgorde, diagnose-allowlists en de actuele UI-selectors automatisch zijn
+gecontroleerd. Een gerichte mislukking wordt eerst op de goedkoopste relevante testlaag
+onderzocht. Hergebruik van groene resultaten vereist traceerbare bewijsherkomst en
+ongewijzigde relevante afhankelijkheden; ontbrekend of ongeldig bewijs is nooit groen.
+Behoud de volledige exacte eindkandidaatacceptatie voor risiconiveau L.
+
+**iOS-autoriteit PR #736:** Maximaal drie niet-lege parallelle functionele macOS-runners
+zijn toegestaan wanneer een gemeenschappelijke runner onnodig serieel is.
+Binnen iedere runner blijven één migratie-/simulatorvoorbereiding en afzonderlijke
+schone groepsdatabases, sessies en appinstallaties verplicht. Onafhankelijke
+native-compilatie en Linux-validatie starten na goedkope preflight parallel.
+Elke runner publiceert een uniek resultaat; een afzonderlijke finale aggregatie
+weigert ontbrekende/dubbele resultaten, andere head-/run-/attemptidentiteit of
+onbewezen groene carries. Op de definitieve kandidaat blijven alle zes groepen
+verplicht. Meet naast doorlooptijd ook de totale runnercapaciteit.
+
+
+### Platformspecifieke CI (PR #736)
+Native Android en iOS worden tijdens Draft via de centrale schedule-first router ingepland. Alleen aantoonbaar niet-relevante platformpaden mogen worden uitgesloten; onbekende gedeelde runtime-impact blijft fail-closed. Eerdere rode of nog actieve authorities worden opnieuw geselecteerd; de iOS-groepsplanner hergebruikt uitsluitend gecontroleerde bronbewijzen en herhaalt getroffen of mislukte groepen. Android behoudt alle protocol-, beveiligings- en APK-controles. Ready en handmatige finale platformvalidatie behouden de volledige toepasselijke padcontracten, zonder Draft-carry als finale F7-proof. Een andere of geparkeerde PR mag nooit als blokkade voor deze kandidaat worden gebruikt. Geen automatische release of merge. Meet werkelijk bespaarde tijd en runnercapaciteit.
+
+
+### Fail-first vrijgave native platformtests
+Tijdens Draft worden geselecteerde goedkopere authorities eerst ingepland. De kostbare iOS-authority wordt pas vrijgegeven na groen bewijs op dezelfde head-SHA voor alle geselecteerde voorafgaande authorities. Rood, annulering, ontbrekend bewijs of timeout blokkeren de vrijgave; geen groenverklaring of omzeiling. De native preflight controleert ook gedeelde onboarding-/kleurcontracten en Android/iOS dependency-audits vóór macOS. De Android-build blijft achter eigen contracttests en securityaudit. Definitieve Ready/F7-dekking blijft verplicht.
+
+
+### Cumulatief bewijs bij infrastructuuruitval (Draft)
+Voor iedere onafhankelijke testgroep mag een nieuwere, geverifieerde groene
+bronattestatie uit dezelfde branch en een compatibele voorouderconfiguratie
+worden gecombineerd met andere groene bronattestaties. De exacte oorsprong
+(head, run, poging en groep) blijft traceerbaar; relevante bron-/testwijzigingen,
+werkelijk uitgevoerde rode tests en oncontroleerbare nieuwere resultaten blokkeren
+hergebruik. Alleen aantoonbaar niet gestarte jobs (geen stappen of runner) zijn
+geen nieuwe testobservatie. De iOS-planner controleert oorspronkelijke
+runnerartefacten, niet alleen workflowconclusies of geërfde groene labels.
+Ontbrekend/verlopen bewijs blijft ongetest. De goedkope Linux-eindcontrole
+publiceert de volledige dekking en herkomst. Compact bewijs wordt 90 dagen
+bewaard voor zover GitHub-repositorybeleid dit toestaat. Deze aanpak is de
+standaard voor uitbreiding naar Android en reguliere CI; geen dekking of
+securitygate vervalt. Ready/handmatige finale validatie en F7 Full blijven
+onder hun bestaande exacte-kandidaatcontract verplicht; geen merge/release-GO.

@@ -493,8 +493,16 @@ def get_or_create_active_list(conn: Connection, household_id: str) -> dict[str, 
         conn.execute(text("""
             INSERT INTO shopping_lists(id, household_id, status, created_at)
             VALUES (:id, :household_id, 'active', :created_at)
+            ON CONFLICT (household_id) WHERE status = 'active' DO NOTHING
         """), {"id": list_id, "household_id": household_id, "created_at": created_at})
-        row = {"id": list_id, "household_id": household_id, "status": "active", "created_at": created_at, "completed_at": None, "completed_by": None}
+        # Another transaction may have created the active list after our first
+        # SELECT. Read the actual winner, never return an unpersisted UUID.
+        row = conn.execute(text("""
+            SELECT id, household_id, status, created_at, completed_at, completed_by
+            FROM shopping_lists
+            WHERE household_id = :household_id AND status = 'active'
+            LIMIT 1
+        """), {"household_id": household_id}).mappings().one()
     return dict(row)
 
 

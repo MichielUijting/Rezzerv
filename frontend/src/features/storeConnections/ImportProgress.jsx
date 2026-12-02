@@ -23,7 +23,9 @@ export default function ImportProgress({ store, phase, message, processed, total
         <div data-testid={testId + '-counter'}>{processed} bonnen {counterLabel} (totaal nog onbekend)</div>
       ) : null}
       {fraction !== null ? (
-        <progress value={processed} max={total} aria-label={store + ': bonnen ' + counterLabel} style={{ width: '100%' }} />
+        <progress value={processed} max={total} aria-label={store + ': bonnen ' + counterLabel} style={{ width: '100%', accentColor: 'var(--color-ui-primary)' }} />
+      ) : ['fetching', 'validating', 'importing', 'queued'].includes(phase) ? (
+        <progress aria-label={store + ': bonnen ophalen'} style={{ width: '100%', accentColor: 'var(--color-ui-primary)' }} />
       ) : null}
       {message ? <div>{message}</div> : null}
       {counts ? (
