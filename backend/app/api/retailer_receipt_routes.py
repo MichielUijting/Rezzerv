@@ -38,6 +38,7 @@ from app.services.picnic_account_secure_store import (
 
 from app.services.retailer_receipt_import_service import import_retailer_receipt
 from app.services.retailer_import_queue import stage_confirmed_receipts
+from app.services.personal_retailer_history_service import begin_personal_history, complete_personal_history
 from app.services.retailer_receipt_import_dates import latest_retailer_import_dates
 from app.services.jumbo_history_import_service import (
     begin_jumbo_history, complete_jumbo_history,
@@ -232,6 +233,9 @@ def begin_jumbo_history_import(
 ):
     household_id = _import_bound_household_id(authorization, x_inhuis_expected_user, x_inhuis_expected_household)
     try:
+        _, scope = _ah_account_scope(authorization)
+        if scope:
+            return begin_personal_history(engine, household_id, scope["user_id"], "jumbo")
         return begin_jumbo_history(engine, household_id)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -246,6 +250,10 @@ def complete_jumbo_history_import(
 ):
     household_id = _import_bound_household_id(authorization, x_inhuis_expected_user, x_inhuis_expected_household)
     try:
+        _, scope = _ah_account_scope(authorization)
+        if scope:
+            return complete_personal_history(engine, household_id, scope["user_id"], "jumbo",
+                run_id=payload.run_id, queue_ids=payload.queue_ids,)
         return complete_jumbo_history(
             engine, household_id, run_id=payload.run_id, queue_ids=payload.queue_ids,
         )
@@ -269,6 +277,9 @@ def begin_lidl_browser_history(
     household_id = _import_bound_household_id(authorization, x_inhuis_expected_user, x_inhuis_expected_household)
     try:
         # The browser must use the automatic historical range during onboarding.
+        _, scope = _ah_account_scope(authorization)
+        if scope:
+            return begin_personal_history(engine, household_id, scope["user_id"], "lidl")
         return begin_lidl_browser_import(engine, household_id)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -283,6 +294,10 @@ def complete_lidl_browser_history(
 ):
     household_id = _import_bound_household_id(authorization, x_inhuis_expected_user, x_inhuis_expected_household)
     try:
+        _, scope = _ah_account_scope(authorization)
+        if scope:
+            return complete_personal_history(engine, household_id, scope["user_id"], "lidl",
+                run_id=payload.run_id, queue_ids=payload.queue_ids, from_date=payload.from_date, to_date=payload.to_date,)
         return complete_lidl_browser_import(
             engine, household_id, run_id=payload.run_id,
             queue_ids=payload.queue_ids, from_date=payload.from_date,
@@ -342,8 +357,9 @@ def stage_structured_retailer_receipts(
     """Durably accept confirmed receipts; does NOT claim Kassa completion."""
     household_id = _import_bound_household_id(authorization, x_inhuis_expected_user, x_inhuis_expected_household)
     try:
+        _, scope = _ah_account_scope(authorization)
         rows = stage_confirmed_receipts(
-            engine, household_id=household_id, envelopes=payload,
+            engine, household_id=household_id, envelopes=payload, **scope,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

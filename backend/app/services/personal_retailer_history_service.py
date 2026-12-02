@@ -1,0 +1,95 @@
+"""Personal browser history runs; shared receipts retain canonical household deduplication."""
+from __future__ import annotations
+
+import json
+from datetime import date, datetime
+from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
+from sqlalchemy import text, bindparam
+from app.services.retailer_account_secure_store import _credential_scope
+
+PROVIDERS = {"jumbo", "lidl"}
+MAX_RECEIPTS = 2000
+
+
+def _identity(conn, household_id, user_id, provider):
+    if provider not in PROVIDERS or not user_id:
+        raise ValueError("Persoonlijke winkelimport vereist")
+    _credential_scope(conn, household_id, user_id)
+    return {"household_id": household_id, "user_id": user_id, "provider": provider}
+
+
+def begin_personal_history(engine, household_id, user_id, provider):
+    today = datetime.now(ZoneInfo("Europe/Amsterdam")).date()
+    # Until a provider-specific purchase checkpoint is proven, deliberately
+    # rescan the canonical initial range. Another member's dates never apply.
+    first = date(today.year - 1, 1, 1)
+    run_id = str(uuid4())
+    with engine.begin() as conn:
+        params = _identity(conn, household_id, user_id, provider)
+        row = conn.execute(text("""
+            INSERT INTO personal_retailer_history_runs
+                (household_id,user_id,provider,run_id,from_date,to_date,scan_complete)
+            VALUES (:household_id,:user_id,:provider,:run_id,:first,:last,false)
+            ON CONFLICT (household_id,user_id,provider) DO UPDATE SET
+                run_id=EXCLUDED.run_id,
+                from_date=LEAST(personal_retailer_history_runs.from_date,EXCLUDED.from_date),
+                to_date=EXCLUDED.to_date,scan_complete=false,queue_ids='[]'
+            RETURNING from_date
+        """), {**params,"run_id":run_id,"first":first,"last":today}).scalar_one()
+    return {"run_id":run_id,"from_date":row.isoformat(),"to_date":today.isoformat(),
+            "scan_complete":False,"known_receipts":{}}
+
+
+def record_personal_queue(conn, household_id, user_id, provider, queue_id):
+    params = _identity(conn, household_id, user_id, provider)
+    # Bind an ACK to the current personal run, not to the receipt's first owner.
+    # Shared receipts may legitimately return the same canonical queue ID.
+    conn.execute(text("""
+        INSERT INTO personal_retailer_history_queue
+          (household_id,user_id,provider,run_id,queue_id)
+        SELECT household_id,user_id,provider,run_id,:queue_id
+        FROM personal_retailer_history_runs
+        WHERE household_id=:household_id AND user_id=:user_id
+          AND provider=:provider AND scan_complete=false
+        ON CONFLICT DO NOTHING
+    """), {**params,"queue_id":queue_id})
+
+
+def complete_personal_history(engine, household_id, user_id, provider, *, run_id, queue_ids, from_date=None, to_date=None):
+    try:
+        if str(UUID(run_id)) != run_id:
+            raise ValueError()
+        ids = [str(UUID(value)) for value in queue_ids]
+    except (ValueError,TypeError,AttributeError) as exc:
+        raise ValueError("Ongeldige persoonlijke winkelimportidentiteit") from exc
+    if len(ids) != len(set(ids)) or len(ids)>MAX_RECEIPTS:
+        raise ValueError("Dubbele of te veel winkelbonnen")
+    with engine.begin() as conn:
+        params = _identity(conn,household_id,user_id,provider)
+        row = conn.execute(text("""
+            SELECT run_id,from_date,to_date,scan_complete FROM personal_retailer_history_runs
+            WHERE household_id=:household_id AND user_id=:user_id AND provider=:provider
+            FOR UPDATE
+        """),params).mappings().first()
+        if not row or row["run_id"]!=run_id or row["scan_complete"]:
+            raise ValueError("Persoonlijke winkelimport is verlopen")
+        if provider=="lidl" and (row["from_date"],row["to_date"])!=(from_date,to_date):
+            raise ValueError("Persoonlijke Lidl-importperiode komt niet overeen")
+        acknowledged = conn.execute(text("""
+            SELECT q.id,q.status FROM personal_retailer_history_queue a
+            JOIN retailer_import_queue q ON q.id=a.queue_id AND q.household_id=a.household_id
+              AND q.provider=a.provider
+            WHERE a.household_id=:household_id AND a.user_id=:user_id
+              AND a.provider=:provider AND a.run_id=:run_id
+        """),{**params,"run_id":run_id}).mappings().all()
+        if {str(item["id"]) for item in acknowledged} != set(ids) or any(
+            item["status"] not in {"pending","processing","completed","review_required"} for item in acknowledged
+        ):
+            raise ValueError("Niet alle persoonlijke winkelbonnen zijn veilig ontvangen")
+        conn.execute(text("""
+            UPDATE personal_retailer_history_runs SET scan_complete=true,queue_ids=:ids
+            WHERE household_id=:household_id AND user_id=:user_id AND provider=:provider AND run_id=:run_id
+        """),{**params,"run_id":run_id,"ids":json.dumps(ids)})
+    return {"run_id":run_id,"scan_complete":True,"queue_completed":all(item["status"]=="completed" for item in acknowledged),
+            "staged_receipts":len(ids),"message":"De persoonlijke historie is gecontroleerd; ontvangen bonnen worden in Kassa verwerkt."}

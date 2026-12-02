@@ -35,7 +35,7 @@ def _checked_receipt(envelope: RetailerReceiptEnvelope) -> tuple[bytes, str]:
 
 def stage_confirmed_receipts(
     engine: Engine, *, household_id: str,
-    envelopes: list[RetailerReceiptEnvelope],
+    envelopes: list[RetailerReceiptEnvelope], user_id: str | None = None,
 ) -> list[dict[str, str]]:
     """All-or-none database staging. Never trust household identity in payload.
 
@@ -90,5 +90,8 @@ def stage_confirmed_receipts(
                     "external_receipt_id": envelope.external_receipt_id,
                     "payload_sha256": digest,
                 }).mappings().one()
+            if user_id is not None:
+                from app.services.personal_retailer_history_service import record_personal_queue
+                record_personal_queue(conn, household_id, user_id, envelope.provider, str(row["id"]))
             results.append({"queue_id": str(row["id"]), "status": str(row["status"])})
     return results
