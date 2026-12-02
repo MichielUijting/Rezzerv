@@ -391,7 +391,7 @@ export default function SettingsHouseholdPage() {
                 <section className="rz-household-form-section" data-testid="household-invitations-section">
                   <div>
                     <h3 className="rz-household-section-title">Gebruiker uitnodigen</h3>
-                    
+
                     {!canManageInvitations ? <p className="rz-household-warning rz-household-warning--subtle">Je hebt geen bevoegdheid om gebruikers uit te nodigen.</p> : null}
                   </div>
                   <form onSubmit={handleCreateInvitation} className="rz-form rz-household-invitation-form">

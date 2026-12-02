@@ -10,7 +10,7 @@ const invitationServiceSource = fs.readFileSync(path.join(settingsRoot, 'service
 const checks = [
   ['users_roles_heading', pageSource.includes('Gebruikers &amp; rollen')],
   ['invitation_heading', pageSource.includes('Gebruiker uitnodigen')],
-  ['account_email_copy', pageSource.includes('Vul het e-mailadres in waarmee de genodigde inlogt.')],
+  ['account_email_copy', !pageSource.includes('household-invitation-email-input') && pageSource.includes('Plak de link in bijv. Signal of WhatsApp.')],
   ['invitation_submit', pageSource.includes('Link aanmaken')],
   ['pending_label', pageSource.includes("pending: 'In afwachting'")],
   ['accepted_label', pageSource.includes("accepted: 'Geaccepteerd'")],
@@ -18,7 +18,7 @@ const checks = [
   ['revoked_label', pageSource.includes("revoked: 'Ingetrokken'")],
   ['renew_link_action', pageSource.includes('Nieuwe link') && !pageSource.includes('Opnieuw versturen')],
   ['revoke_action', pageSource.includes('Intrekken')],
-  ['link_only_copy', pageSource.includes('Inhuis verstuurt geen e-mail.') && pageSource.includes('Link kopiëren')],
+  ['link_only_copy', pageSource.includes('navigator.clipboard.writeText(url)') && pageSource.includes('Uitnodigingslink gekopieerd.') && invitationServiceSource.includes('JSON.stringify({ link_only: true })')],
   ['uses_invitation_service', pageSource.includes("from './services/householdInvitationsService'")],
   ['no_old_create_member_import', !pageSource.includes('createHouseholdMember')],
   ['no_old_heading', !pageSource.includes('Nieuw huishoudlid koppelen')],
