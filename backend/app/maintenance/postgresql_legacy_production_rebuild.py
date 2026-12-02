@@ -25,9 +25,12 @@ from app.alembic_head_authority import repository_head_revision
 
 HEAD_REVISION = repository_head_revision()
 BASELINE_REVISION = "20260827_01"
-EXPECTED_APPLICATION_TABLES = 116  # Include the household Jumbo import-run table.
+EXPECTED_APPLICATION_TABLES = 119  # Include three personal retailer tables.
 REQUIRED_HISTORY_TABLES = frozenset({
     "household_jumbo_import_runs",
+    "personal_retailer_account_credentials",
+    "personal_retailer_history_runs",
+    "personal_retailer_history_queue",
     "household_receipt_history_cutovers",
     "household_historical_auto_stock_baselines",
     "household_historical_purchase_cadences",

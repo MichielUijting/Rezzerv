@@ -27,6 +27,17 @@ def upgrade():
         sa.Column("run_id",sa.Text(),nullable=False),
         sa.Column("queue_id",sa.Text(),nullable=False),
         sa.PrimaryKeyConstraint("household_id","user_id","provider","run_id","queue_id"))
+    bind = op.get_bind()
+    if bind.dialect.name == "postgresql":
+        schema = bind.execute(sa.text("SELECT current_schema()")).scalar_one()
+        q = bind.dialect.identifier_preparer.quote_identifier
+        for table in ("personal_retailer_history_runs", "personal_retailer_history_queue",):
+            bind.exec_driver_sql(
+                "CREATE TRIGGER inhuis_maintenance_write_gate "
+                "BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE "
+                f"ON {q(schema)}.{q(table)} FOR EACH STATEMENT "
+                f"EXECUTE FUNCTION {q(schema)}.inhuis_maintenance_write_barrier()"
+            )
 
 
 def downgrade():

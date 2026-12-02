@@ -284,6 +284,8 @@ def _strip_migration_extensions(schema: str) -> str:
         # PR614 adds this table after the frozen SQLite baseline. Its table
         # and indexes must not be compared with baseline-owned objects.
         | {"retailer_import_queue", "household_jumbo_import_runs"}
+        | {"personal_retailer_account_credentials", "personal_retailer_history_runs",
+           "personal_retailer_history_queue"}
         # PR681 adds a separate, Alembic-owned exact receipt identity table.
         # Its schema is checked separately, never added to the frozen baseline.
         | {"ed2_receipt_family_links"}

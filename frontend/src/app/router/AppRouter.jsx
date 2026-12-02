@@ -127,7 +127,17 @@ function OnboardingRoute() {
 
 function OnboardingStoresRoute() {
   const navigate = useNavigate()
-  return <StoreConnectionsPage onboardingMode onFinish={() => navigate('/home', { replace: true })} />
+  const [authorized, setAuthorized] = React.useState(false)
+  React.useEffect(() => {
+    let cancelled = false
+    fetchStoreOnboardingProgress().then(progress => {
+      if (cancelled) return
+      if (progress?.available === true) setAuthorized(true)
+      else navigate('/home', { replace: true })
+    }).catch(() => { if (!cancelled) navigate('/home', { replace: true }) })
+    return () => { cancelled = true }
+  }, [navigate])
+  return authorized ? <StoreConnectionsPage onboardingMode onFinish={() => navigate('/home', { replace: true })} /> : null
 }
 
 // Recover a misplaced AH callback only when the authenticated household has

@@ -23,6 +23,17 @@ def upgrade():
         sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.text("CURRENT_TIMESTAMP")),
         sa.PrimaryKeyConstraint("household_id", "provider", "user_id", name="pk_personal_retailer_credentials"),
     )
+    bind = op.get_bind()
+    if bind.dialect.name == "postgresql":
+        schema = bind.execute(sa.text("SELECT current_schema()")).scalar_one()
+        q = bind.dialect.identifier_preparer.quote_identifier
+        for table in ("personal_retailer_account_credentials",):
+            bind.exec_driver_sql(
+                "CREATE TRIGGER inhuis_maintenance_write_gate "
+                "BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE "
+                f"ON {q(schema)}.{q(table)} FOR EACH STATEMENT "
+                f"EXECUTE FUNCTION {q(schema)}.inhuis_maintenance_write_barrier()"
+            )
 
 
 def downgrade():
