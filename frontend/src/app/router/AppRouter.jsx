@@ -243,7 +243,7 @@ const router = createBrowserRouter([
   { path: '/reset-session', element: <ResetSessionRoute /> },
   { path: '/', element: <InvitationStartupRoute /> },
   { path: '/onboarding', element: <Protected><OnboardingRoute /></Protected> },
-  { path: '/onboarding/winkels', element: <ProtectedPermission permission="household_settings.manage" message="Alleen de beheerder kan winkels aansluiten."><OnboardingStoresRoute /></ProtectedPermission> },
+  { path: '/onboarding/winkels', element: <Protected><OnboardingStoresRoute /></Protected> },
   { path: '/home', element: <Protected allowNone><HomePage /></Protected> },
   { path: '/ip-eigenaar/superusers', element: <ProtectedPermission permission="platform.special_roles.manage" allowNone message="Alleen de IP-eigenaar kan Superusers beheren."><IpOwnerSuperusersPage /></ProtectedPermission> },
   { path: '/dashboard/:metric', element: <Protected><DashboardDetailPage /></Protected> },

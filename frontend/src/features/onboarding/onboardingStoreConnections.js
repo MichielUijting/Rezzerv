@@ -46,8 +46,10 @@ export function saveStoreOnboardingResult(provider, result, queueId = null, runI
 
 export function hasStoreOnboardingToResume(state) {
   return state?.available === true
-    && Array.isArray(state.selected)
-    && state.selected.some(code => !['success', 'empty'].includes(state?.results?.[code]))
+    && (state.personal === true ? state.pending === true : (
+      Array.isArray(state.selected)
+      && state.selected.some(code => !['success', 'empty'].includes(state?.results?.[code]))
+    ))
 }
 
 

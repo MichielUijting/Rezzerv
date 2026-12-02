@@ -1663,7 +1663,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
     // Previously confirmed stores stay intact; settings can reconnect others.
     const completed = storeOnboarding.selected.filter(code =>
       ['success', 'empty'].includes(storeOnboarding.results?.[code]))
-    if (completed.length === storeOnboarding.selected.length) {
+    if (completed.length === storeOnboarding.selected.length && !storeOnboarding.personal) {
       onFinish?.()
       return
     }

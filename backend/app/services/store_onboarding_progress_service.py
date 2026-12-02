@@ -23,11 +23,20 @@ def _empty_state(*, available: bool = False) -> dict:
     return {"available": available, "selected": [], "results": {}}
 
 
-def _read(conn, household_id: str) -> dict:
+def _personal_key(user_id: str | None) -> str:
+    if user_id is None:
+        return SETTING_KEY
+    from hashlib import sha256
+    if not str(user_id).strip():
+        raise ValueError("Gebruikersidentiteit ontbreekt")
+    return SETTING_KEY + ":" + sha256(str(user_id).encode("utf-8")).hexdigest()
+
+
+def _read(conn, household_id: str, user_id: str | None = None) -> dict:
     raw = conn.execute(text("""
         SELECT setting_value FROM household_settings
         WHERE household_id = :household_id AND setting_key = :setting_key
-    """), {"household_id": household_id, "setting_key": SETTING_KEY}).scalar_one_or_none()
+    """), {"household_id": household_id, "setting_key": _personal_key(user_id)}).scalar_one_or_none()
     if raw is None:
         return _empty_state()
     try:
@@ -42,18 +51,22 @@ def _read(conn, household_id: str) -> dict:
             raise ValueError("Invalid store onboarding result")
     except (TypeError, KeyError, ValueError) as exc:
         raise RuntimeError("Ongeldige opgeslagen winkelonboarding; geen automatische reset.") from exc
-    return {"available": True, "selected": selected, "results": results}
+    state = {"available": True, "selected": selected, "results": results}
+    if user_id is not None:
+        state["personal"] = True
+        state["pending"] = data.get("pending", True) is True
+    return state
 
 
-def read_store_onboarding(conn, household_id: str) -> dict:
+def read_store_onboarding(conn, household_id: str, *, user_id: str | None = None) -> dict:
     """Never seed legacy households or change data on a read."""
     owner = str(household_id or "").strip()
     if not owner or owner == "0":
         raise ValueError("Regulier huishouden vereist")
-    return _read(conn, owner)
+    return _read(conn, owner, user_id)
 
 
-def seed_store_onboarding(conn, household_id: str) -> None:
+def seed_store_onboarding(conn, household_id: str, *, user_id: str | None = None) -> None:
     """Called inside the same registration/quick-start transaction."""
     owner = str(household_id or "").strip()
     if not owner or owner == "0":
@@ -64,20 +77,21 @@ def seed_store_onboarding(conn, household_id: str) -> None:
         VALUES (:id, :household_id, :setting_key, :setting_value, CURRENT_TIMESTAMP)
         ON CONFLICT (household_id, setting_key) DO NOTHING
     """), {
-        "id": uuid4().hex, "household_id": owner, "setting_key": SETTING_KEY,
-        "setting_value": json.dumps({"selected": [], "results": {}}, sort_keys=True),
+        "id": uuid4().hex, "household_id": owner, "setting_key": _personal_key(user_id),
+        "setting_value": json.dumps({"selected": [], "results": {}, **({"pending": True} if user_id is not None else {})}, sort_keys=True),
     })
 
 
-def _write(conn, household_id: str, state: dict) -> dict:
+def _write(conn, household_id: str, state: dict, user_id: str | None = None) -> dict:
     result = conn.execute(text("""
         UPDATE household_settings
         SET setting_value = :setting_value, updated_at = CURRENT_TIMESTAMP
         WHERE household_id = :household_id AND setting_key = :setting_key
     """), {
-        "household_id": household_id, "setting_key": SETTING_KEY,
+        "household_id": household_id, "setting_key": _personal_key(user_id),
         "setting_value": json.dumps({
             "selected": state["selected"], "results": state["results"],
+            **({"pending": state["pending"]} if user_id is not None else {}),
         }, sort_keys=True, separators=(",", ":")),
     })
     if result.rowcount != 1:
@@ -85,9 +99,9 @@ def _write(conn, household_id: str, state: dict) -> dict:
     return state
 
 
-def update_store_selection(conn, household_id: str, selected: list[str]) -> dict:
+def update_store_selection(conn, household_id: str, selected: list[str], *, user_id: str | None = None) -> dict:
     owner = str(household_id or "").strip()
-    state = read_store_onboarding(conn, owner)
+    state = read_store_onboarding(conn, owner, user_id=user_id)
     if not state["available"]:
         raise ValueError("Deze winkelonboarding is niet actief voor dit huishouden")
     if len(selected) != len(set(selected)) or any(code not in STORE_CODES for code in selected):
@@ -98,15 +112,17 @@ def update_store_selection(conn, household_id: str, selected: list[str]) -> dict
         raise ValueError("Een geslaagde koppeling kan hier niet worden verwijderd")
     state["selected"] = [code for code in STORE_CODES if code in selected]
     state["results"] = {code: result for code, result in state["results"].items() if code in selected}
-    return _write(conn, owner, state)
+    if user_id is not None:
+        state["pending"] = any(code not in state["results"] or state["results"][code] not in FINISHED for code in state["selected"])
+    return _write(conn, owner, state, user_id)
 
 
 def record_store_result(
     conn, household_id: str, *, provider: str, result: str,
-    queue_id: str | None = None, run_id: str | None = None,
+    queue_id: str | None = None, run_id: str | None = None, user_id: str | None = None,
 ) -> dict:
     owner = str(household_id or "").strip()
-    state = read_store_onboarding(conn, owner)
+    state = read_store_onboarding(conn, owner, user_id=user_id)
     if not state["available"] or provider not in state["selected"]:
         raise ValueError("Kies deze winkel eerst tijdens de onboarding")
     if result not in RESULTS or provider not in STORE_CODES:
@@ -117,10 +133,16 @@ def record_store_result(
         if provider == "ah":
             if result != "success" or run_id or queue_id:
                 raise ValueError("Albert Heijn vereist een bevestigde accountkoppeling")
-            proof = conn.execute(text("""
-                SELECT 1 FROM retailer_account_credentials
-                WHERE household_id = :household_id AND provider = 'ah' LIMIT 1
-            """), {"household_id": owner}).scalar_one_or_none()
+            if user_id is not None:
+                proof = conn.execute(text("""
+                    SELECT 1 FROM personal_retailer_account_credentials
+                    WHERE household_id = :household_id AND user_id = :user_id AND provider = 'ah' LIMIT 1
+                """), {"household_id": owner, "user_id": user_id}).scalar_one_or_none()
+            else:
+                proof = conn.execute(text("""
+                    SELECT 1 FROM retailer_account_credentials
+                    WHERE household_id = :household_id AND provider = 'ah' LIMIT 1
+                """), {"household_id": owner}).scalar_one_or_none()
             if proof is None:
                 raise ValueError("De koppeling of bonontvangst is nog niet door Inhuis bevestigd")
         else:
@@ -129,7 +151,15 @@ def record_store_result(
             # a queue identity from a previous scan or another household is not proof.
             if not run_id:
                 raise ValueError("Een actuele, afgeronde winkelimport ontbreekt")
-            if provider == "jumbo":
+            if user_id is not None:
+                row = conn.execute(text("""
+                    SELECT run_id,scan_complete,queue_ids FROM personal_retailer_history_runs
+                    WHERE household_id=:household_id AND user_id=:user_id AND provider=:provider
+                """), {"household_id": owner, "user_id": user_id, "provider": provider}).mappings().first()
+                run = dict(row) if row else None
+                if run:
+                    run["queue_ids"] = json.loads(run["queue_ids"])
+            elif provider == "jumbo":
                 row = conn.execute(text("""
                     SELECT run_id,scan_complete,queue_ids
                     FROM household_jumbo_import_runs
@@ -166,4 +196,6 @@ def record_store_result(
                 if proof is None:
                     raise ValueError("De koppeling of bonontvangst is nog niet door Inhuis bevestigd")
     state["results"][provider] = result
-    return _write(conn, owner, state)
+    if user_id is not None:
+        state["pending"] = any(state["results"].get(code) not in FINISHED for code in state["selected"])
+    return _write(conn, owner, state, user_id)

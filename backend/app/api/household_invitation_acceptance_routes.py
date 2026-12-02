@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, field_validator
 from sqlalchemy.engine import Engine
 
 from app.api.server_session_routes import SessionApiConfiguration, session_api_configuration_from_environment
+from app.services.store_onboarding_progress_service import seed_store_onboarding
 from app.services.household_invitation_acceptance_service import (
     InvitationAccountExistsError,
     InvitationEmailMismatchError,
@@ -181,6 +182,7 @@ def create_household_invitation_acceptance_router(
                     user_id=current.user_id,
                     email=current.email,
                 )
+                seed_store_onboarding(conn, accepted.household_id, user_id=accepted.user_id)
                 raw_new_session_id, new_context = rotate_active_household(
                     conn,
                     raw_session_id,
@@ -189,6 +191,7 @@ def create_household_invitation_acceptance_router(
                 payload = dict(public_session_payload(new_context))
                 payload["active_household_name"] = accepted.household_name
                 payload["invitation_accepted"] = True
+                payload["store_onboarding_required"] = True
                 payload["membership_id"] = accepted.membership_id
             _clear_install_cookie(response)
             _set_session_cookie(response, raw_new_session_id, configuration)
@@ -223,6 +226,7 @@ def create_household_invitation_acceptance_router(
                     user_id=account["user_id"],
                     email=account["email"],
                 )
+                seed_store_onboarding(conn, accepted.household_id, user_id=accepted.user_id)
                 raw_session_id, context = create_server_session(
                     conn,
                     user_id=accepted.user_id,
@@ -232,6 +236,7 @@ def create_household_invitation_acceptance_router(
                 session_payload = dict(public_session_payload(context))
                 session_payload["active_household_name"] = accepted.household_name
                 session_payload["invitation_accepted"] = True
+                session_payload["store_onboarding_required"] = True
                 session_payload["membership_id"] = accepted.membership_id
                 session_payload["invitation_preview"] = invitation_preview
             _clear_install_cookie(response)

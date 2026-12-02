@@ -217,6 +217,16 @@ def _require_manage_onboarding(conn, context: ServerSessionContext) -> None:
         )
 
 
+def _store_onboarding_owner(conn, context: ServerSessionContext):
+    _active_membership_id(conn, context)
+    household_id = str(context.active_household_id)
+    personal = read_store_onboarding(conn, household_id, user_id=context.user_id)
+    if personal["available"]:
+        return {"user_id": context.user_id}
+    _require_manage_onboarding(conn, context)
+    return {}
+
+
 def _require_profile_follow_up(conn, *, household_id: str, primary_use_case: str) -> None:
     state = resolve_household_onboarding_state(conn, household_id)
     if (
@@ -256,8 +266,8 @@ def create_household_onboarding_router(engine: Engine) -> APIRouter:
     def get_store_onboarding(request: Request):
         with engine.connect() as conn:
             context = _regular_household_context(conn, request)
-            _require_manage_onboarding(conn, context)
-            return read_store_onboarding(conn, str(context.active_household_id))
+            scope = _store_onboarding_owner(conn, context)
+            return read_store_onboarding(conn, str(context.active_household_id), **scope)
 
     @router.put("/api/onboarding/stores/selection")
     def save_store_onboarding_selection(
@@ -265,10 +275,10 @@ def create_household_onboarding_router(engine: Engine) -> APIRouter:
     ):
         with engine.begin() as conn:
             context = _regular_household_context(conn, request)
-            _require_manage_onboarding(conn, context)
+            scope = _store_onboarding_owner(conn, context)
             try:
                 return update_store_selection(
-                    conn, str(context.active_household_id), payload.selected,
+                    conn, str(context.active_household_id), payload.selected, **scope,
                 )
             except ValueError as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -279,12 +289,12 @@ def create_household_onboarding_router(engine: Engine) -> APIRouter:
     ):
         with engine.begin() as conn:
             context = _regular_household_context(conn, request)
-            _require_manage_onboarding(conn, context)
+            scope = _store_onboarding_owner(conn, context)
             try:
                 return record_store_result(
                     conn, str(context.active_household_id),
                     provider=payload.provider, result=payload.result,
-                    queue_id=payload.queue_id, run_id=payload.run_id,
+                    queue_id=payload.queue_id, run_id=payload.run_id, **scope,
                 )
             except ValueError as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc

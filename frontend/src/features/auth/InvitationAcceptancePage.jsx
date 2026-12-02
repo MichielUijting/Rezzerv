@@ -59,9 +59,9 @@ export default function InvitationAcceptancePage() {
     return () => { cancelled = true }
   }, [encodedToken, token])
 
-  async function finishAcceptance() {
+  async function finishAcceptance(data) {
     await fetchAuthContext({ force: true })
-    navigate('/home', { replace: true })
+    navigate(data?.store_onboarding_required ? '/onboarding/winkels' : '/home', { replace: true })
   }
 
   async function acceptCurrentSession() {
@@ -71,7 +71,7 @@ export default function InvitationAcceptancePage() {
       const response = await apiPost(`/api/household/invitations/accept/${encodedToken}`, {})
       const data = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(detailMessage(data, 'Uitnodiging accepteren mislukt.'))
-      await finishAcceptance()
+      await finishAcceptance(data)
     } catch (err) {
       setError(err?.message || 'Uitnodiging accepteren mislukt.')
     } finally {
@@ -112,7 +112,7 @@ export default function InvitationAcceptancePage() {
       const acceptResponse = await apiPost(`/api/household/invitations/accept/${encodedToken}`, {})
       const acceptData = await acceptResponse.json().catch(() => ({}))
       if (!acceptResponse.ok) throw new Error(detailMessage(acceptData, 'Uitnodiging accepteren mislukt.'))
-      await finishAcceptance()
+      await finishAcceptance(acceptData)
     } catch (err) {
       setError(err?.message || 'Uitnodiging accepteren mislukt.')
     } finally {
@@ -136,7 +136,7 @@ export default function InvitationAcceptancePage() {
       const response = await apiPost(`/api/household/invitations/accept/${encodedToken}/register`, { email, password })
       const data = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(detailMessage(data, 'Account aanmaken en uitnodiging accepteren mislukt.'))
-      await finishAcceptance()
+      await finishAcceptance(data)
     } catch (err) {
       setError(err?.message || 'Account aanmaken en uitnodiging accepteren mislukt.')
     } finally {
