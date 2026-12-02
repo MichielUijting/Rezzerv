@@ -138,7 +138,14 @@ test('L4-02 admin invite -> accept -> permissions -> household switch -> isolati
     const rawToken = invitationPayload.invitation_token
     expect(rawToken).toMatch(/^[A-Za-z0-9_-]{43}$/)
     const expectedLink = new URL(`/uitnodiging/${rawToken}`, baseURL).href
-    await expect.poll(() => adminPage.evaluate(() => navigator.clipboard.readText())).toBe(expectedLink)
+    // HTTP Compose endpoints are not secure contexts: exercise the visible fallback there.
+    // The secure-context authorization browser test separately verifies real clipboard writes.
+    if (await adminPage.evaluate(() => Boolean(navigator.clipboard?.readText))) {
+      await expect.poll(() => adminPage.evaluate(() => navigator.clipboard.readText())).toBe(expectedLink)
+    } else {
+      await expect(adminPage.getByTestId('household-invitation-link')).toHaveValue(expectedLink)
+      await expect(adminPage.getByTestId('app-feedback-error')).toContainText('Kopieer de getoonde link handmatig.')
+    }
     const mailResponse = await request.get(`${sinkUrl}/latest`)
     expect(mailResponse.status()).toBe(404)
     const acceptedInvitationTokenHash = createHash('sha256')
