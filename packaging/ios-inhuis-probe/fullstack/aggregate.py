@@ -36,7 +36,7 @@ def validate_proof(proof):
 
 
 def aggregate(root, selected, carried, proofs, matrix, head, run_id, attempt,
-              statuses):
+              statuses, verify_origin=None):
     if not HEX_SHA.fullmatch(head) or not run_id.isdigit() or attempt < 1:
         invalid("invalid exact candidate")
     if (not isinstance(selected, list) or not isinstance(carried, list)
@@ -83,11 +83,18 @@ def aggregate(root, selected, carried, proofs, matrix, head, run_id, attempt,
             invalid(f"missing or oversized runner result {slot}")
         data = json.loads(file.read_text())
         if (data.get("head") != head or data.get("run_id") != run_id
-                or data.get("run_attempt") != attempt or data.get("slot") != slot
+                or type(data.get("run_attempt")) is not int or not 1 <= data["run_attempt"] <= attempt
+                or data.get("slot") != slot
                 or data.get("selected") != shard["groups"] or data.get("carried") != []):
             invalid(f"wrong run, attempt or selected groups on runner {slot}")
         if not isinstance(data.get("results"), dict) or set(data["results"]) != set(shard["groups"]):
             invalid(f"missing or duplicate result on runner {slot}")
+        origin = data["run_attempt"]
+        if origin != attempt:
+            conclusion = "failure" if any(isinstance(r, dict) and r.get("exit_code") != 0
+                                          for r in data["results"].values()) else "success"
+            if verify_origin is None or not verify_origin(origin, slot, conclusion):
+                invalid(f"unverified prior attempt on runner {slot}")
         summary["runner_timings"][str(slot)] = {
             "shared_setup_seconds": data.get("shared_setup_seconds"),
             "batch_seconds": data.get("batch_seconds"),
@@ -105,7 +112,7 @@ def aggregate(root, selected, carried, proofs, matrix, head, run_id, attempt,
             summary["results"][group] = result
             if result["exit_code"] == 0:
                 summary["provenance"][group] = {
-                    "head": head, "run_id": run_id, "run_attempt": attempt,
+                    "head": head, "run_id": run_id, "run_attempt": origin,
                 }
     if observed != set(selected):
         invalid("incomplete exact-group results")
@@ -133,12 +140,25 @@ def main():
     carried = get_json_env("IOS_CI_CARRIED")
     proofs = get_json_env("IOS_CI_CARRY_PROOFS")
     matrix = get_json_env("IOS_CI_MATRIX")
+    from plan import api, verified_shard_origin
+    run_id = os.environ["GITHUB_RUN_ID"]
+    attempt = int(os.environ["GITHUB_RUN_ATTEMPT"])
+    head = os.environ["IOS_CI_HEAD_SHA"]
+    def verify_origin(origin, slot, conclusion):
+        repo, token = os.environ["GITHUB_REPOSITORY"], os.environ["GH_TOKEN"]
+        jobs = api(f"/repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100", token)
+        records = api(f"/repos/{repo}/actions/runs/{run_id}/artifacts?per_page=100", token)
+        if jobs.get("total_count", len(jobs["jobs"])) >= 100 or records.get("total_count", len(records["artifacts"])) >= 100:
+            return False
+        return verified_shard_origin(run_id, head, attempt, origin, slot, conclusion,
+                                     jobs["jobs"], records["artifacts"], token)
     summary, failed = aggregate(
         root, selected, carried, proofs, matrix, os.environ["IOS_CI_HEAD_SHA"],
         os.environ["GITHUB_RUN_ID"], int(os.environ["GITHUB_RUN_ATTEMPT"]),
         {"backend": os.environ["IOS_CI_BACKEND_STATUS"],
          "app": os.environ["IOS_CI_APP_STATUS"],
          "functional": os.environ["IOS_CI_FUNCTIONAL_STATUS"]},
+        verify_origin=verify_origin,
     )
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n")

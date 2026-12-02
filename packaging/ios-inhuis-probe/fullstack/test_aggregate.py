@@ -74,8 +74,22 @@ class AggregateContracts(unittest.TestCase):
                               {"slot": 2, "groups": ["inventory", "kassa"]}]}
         with self.assertRaisesRegex(ValueError, "duplicated"):
             self.check(matrix=matrix)
-        with self.assertRaisesRegex(ValueError, "wrong run"):
+        with self.assertRaisesRegex(ValueError, "unverified prior attempt"):
             self.check(attempt=2)
+
+    def test_mixed_attempts_keep_original_provenance(self):
+        file = self.write(self.matrix["include"][1])
+        data = json.loads(file.read_text())
+        data["run_attempt"] = 5
+        file.write_text(json.dumps(data))
+        summary, failed = self.check(attempt=5, verify_origin=lambda a, s, c: (a, s, c) == (1, 1, "success"))
+        self.assertFalse(failed)
+        self.assertEqual(summary["provenance"]["inventory"]["run_attempt"], 1)
+        self.assertEqual(summary["provenance"]["kassa"]["run_attempt"], 5)
+        with self.assertRaisesRegex(ValueError, "unverified prior attempt"):
+            self.check(attempt=5, verify_origin=lambda *args: False)
+        with self.assertRaisesRegex(ValueError, "wrong run"):
+            self.check(attempt=4, verify_origin=lambda *args: True)
 
     def test_unproven_carry_and_safety_gate_fail_closed(self):
         with self.assertRaisesRegex(ValueError, "carry proof"):
