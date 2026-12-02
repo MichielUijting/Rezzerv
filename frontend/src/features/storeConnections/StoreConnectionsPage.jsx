@@ -68,6 +68,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
   const [storeOnboardingBusy, setStoreOnboardingBusy] = useState(false)
   const lidlOnboardingQueueIdRef = useRef(null)
   const lastStoreAttemptRef = useRef('')
+  const nativeAutoOpenedRef = useRef('')
   const [connectionHelpOpen, setConnectionHelpOpen] = useState(() => new URLSearchParams(window.location.search).has('ah'))
   const [latestImportDates, setLatestImportDates] = useState({})
   const [historySummary, setHistorySummary] = useState(null)
@@ -95,6 +96,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
   const [ahSyncProgress, setAhSyncProgress] = useState('')
   const [ahPhase, setAhPhase] = useState('')
   const [ahCounts, setAhCounts] = useState(null)
+  const [ahProgress, setAhProgress] = useState(null)
   const [lidlWebProgress, setLidlWebProgress] = useState('')
   const [lidlPhase, setLidlPhase] = useState('')
   const [lidlCountsView, setLidlCountsView] = useState(null)
@@ -343,6 +345,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
     try {
       // Only a household-bound import-run confirmation or AH credential finishes a store.
       if (provider === 'ah' && result === 'success') {
+        setActiveProvider('ah')
         // A confirmed AH account is not proof that its historical receipts
         // were successfully synchronized. Attempt the initial sync now.
         const synced = await syncAhReceipts()
@@ -454,13 +457,14 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       return
     }
     jumboReturningRef.current = false
-    if (mobileRetailer && !nativeJumbo) {
+    nativeAutoOpenedRef.current = ''
+    if (mobileRetailer && !nativeJumboShell()) {
       const value = universalBookmarklet
       if (value && !hasMobileBookmarkletSetup(setupKeys[code])) {
         setPreparedCopy(preparedPromise ? { value, promise: preparedPromise } : null)
       } else setPreparedCopy(null)
     }
-    setSetupHelpStore(nativeJumbo && ['jumbo', 'lidl'].includes(code) ? '' : code)
+    setSetupHelpStore(nativeJumboShell() ? '' : code)
     setActiveProvider(code)
   }
 
@@ -1279,6 +1283,39 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
     }
   }, [showFeedback])
 
+  // The Android bridge is injected after a fresh document loads (including
+  // the AH return). Start only once the real bridge, persisted selection,
+  // receipt handlers and import period are ready. Never auto-open a popup
+  // in Chrome, a PWA or the iOS probe.
+  useEffect(() => {
+    if (!onboardingMode || !nativeJumbo || !nativeJumboShell() || isLoading ||
+        !storeOnboarding?.available || !storeOnboarding.selected.includes(activeProvider) ||
+        ['success', 'empty'].includes(storeOnboarding.results?.[activeProvider]) ||
+        !['jumbo', 'lidl'].includes(activeProvider) ||
+        nativeAutoOpenedRef.current === activeProvider) return
+    if (activeProvider === 'lidl' && (!lidlWindow || lidlWindowSaving)) return
+    nativeAutoOpenedRef.current = activeProvider
+    setSetupHelpStore('')
+    if (activeProvider === 'jumbo') {
+      if (nativeJumboTransportRef.current) return
+      setJumboPhase('waiting')
+      setJumboProgress(null)
+      setJumboPocProgress('Jumbo wordt geopend. Inhuis haalt de bonnen daarna automatisch op.')
+      setJumboPocResult(null)
+      setJumboImportCandidate(null)
+      if (!openJumboFromInhuis()) {
+        setJumboPhase('failed')
+        void markOnboardingStoreResult('jumbo', 'failed')
+      }
+    } else if (!nativeLidlTransportRef.current) {
+      void openLidlWithSavedPeriod().then(opened => {
+        if (opened === false) {
+          setLidlPhase('failed')
+          void markOnboardingStoreResult('lidl', 'failed')
+        }
+      })
+    }
+  }, [onboardingMode, nativeJumbo, isLoading, activeProvider, storeOnboarding, lidlWindow, lidlWindowSaving])
 
   useEffect(() => {
     const hash = String(window.location.hash || '')
@@ -1426,6 +1463,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
     setAhBusy(true)
     setAhPhase('fetching')
     setAhCounts(null)
+    setAhProgress(null)
     setAhSyncProgress('AH-bonnen worden opgehaald en gecontroleerd…')
     try {
       const result = await fetchJson('/api/receipts/retailers/ah/sync', {
@@ -1487,6 +1525,9 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
           + '; transactietype niet beschikbaar.'
       }).join(' ')
       setAhCounts({ new: processed, known: skipped, refreshed: 0, failed })
+      if (Number.isSafeInteger(found) && found >= 0 && Number.isSafeInteger(processed + skipped) && processed + skipped >= 0 && processed + skipped <= found) {
+        setAhProgress({ processed: processed + skipped, total: found })
+      }
       setAhPhase(failed ? 'failed' : 'completed')
       setAhSyncProgress(summary + (failureDiagnosis ? ' ' + failureDiagnosis : '') + (lineDiagnostic ? ' ' + lineDiagnostic : '') + (failedReceiptDates ? ' ' + failedReceiptDates : ''))
       if (!ahSyncPageMountedRef.current) return
@@ -1682,7 +1723,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
             <StoreOnboardingSelection
               selected={visibleOnboardingSelection}
               results={storeOnboarding.results}
-              busy={storeOnboardingBusy || isLoading || ahBusy || jumboImportBusy || lidlWindowSaving || (nativeJumbo && ['waiting', 'fetching', 'importing'].includes(lidlPhase))}
+              busy={storeOnboardingBusy || isLoading || ahBusy || jumboImportBusy || lidlWindowSaving || (nativeJumbo && ((activeProvider === 'jumbo' && jumboPhase !== 'failed') || (activeProvider === 'lidl' && lidlPhase !== 'failed')))}
               onSelect={chooseOnboardingStore}
               onStart={startOnboardingStore}
               onRetry={startOnboardingStore}
@@ -1697,10 +1738,20 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
             </Card>
           )
         ) : null}
-        {onboardingMode && activeProvider === 'lidl' && lidlPhase ? (
+        {activeProvider === 'ah' && ahPhase ? (
+          <Card><ImportProgress store="Albert Heijn" phase={ahPhase} message={ahSyncProgress}
+            processed={ahProgress?.processed} total={ahProgress?.total}
+            counts={ahCounts} testId="ah-sync-progress" /></Card>
+        ) : null}
+        {activeProvider === 'jumbo' && jumboPhase ? (
+          <Card><ImportProgress store="Jumbo" phase={jumboPhase} message={jumboPocProgress}
+            processed={jumboProgress?.processed} total={jumboProgress?.total}
+            counts={jumboProgress?.counts} counterLabel="ontvangen" testId="jumbo-poc-progress" /></Card>
+        ) : null}
+        {activeProvider === 'lidl' && lidlPhase ? (
           <Card><ImportProgress store="Lidl" phase={lidlPhase} message={lidlWebProgress}
             processed={lidlTransferProgress?.processed} total={lidlTransferProgress?.total}
-            counts={lidlCountsView} counterLabel="ontvangen" testId="lidl-onboarding-progress" /></Card>
+            counts={lidlCountsView} counterLabel="ontvangen" testId={onboardingMode ? 'lidl-onboarding-progress' : 'lidl-web-progress'} /></Card>
         ) : null}
         {!onboardingMode ? <Card>
           <div data-testid="receipt-connections-overview" style={{ display: 'grid', gap: '12px', minWidth: 0 }}>
@@ -1724,20 +1775,6 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
               stickyHeader={false}
               stickyFilters={false}
             />
-            {activeProvider === 'ah' ? (
-              <ImportProgress store="Albert Heijn" phase={ahPhase} message={ahSyncProgress}
-                counts={ahCounts} testId="ah-sync-progress" />
-            ) : null}
-            {activeProvider === 'jumbo' ? (
-              <ImportProgress store="Jumbo" phase={jumboPhase} message={jumboPocProgress}
-                processed={jumboProgress?.processed} total={jumboProgress?.total}
-                counts={jumboProgress?.counts} testId="jumbo-poc-progress" />
-            ) : null}
-            {activeProvider === 'lidl' ? (
-              <ImportProgress store="Lidl" phase={lidlPhase} message={lidlWebProgress}
-                processed={lidlTransferProgress?.processed} total={lidlTransferProgress?.total}
-                counts={lidlCountsView} counterLabel="ontvangen" testId="lidl-web-progress" />
-            ) : null}
           </div>
         </Card> : null}
 
@@ -1790,7 +1827,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         </Card>
         ) : null}
 
-        {activeProvider === 'jumbo' ? (
+        {activeProvider === 'jumbo' && !(onboardingMode && nativeJumbo) ? (
         <Card>
           <RetailerReceiptPanel
             retailer="Jumbo"
@@ -1873,7 +1910,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         </Card>
         ) : null}
 
-        {activeProvider === 'lidl' ? (
+        {activeProvider === 'lidl' && !(onboardingMode && nativeJumbo) ? (
         <Card>
           <RetailerReceiptPanel
             retailer="Lidl"
@@ -1930,7 +1967,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
 
         {activeProvider === 'picnic' ? <PicnicAccountResearchPanel /> : null}
 
-        {onboardingMode && activeProvider ? (
+        {onboardingMode && activeProvider && !nativeJumbo ? (
           <div className="rz-store-onboarding-actions">
             <Button type="button" variant="secondary"
               data-testid="onboarding-stores-back"

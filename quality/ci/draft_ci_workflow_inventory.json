@@ -2,11 +2,11 @@
   "schema_version": 1,
   "baseline_pr": 734,
   "baseline_head": "2f7466633601b668a68113c417193bd8c983126b",
-  "workflow_count": 193,
+  "workflow_count": 194,
   "counts": {
-    "already_routed": 118,
+    "already_routed": 120,
     "migrated_in_pr734": 24,
-    "mandatory_direct": 19,
+    "mandatory_direct": 18,
     "other_exception": 32
   },
   "workflows": [
@@ -22,8 +22,8 @@
     },
     {
       "file": "android-inhuis-testapp.yml",
-      "category": "mandatory_direct",
-      "reason": "PR #732: bestaande zelfstandige native Android protocol-, beveiligings- en APK-buildcontrole; behoud directe PR-trigger en handmatige exacte kandidaatbuild."
+      "category": "already_routed",
+      "reason": "PR #736: centrale schedule-first Draft-router; relevante platformpaden, eerdere rode authority, directe Ready en handmatige volledige kandidaatcontrole."
     },
     {
       "file": "archived-receipt-purge-platform-authorization.yml",
@@ -402,6 +402,11 @@
       "file": "inventory-location-household-isolation.yml",
       "category": "already_routed",
       "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+    },
+    {
+      "file": "ios-inhuis-feasibility.yml",
+      "category": "already_routed",
+      "reason": "PR #736: centrale schedule-first Draft-router; relevante platformpaden, eerdere rode authority, directe Ready en handmatige volledige kandidaatcontrole."
     },
     {
       "file": "jumbo-phase1-contract-validation.yml",

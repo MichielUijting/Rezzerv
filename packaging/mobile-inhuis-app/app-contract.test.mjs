@@ -92,3 +92,6 @@ assert.deepEqual(secureInvitationUrl(inviteUrl), { origin: inviteOrigin, url: in
 for (const invalid of [inviteUrl.replace('https:', 'http:'), inviteUrl + '?x=1', inviteUrl + '#x', inviteUrl.replace('inhuis.example.nl','other.example.nl'), inviteUrl.replace('https://','https://user@'), inviteUrl + '/extra']) assert.equal(secureInvitationUrl(invalid, inviteOrigin), null)
 assert.match(appSource, /url: invitation\?\.url \|\| origin/)
 assert.match(appSource, /localStorage\.setItem\('inhuis-secure-origin', origin\)/)
+
+assert.match(appSource, /inhuisMessages = inhuisMessages\.then\(\(\) => handleInhuisMessage\(event\)\)/)
+assert.match(appSource, /jumbo === run && run\.scriptInjected\) await InAppBrowser\.hide/)

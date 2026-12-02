@@ -256,7 +256,10 @@ async function handleInhuisMessage(event) {
   if (cmd.type === 'inhuis:jumbo-script') {
     if (!run.handshakeSent || cmd.bookmarklet_version !== 14 ||
         cmd.request_id !== run.requestId) return
-    try { await installOpenerAndScript(run, cmd.script) }
+    try {
+      await installOpenerAndScript(run, cmd.script)
+      if (jumbo === run && run.scriptInjected) await InAppBrowser.hide({ id: run.id })
+    }
     catch {
       run.failed = true
       say('Het ophalen van Jumbo-bonnen is veilig gestopt. Open Jumbo opnieuw vanuit Inhuis.')
@@ -671,8 +674,13 @@ async function initialize() {
     if (jumbo?.id === event.id) void inspect(jumbo)
     if (lidl?.id === event.id) void inspectLidl(lidl)
   }))
+  let inhuisMessages = Promise.resolve()
   listeners.push(await InAppBrowser.addListener('messageFromWebview', event => {
-    if (inhuis?.id === event.id) void handleInhuisMessage(event)
+    if (inhuis?.id === event.id) {
+      inhuisMessages = inhuisMessages.then(() => handleInhuisMessage(event)).catch(() => {
+        say('De native winkelkoppeling kon niet veilig worden voortgezet.')
+      })
+    }
     else if (jumbo?.id === event.id) void handleJumboMessage(event)
     else if (lidl?.id === event.id) void handleLidlMessage(event)
   }))

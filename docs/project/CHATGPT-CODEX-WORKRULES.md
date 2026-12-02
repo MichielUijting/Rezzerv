@@ -95,3 +95,63 @@ Vóór oplevering controleert ChatGPT/Codex ten minste:
 - zijn er geen secrets, lokale persoonsgebonden paden of andere gevoelige gegevens toegevoegd;
 - is CI-monitoring beëindigd zodra verdere voortgang alleen nog van externe wachttijd afhing, in plaats van binnen één ChatGPT-beurt te blijven pollen;
 - is na een eventuele time-out eerst de duurzame GitHub-status geverifieerd voordat werk is hervat.
+
+## 8. Structurele borging langdurige tests
+
+Een nieuwe of substantieel gewijzigde kostbare samengestelde test moet in Draft gerichte herstelcycli ondersteunen: zelfstandig uitvoerbare functionele groepen, herstart van eerder falende delen, fail-closed impactplanning, snelle syntax-/contractcontroles vóór dure runners en een onafhankelijke, parallelle uitvoering waar mogelijk. Alleen met gecontroleerde bron-/SDK-/toolchain-/configuratiefingerprint mag compilatie hergebruikt worden; nooit databases, sessies, credentials of privésleutels. Bewijs de verbetering met gemeten voorbereiding, bouwtijd, functionele tijd én gebruikte runnercapaciteit. De volledige exacte eindkandidaattest blijft verplicht. Borg dit met automatische CI-validatie en motiveer uitzonderingen expliciet in de repository, niet uitsluitend in documentatie.
+
+**Aanvulling 30 november 2026:** afzonderlijke uitvoerbaarheid betekent niet een volledige Mac-runner per groep. Hergebruik binnen één wegwerp-runner de voorbereide infrastructuur, inclusief eenmaal gemigreerd schoon databasesjabloon, met per groep een afzonderlijke verse databasekopie, eigen opslag, schone appomgeving, onafhankelijke exitstatus en bewijs. Geen gegevens of sessies mogen tussen groepen worden overgenomen. Een onafhankelijke fout mag volgende groepen niet annuleren. Bewijs de netto runnerbesparing voordat de testarchitectuur wordt geaccepteerd.
+
+### Kostenbewuste herstelcyclus voor langdurige tests
+
+Voor kostbare samengestelde/native tests is een geautomatiseerde bron- en
+contractcontrole verplicht (inclusief alle latere stappen en bewijsregistratie),
+naast gericht uitvoerbare Linux- en native ontwikkelcontroles waar van toepassing.
+Kies vóór elke dure test de goedkoopste reproduceerbare fout en voer bij reparatie
+alle gerelateerde bron-/testfouten in dezelfde wijziging door. Laat reeds bewezen
+groene groepen alleen weg bij aantoonbaar geldige kandidaat- en afhankelijkheids-
+herkomst; planning met ontbrekend bewijs moet fail-closed zijn. Registreer per
+run de wachttijd, voorbereiding, build, database, simulator, functionele en
+verificatieduur afzonderlijk, en beschouw streeftijden pas gehaald na meting.
+Verminder geen formele S/M/L-, P0-, security- of F7-dekking.
+
+### PO-uitzondering: tot drie parallelle iOS-functionele runners (PR #736)
+
+De eerder genoemde voorkeur voor één runner is geen maximum voor de volledige
+testketen. Bij onafhankelijke functionele groepen mag de planner maximaal drie
+gelijktijdige macOS-runners selecteren, uitsluitend met niet-lege groepsselecties
+en met `fail-fast: false`. De gemeenschappelijke database-/CA-/simulatorstart
+gebeurt eenmaal **per runner**, waarna elke groep een eigen schone databasekopie,
+opslag, sessie en appinstallatie ontvangt. Een gerichte herhaling van uitsluitend
+Uitpakken en Kassa deelt ze over twee runners. Alle zes groepen blijven vereist
+voor de exacte finale kandidaat. Groene carries vereisen exact geverifieerde
+bronrun, kandidaat, attempt en ongewijzigde relevante afhankelijkheden; de
+eindaggregatie moet ontbreken, duplicatie en statusconflicten fail-closed weigeren.
+Dezelfde native app mag op meerdere runners worden gebruikt als alleen de
+gevalideerde buildfingerprint overeenkomt. Linux- en native-compilatiegates
+lopen zelfstandig parallel na de goedkope preflight.
+
+
+### Platformspecifieke CI (PR #736)
+Native Android en iOS worden tijdens Draft via de centrale schedule-first router ingepland. Alleen aantoonbaar niet-relevante platformpaden mogen worden uitgesloten; onbekende gedeelde runtime-impact blijft fail-closed. Eerdere rode of nog actieve authorities worden opnieuw geselecteerd; de iOS-groepsplanner hergebruikt uitsluitend gecontroleerde bronbewijzen en herhaalt getroffen of mislukte groepen. Android behoudt alle protocol-, beveiligings- en APK-controles. Ready en handmatige finale platformvalidatie behouden de volledige toepasselijke padcontracten, zonder Draft-carry als finale F7-proof. Een andere of geparkeerde PR mag nooit als blokkade voor deze kandidaat worden gebruikt. Geen automatische release of merge. Meet werkelijk bespaarde tijd en runnercapaciteit.
+
+
+### Fail-first vrijgave native platformtests
+Tijdens Draft worden geselecteerde goedkopere authorities eerst ingepland. De kostbare iOS-authority wordt pas vrijgegeven na groen bewijs op dezelfde head-SHA voor alle geselecteerde voorafgaande authorities. Rood, annulering, ontbrekend bewijs of timeout blokkeren de vrijgave; geen groenverklaring of omzeiling. De native preflight controleert ook gedeelde onboarding-/kleurcontracten en Android/iOS dependency-audits vóór macOS. De Android-build blijft achter eigen contracttests en securityaudit. Definitieve Ready/F7-dekking blijft verplicht.
+
+
+### Cumulatief bewijs bij infrastructuuruitval (Draft)
+Voor iedere onafhankelijke testgroep mag een nieuwere, geverifieerde groene
+bronattestatie uit dezelfde branch en een compatibele voorouderconfiguratie
+worden gecombineerd met andere groene bronattestaties. De exacte oorsprong
+(head, run, poging en groep) blijft traceerbaar; relevante bron-/testwijzigingen,
+werkelijk uitgevoerde rode tests en oncontroleerbare nieuwere resultaten blokkeren
+hergebruik. Alleen aantoonbaar niet gestarte jobs (geen stappen of runner) zijn
+geen nieuwe testobservatie. De iOS-planner controleert oorspronkelijke
+runnerartefacten, niet alleen workflowconclusies of geërfde groene labels.
+Ontbrekend/verlopen bewijs blijft ongetest. De goedkope Linux-eindcontrole
+publiceert de volledige dekking en herkomst. Compact bewijs wordt 90 dagen
+bewaard voor zover GitHub-repositorybeleid dit toestaat. Deze aanpak is de
+standaard voor uitbreiding naar Android en reguliere CI; geen dekking of
+securitygate vervalt. Ready/handmatige finale validatie en F7 Full blijven
+onder hun bestaande exacte-kandidaatcontract verplicht; geen merge/release-GO.
