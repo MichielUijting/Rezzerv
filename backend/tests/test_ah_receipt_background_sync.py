@@ -244,3 +244,18 @@ def test_immediate_onboarding_sync_is_household_scoped(monkeypatch, tmp_path):
     monkeypatch.setattr(worker, "_admitted_ah_sync", lambda _e, _r, owner: calls.append(owner))
     assert worker.sync_due_ah_households(engine, tmp_path, only_household_id="household-b")["completed"] == 1
     assert calls == ["household-b"]
+
+
+def test_background_worker_keeps_personal_accounts_separate(monkeypatch, tmp_path):
+    engine = FakeEngine([
+        {"household_id": "household-a", "last_sync_at": None, "user_id": None},
+        {"household_id": "household-a", "last_sync_at": None, "user_id": "member-a"},
+        {"household_id": "household-a", "last_sync_at": None, "user_id": "member-b"},
+    ])
+    calls = []
+    def capture(_engine, _root, household_id, *, user_id=None):
+        calls.append((household_id, user_id))
+        return True
+    monkeypatch.setattr(worker, "_admitted_ah_sync", capture)
+    assert worker.sync_due_ah_households(engine, tmp_path)["completed"] == 3
+    assert calls == [("household-a", None), ("household-a", "member-a"), ("household-a", "member-b")]

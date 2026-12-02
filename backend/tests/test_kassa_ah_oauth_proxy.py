@@ -669,3 +669,12 @@ def test_native_android_ah_uses_trusted_separate_https_listener(monkeypatch):
     with pytest.raises(RuntimeError):
         oauth.resolve_backend_public_origin(_request(
             host='other.example', extra_headers={'x-forwarded-proto': 'https'}))
+
+
+def test_personal_ah_attempt_is_not_visible_to_other_household_members():
+    oauth.reset_ah_oauth_flows_for_tests()
+    flow = oauth.create_ah_oauth_flow(_request(), household_id="household-1", user_id="member-a")
+    assert oauth.ah_oauth_attempt_status("household-1", flow.attempt_id, user_id="member-a") == "pending"
+    assert oauth.ah_oauth_attempt_status("household-1", flow.attempt_id, user_id="member-b") == "unknown"
+    assert oauth.ah_oauth_attempt_status("household-1", flow.attempt_id) == "unknown"
+    assert oauth.ah_oauth_attempt_status("household-2", flow.attempt_id, user_id="member-a") == "unknown"

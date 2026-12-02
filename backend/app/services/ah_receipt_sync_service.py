@@ -34,21 +34,22 @@ def connect_ah_account(
     household_id: str,
     code_or_redirect: str,
     client: AHReceiptClient | None = None,
+    user_id: str | None = None,
 ) -> dict[str, Any]:
     owns_client = client is None
     active_client = client or AHReceiptClient()
     try:
         session = active_client.exchange_code(code_or_redirect)
-        save_ah_session(engine, household_id, session)
-        return ah_session_status(engine, household_id)
+        save_ah_session(engine, household_id, session, **({'user_id': user_id} if user_id is not None else {}))
+        return ah_session_status(engine, household_id, **({"user_id": user_id} if user_id is not None else {}))
     finally:
         if owns_client:
             active_client.close()
 
 
-def disconnect_ah_account(engine: Engine, *, household_id: str) -> dict[str, Any]:
-    delete_ah_session(engine, household_id)
-    return ah_session_status(engine, household_id)
+def disconnect_ah_account(engine: Engine, *, household_id: str, user_id: str | None = None) -> dict[str, Any]:
+    delete_ah_session(engine, household_id, **({"user_id": user_id} if user_id is not None else {}))
+    return ah_session_status(engine, household_id, **({"user_id": user_id} if user_id is not None else {}))
 
 
 
@@ -58,9 +59,10 @@ def count_pending_ah_receipts(
     household_id: str,
     limit: int = 100,
     client: AHReceiptClient | None = None,
+    user_id: str | None = None,
 ) -> dict[str, Any]:
     """Count AH receipts that can still be imported without importing them."""
-    session = get_ah_session(engine, household_id)
+    session = get_ah_session(engine, household_id, **({"user_id": user_id} if user_id is not None else {}))
     if session is None:
         return {
             "provider": "ah",
@@ -74,8 +76,8 @@ def count_pending_ah_receipts(
     active_client = client or AHReceiptClient()
     try:
         session, summaries = active_client.list_receipts(session, limit=limit)
-        save_ah_session(engine, household_id, session)
-        known_ids = get_known_ah_receipt_ids(engine, household_id)
+        save_ah_session(engine, household_id, session, **({'user_id': user_id} if user_id is not None else {}))
+        known_ids = get_known_ah_receipt_ids(engine, household_id, **({"user_id": user_id} if user_id is not None else {}))
         pending = [summary for summary in summaries if summary.receipt_id not in known_ids]
         return {
             "provider": "ah",
@@ -113,10 +115,11 @@ def sync_ah_receipts(
     household_id: str,
     limit: int = 100,
     client: AHReceiptClient | None = None,
+    user_id: str | None = None,
     classify_preimport_failures: bool = False,
 ) -> dict[str, Any]:
     try:
-        session = get_ah_session(engine, household_id)
+        session = get_ah_session(engine, household_id, **({"user_id": user_id} if user_id is not None else {}))
         if session is None:
             raise ValueError("Albert Heijn-account is niet gekoppeld")
     except Exception as exc:
@@ -133,9 +136,9 @@ def sync_ah_receipts(
             if classify_preimport_failures:
                 raise AHPreImportFailure("AH-bonnenlijst niet beschikbaar; geen import begonnen") from exc
             raise
-        save_ah_session(engine, household_id, session)
+        save_ah_session(engine, household_id, session, **({'user_id': user_id} if user_id is not None else {}))
 
-        known_ids = get_known_ah_receipt_ids(engine, household_id)
+        known_ids = get_known_ah_receipt_ids(engine, household_id, **({"user_id": user_id} if user_id is not None else {}))
         pending = [summary for summary in summaries if summary.receipt_id not in known_ids]
 
         imported: list[dict[str, Any]] = []
@@ -147,7 +150,7 @@ def sync_ah_receipts(
             envelope = None
             try:
                 session, envelope = active_client.get_receipt_envelope(session, summary)
-                save_ah_session(engine, household_id, session)
+                save_ah_session(engine, household_id, session, **({'user_id': user_id} if user_id is not None else {}))
                 stage = "import"
                 result = import_retailer_receipt(
                     engine,
@@ -185,9 +188,9 @@ def sync_ah_receipts(
                 )
 
         if completed_ids:
-            mark_ah_receipts_synced(engine, household_id, completed_ids)
+            mark_ah_receipts_synced(engine, household_id, completed_ids, **({'user_id': user_id} if user_id is not None else {}))
         else:
-            touch_ah_sync(engine, household_id)
+            touch_ah_sync(engine, household_id, **({"user_id": user_id} if user_id is not None else {}))
 
         return {
             "provider": "ah",
@@ -199,7 +202,7 @@ def sync_ah_receipts(
             "receipts": imported,
             "errors": errors,
             "persistence": "encrypted_database",
-            "last_sync_at": ah_session_status(engine, household_id).get("last_sync_at"),
+            "last_sync_at": ah_session_status(engine, household_id, **({"user_id": user_id} if user_id is not None else {})).get("last_sync_at"),
         }
     finally:
         if owns_client:
