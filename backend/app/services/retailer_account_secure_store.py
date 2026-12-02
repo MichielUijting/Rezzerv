@@ -1,4 +1,4 @@
-"""Encrypted persistent household-scoped retailer account storage."""
+"""Encrypted retailer account storage: legacy household and explicit personal scopes."""
 
 from __future__ import annotations
 
@@ -92,75 +92,111 @@ def _decode_session(ciphertext: str) -> AHAccountSession:
     )
 
 
-def save_ah_session(engine: Engine, household_id: str, session: AHAccountSession) -> None:
+def _credential_scope(conn, household_id: str, user_id: str | None):
+    """Use only the explicitly selected scope; never fall back to another owner."""
+    household_id = str(household_id or "").strip()
+    if not household_id or household_id == "0":
+        if user_id is not None:
+            raise ValueError("Regulier huishouden vereist voor persoonlijke winkelkoppeling")
+    params = {"household_id": household_id, "provider": _PROVIDER}
+    if user_id is None:
+        return "retailer_account_credentials", "", params
+    user_id = str(user_id).strip()
+    if not user_id:
+        raise ValueError("Gebruikersidentiteit ontbreekt")
+    from app.services.server_session_service import (
+        membership_active_condition, membership_user_join_condition,
+        resolve_session_context_type,
+    )
+    if resolve_session_context_type(conn, household_id) != "regular":
+        raise ValueError("Regulier huishouden vereist voor persoonlijke winkelkoppeling")
+    join = membership_user_join_condition(conn)
+    active = membership_active_condition(conn)
+    membership = conn.execute(text(f"""
+        SELECT 1 FROM app_users u JOIN household_memberships hm ON {join}
+        WHERE u.id = :user_id AND hm.household_id = :household_id AND {active}
+        LIMIT 1
+    """), {"user_id": user_id, "household_id": household_id}).scalar_one_or_none()
+    if membership is None:
+        raise ValueError("Actief huishoudlidmaatschap ontbreekt voor winkelkoppeling")
+    params["user_id"] = user_id
+    return "personal_retailer_account_credentials", " AND user_id = :user_id", params
+
+
+def save_ah_session(engine: Engine, household_id: str, session: AHAccountSession, *, user_id: str | None = None) -> None:
     ciphertext = _fernet().encrypt(_session_payload(session)).decode("ascii")
     with engine.begin() as conn:
+        table, owner_predicate, params = _credential_scope(conn, household_id, user_id)
+        owner_column = ", user_id" if user_id is not None else ""
+        owner_value = ", :user_id" if user_id is not None else ""
         conn.execute(
             text(
-                """
-                INSERT INTO retailer_account_credentials(
-                    household_id, provider, credential_ciphertext, expires_at, updated_at
+                f"""
+                INSERT INTO {table}(
+                    household_id, provider, credential_ciphertext, expires_at, updated_at{owner_column}
                 )
-                VALUES (:household_id, :provider, :credential_ciphertext, :expires_at, CURRENT_TIMESTAMP)
-                ON CONFLICT(household_id, provider) DO UPDATE SET
+                VALUES (:household_id, :provider, :credential_ciphertext, :expires_at, CURRENT_TIMESTAMP{owner_value})
+                ON CONFLICT(household_id, provider{owner_column}) DO UPDATE SET
                     credential_ciphertext = excluded.credential_ciphertext,
                     expires_at = excluded.expires_at,
                     updated_at = CURRENT_TIMESTAMP
                 """
             ),
             {
-                "household_id": str(household_id),
-                "provider": _PROVIDER,
+                **params,
                 "credential_ciphertext": ciphertext,
                 "expires_at": session.expires_at,
             },
         )
 
 
-def get_ah_session(engine: Engine, household_id: str) -> AHAccountSession | None:
+def get_ah_session(engine: Engine, household_id: str, *, user_id: str | None = None) -> AHAccountSession | None:
     with engine.begin() as conn:
+        table, owner_predicate, params = _credential_scope(conn, household_id, user_id)
         row = conn.execute(
             text(
-                """
+                f"""
                 SELECT credential_ciphertext
-                FROM retailer_account_credentials
-                WHERE household_id = :household_id AND provider = :provider
+                FROM {table}
+                WHERE household_id = :household_id AND provider = :provider{owner_predicate}
                 LIMIT 1
                 """
             ),
-            {"household_id": str(household_id), "provider": _PROVIDER},
+            params,
         ).mappings().first()
     if not row:
         return None
     return _decode_session(str(row["credential_ciphertext"]))
 
 
-def delete_ah_session(engine: Engine, household_id: str) -> bool:
+def delete_ah_session(engine: Engine, household_id: str, *, user_id: str | None = None) -> bool:
     with engine.begin() as conn:
+        table, owner_predicate, params = _credential_scope(conn, household_id, user_id)
         result = conn.execute(
             text(
-                """
-                DELETE FROM retailer_account_credentials
-                WHERE household_id = :household_id AND provider = :provider
+                f"""
+                DELETE FROM {table}
+                WHERE household_id = :household_id AND provider = :provider{owner_predicate}
                 """
             ),
-            {"household_id": str(household_id), "provider": _PROVIDER},
+            params,
         )
         return bool(result.rowcount)
 
 
-def get_known_ah_receipt_ids(engine: Engine, household_id: str) -> set[str]:
+def get_known_ah_receipt_ids(engine: Engine, household_id: str, *, user_id: str | None = None) -> set[str]:
     with engine.begin() as conn:
+        table, owner_predicate, params = _credential_scope(conn, household_id, user_id)
         value = conn.execute(
             text(
-                """
+                f"""
                 SELECT known_receipt_ids_json
-                FROM retailer_account_credentials
-                WHERE household_id = :household_id AND provider = :provider
+                FROM {table}
+                WHERE household_id = :household_id AND provider = :provider{owner_predicate}
                 LIMIT 1
                 """
             ),
-            {"household_id": str(household_id), "provider": _PROVIDER},
+            params,
         ).scalar_one_or_none()
     try:
         values = json.loads(str(value or "[]"))
@@ -169,54 +205,56 @@ def get_known_ah_receipt_ids(engine: Engine, household_id: str) -> set[str]:
     return {str(item) for item in values if str(item).strip()}
 
 
-def mark_ah_receipts_synced(engine: Engine, household_id: str, receipt_ids: set[str]) -> None:
-    existing = get_known_ah_receipt_ids(engine, household_id)
+def mark_ah_receipts_synced(engine: Engine, household_id: str, receipt_ids: set[str], *, user_id: str | None = None) -> None:
+    existing = get_known_ah_receipt_ids(engine, household_id, user_id=user_id)
     merged = sorted(existing | {str(item) for item in receipt_ids if str(item).strip()})
     with engine.begin() as conn:
+        table, owner_predicate, params = _credential_scope(conn, household_id, user_id)
         conn.execute(
             text(
-                """
-                UPDATE retailer_account_credentials
+                f"""
+                UPDATE {table}
                 SET known_receipt_ids_json = :known_receipt_ids_json,
                     last_sync_at = CURRENT_TIMESTAMP,
                     updated_at = CURRENT_TIMESTAMP
-                WHERE household_id = :household_id AND provider = :provider
+                WHERE household_id = :household_id AND provider = :provider{owner_predicate}
                 """
             ),
             {
-                "household_id": str(household_id),
-                "provider": _PROVIDER,
+                **params,
                 "known_receipt_ids_json": json.dumps(merged, separators=(",", ":")),
             },
         )
 
 
-def touch_ah_sync(engine: Engine, household_id: str) -> None:
+def touch_ah_sync(engine: Engine, household_id: str, *, user_id: str | None = None) -> None:
     with engine.begin() as conn:
+        table, owner_predicate, params = _credential_scope(conn, household_id, user_id)
         conn.execute(
             text(
-                """
-                UPDATE retailer_account_credentials
+                f"""
+                UPDATE {table}
                 SET last_sync_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
-                WHERE household_id = :household_id AND provider = :provider
+                WHERE household_id = :household_id AND provider = :provider{owner_predicate}
                 """
             ),
-            {"household_id": str(household_id), "provider": _PROVIDER},
+            params,
         )
 
 
-def ah_session_status(engine: Engine, household_id: str) -> dict[str, object]:
+def ah_session_status(engine: Engine, household_id: str, *, user_id: str | None = None) -> dict[str, object]:
     with engine.begin() as conn:
+        table, owner_predicate, params = _credential_scope(conn, household_id, user_id)
         row = conn.execute(
             text(
-                """
+                f"""
                 SELECT expires_at, last_sync_at
-                FROM retailer_account_credentials
-                WHERE household_id = :household_id AND provider = :provider
+                FROM {table}
+                WHERE household_id = :household_id AND provider = :provider{owner_predicate}
                 LIMIT 1
                 """
             ),
-            {"household_id": str(household_id), "provider": _PROVIDER},
+            params,
         ).mappings().first()
     if not row:
         return {"provider": "ah", "connected": False, "persistence": "encrypted_database"}
