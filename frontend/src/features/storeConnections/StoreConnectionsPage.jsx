@@ -418,7 +418,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
     if (!onboardingMode || !storeOnboarding?.personal || !storeOnboarding.pending ||
         activeProvider || personalImportWaiting || storeOnboardingBusy) return undefined
     const unfinished = (storeOnboarding.selected || []).find(code =>
-      ['jumbo', 'lidl'].includes(code) && storeOnboarding.results?.[code] == null)
+      ['jumbo', 'lidl'].includes(code) && !['success', 'empty'].includes(storeOnboarding.results?.[code]))
     if (!unfinished) return undefined
     let cancelled = false
     async function resumeConfirmedHistory() {
@@ -432,7 +432,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         await markOnboardingStoreResult(unfinished, progress.total > 0 ? 'success' : 'empty',
           progress.queue_id, progress.run_id)
       } catch {
-        // The user can retry from the persisted server state after a read failure.
+        // The user can retry using the saved import state after a read failure.
       }
     }
     void resumeConfirmedHistory()
@@ -1284,7 +1284,10 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
             if (result?.scan_complete !== true || result.staged_receipts !== lidlCounts.queued) {
               throw new Error('Lidl-voltooiing is niet door Inhuis bevestigd.')
             }
+            let nativeFinished = false
             const finishNative = () => {
+              if (nativeFinished) return
+              nativeFinished = true
               if (!cancelled && event.source === nativeLidlTransportRef.current) {
                 event.source.postMessage({ type: 'inhuis:lidl-finish' }, LIDL_WEB_ORIGIN)
               }
@@ -1294,9 +1297,12 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
               // Personal Kassa processing may continue while Inhuis is visible.
               if (storeOnboarding?.personal) finishNative()
               const saved = await markOnboardingStoreResult('lidl', lidlCounts.queued ? 'success' : 'empty',
-                lidlOnboardingQueueIdRef.current, lidlOnboardingRun.id,
-                storeOnboarding?.personal ? null : finishNative)
-              if (!saved) throw new Error('Lidl-onboarding is niet bevestigd.')
+                lidlOnboardingQueueIdRef.current, lidlOnboardingRun.id, finishNative)
+              if (!saved) {
+                // An unfinished personal Kassa queue is not an unsuccessful Lidl transfer.
+                if (storeOnboarding?.personal) return
+                throw new Error('Lidl-onboarding is niet bevestigd.')
+              }
             } else finishNative()
           } catch (error) {
             lidlCounts.failed += 1
