@@ -141,3 +141,8 @@ De server geeft aan geautoriseerde huishoudbeheerders in de bestaande uitnodigin
 
 ### Eenmalige persoonlijke winkelonboarding (PR #740)
 Een nieuw via uitnodiging geregistreerd account krijgt de persoonlijke eerste winkelonboarding. Een bestaand account dat een uitnodiging accepteert krijgt geen nieuwe onboarding. Een afgeronde persoonlijke winkelonboarding kan niet opnieuw worden geactiveerd via de selectie-API of de directe onboardingroute. Overige account- en huishoudrechten blijven ongewijzigd.
+
+
+### Read-only artikelgroepen in huishoudinstellingen (PR #740)
+
+Het scherm Artikelgroepen leest de standaard voorraadverwerking via `POST /api/households/{household_id}/articles/inventory-handling/read-batch` met `articles.view`. De handler voert uitsluitend de bestaande, huishoudgeïsoleerde default-lookup uit en maakt geen Direct-locatie aan. De bestaande `/inventory-handling/batch`-route behoudt voor andere clients zijn bestaande provisioningcontract. Hierdoor leidt het bekijken van Artikelgroepen als gewoon lid niet tot wijzigingen van locaties.

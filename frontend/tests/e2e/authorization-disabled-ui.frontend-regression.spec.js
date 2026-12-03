@@ -306,7 +306,7 @@ test.describe('Autorisatiegestuurde disabled-state', () => {
     await page.route(/\/api\/article-groups\/household-articles(?:\?.*)?$/, route => route.fulfill({
       json: { items: [{ id: 'article-one', article_name: 'Melk', article_group_id: 'group-one' }] },
     }))
-    await page.route(/\/api\/households\/1\/articles\/inventory-handling\/batch$/, route => route.fulfill({
+    await page.route(/\/api\/households\/1\/articles\/inventory-handling\/read-batch$/, route => route.fulfill({
       json: { items: [{ id: 'article-one', default_inventory_handling: 'STOCK' }] },
     }))
     await page.goto('/instellingen/artikelgroepen')

@@ -146,7 +146,7 @@ export default function SettingsArticleGroupsPage() {
       const nextGroups = Array.isArray(groupData?.items) ? groupData.items : []
       const nextArticles = Array.isArray(articleData?.items) ? articleData.items : []
       const batch = await requestJson(
-        `/api/households/${encodeURIComponent(householdId)}/articles/inventory-handling/batch`,
+        `/api/households/${encodeURIComponent(householdId)}/articles/inventory-handling/read-batch`,
         { method: 'POST', body: JSON.stringify({ household_article_ids: nextArticles.map((item) => item.id) }) },
       )
       setGroups(nextGroups)
