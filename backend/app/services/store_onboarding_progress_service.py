@@ -122,6 +122,31 @@ def update_store_selection(conn, household_id: str, selected: list[str], *, user
     return _write(conn, owner, state, user_id)
 
 
+def _personal_ah_sync_key(user_id: str) -> str:
+    return _personal_key(user_id) + ":ah_sync_complete"
+
+
+def confirm_personal_ah_sync(conn, household_id: str, user_id: str) -> None:
+    """Persist proof only after a complete, successful server-side AH scan.
+
+    A separate setting avoids overwriting concurrent onboarding selections.
+    The proof belongs to the current personal credential, not another member.
+    """
+    state = read_store_onboarding(conn, household_id, user_id=user_id)
+    if not state["available"] or not state["pending"]:
+        return
+    conn.execute(text("""
+        INSERT INTO household_settings
+          (id, household_id, setting_key, setting_value, updated_at)
+        SELECT :id, household_id, :setting_key, 'true', CURRENT_TIMESTAMP
+        FROM personal_retailer_account_credentials
+        WHERE household_id = :household_id AND user_id = :user_id AND provider = 'ah'
+        ON CONFLICT (household_id, setting_key) DO UPDATE SET
+          setting_value = EXCLUDED.setting_value, updated_at = CURRENT_TIMESTAMP
+    """), {"id": uuid4().hex, "household_id": household_id, "user_id": user_id,
+           "setting_key": _personal_ah_sync_key(user_id)})
+
+
 def record_store_result(
     conn, household_id: str, *, provider: str, result: str,
     queue_id: str | None = None, run_id: str | None = None, user_id: str | None = None,
@@ -140,9 +165,14 @@ def record_store_result(
                 raise ValueError("Albert Heijn vereist een bevestigde accountkoppeling")
             if user_id is not None:
                 proof = conn.execute(text("""
-                    SELECT 1 FROM personal_retailer_account_credentials
-                    WHERE household_id = :household_id AND user_id = :user_id AND provider = 'ah' LIMIT 1
-                """), {"household_id": owner, "user_id": user_id}).scalar_one_or_none()
+                    SELECT 1 FROM personal_retailer_account_credentials c
+                    JOIN household_settings s ON s.household_id = c.household_id
+                      AND s.setting_key = :setting_key AND s.setting_value = 'true'
+                      AND s.updated_at >= c.created_at
+                    WHERE c.household_id = :household_id AND c.user_id = :user_id
+                      AND c.provider = 'ah' LIMIT 1
+                """), {"household_id": owner, "user_id": user_id,
+                       "setting_key": _personal_ah_sync_key(user_id)}).scalar_one_or_none()
             else:
                 proof = conn.execute(text("""
                     SELECT 1 FROM retailer_account_credentials
