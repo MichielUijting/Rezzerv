@@ -34,6 +34,11 @@ assert.equal(
   'Artikelgroepen moet voor reguliere leden leesbaar zijn zonder beheerrechten',
 )
 assert.equal(
+  settingsTile('household').permission,
+  'household_settings.view',
+  'Huishouden en rollen zijn leesbaar zonder beheermachtiging',
+)
+assert.equal(
   settingsTile('locations').permission,
   'household_settings.view',
   'Locaties moet voor reguliere leden leesbaar zijn zonder locaties te mogen wijzigen',

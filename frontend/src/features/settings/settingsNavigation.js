@@ -161,7 +161,7 @@ const SETTINGS_TILES = [
     title: 'Gebruikers & rollen',
     description: 'Gebruikers, uitnodigingen en rollen beheren',
     to: '/instellingen/huishouden',
-    permission: 'household_settings.manage',
+    permission: 'household_settings.view',
     relevance: 'always',
     section: 'household',
     scope: 'household',

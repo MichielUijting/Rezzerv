@@ -237,6 +237,7 @@ export default function SettingsHouseholdPage() {
 
   async function handleHouseholdNameSubmit(event) {
     event.preventDefault()
+    if (!isAdmin) return
     await runMutation(() => updateHouseholdName({ name: householdNameDraft }), 'Huishoudnaam opgeslagen.', { refreshRoles: false })
   }
 
@@ -338,6 +339,7 @@ export default function SettingsHouseholdPage() {
   }
 
   async function handleRoleChange(member, roleKey) {
+    if (!isAdmin) return
     const linkedAuthorization = authorizationByEmail.get(String(member.email || '').toLowerCase())
     if (!linkedAuthorization?.membership_id) {
       showFeedback({ variant: 'error', title: 'Rol niet gewijzigd', message: 'Het gekoppelde huishoudlid kon niet worden gevonden.' })
@@ -350,7 +352,7 @@ export default function SettingsHouseholdPage() {
   }
 
   async function confirmRemoveMember() {
-    if (!memberToRemove) return
+    if (!isAdmin || !memberToRemove) return
     const currentMember = memberToRemove
     const ok = await runMutation(() => deleteHouseholdMember(currentMember.email), `${currentMember.email} is ontkoppeld van het huishouden.`)
     if (ok) setMemberToRemove(null)
@@ -429,7 +431,7 @@ export default function SettingsHouseholdPage() {
                   {memberPageCount > 1 ? <Pagination page={currentMemberPage} pageCount={memberPageCount} onPageChange={setMemberPage} /> : null}
                 </section>
 
-                <section className="rz-household-form-section" data-testid="household-invitations-section">
+                {canManageInvitations ? <section className="rz-household-form-section" data-testid="household-invitations-section">
                   <div>
                     <h3 className="rz-household-section-title">Gebruiker uitnodigen</h3>
 
@@ -498,7 +500,7 @@ export default function SettingsHouseholdPage() {
                       {invitationPageCount > 1 ? <Pagination page={currentInvitationPage} pageCount={invitationPageCount} onPageChange={setInvitationPage} /> : null}
                     </div>
                   ) : null}
-                </section>
+                </section> : null}
               </>
             )}
           </div>

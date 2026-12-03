@@ -210,7 +210,7 @@ test.describe('Autorisatiegestuurde disabled-state', () => {
 
   test('toegekende autorisatie laat normale navigatie toe', async ({ page }) => {
     const consoleErrors = attachConsoleErrorCollector(page)
-    await seedSession(page, { 'article_groups.manage': true, 'permissions.view': true })
+    await seedSession(page, { 'household_settings.view': true, 'permissions.view': true })
     await page.goto('/instellingen')
     const tile = page.getByText('Artikelgroepen', { exact: true })
     await expect(tile.locator('xpath=ancestor::a')).not.toHaveAttribute('aria-disabled', 'true')
@@ -249,14 +249,19 @@ test.describe('Autorisatiegestuurde disabled-state', () => {
     await expectNoConsoleErrors(consoleErrors)
   })
 
-  test('niet-beheerder wordt bij huishoudroute geblokkeerd en gemanipuleerde mutatie krijgt 403', async ({ page }) => {
+  test('niet-beheerder leest huishouden zonder mutatieknoppen en gemanipuleerde mutatie krijgt 403', async ({ page }) => {
     const consoleErrors = attachConsoleErrorCollector(page)
-    await seedSession(page, { 'permissions.view': true }, 'member')
+    await seedSession(page, { 'permissions.view': true, 'household_settings.view': true }, 'member')
     const calls = await mockHouseholdScreen(page, { isAdmin: false, denyMutations: true })
     await page.goto('/instellingen/huishouden')
 
-    await expect(page).toHaveURL(/\/home$/)
-    await expect(page.getByTestId('household-settings-page')).toHaveCount(0)
+    await expect(page).toHaveURL(/\/instellingen\/huishouden$/)
+    await expect(page.getByTestId('household-settings-page')).toBeVisible()
+    await expect(page.getByTestId('household-name-input')).toBeDisabled()
+    await expect(page.getByTestId('household-role-select-lid@rezzerv.local')).toBeDisabled()
+    await expect(page.getByTestId('household-invitations-section')).toHaveCount(0)
+    await expect(page.getByTestId('household-name-save')).toHaveCount(0)
+    await expect(page.getByTestId('household-remove-lid@rezzerv.local')).toHaveCount(0)
     expect(calls.name + calls.add + calls.invite + calls.role + calls.remove).toBe(0)
     await expectNoConsoleErrors(consoleErrors)
 
