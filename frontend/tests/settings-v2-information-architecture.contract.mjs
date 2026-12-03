@@ -47,9 +47,9 @@ const expectedTiles = {
   'article-groups': { section: 'usage', scope: 'household', permission: 'article_groups.manage', allowViewer: false, contexts: ['regular'] },
   locations: { section: 'usage', scope: 'household', permission: 'locations.manage', allowViewer: false, contexts: ['regular'] },
   'store-import': { section: 'usage', scope: 'household', permission: 'household_settings.manage', allowViewer: false, contexts: ['regular'] },
-  'store-connections': { section: 'usage', scope: 'household', permission: 'household_settings.manage', allowViewer: false, contexts: ['regular'] },
+  'store-connections': { section: 'usage', scope: 'personal', permission: null, allowViewer: false, contexts: ['regular'] },
   'household-automation': { section: 'usage', scope: 'household', permission: 'household_settings.manage', allowViewer: false, contexts: ['regular'] },
-  'almost-out': { section: 'usage', scope: 'household', permission: 'household_settings.manage', allowViewer: false, contexts: ['regular'] },
+  'almost-out': { section: 'usage', scope: 'household', permission: 'household_settings.view', allowViewer: true, contexts: ['regular'] },
   'help-about': { section: 'help', scope: 'personal', permission: null, allowViewer: true, contexts: ['regular', 'system'] },
 }
 

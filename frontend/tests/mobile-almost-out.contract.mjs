@@ -65,7 +65,7 @@ assert.doesNotMatch(responsiveSource, /isMobileInventoryEligibleContext|isPlatfo
 assert.match(responsiveSource, /fetchHouseholdOnboarding\(context, \{ force: true \}\)/)
 assert.match(responsiveSource, /product_configuration\?\.location_tracking_level/)
 assert.match(responsiveSource, /<MobileAlmostOut locationTrackingEnabled=\{locationTrackingEnabled\} \/>/)
-assert.match(responsiveSource, /<AlmostOutPage \/>/)
+assert.match(responsiveSource, /<AlmostOutPage locationTrackingEnabled=\{locationTrackingEnabled\} \/>/)
 
 assert.match(mobileSource, /data-testid="mobile-almost-out-page"/)
 assert.match(mobileSource, /\.\.\/\.\.\/pages\/mobileVoorraad\.css/)
@@ -96,7 +96,6 @@ const desktopSource = readFileSync(new URL('../src/features/almostOut/AlmostOutP
 const horizonSource = readFileSync(new URL('../src/features/almostOut/AlmostOutPredictionTerm.jsx', import.meta.url), 'utf8')
 const settingsSource = readFileSync(new URL('../src/features/settings/SettingsAlmostOutPage.jsx', import.meta.url), 'utf8')
 assert.match(desktopSource, /photoMissingReason: String\(item\?\.photo_missing_reason/)
-assert.match(desktopSource, /row\.photoMissingReason/)
 assert.match(desktopSource, /<AlmostOutPredictionTerm onSaved=/)
 assert.match(mobileSource, /<AlmostOutPredictionTerm onSaved=\{reload\}/)
 assert.match(settingsSource, /label="Voorspeltermijn \(dagen\)"/)

@@ -26,7 +26,7 @@ assert.equal(SETTINGS_TILES.length, 16)
 for (const tile of SETTINGS_TILES) {
   assert.ok(['account', 'household', 'usage', 'help'].includes(tile.section))
   assert.ok(['personal', 'household'].includes(tile.scope))
-  const expectedContexts = tile.key === 'my-households' ? ['regular'] : (tile.scope === 'personal' ? ['regular', 'system'] : ['regular'])
+  const expectedContexts = ['my-households', 'store-connections'].includes(tile.key) ? ['regular'] : (tile.scope === 'personal' ? ['regular', 'system'] : ['regular'])
   assert.deepEqual(tile.allowedContexts, expectedContexts)
   assert.equal(typeof tile.allowViewer, 'boolean')
 }

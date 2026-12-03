@@ -96,7 +96,7 @@ async function syncLocationTrackingLevel() {
   }
 }
 
-export default function AlmostOutPage() {
+export default function AlmostOutPage({ locationTrackingEnabled = false }) {
   const [items, setItems] = useState([])
   const [detailRow, setDetailRow] = useState(null)
   const [isLoading, setIsLoading] = useState(true)
@@ -336,7 +336,7 @@ export default function AlmostOutPage() {
         <div className="rz-stock-table-actions" style={{ display: 'flex', justifyContent: 'flex-end', padding: '0 4px' }}>
           <Button type="button" variant="secondary" disabled={bulkBusy} onClick={() => handleBulkAction('restore')}>Verwijderingen ongedaan maken</Button>
         </div>
-        {detailRow ? <AlmostOutDetailOverlay row={detailRow} onClose={() => setDetailRow(null)} /> : null}
+        {detailRow ? <AlmostOutDetailOverlay row={detailRow} locationTrackingEnabled={locationTrackingEnabled} onClose={() => setDetailRow(null)} /> : null}
       </div>
     </AppShell>
   )

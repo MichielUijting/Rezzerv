@@ -66,5 +66,5 @@ export default function AlmostOutResponsive() {
     return <MobileAlmostOut locationTrackingEnabled={locationTrackingEnabled} />
   }
 
-  return <AlmostOutPage />
+  return <AlmostOutPage locationTrackingEnabled={locationTrackingEnabled} />
 }
