@@ -1,15 +1,14 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
 import MobileModuleHeader from '../../ui/MobileModuleHeader.jsx'
 import Button from '../../ui/Button'
 import Select from '../../ui/Select.jsx'
 import CatalogArticleThumbnail from '../../ui/CatalogArticleThumbnail.jsx'
+import AlmostOutDetailOverlay from './AlmostOutDetailOverlay.jsx'
 import AlmostOutPredictionTerm from './AlmostOutPredictionTerm.jsx'
 import { MobilePaginationControls, useMobilePagination } from '../../ui/MobilePagination.jsx'
 import { fetchJsonWithAuth, readStoredAuthContext } from '../../lib/authSession.js'
 import {
   buildMobileAlmostOutRows,
-  formatAlmostOutQuantity,
   normalizeAlmostOutText,
 } from './mobileAlmostOutModel.js'
 import '../../pages/mobileVoorraad.css'
@@ -47,6 +46,7 @@ async function loadMobileAlmostOut() {
 
 export default function MobileAlmostOut({ locationTrackingEnabled = true }) {
   const [rows, setRows] = useState([])
+  const [detailRow, setDetailRow] = useState(null)
   const [selectedIds, setSelectedIds] = useState([])
   const [bulkBusy, setBulkBusy] = useState(false)
   const [isLoading, setIsLoading] = useState(true)
@@ -272,67 +272,16 @@ export default function MobileAlmostOut({ locationTrackingEnabled = true }) {
           <section className="rz-mobile-inventory-list" aria-label="Bijna-op-artikelen" aria-busy={isLoading} style={{ pointerEvents: isLoading ? 'none' : undefined }}>
             {almostOutPagination.pageItems.map((row) => {
               const title = row.householdName || row.primaryName
-              const contextParts = []
-              if (row.productName && row.productName !== title) contextParts.push(row.productName)
-              if (!row.imageUrl && row.photoMissingReason) contextParts.push(row.photoMissingReason)
-              if (row.packaging && row.packaging !== '—') contextParts.push(row.packaging)
-              if (row.gpcBrickName) contextParts.push(`Brick: ${row.gpcBrickName}`)
-              if (row.gpcClassName) contextParts.push(`GPC-groep: ${row.gpcClassName}`)
-              if (row.gpcFamilyName) contextParts.push(`GPC-familie: ${row.gpcFamilyName}`)
-
-              const content = (
-                <>
-                  <CatalogArticleThumbnail
-                    imageUrl={row.imageUrl}
-                    productName={row.productName || title}
-                    className="rz-mobile-inventory-product-thumbnail"
-                  />
+              return <div key={row.id} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <input type="checkbox" aria-label={`Selecteer ${title}`} checked={selectedIds.includes(row.id)} disabled={bulkBusy} onChange={() => toggleSelected(row.id)} />
+                <button type="button" className="rz-mobile-inventory-card rz-almost-out-open" onClick={() => setDetailRow(row)}
+                  data-testid={`mobile-almost-out-open-detail-${row.detailId}`}>
+                  <CatalogArticleThumbnail imageUrl={row.imageUrl} productName={row.productName || title}
+                    className="rz-mobile-inventory-product-thumbnail" zoomEnabled={false} />
                   <div className="rz-mobile-inventory-card-main">
                     <div className="rz-mobile-inventory-card-title rz-almost-out-article-name">{title}</div>
-                    {contextParts.length > 0 ? (
-                      <div className="rz-mobile-inventory-card-product">{contextParts.join(' • ')}</div>
-                    ) : null}
-                    <div className="rz-mobile-inventory-card-meta">
-                      <span>Huidig {formatAlmostOutQuantity(row.currentQuantity)}</span>
-                      <span>Minimum {formatAlmostOutQuantity(row.minStock)}</span>
-                      <span>Streef {formatAlmostOutQuantity(row.idealStock)}</span>
-                      {locationTrackingEnabled && row.location !== '—' ? <span>{row.location}</span> : null}
-                    </div>
                   </div>
-                  <div className="rz-mobile-inventory-card-side">
-                    <span
-                      className="rz-mobile-inventory-quantity"
-                      aria-label={`Te kopen ${formatAlmostOutQuantity(row.amountToBuy)}`}
-                    >
-                      Te kopen {formatAlmostOutQuantity(row.amountToBuy)}
-                    </span>
-
-                  </div>
-                </>
-              )
-
-              const detailTarget = row.detailId
-                ? `/voorraad/${encodeURIComponent(row.detailId)}?artikel=${encodeURIComponent(title)}`
-                : ''
-
-              return <div key={row.id} style={{ display: 'grid', gap: 6 }}>
-                <label style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '4px 8px' }}>
-                  <input type="checkbox" aria-label={`Selecteer ${title}`} checked={selectedIds.includes(row.id)} disabled={bulkBusy} onChange={() => toggleSelected(row.id)} />
-                  Selecteren
-                </label>
-                {detailTarget ? (
-                <Link
-                  to={detailTarget}
-                  className="rz-mobile-inventory-card"
-                  data-testid={`mobile-almost-out-open-detail-${row.detailId}`}
-                >
-                  {content}
-                </Link>
-              ) : (
-                <div className="rz-mobile-inventory-card rz-mobile-inventory-card--disabled">
-                  {content}
-                </div>
-              )}
+                </button>
               </div>
             })}
           </section>
@@ -344,6 +293,7 @@ export default function MobileAlmostOut({ locationTrackingEnabled = true }) {
           <Button type="button" variant="secondary" disabled={!selectedRows.length || bulkBusy} onClick={() => handleBulkAction('hide')}>Verwijderen</Button>
         </section>
       </main>
+      {detailRow ? <AlmostOutDetailOverlay row={detailRow} locationTrackingEnabled={locationTrackingEnabled} onClose={() => setDetailRow(null)} /> : null}
       <div className="rz-mobile-almost-out-undo" style={{ padding: '8px 12px 16px', display: 'flex', justifyContent: 'flex-end' }}>
         <Button type="button" variant="secondary" disabled={bulkBusy} onClick={() => handleBulkAction('restore')}>Verwijderingen ongedaan maken</Button>
       </div>

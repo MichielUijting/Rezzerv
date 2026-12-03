@@ -20,3 +20,11 @@
 .rz-mobile-inventory-card .rz-almost-out-article-name {
   font-weight: 400;
 }
+
+.rz-almost-out-open { font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.rz-stock-table .rz-almost-out-open { background: transparent; border: 0; padding: 0; width: 100%; }
+.rz-mobile-inventory-card.rz-almost-out-open { flex: 1; min-width: 0; }
+.rz-almost-out-filters label { display: inline-flex; flex-direction: column; margin: 6px; }
+.rz-almost-out-details { max-height: 85dvh; overflow-y: auto; }
+.rz-almost-out-details dl { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+.rz-almost-out-details dd { margin: 0; overflow-wrap: anywhere; }

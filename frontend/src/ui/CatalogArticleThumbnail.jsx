@@ -10,6 +10,7 @@ export default function CatalogArticleThumbnail({
   imageUrl,
   productName,
   className = '',
+  zoomEnabled = true,
 }) {
   const src = normalizeText(imageUrl)
   const [failed, setFailed] = useState(false)
@@ -43,17 +44,17 @@ export default function CatalogArticleThumbnail({
       <span
         className={classes}
         data-testid="catalog-article-thumbnail"
-        role="button"
-        tabIndex={0}
+        role={zoomEnabled ? "button" : undefined}
+        tabIndex={zoomEnabled ? 0 : undefined}
         aria-label={normalizeText(productName) ? `Productfoto van ${normalizeText(productName)} vergroten` : 'Productfoto vergroten'}
-        onClick={(event) => { event.stopPropagation(); setZoomed(true) }}
-        onKeyDown={(event) => {
+        onClick={zoomEnabled ? (event) => { event.stopPropagation(); setZoomed(true) } : undefined}
+        onKeyDown={zoomEnabled ? (event) => {
           if (event.key === 'Enter' || event.key === ' ') {
             event.preventDefault()
             event.stopPropagation()
             setZoomed(true)
           }
-        }}
+        } : undefined}
       >
         <img
         src={src}

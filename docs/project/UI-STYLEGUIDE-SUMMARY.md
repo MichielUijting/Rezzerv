@@ -2183,3 +2183,6 @@ De bestaande mobiele header, onderste actiebalk en aanmeldschermen behouden hun 
 
 ### Bijna op — artikelnaam (3 december 2026)
 In Bijna op worden artikelnamen op desktop en mobiel in normaal lettergewicht (400) getoond, niet vet. Dit verandert geen algemene voorraad- of Catalogusstijl.
+
+### Bijna op — compact artikeloverzicht en detailoverlay (3 december 2026)
+Desktop en mobiel tonen per artikel uitsluitend de representatieve foto en de normale artikelnaam naast de bestaande selectie. Alle bestaande rijmetadata staat in de gedeelde detailoverlay, inclusief voorraad, te kopen hoeveelheid, GPC, verpakking, beschikbare prognose en locatie indien van toepassing. De foto en naam openen dezelfde overlay; fotovergroting blijft in de overlay beschikbaar. De bestaande volledige artikeldetailroute blijft toegankelijk vanuit de overlay. Selectie, bulkacties, zoeken, sortering en paginering blijven behouden; aanvullende desktopfilters zijn inklapbaar.
