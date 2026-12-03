@@ -15,6 +15,7 @@ from sqlalchemy import text
 
 from app.db import engine
 from app.services.dutch_gpc_projection_service import dutch_gpc_by_household_article
+from app.services.household_alias_policy import _inventory_alias_projection
 
 router = APIRouter()
 
@@ -301,6 +302,7 @@ def mobile_inventory_page(
         normalized["article_group_name"] = str(row.get("article_group_name") or "").strip() or "Niet ingedeeld"
         projected.append(normalized)
     model["rows"] = projected
+    model = _inventory_alias_projection(legacy, model, household_id=household_id)
     elapsed = perf_counter() - started
     if elapsed >= 0.5:
         logging.getLogger("uvicorn.error").info(

@@ -541,7 +541,7 @@ def resolve_household_catalog_images(conn, text, article_rows: list[dict[str, An
             images[article_id] = synonym_images[product_id]
     return images
 
-def _inventory_alias_projection(main_module: ModuleType, payload: Any) -> Any:
+def _inventory_alias_projection(main_module: ModuleType, payload: Any, *, household_id=None) -> Any:
     if not isinstance(payload, dict) or not isinstance(payload.get('rows'), list):
         return payload
     engine = getattr(main_module, 'engine', None)
@@ -560,6 +560,10 @@ def _inventory_alias_projection(main_module: ModuleType, payload: Any) -> Any:
 
     placeholders = ', '.join(f':article_id_{index}' for index in range(len(article_ids)))
     params = {f'article_id_{index}': article_id for index, article_id in enumerate(article_ids)}
+    household_filter = ''
+    if household_id is not None:
+        household_filter = ' AND ha.household_id = :active_household_id'
+        params['active_household_id'] = household_id
     with engine.begin() as conn:
         article_rows = conn.execute(
             text(
@@ -578,7 +582,7 @@ def _inventory_alias_projection(main_module: ModuleType, payload: Any) -> Any:
                     COALESCE(gp.image_url, '') AS image_url
                 FROM household_articles ha
                 LEFT JOIN global_products gp ON gp.id = ha.global_product_id
-                WHERE ha.id IN ({placeholders})
+                WHERE ha.id IN ({placeholders}){household_filter}
                 '''
             ),
             params,

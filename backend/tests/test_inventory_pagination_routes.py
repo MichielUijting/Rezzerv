@@ -105,6 +105,13 @@ def test_initial_mobile_page_does_not_compute_unused_gpc(monkeypatch):
         legacy, "household_context_from_runtime_context",
         lambda _ctx: SimpleNamespace(active_household_id="household-1"),
     )
+    def project_photos(_legacy, payload, *, household_id):
+        assert household_id == "household-1"
+        assert [row["household_article_id"] for row in payload["rows"]] == ["article-1"]
+        payload["rows"][0]["image_url"] = "https://images.example.test/milk.jpg"
+        return payload
+
+    monkeypatch.setattr(pagination, "_inventory_alias_projection", project_photos)
     result = pagination.mobile_inventory_page(
         page=1, page_size=10, query="", location_filter="", group_filter="",
         sort_key="name-asc", location_tracking_enabled=True,
@@ -114,6 +121,7 @@ def test_initial_mobile_page_does_not_compute_unused_gpc(monkeypatch):
     assert len(result["rows"]) == 1
     assert result["rows"][0]["household_article_id"] == "article-1"
     assert result["rows"][0]["gpc_brick_name"] == ""
+    assert result["rows"][0]["image_url"] == "https://images.example.test/milk.jpg"
 
 
 
