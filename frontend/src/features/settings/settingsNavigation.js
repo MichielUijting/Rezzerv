@@ -73,7 +73,7 @@ const SETTINGS_TILES = [
     section: 'usage',
     scope: 'household',
     allowedContexts: HOUSEHOLD_SETTINGS_CONTEXTS,
-    allowViewer: false,
+    allowViewer: true,
   },
   {
     key: 'article-details',
@@ -96,7 +96,7 @@ const SETTINGS_TILES = [
     section: 'usage',
     scope: 'household',
     allowedContexts: HOUSEHOLD_SETTINGS_CONTEXTS,
-    allowViewer: false,
+    allowViewer: true,
   },
   {
     key: 'privacy-data-sharing',
@@ -119,7 +119,7 @@ const SETTINGS_TILES = [
     section: 'usage',
     scope: 'household',
     allowedContexts: HOUSEHOLD_SETTINGS_CONTEXTS,
-    allowViewer: false,
+    allowViewer: true,
   },
   {
     key: 'store-import',
@@ -166,7 +166,7 @@ const SETTINGS_TILES = [
     section: 'household',
     scope: 'household',
     allowedContexts: HOUSEHOLD_SETTINGS_CONTEXTS,
-    allowViewer: false,
+    allowViewer: true,
   },
   {
     key: 'authorizations',
