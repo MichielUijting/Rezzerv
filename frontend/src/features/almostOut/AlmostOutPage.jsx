@@ -331,10 +331,10 @@ export default function AlmostOutPage() {
                             <span className="rz-almost-out-photo-reason">{row.photoMissingReason}</span>
                           ) : null}
                         </span>
-                        <span>{row.householdName || '—'}</span>
+                        <span className="rz-almost-out-article-name">{row.householdName || '—'}</span>
                       </div>
                     </td>
-                    <td title={row.productName || row.primaryName}>{row.productName || row.primaryName}</td>
+                    <td className="rz-almost-out-article-name" title={row.productName || row.primaryName}>{row.productName || row.primaryName}</td>
                     <td title={row.gpc || 'Geen GPC-classificatie'}>{row.gpc || 'Geen GPC-classificatie'}</td>
                     <td className="rz-num">{formatQuantity(row.currentQuantity)}</td>
                     <td className="rz-num">{formatQuantity(row.minStock)}</td>

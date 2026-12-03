@@ -13,6 +13,7 @@ import {
   normalizeAlmostOutText,
 } from './mobileAlmostOutModel.js'
 import '../../pages/mobileVoorraad.css'
+import './almostOutCatalogPresentation.css'
 import { useAppFeedback } from '../../ui/AppFeedbackProvider.jsx'
 import { exportAlmostOutRows, moveAlmostOutToShopping, hideAlmostOutRows, restoreAlmostOutRows } from './almostOutBulk.js'
 
@@ -287,7 +288,7 @@ export default function MobileAlmostOut({ locationTrackingEnabled = true }) {
                     className="rz-mobile-inventory-product-thumbnail"
                   />
                   <div className="rz-mobile-inventory-card-main">
-                    <div className="rz-mobile-inventory-card-title">{title}</div>
+                    <div className="rz-mobile-inventory-card-title rz-almost-out-article-name">{title}</div>
                     {contextParts.length > 0 ? (
                       <div className="rz-mobile-inventory-card-product">{contextParts.join(' • ')}</div>
                     ) : null}

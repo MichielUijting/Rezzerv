@@ -14,3 +14,9 @@
   line-height: 1.2;
   color: var(--rz-text-muted, #536b6a);
 }
+
+/* PO: article names in Bijna op use normal weight on both viewports. */
+.rz-stock-table .rz-almost-out-article-name,
+.rz-mobile-inventory-card .rz-almost-out-article-name {
+  font-weight: 400;
+}

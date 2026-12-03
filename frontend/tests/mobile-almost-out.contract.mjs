@@ -112,4 +112,10 @@ assert.match(horizonSource, /fetchAlmostOutSettings\(\)/)
 assert.match(horizonSource, /savePredictionTerm\(days\)/)
 assert.match(horizonSource, /onSaved\?\.\(\)/)
 
+const presentationCss = readFileSync(new URL('../src/features/almostOut/almostOutCatalogPresentation.css', import.meta.url), 'utf8')
+assert.match(desktopSource, /className="rz-almost-out-article-name"/)
+assert.match(mobileSource, /className="rz-mobile-inventory-card-title rz-almost-out-article-name"/)
+assert.match(mobileSource, /import '\.\/almostOutCatalogPresentation\.css'/)
+assert.match(presentationCss, /\.rz-stock-table \.rz-almost-out-article-name,\s*\.rz-mobile-inventory-card \.rz-almost-out-article-name\s*\{\s*font-weight: 400;/)
+
 console.log('MOBILE_ALMOST_OUT_CONTRACT_GREEN')
