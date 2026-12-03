@@ -287,18 +287,11 @@ export default function AlmostOutPage({ locationTrackingEnabled = false }) {
             </select></label>
             <label>Volgorde <select className="rz-input" value={tableSort.direction} onChange={event => setTableSort(current => ({ ...current, direction: event.target.value }))}><option value="asc">Oplopend</option><option value="desc">Aflopend</option></select></label>
           </details>
+          <div style={{ display: 'flex', justifyContent: 'flex-end' }}><label><input type="checkbox" checked={rows.length > 0 && rows.every(row => selectedIds.includes(row.id))} onChange={event => setSelectedIds(event.target.checked ? rows.map(row => row.id) : [])} disabled={bulkBusy || !rows.length} /> Alle artikelen</label></div>
           <Table tableClassName="rz-stock-table rz-data-table--sticky-header rz-data-table--sticky-filters" dataTestId="almost-out-table" tableStyle={{ tableLayout: 'fixed', width: buildTableWidth(tableWidths), minWidth: buildTableWidth(tableWidths) }}>
               <colgroup>
                 <col style={{ width: `${tableWidths.select}px` }} />
                 <col style={{ width: `${tableWidths.huishoudnaam}px` }} />
-                <col style={{ width: `${tableWidths.productnaam}px` }} />
-                <col style={{ width: `${tableWidths.gpc}px` }} />
-                <col style={{ width: `${tableWidths.huidig}px` }} />
-                <col style={{ width: `${tableWidths.minimum}px` }} />
-                <col style={{ width: `${tableWidths.streef}px` }} />
-                <col style={{ width: `${tableWidths.kopen}px` }} />
-                <col style={{ width: `${tableWidths.verpakking}px` }} />
-                <col style={{ width: `${tableWidths.locatie}px` }} />
               </colgroup>
               <thead>
                 <tr className="rz-table-header">

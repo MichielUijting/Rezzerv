@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import MobileModuleHeader from '../../ui/MobileModuleHeader.jsx'
 import Button from '../../ui/Button'
 import Select from '../../ui/Select.jsx'
-import CatalogArticleThumbnail from '../../ui/CatalogArticleThumbnail.jsx'
+import MobileArticleRow from '../../ui/MobileArticleRow.jsx'
 import AlmostOutDetailOverlay from './AlmostOutDetailOverlay.jsx'
 import AlmostOutPredictionTerm from './AlmostOutPredictionTerm.jsx'
 import { MobilePaginationControls, useMobilePagination } from '../../ui/MobilePagination.jsx'
@@ -265,38 +265,31 @@ export default function MobileAlmostOut({ locationTrackingEnabled = true }) {
           </section>
         ) : null}
 
-        <section className="rz-mobile-table-select-row" aria-label="Bijna op selectie">
-          <label><input type="checkbox" checked={pageSelected} onChange={togglePageSelection} disabled={bulkBusy || !currentPageIds.length} /> Alles</label>
+        <section className="rz-article-selection-toolbar" aria-label="Bijna op selectie">
+          <label><input type="checkbox" checked={pageSelected} onChange={togglePageSelection} disabled={bulkBusy || !currentPageIds.length} /> Deze pagina</label>
+          <label><input type="checkbox" checked={rows.length > 0 && rows.every(row => selectedIds.includes(row.id))} disabled={bulkBusy || !rows.length} onChange={event => setSelectedIds(event.target.checked ? rows.map(row => row.id) : [])} /> Alle artikelen</label>
         </section>
         {!error && filteredRows.length > 0 ? (
           <section className="rz-mobile-inventory-list" aria-label="Bijna-op-artikelen" aria-busy={isLoading} style={{ pointerEvents: isLoading ? 'none' : undefined }}>
             {almostOutPagination.pageItems.map((row) => {
               const title = row.householdName || row.primaryName
-              return <div key={row.id} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <input type="checkbox" aria-label={`Selecteer ${title}`} checked={selectedIds.includes(row.id)} disabled={bulkBusy} onChange={() => toggleSelected(row.id)} />
-                <button type="button" className="rz-mobile-inventory-card rz-almost-out-open" onClick={() => setDetailRow(row)}
-                  data-testid={`mobile-almost-out-open-detail-${row.detailId}`}>
-                  <CatalogArticleThumbnail imageUrl={row.imageUrl} productName={row.productName || title}
-                    className="rz-mobile-inventory-product-thumbnail" zoomEnabled={false} />
-                  <div className="rz-mobile-inventory-card-main">
-                    <div className="rz-mobile-inventory-card-title rz-almost-out-article-name">{title}</div>
-                  </div>
-                </button>
-              </div>
+              return <MobileArticleRow key={row.id} title={title} imageUrl={row.imageUrl}
+                imageProductName={row.productName || title} activationRole="button"
+                onActivate={() => setDetailRow(row)} testId={`mobile-almost-out-open-detail-${row.detailId}`}
+                leading={<input type="checkbox" aria-label={`Selecteer ${title}`} checked={selectedIds.includes(row.id)} disabled={bulkBusy} onChange={() => toggleSelected(row.id)} />}
+              />
             })}
           </section>
         ) : null}
         <MobilePaginationControls {...almostOutPagination} ariaLabel="Paginering Bijna op" />
-        <section className="rz-mobile-inventory-state rz-mobile-table-bulk-actions" aria-label="Overige Bijna op bulkacties">
+        <section className="rz-article-export-actions" aria-label="Overige Bijna op bulkacties">
           <Button type="button" variant="secondary" disabled={!selectedRows.length || bulkBusy} onClick={() => handleBulkAction('export')}>Exporteren</Button>
           <Button type="button" disabled={!selectedRows.length || bulkBusy} onClick={() => handleBulkAction('shopping')}>Naar Boodschappenlijst</Button>
           <Button type="button" variant="secondary" disabled={!selectedRows.length || bulkBusy} onClick={() => handleBulkAction('hide')}>Verwijderen</Button>
         </section>
+        <div className="rz-article-export-actions"><Button type="button" variant="secondary" disabled={bulkBusy} onClick={() => handleBulkAction('restore')}>Verwijderingen ongedaan maken</Button></div>
       </main>
       {detailRow ? <AlmostOutDetailOverlay row={detailRow} locationTrackingEnabled={locationTrackingEnabled} onClose={() => setDetailRow(null)} /> : null}
-      <div className="rz-mobile-almost-out-undo" style={{ padding: '8px 12px 16px', display: 'flex', justifyContent: 'flex-end' }}>
-        <Button type="button" variant="secondary" disabled={bulkBusy} onClick={() => handleBulkAction('restore')}>Verwijderingen ongedaan maken</Button>
-      </div>
     </div>
   )
 }
