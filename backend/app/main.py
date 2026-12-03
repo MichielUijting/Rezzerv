@@ -16889,7 +16889,10 @@ def create_store_connection(payload: StoreConnectionCreate, authorization: Optio
 
 @app.get("/api/store-connections")
 def get_store_connections(householdId: str = Query(...), authorization: Optional[str] = Header(None)):
-    effective_household_id = resolve_authorized_household_id(authorization, householdId, require_authorization=True)
+    # This route serves only legacy shared household store connections.
+    # A member's own personal retailer connections have separate account APIs.
+    context = require_household_admin_context(authorization, householdId)
+    effective_household_id = str(context['active_household_id'])
     with engine.begin() as conn:
         rows = conn.execute(
             text(
@@ -17567,7 +17570,13 @@ def prefill_purchase_import_batch(batch_id: str):
 
 
 @app.get("/api/store-connections/{connection_id}/latest-batch")
-def get_latest_purchase_import_batch_for_connection(connection_id: str):
+def get_latest_purchase_import_batch_for_connection(
+    connection_id: str, authorization: Optional[str] = Header(None),
+):
+    # Legacy import batches belong to a managed household connection; never
+    # reveal an import status by supplying a guessed connection UUID.
+    context = require_household_admin_context(authorization)
+    household_id = str(context['active_household_id'])
     with engine.begin() as conn:
         batch = conn.execute(
             text(
@@ -17575,11 +17584,12 @@ def get_latest_purchase_import_batch_for_connection(connection_id: str):
                 SELECT id AS batch_id, import_status, created_at
                 FROM purchase_import_batches
                 WHERE connection_id = :connection_id
+                  AND household_id = :household_id
                 ORDER BY created_at DESC, id DESC
                 LIMIT 1
                 """
             ),
-            {"connection_id": connection_id},
+            {"connection_id": connection_id, "household_id": household_id},
         ).mappings().first()
     if not batch:
         return {"batch_id": None, "import_status": None, "created_at": None}
