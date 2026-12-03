@@ -24,6 +24,12 @@ def _request():
 def test_missing_https_origin_does_not_create_invalid_share_link(monkeypatch):
     engine = MagicMock()
     monkeypatch.setattr(routes, "configured_invitation_base_url", lambda: "")
+    monkeypatch.setattr(routes, "_actor_context", lambda *_args: {
+        "household_id": "home-1", "user_id": "admin-1",
+    })
+    monkeypatch.setattr(routes, "_require_invitation_management", lambda *_args: None)
+    create = MagicMock(side_effect=AssertionError("No invite may be written"))
+    monkeypatch.setattr(routes, "create_household_invitation", create)
     with pytest.raises(HTTPException) as exc:
         _endpoint(engine)(
             routes.HouseholdInvitationCreateRequest(link_only=True),
@@ -31,7 +37,8 @@ def test_missing_https_origin_does_not_create_invalid_share_link(monkeypatch):
         )
     assert exc.value.status_code == 409
     assert "HTTPS" in str(exc.value.detail)
-    engine.begin.assert_not_called()
+    create.assert_not_called()
+    engine.begin.assert_called_once()
 
 
 def test_explicit_configured_https_origin_allows_link_creation(monkeypatch):
@@ -59,6 +66,12 @@ def test_explicit_configured_https_origin_allows_link_creation(monkeypatch):
 def test_renewal_without_https_origin_preserves_existing_invitation(monkeypatch):
     engine = MagicMock()
     monkeypatch.setattr(routes, "configured_invitation_base_url", lambda: "")
+    monkeypatch.setattr(routes, "_actor_context", lambda *_args: {
+        "household_id": "home-1", "user_id": "admin-1",
+    })
+    monkeypatch.setattr(routes, "_require_invitation_management", lambda *_args: None)
+    rotate = MagicMock(side_effect=AssertionError("Do not replace an invitation without HTTPS"))
+    monkeypatch.setattr(routes, "rotate_household_invitation_link", rotate)
     router = routes.create_household_invitation_router(engine)
     endpoint = next(
         route.endpoint for route in router.routes
@@ -68,4 +81,5 @@ def test_renewal_without_https_origin_preserves_existing_invitation(monkeypatch)
     with pytest.raises(HTTPException) as exc:
         endpoint("inv-previous", _request(), Response())
     assert exc.value.status_code == 409
-    engine.begin.assert_not_called()
+    rotate.assert_not_called()
+    engine.begin.assert_called_once()

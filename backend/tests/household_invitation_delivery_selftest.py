@@ -319,7 +319,10 @@ def run() -> int:
 
         sent_before = len(transport.payloads)
         with _client(app, admin_a_session) as admin:
-            link = admin.post("/api/household/invitations", json={"email": "link-only@example.com", "link_only": True})
+            # Link-only creation must have an explicit HTTPS origin; the
+            # old fixture predates that security invariant.
+            with patch.dict("os.environ", {"REZZERV_INVITATION_BASE_URL": "https://inhuis.example.test"}):
+                link = admin.post("/api/household/invitations", json={"email": "link-only@example.com", "link_only": True})
             assert link.status_code == 201, link.status_code
             assert link.headers.get("cache-control") == "no-store"
             link_body = link.json()
@@ -343,7 +346,8 @@ def run() -> int:
         with _client(app, admin_b_session) as other:
             assert other.post(f"/api/household/invitations/{link_id}/new-link").status_code == 404
         with _client(app, admin_a_session) as admin:
-            rotated = admin.post(f"/api/household/invitations/{link_id}/new-link")
+            with patch.dict("os.environ", {"REZZERV_INVITATION_BASE_URL": "https://inhuis.example.test"}):
+                rotated = admin.post(f"/api/household/invitations/{link_id}/new-link")
             assert rotated.status_code == 200, rotated.status_code
             assert rotated.headers.get("cache-control") == "no-store"
             second_link_token = rotated.json()["invitation_token"]

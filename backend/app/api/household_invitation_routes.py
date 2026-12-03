@@ -199,18 +199,17 @@ def create_household_invitation_router(
 
     @router.post("/api/household/invitations", status_code=status.HTTP_201_CREATED)
     def create_invitation(payload: HouseholdInvitationCreateRequest, request: Request, response: Response):
-        # A link-only invitation cannot be shared without a valid HTTPS
-        # origin. Reject before writing the invitation or consuming a token;
-        # frontend button state is not an authorization or validity guard.
-        if payload.link_only and not configured_invitation_base_url():
-            raise HTTPException(
-                status_code=409,
-                detail="Uitnodigingslink niet aangemaakt: configureer eerst een bereikbaar HTTPS-uitnodigingsadres via Tailscale Serve.",
-            )
         try:
             with engine.begin() as conn:
                 context = _actor_context(conn, request)
                 _require_invitation_management(conn, context)
+                # Authorize the actor first, then validate origin before any
+                # write. A missing HTTPS origin must never mask a 403 denial.
+                if payload.link_only and not configured_invitation_base_url():
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Uitnodigingslink niet aangemaakt: configureer eerst een bereikbaar HTTPS-uitnodigingsadres via Tailscale Serve.",
+                    )
                 if payload.email is None and not payload.link_only:
                     raise ValueError("E-mailadres vereist voor e-mailuitnodiging")
                 if payload.email is not None:
@@ -273,15 +272,15 @@ def create_household_invitation_router(
 
     @router.post("/api/household/invitations/{invitation_id}/new-link")
     def create_new_invitation_link(invitation_id: str, request: Request, response: Response):
-        if not configured_invitation_base_url():
-            raise HTTPException(
-                status_code=409,
-                detail="Nieuwe uitnodigingslink niet aangemaakt: configureer eerst een bereikbaar HTTPS-uitnodigingsadres via Tailscale Serve.",
-            )
         try:
             with engine.begin() as conn:
                 context = _actor_context(conn, request)
                 _require_invitation_management(conn, context)
+                if not configured_invitation_base_url():
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Nieuwe uitnodigingslink niet aangemaakt: configureer eerst een bereikbaar HTTPS-uitnodigingsadres via Tailscale Serve.",
+                    )
                 current = get_household_invitation_with_delivery(
                     conn,
                     household_id=context["household_id"],
