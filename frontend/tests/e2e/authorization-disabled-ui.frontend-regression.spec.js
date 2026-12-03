@@ -146,10 +146,11 @@ async function mockHouseholdScreen(page, { isAdmin = true, denyMutations = false
       calls.invite += 1
       if (denyMutations) return forbidden(route)
       const payload = await route.request().postDataJSON()
+      expect(payload).toEqual({ link_only: true })
       const invitation = {
         id: 'invite-new',
         household_id: HOUSEHOLD_ID,
-        invitee_email: payload?.email || 'nieuw@rezzerv.local',
+        invitee_email: null,
         role_key: 'household.member',
         status: 'pending',
         expires_at: '2026-08-31T07:00:00+00:00',
@@ -164,7 +165,7 @@ async function mockHouseholdScreen(page, { isAdmin = true, denyMutations = false
         body: JSON.stringify({
           ok: true,
           invitation,
-          delivery: { status: 'disabled', message: 'Uitnodigingsmail is uitgeschakeld.', provider_message_id: null },
+          invitation_token: 'a'.repeat(43),
         }),
       })
       return
@@ -172,7 +173,7 @@ async function mockHouseholdScreen(page, { isAdmin = true, denyMutations = false
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify({ household_id: HOUSEHOLD_ID, items: invitations, total: invitations.length }),
+      body: JSON.stringify({ household_id: HOUSEHOLD_ID, items: invitations, total: invitations.length, invitation_base_url: 'https://inhuis.example.test' }),
     })
   })
 
@@ -233,10 +234,13 @@ test.describe('Autorisatiegestuurde disabled-state', () => {
     await expect.poll(() => calls.role).toBe(1)
     await dismissSuccessFeedback(page)
 
-    await page.getByTestId('household-invitation-email-input').fill('nieuw@rezzerv.local')
+    await expect(page.getByTestId('household-invitation-email-input')).toHaveCount(0)
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+    await expect(page.getByTestId('household-invitation-submit')).toBeEnabled()
     await page.getByTestId('household-invitation-submit').click()
     await expect.poll(() => calls.invite).toBe(1)
     await dismissSuccessFeedback(page)
+    await expect(page.getByTestId('household-invitation-hyperlink')).toHaveAttribute('href', 'https://inhuis.example.test/uitnodiging/' + 'a'.repeat(43))
 
     await page.getByTestId('household-remove-lid@rezzerv.local').click()
     await page.getByTestId('household-remove-confirm').click()
