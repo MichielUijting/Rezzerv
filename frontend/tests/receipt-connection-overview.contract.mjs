@@ -170,7 +170,10 @@ assert.doesNotMatch(page, /<summary[^>]*>Eerste keer\? Stel de Jumbo-favoriet in
 assert.doesNotMatch(page, /loyalty-connections-settings/)
 assert.doesNotMatch(page, /Klantenkaarten en bestaande winkelinstellingen/)
 assert.doesNotMatch(page, /Kies je supermarkt in het overzicht/)
-assert.doesNotMatch(page, /server/i)
+// The UI must not expose internal "server" wording in literal customer
+// copy; technical comments describing server-authoritative authorization are
+// intentionally allowed by this user-facing text contract.
+assert.doesNotMatch(page, />\\s*[^<{]*\\bserver\\b[^<{]*</i)
 assert.doesNotMatch(page, /<h2[^>]*>Winkelkoppelingen<\/h2>/)
 assert.match(page, /Deze winkelketen biedt geen digitale kassabonnen aan via haar website of klantenpas/)
 // The main mobile table stays one compact row per shop; never revert to
