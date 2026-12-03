@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import text
@@ -11,7 +13,8 @@ from app.api.server_session_routes import SessionApiConfiguration
 from app.api.session_household_routes import create_session_household_router
 from app.services.authorization_foundation_service import ensure_authorization_foundation
 from app.services.authorization_membership_service import create_canonical_membership_role
-from app.services.household_invitation_service import create_household_invitation
+from app.services.household_invitation_service import create_household_invitation, expire_pending_invitations
+from app.services.household_notification_service import list_household_notifications
 from app.services.password_service import hash_password
 from app.services.server_session_service import SESSION_COOKIE_NAME, create_server_session
 from household_invitation_migrated_fixture import insert_membership, migrated_postgresql_engine
@@ -162,6 +165,7 @@ def run() -> int:
             assert accepted.status_code == 200, accepted.text
             assert accepted.json()['active_household_id'] == 'hh-invite'
             assert accepted.json()['role'] == 'member'
+            assert accepted.json()['store_onboarding_required'] is False
             current_cookie = existing_client.cookies.get(
                 SESSION_COOKIE_NAME,
                 domain='testserver.local',
@@ -210,6 +214,19 @@ def run() -> int:
             )
             assert replay.status_code == 409, replay.text
         checks.append('accepted_token_is_single_use')
+        with engine.begin() as conn:
+            notifications = list_household_notifications(conn, household_id='hh-invite', user_id='invite-admin')
+            assert len([n for n in notifications if n['source_type']=='household_invitation_accepted']) == 1
+            assert not list_household_notifications(conn, household_id='hh-invite', user_id='existing-user')
+            now = datetime.now(timezone.utc)
+            expired = create_household_invitation(conn, household_id='hh-invite',
+                invitee_email='expiry-check@example.com', created_by_user_id='invite-admin',
+                now=now-timedelta(days=8))
+            assert expire_pending_invitations(conn, household_id='hh-invite', now=now) == 1
+            assert expire_pending_invitations(conn, household_id='hh-invite', now=now) == 0
+            notifications = list_household_notifications(conn, household_id='hh-invite', user_id='invite-admin')
+            assert len([n for n in notifications if n['source_type']=='household_invitation_expired' and n['source_key']==expired.invitation['id']]) == 1
+        checks.append('invitation_notifications_are_private_and_idempotent')
 
         new_token = _create_invitation(engine, 'new-person@example.com')
         with engine.begin() as conn:
