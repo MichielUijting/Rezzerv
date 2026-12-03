@@ -3,6 +3,8 @@ import { useNavigate } from 'react-router-dom'
 import Button from '../ui/Button'
 import Select from '../ui/Select.jsx'
 import MobileArticleRow from '../ui/MobileArticleRow.jsx'
+import { useArticleSelection } from '../ui/ArticleSelection.jsx'
+import { downloadCsv } from '../lib/csvExport.js'
 import MobileModuleHeader from '../ui/MobileModuleHeader.jsx'
 import QuantityStepper from '../ui/QuantityStepper.jsx'
 import { MobilePaginationControls } from '../ui/MobilePagination.jsx'
@@ -141,6 +143,9 @@ async function loadMobileInventory(options = {}) {
 export default function MobileVoorraad({ locationTrackingEnabled = true }) {
   const navigate = useNavigate()
   const [rows, setRows] = useState([])
+  const selection = useArticleSelection()
+  const [selectionBusy, setSelectionBusy] = useState(false)
+  const [allStockSelected, setAllStockSelected] = useState(false)
   const [inventoryPage, setInventoryPage] = useState(1)
   const [inventoryTotal, setInventoryTotal] = useState(0)
   const [inventoryOverallTotal, setInventoryOverallTotal] = useState(0)
@@ -280,6 +285,32 @@ export default function MobileVoorraad({ locationTrackingEnabled = true }) {
     if (!isLoading && inventoryPage > inventoryPageCount) setInventoryPage(inventoryPageCount)
   }, [isLoading, inventoryPage, inventoryPageCount])
 
+  async function readAllStock() {
+    const response = await fetchJsonWithAuth('/api/dev/inventory-preview', { method: 'GET', cache: 'no-store' })
+    const data = await response.json().catch(() => ({}))
+    if (!response.ok || !Array.isArray(data.rows)) throw new Error('Volledige Voorraad kon niet worden geladen.')
+    return buildMobileInventoryRows(data.rows)
+  }
+  async function toggleAllStock(checked) {
+    if (!checked) { selection.clear(); setAllStockSelected(false); return }
+    setSelectionBusy(true)
+    try { selection.toggleRows(await readAllStock(), true); setAllStockSelected(true) }
+    catch (err) { showFeedback({ variant: 'error', message: err.message }) }
+    finally { setSelectionBusy(false) }
+  }
+  function toggleStockRows(items, checked) {
+    setAllStockSelected(false)
+    selection.toggleRows(items, checked)
+  }
+  async function exportStockSelection() {
+    setSelectionBusy(true)
+    try {
+      const selected = (await readAllStock()).filter(row => selection.selectedIds.includes(row.id))
+      if (selected.length) downloadCsv({ filenamePrefix: 'inhuis-voorraad-selectie', rows: selected, columns: [{ label: 'Artikel', key: 'householdName' }, { label: 'Aantal', key: 'quantity' }, { label: 'Product', key: 'productName' }, { label: 'Artikelgroep', key: 'articleGroup' }, ...(locationTrackingEnabled ? [{ label: 'Locatie', key: 'location' }] : [])] })
+    } catch (err) { showFeedback({ variant: 'error', message: err.message }) }
+    finally { setSelectionBusy(false) }
+  }
+
   const hasActiveFilters = Boolean(query || groupFilter || (locationTrackingEnabled && locationFilter))
 
   function clearFilters() {
@@ -401,6 +432,10 @@ export default function MobileVoorraad({ locationTrackingEnabled = true }) {
           </section>
         ) : null}
 
+        <div className="rz-article-selection-toolbar">
+          <label><input type="checkbox" checked={selection.allSelected(filteredRows)} disabled={selectionBusy || isLoading || !filteredRows.length} onChange={event => toggleStockRows(filteredRows, event.target.checked)} /> Deze pagina</label>
+          <label><input type="checkbox" checked={allStockSelected} disabled={selectionBusy || isLoading || !inventoryOverallTotal} onChange={event => toggleAllStock(event.target.checked)} /> Alle artikelen</label>
+        </div>
         {!error && filteredRows.length > 0 ? (
           <section className="rz-mobile-inventory-list" aria-label="Voorraadartikelen" aria-busy={isLoading} style={{ pointerEvents: isLoading ? 'none' : undefined }}>
             {inventoryPagination.pageItems.map((row) => {
@@ -416,6 +451,7 @@ export default function MobileVoorraad({ locationTrackingEnabled = true }) {
                 <MobileArticleRow
                   key={row.id}
                   title={row.householdName}
+                  leading={<input type="checkbox" aria-label={`Selecteer ${row.householdName}`} checked={selection.selectedIds.includes(row.id)} disabled={selectionBusy || isLoading} onChange={event => toggleStockRows([row], event.target.checked)} />}
                   subtitle=""
                   meta={[
                     locationTrackingEnabled && row.location && row.location !== 'Geen locatie' ? `Locatie: ${row.location}` : '',
@@ -464,6 +500,7 @@ export default function MobileVoorraad({ locationTrackingEnabled = true }) {
           </section>
         ) : null}
         <div style={{ pointerEvents: isLoading ? 'none' : undefined }}><MobilePaginationControls {...inventoryPagination} ariaLabel="Paginering Voorraad" /></div>
+        <div className="rz-article-export-actions"><Button type="button" variant="secondary" disabled={selectionBusy || isLoading || !selection.selectedIds.length} onClick={exportStockSelection}>Exporteren</Button></div>
       </main>
 
     </div>

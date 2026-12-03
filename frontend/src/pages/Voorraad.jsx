@@ -4,6 +4,8 @@ import { useBlocker, useNavigate } from "react-router-dom";
 import Header from "../ui/Header";
 import Table from "../ui/Table";
 import Pagination from "../ui/Pagination.jsx";
+import { useArticleSelection } from "../ui/ArticleSelection.jsx";
+import { downloadCsv } from "../lib/csvExport.js";
 import Button from "../ui/Button";
 import { useAppFeedback } from "../ui/AppFeedbackProvider.jsx";
 import { nextSortState, sortItems, sortStringOptions } from "../ui/sorting";
@@ -774,6 +776,9 @@ export default function Voorraad() {
   const navigate = useNavigate();
   const { showFeedback } = useAppFeedback();
   const [rows, setRows] = useState(initialData);
+  const selection = useArticleSelection();
+  const [selectionBusy, setSelectionBusy] = useState(false);
+  const [allStockSelected, setAllStockSelected] = useState(false);
   const [paginationPage, setPaginationPage] = useState(1);
   const [serverPaged, setServerPaged] = useState(true);
   const [serverTotal, setServerTotal] = useState(0);
@@ -1128,24 +1133,37 @@ export default function Voorraad() {
   };
 
   const toggleRowChecked = (rowId) => {
-    setRows((prev) =>
-      prev.map((row) => (row.id === rowId ? { ...row, checked: !row.checked } : row))
-    );
+    setAllStockSelected(false);
+    selection.toggleRows([{ id: rowId }], !selection.selectedIds.includes(rowId));
   };
-
-  const allFilteredChecked =
-    visibleInventoryRows.length > 0 && visibleInventoryRows.every((row) => row.checked);
-
+  const allFilteredChecked = selection.allSelected(visibleInventoryRows);
   const toggleAllFiltered = () => {
-    const nextValue = !allFilteredChecked;
-    const filteredIds = new Set(visibleInventoryRows.map((row) => row.id));
-
-    setRows((prev) =>
-      prev.map((row) =>
-        filteredIds.has(row.id) ? { ...row, checked: nextValue } : row
-      )
-    );
+    setAllStockSelected(false);
+    selection.toggleRows(visibleInventoryRows, !allFilteredChecked);
   };
+  async function toggleAllStock(checked) {
+    if (!checked) { selection.clear(); setAllStockSelected(false); return; }
+    setSelectionBusy(true);
+    try {
+      const allRows = await fetchInventoryRows();
+      selection.toggleRows(allRows, true);
+      setAllStockSelected(true);
+    } catch (error) {
+      showFeedback({ variant: 'error', message: error.message || 'Selectie kon niet worden geladen.' });
+    } finally { setSelectionBusy(false); }
+  }
+  async function exportStockSelection() {
+    setSelectionBusy(true);
+    try {
+      const allRows = await fetchInventoryRows();
+      const selected = allRows.filter(row => selection.selectedIds.includes(row.id));
+      if (!selected.length) return;
+      downloadCsv({ filenamePrefix: 'inhuis-voorraad-selectie', rows: selected,
+        columns: [{ label: 'Artikel', key: 'huishoudnaam' }, { label: 'Aantal', key: 'aantal' }, { label: 'Product', key: 'productnaam' }, { label: 'Artikelgroep', key: 'artikelgroep' }, { label: 'Locatie', key: 'locatie' }] });
+    } catch (error) {
+      showFeedback({ variant: 'error', message: error.message || 'Exporteren mislukt.' });
+    } finally { setSelectionBusy(false); }
+  }
 
   const startEdit = (row, key) => {
     if (!isColumnEditable(row, key)) return;
@@ -1614,6 +1632,7 @@ export default function Voorraad() {
       <div className="rz-content">
         <div className="rz-content-inner rz-inventory-content-inner">
           <div className="rz-card rz-inventory-card">
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 12 }}><label><input type="checkbox" checked={allStockSelected} disabled={selectionBusy || serverLoading || completeInventoryLoading} onChange={event => toggleAllStock(event.target.checked)} /> Alle artikelen</label></div>
             <Table wrapperClassName="rz-stock-table-wrapper" tableClassName="rz-stock-table rz-data-table--sticky-header rz-data-table--sticky-filters" dataTestId="inventory-table" tableStyle={{ tableLayout: 'fixed', width: buildTableWidth(inventoryColumnWidths), minWidth: buildTableWidth(inventoryColumnWidths) }}>
                 <colgroup>
                   <col style={{ width: `${inventoryColumnWidths.select}px` }} />
@@ -1631,6 +1650,7 @@ export default function Voorraad() {
                       <input
                         type="checkbox"
                         checked={allFilteredChecked}
+                        disabled={selectionBusy}
                         onChange={toggleAllFiltered}
                         aria-label="Selecteer alle zichtbare artikelen"
                       />
@@ -1718,7 +1738,8 @@ export default function Voorraad() {
                       <td>
                         <input
                           type="checkbox"
-                          checked={row.checked}
+                          checked={selection.selectedIds.includes(row.id)}
+                          disabled={selectionBusy}
                           onChange={() => toggleRowChecked(row.id)}
                           aria-label={`Selecteer ${row.huishoudnaam || row.artikel}`}
                         />
@@ -1760,7 +1781,7 @@ export default function Voorraad() {
             <div className="rz-stock-table-actions" style={{ justifyContent: 'flex-end', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
               <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
                 <Button type="button" variant="primary" onClick={() => navigate('/voorraad/incidentele-aankoop')} data-testid="inventory-add-incidental-purchase">Incidentele aankoop toevoegen</Button>
-                <Button type="button" variant="secondary">Exporteren</Button>
+                <Button type="button" variant="secondary" disabled={selectionBusy || !selection.selectedIds.length} onClick={exportStockSelection}>Exporteren</Button>
               </div>
             </div>
           </div>
