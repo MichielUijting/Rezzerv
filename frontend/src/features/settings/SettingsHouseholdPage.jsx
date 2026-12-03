@@ -452,7 +452,7 @@ export default function SettingsHouseholdPage() {
                       </Button>
                     </div>
                   </form>
-                  <p className="rz-household-section-copy">Plak de link in bijv. Signal of WhatsApp of gebruik Link delen.</p>
+                  <p className="rz-household-section-copy">Plak de link in bijv. Signal of WhatsApp.</p>
                   {canManageInvitations && !invitationOrigin ? <p className="rz-household-warning" data-testid="household-invitation-origin-warning">{INVITATION_ORIGIN_MISSING}</p> : null}
                   {canManageInvitations && invitationOrigin ? <p className="rz-household-section-copy" data-testid="household-invitation-network-hint">{invitationNetworkHint(invitationOrigin)}</p> : null}
 

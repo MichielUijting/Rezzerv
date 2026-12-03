@@ -199,6 +199,14 @@ def create_household_invitation_router(
 
     @router.post("/api/household/invitations", status_code=status.HTTP_201_CREATED)
     def create_invitation(payload: HouseholdInvitationCreateRequest, request: Request, response: Response):
+        # A link-only invitation cannot be shared without a valid HTTPS
+        # origin. Reject before writing the invitation or consuming a token;
+        # frontend button state is not an authorization or validity guard.
+        if payload.link_only and not configured_invitation_base_url():
+            raise HTTPException(
+                status_code=409,
+                detail="Uitnodigingslink niet aangemaakt: configureer eerst een bereikbaar HTTPS-uitnodigingsadres via Tailscale Serve.",
+            )
         try:
             with engine.begin() as conn:
                 context = _actor_context(conn, request)
