@@ -81,6 +81,25 @@ class SourceArchitectureContractTests(unittest.TestCase):
         self.assertIn("receipt_lines", kassa)
         self.assertIn("receipt_lines", self.driver)
 
+    def test_almost_out_overlay_and_native_detail_navigation_contract(self):
+        overlay = (ROOT / "frontend/src/features/almostOut/AlmostOutDetailOverlay.jsx").read_text(encoding="utf-8")
+        mobile = (ROOT / "frontend/src/features/almostOut/MobileAlmostOut.jsx").read_text(encoding="utf-8")
+        article = (ROOT / "frontend/src/features/articles/MobileArticlePage.jsx").read_text(encoding="utf-8")
+        stage = self.driver.split("stage === 'almost-before'", 1)[1].split("stage ===", 1)[0]
+        self.assertIn('data-testid="almost-out-detail-overlay"', overlay)
+        self.assertIn('Volledige artikeldetails', overlay)
+        self.assertIn('onActivate={() => setDetailRow(row)}', mobile)
+        self.assertLess(stage.index("restoredLink.click()"), stage.index("element('almost-out-detail-overlay')"))
+        self.assertLess(stage.index("detailAction.click()"), stage.index("element('mobile-article-detail-page')"))
+        self.assertLess(stage.index("element('mobile-article-detail-page')"), stage.index("element('mobile-article-stock-value')"))
+        swift = (PROBE / "NativeInputUITests.swift").read_text(encoding="utf-8")
+        self.assertIn('title="Artikel in Voorraad"', article)
+        self.assertIn('article.coordinate(withNormalizedOffset:', swift)
+        self.assertLess(swift.index('detailHeader.waitForExistence'), swift.index('focusKeyboard(decimal'))
+        self.assertIn('detailHeader.tap()', swift)
+        self.assertIn('Native decimal keyboard did not close on commit', swift)
+        self.assertIn('Semantically unchanged quantity did not commit and normalize', swift)
+
     def test_simulator_lock_is_bound_to_candidate_not_stale_literal(self):
         workflow = (PROBE.parents[2] / ".github/workflows/ios-inhuis-feasibility.yml").read_text(encoding="utf-8")
         step = workflow.split("Verify the captured dependency lock and audit", 1)[1].split("- name:", 1)[0]

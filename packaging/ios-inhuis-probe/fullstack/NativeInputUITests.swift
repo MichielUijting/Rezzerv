@@ -129,7 +129,11 @@ final class InhuisNativeUITests: XCTestCase {
             NSPredicate(format: "label CONTAINS %@", "P0 Historische Herberekening")
         ).firstMatch
         XCTAssertTrue(article.waitForExistence(timeout: 25), "Seeded inventory item not accessible")
-        article.tap()
+        // The inventory row contains independent selection and quantity controls.
+        // Tap its article-title area, not the center of the composite accessibility link.
+        article.coordinate(withNormalizedOffset: CGVector(dx: 0.42, dy: 0.5)).tap()
+        let detailHeader = app.staticTexts["Artikel in Voorraad"].firstMatch
+        XCTAssertTrue(detailHeader.waitForExistence(timeout: 20), "Article detail did not open from the inventory row")
 
         let decimal = app.textFields.matching(
             NSPredicate(format: "label CONTAINS %@", "Tik om aan te passen")
@@ -145,7 +149,14 @@ final class InhuisNativeUITests: XCTestCase {
         XCTAssertEqual(String(describing: decimal.value ?? "").replacingOccurrences(of: ",", with: "."), NativeFixture.quantity + ".0", "Native decimal input was not replaced exactly")
         XCTAssertLessThan(decimal.frame.maxY, keyboard.frame.minY, "Keyboard obscures decimal input")
         // Commit the semantically unchanged quantity, so no extra stock mutation is created.
-        app.staticTexts["Actuele voorraad"].firstMatch.tap()
+        detailHeader.tap()
+        XCTAssertFalse(keyboard.waitForExistence(timeout: 5), "Native decimal keyboard did not close on commit")
+        let committed = NSPredicate { _, _ in
+            String(describing: decimal.value ?? "").replacingOccurrences(of: ",", with: ".") == NativeFixture.quantity
+        }
+        let committedExpectation = XCTNSPredicateExpectation(predicate: committed, object: decimal)
+        XCTAssertEqual(XCTWaiter.wait(for: [committedExpectation], timeout: 10), .completed,
+                       "Semantically unchanged quantity did not commit and normalize")
 
         XCUIDevice.shared.press(.home)
         app.activate()
