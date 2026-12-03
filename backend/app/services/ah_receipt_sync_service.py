@@ -40,7 +40,9 @@ def connect_ah_account(
     active_client = client or AHReceiptClient()
     try:
         session = active_client.exchange_code(code_or_redirect)
-        save_ah_session(engine, household_id, session, **({'user_id': user_id} if user_id is not None else {}))
+        save_ah_session(engine, household_id, session, **({
+            'user_id': user_id, 'new_connection': True,
+        } if user_id is not None else {}))
         return ah_session_status(engine, household_id, **({"user_id": user_id} if user_id is not None else {}))
     finally:
         if owns_client:

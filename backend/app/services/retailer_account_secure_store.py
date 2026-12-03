@@ -123,7 +123,11 @@ def _credential_scope(conn, household_id: str, user_id: str | None):
     return "personal_retailer_account_credentials", " AND user_id = :user_id", params
 
 
-def save_ah_session(engine: Engine, household_id: str, session: AHAccountSession, *, user_id: str | None = None) -> None:
+def save_ah_session(
+    engine: Engine, household_id: str, session: AHAccountSession, *,
+    user_id: str | None = None, new_connection: bool = False,
+) -> None:
+    """Store rotating tokens without resetting history; explicit re-link starts a fresh import."""
     ciphertext = _fernet().encrypt(_session_payload(session)).decode("ascii")
     with engine.begin() as conn:
         table, owner_predicate, params = _credential_scope(conn, household_id, user_id)
@@ -148,6 +152,23 @@ def save_ah_session(engine: Engine, household_id: str, session: AHAccountSession
                 "expires_at": session.expires_at,
             },
         )
+        if new_connection and user_id is not None:
+            # An explicit OAuth re-link may be a different AH account. Its old
+            # personal receipt checkpoint and onboarding proof must never apply.
+            # A token refresh/sync does not use this flag.
+            conn.execute(text(f"""
+                UPDATE {table}
+                SET known_receipt_ids_json = '[]', last_sync_at = NULL
+                WHERE household_id = :household_id AND provider = :provider{owner_predicate}
+            """), params)
+            from app.services.store_onboarding_progress_service import _personal_ah_sync_key
+            conn.execute(text("""
+                DELETE FROM household_settings
+                WHERE household_id = :household_id AND setting_key = :setting_key
+            """), {
+                "household_id": household_id,
+                "setting_key": _personal_ah_sync_key(user_id),
+            })
 
 
 def get_ah_session(engine: Engine, household_id: str, *, user_id: str | None = None) -> AHAccountSession | None:

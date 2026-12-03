@@ -67,3 +67,77 @@ def test_personal_credential_scope_never_falls_back_to_household(monkeypatch):
             store._credential_scope(conn, "household-a", invalid)
     with pytest.raises(ValueError):
         store._credential_scope(conn, "0", "member-a")
+
+
+def test_explicit_personal_relink_clears_old_receipt_checkpoint_and_sync_proof(monkeypatch):
+    from contextlib import contextmanager
+
+    class Connection:
+        def __init__(self):
+            self.calls = []
+
+        def execute(self, statement, params):
+            self.calls.append((" ".join(str(statement).split()).upper(), params))
+
+    class Engine:
+        def __init__(self):
+            self.conn = Connection()
+
+        @contextmanager
+        def begin(self):
+            yield self.conn
+
+    class Encryptor:
+        def encrypt(self, _payload):
+            return b"encrypted-session"
+
+    monkeypatch.setattr(store, "_fernet", lambda: Encryptor())
+    monkeypatch.setattr(store, "_credential_scope", lambda _conn, owner, user: (
+        "personal_retailer_account_credentials" if user is not None else "retailer_account_credentials",
+        " AND user_id = :user_id" if user is not None else "",
+        {"household_id": owner, "provider": "ah", **({"user_id": user} if user is not None else {})},
+    ))
+    session = AHAccountSession(
+        access_token="fresh", refresh_token="secret", expires_at=None, member_id="member",
+    )
+    engine = Engine()
+    store.save_ah_session(engine, "home-1", session, user_id="member-a", new_connection=True)
+    statements = [sql for sql, _ in engine.conn.calls]
+    assert len(statements) == 3
+    assert "PERSONAL_RETAILER_ACCOUNT_CREDENTIALS" in statements[0]
+    assert "KNOWN_RECEIPT_IDS_JSON = '[]'" in statements[1]
+    assert "HOUSEHOLD_ID = :HOUSEHOLD_ID" in statements[1]
+    assert "USER_ID = :USER_ID" in statements[1]
+    assert statements[2].startswith("DELETE FROM HOUSEHOLD_SETTINGS")
+    proof_params = engine.conn.calls[2][1]
+    assert proof_params["household_id"] == "home-1"
+    assert "member-a" not in proof_params["setting_key"]
+    assert proof_params["setting_key"].endswith(":ah_sync_complete")
+
+    # Automatic token refresh and routine scanning must not clear proof/history.
+    engine.conn.calls.clear()
+    store.save_ah_session(engine, "home-1", session, user_id="member-a")
+    assert len(engine.conn.calls) == 1
+    # The existing administrator/household credential is never repurposed.
+    engine.conn.calls.clear()
+    store.save_ah_session(engine, "home-1", session, new_connection=True)
+    assert len(engine.conn.calls) == 1
+
+
+def test_explicit_ah_connection_marks_personal_relink_only(monkeypatch):
+    from app.services import ah_receipt_sync_service as sync
+
+    session = AHAccountSession(
+        access_token="new", refresh_token="token", expires_at=None, member_id="member",
+    )
+    class Client:
+        def exchange_code(self, _code):
+            return session
+
+    saved = []
+    monkeypatch.setattr(sync, "save_ah_session", lambda *_args, **kwargs: saved.append(kwargs))
+    monkeypatch.setattr(sync, "ah_session_status", lambda *_args, **kwargs: {"connected": True})
+    sync.connect_ah_account(None, household_id="home", code_or_redirect="oauth-code", client=Client(), user_id="member-a")
+    assert saved.pop() == {"user_id": "member-a", "new_connection": True}
+    sync.connect_ah_account(None, household_id="home", code_or_redirect="oauth-code", client=Client())
+    assert saved.pop() == {}
