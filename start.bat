@@ -38,7 +38,7 @@ set "REPO_DIR=%CD%"
 
 if exist ".env" set "COMPOSE_ENV=--env-file .env"
 
-rem Discover the running Tailscale node without changing its configuration.
+rem Discover only an existing private HTTPS Tailscale Serve for this frontend port.
 rem Explicit REZZERV_INVITATION_BASE_URL in the environment or .env has priority.
 set "REZZERV_INVITATION_AUTO_BASE_URL="
 for /f "delims=" %%A in ('powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%REPO_DIR%\tools\resolve_invitation_base_url.ps1" -FrontendPort "%FRONTEND_PORT%" 2^>nul') do if not defined REZZERV_INVITATION_AUTO_BASE_URL set "REZZERV_INVITATION_AUTO_BASE_URL=%%A"

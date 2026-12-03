@@ -1,26 +1,42 @@
 param([ValidateRange(1,65535)][int]$FrontendPort = 5174)
 
-# Read-only: never start Tailscale, change its ACLs or enable a public endpoint.
+# Read-only: discover ONLY a previously configured private HTTPS Tailscale Serve.
+# Do not configure Serve, enable Funnel, open a firewall, or guess from a tailnet IP.
 $ErrorActionPreference = 'Stop'
 try {
     $command = Get-Command tailscale.exe -CommandType Application -ErrorAction SilentlyContinue
     $exe = if ($command) { $command.Source } else { Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe' }
     if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { exit 0 }
-    $json = & $exe status --json 2>$null
+
+    $statusJson = & $exe status --json 2>$null
     if ($LASTEXITCODE -ne 0) { exit 0 }
-    $status = ($json -join "`n") | ConvertFrom-Json
+    $status = ($statusJson -join [Environment]::NewLine) | ConvertFrom-Json
     if ($status.BackendState -ne 'Running' -or -not $status.Self) { exit 0 }
-    $addresses = @($status.Self.TailscaleIPs | Where-Object {
-        $ip = $null
-        if ([System.Net.IPAddress]::TryParse([string]$_, [ref]$ip) -and $ip.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork) {
-            $bytes = $ip.GetAddressBytes()
-            $bytes[0] -eq 100 -and $bytes[1] -ge 64 -and $bytes[1] -le 127
-        }
-    } | Select-Object -Unique)
-    if ($addresses.Count -eq 1) {
-        Write-Output ("http://{0}:{1}" -f $addresses[0], $FrontendPort)
-    }
+    $dnsName = ([string]$status.Self.DNSName).Trim().TrimEnd('.').ToLowerInvariant()
+    if ($dnsName -notmatch '^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.ts\.net$') { exit 0 }
+
+    $serveJson = & $exe serve status --json 2>$null
+    if ($LASTEXITCODE -ne 0) { exit 0 }
+    $serve = ($serveJson -join [Environment]::NewLine) | ConvertFrom-Json
+    $tcp443 = $serve.TCP.PSObject.Properties['443']
+    if (-not $tcp443 -or $tcp443.Value.HTTPS -ne $true) { exit 0 }
+
+    $site = '{0}:443' -f $dnsName
+    $web = $serve.Web.PSObject.Properties[$site]
+    if (-not $web) { exit 0 }
+    $rootHandler = $web.Value.Handlers.PSObject.Properties['/']
+    if (-not $rootHandler) { exit 0 }
+    $proxyUri = $null
+    if (-not [System.Uri]::TryCreate([string]$rootHandler.Value.Proxy, [System.UriKind]::Absolute, [ref]$proxyUri)) { exit 0 }
+    if ($proxyUri.Scheme -ne 'http' -or $proxyUri.Host -notin @('127.0.0.1', 'localhost', '::1') -or
+        $proxyUri.Port -ne $FrontendPort -or $proxyUri.AbsolutePath -ne '/' -or
+        $proxyUri.Query -or $proxyUri.Fragment -or $proxyUri.UserInfo) { exit 0 }
+
+    # Funnel is publicly reachable; only a private tailnet Serve may be auto-discovered.
+    $funnel = $serve.AllowFunnel.PSObject.Properties[$site]
+    if ($funnel -and $funnel.Value -eq $true) { exit 0 }
+    Write-Output ('https://{0}' -f $dnsName)
 } catch {
-    # Discovery is optional. The invitation UI fails closed without an origin.
+    # Never advertise an unverified invitation origin.
     exit 0
 }
