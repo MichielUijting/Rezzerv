@@ -276,11 +276,7 @@ export default function MobileShopping() {
         title={item.article_name}
         leading={<input type="checkbox" aria-label={`Selecteer ${item.article_name}`} checked={selection.selectedIds.includes(item.id)} disabled={saving} onChange={event => selection.toggleRows([item], event.target.checked)} />}
         subtitle=""
-        meta={[
-          item.gpc_brick_name ? `Brick: ${item.gpc_brick_name}` : '',
-          item.gpc_class_name ? `GPC-groep: ${item.gpc_class_name}` : '',
-          item.gpc_family_name ? `GPC-familie: ${item.gpc_family_name}` : '',
-        ].filter(Boolean)}
+        meta={[]}
         imageUrl={item.image_url}
         imageProductName={item.article_name}
         checked={Boolean(item.checked)}
