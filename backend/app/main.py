@@ -7262,7 +7262,7 @@ def update_household_name(conn, household_id: str, new_name: str) -> str:
     return normalized_name
 
 
-def build_household_members_payload(conn, household_id: str, current_email: str) -> dict:
+def build_household_members_payload(conn, household_id: str, current_email: str, *, include_audit: bool = True) -> dict:
     household_name = get_household_name_by_id(conn, household_id)
     members = list_household_members(conn, household_id)
     current_normalized = str(current_email or '').strip().lower()
@@ -7271,7 +7271,8 @@ def build_household_members_payload(conn, household_id: str, current_email: str)
         'household_id': str(household_id),
         'household_name': household_name,
         'member_count': len(members),
-        'role_change_audit': list_household_role_change_audit(conn, household_id),
+        # Admin audit includes actor email addresses, not household setting data.
+        'role_change_audit': list_household_role_change_audit(conn, household_id) if include_audit else [],
         'members': [
             {
                 **member,
@@ -13393,7 +13394,10 @@ def get_household_members(authorization: Optional[str] = Header(None), household
     household_id = str(context['active_household_id'])
     current_email = str(context.get('email') or '').strip().lower()
     with engine.begin() as conn:
-        payload = build_household_members_payload(conn, household_id, current_email)
+        payload = build_household_members_payload(
+            conn, household_id, current_email,
+            include_audit=context['display_role'] == 'admin',
+        )
         capability_payload = build_capabilities_payload(conn, context)
     payload['is_household_admin'] = context['display_role'] == 'admin'
     payload['current_user_email'] = current_email
@@ -13407,7 +13411,7 @@ def get_household_members(authorization: Optional[str] = Header(None), household
 
 @app.get("/api/household/role-audit")
 def get_household_role_audit(authorization: Optional[str] = Header(None), householdId: Optional[str] = Query(None)):
-    context = require_household_context(authorization, householdId)
+    context = require_household_admin_context(authorization, householdId)
     household_id = str(context['active_household_id'])
     with engine.begin() as conn:
         return {
