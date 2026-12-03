@@ -219,7 +219,7 @@ def _public_invitation(row) -> dict[str, object]:
     return {
         "id": str(data.get("id") or ""),
         "household_id": str(data.get("household_id") or ""),
-        "invitee_email": str(data.get("invitee_email") or ""),
+        "invitee_email": data.get("invitee_email"),
         "role_key": str(data.get("role_key") or INVITATION_ROLE_KEY),
         "status": str(data.get("status") or ""),
         "expires_at": _public_timestamp(data.get("expires_at")),
@@ -251,7 +251,7 @@ def create_household_invitation(
     conn: Connection,
     *,
     household_id: str,
-    invitee_email: str,
+    invitee_email: str | None,
     created_by_user_id: str,
     now: datetime | None = None,
     ttl: timedelta = DEFAULT_INVITATION_TTL,
@@ -259,7 +259,7 @@ def create_household_invitation(
     ensure_household_invitation_foundation(conn)
     normalized_household_id = str(household_id or "").strip()
     normalized_actor = str(created_by_user_id or "").strip()
-    normalized_email = _normalize_email(invitee_email)
+    normalized_email = _normalize_email(invitee_email) if invitee_email is not None else None
     if not normalized_household_id:
         raise ValueError("Huishouden ontbreekt")
     if not normalized_actor:
@@ -273,7 +273,7 @@ def create_household_invitation(
         household_id=normalized_household_id,
         now=current,
     )
-    if _membership_exists(conn, normalized_household_id, normalized_email):
+    if normalized_email is not None and _membership_exists(conn, normalized_household_id, normalized_email):
         raise InvitationConflictError("Gebruiker is al gekoppeld aan dit huishouden")
     pending = conn.execute(
         text(
@@ -438,6 +438,83 @@ def revoke_household_invitation(
         new_value={"status": public["status"], "revoked_at": public["revoked_at"]},
     )
     return public
+
+
+def rotate_household_invitation_link(
+    conn: Connection,
+    *,
+    household_id: str,
+    invitation_id: str,
+    actor_user_id: str,
+    now: datetime | None = None,
+) -> InvitationCreationResult:
+    """Issue a one-time display link; revoke the previous token atomically.
+
+    The raw token is returned only to an authorized household administrator.
+    Neither the link nor the token is persisted or placed in audit metadata.
+    """
+    ensure_household_invitation_foundation(conn)
+    normalized_household_id = str(household_id or "").strip()
+    normalized_invitation_id = str(invitation_id or "").strip()
+    normalized_actor = str(actor_user_id or "").strip()
+    if not normalized_household_id or not normalized_invitation_id:
+        raise InvitationNotFoundError("Uitnodiging niet gevonden")
+    if not normalized_actor:
+        raise ValueError("Actor ontbreekt")
+
+    current = now or utc_now()
+    _expire_pending_invitations(conn, household_id=normalized_household_id, now=current)
+    row = _invitation_row(conn, normalized_invitation_id, normalized_household_id)
+    if not row:
+        raise InvitationNotFoundError("Uitnodiging niet gevonden")
+    if str(row.get("status") or "") != INVITATION_STATUS_PENDING:
+        raise InvitationConflictError("Alleen een open uitnodiging kan een nieuwe link krijgen")
+
+    raw_token = new_invitation_token()
+    renewed_at = _iso(current)
+    expires_at = _iso(current + DEFAULT_INVITATION_TTL)
+    updated = conn.execute(
+        text(
+            """
+            UPDATE household_invitations
+            SET token_hash = :new_token_hash,
+                expires_at = :expires_at,
+                updated_at = :renewed_at
+            WHERE id = :invitation_id
+              AND household_id = :household_id
+              AND status = 'pending'
+              AND token_hash = :previous_token_hash
+            """
+        ),
+        {
+            "new_token_hash": hash_invitation_token(raw_token),
+            "expires_at": expires_at,
+            "renewed_at": renewed_at,
+            "invitation_id": normalized_invitation_id,
+            "household_id": normalized_household_id,
+            "previous_token_hash": str(row.get("token_hash") or ""),
+        },
+    )
+    if int(updated.rowcount or 0) != 1:
+        raise InvitationConflictError("Uitnodiging wijzigde tijdens vernieuwen")
+    refreshed = _invitation_row(conn, normalized_invitation_id, normalized_household_id)
+    if not refreshed:
+        raise InvitationNotFoundError("Uitnodiging niet gevonden")
+    write_authorization_audit(
+        conn,
+        actor_user_id=normalized_actor,
+        actor_type="household_member",
+        household_id=normalized_household_id,
+        action="household.invitation.link_rotated",
+        object_type="household_invitation",
+        object_id=normalized_invitation_id,
+        old_value={"expires_at": _public_timestamp(row.get("expires_at"))},
+        new_value={"expires_at": expires_at},
+    )
+    return InvitationCreationResult(
+        invitation=_public_invitation(refreshed),
+        raw_token=raw_token,
+    )
 
 
 def resolve_pending_invitation_token(

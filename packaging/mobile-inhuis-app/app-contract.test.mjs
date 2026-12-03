@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { secureInhuisUrl, validShellMessage, jumboNativeEventAllowed, lidlNativeEventAllowed, validNativeAhLaunch, nativeAhReturn } from './app-contract.mjs'
+import { secureInhuisUrl, secureInvitationUrl, validShellMessage, jumboNativeEventAllowed, lidlNativeEventAllowed, validNativeAhLaunch, nativeAhReturn } from './app-contract.mjs'
 assert.equal(secureInhuisUrl('https://inhuis.example.nl'), 'https://inhuis.example.nl')
 for (const url of ['http://inhuis.example.nl', 'https://inhuis.example.nl?token=secret',
   'https://user:pw@inhuis.example.nl', 'https://inhuis.example.nl:8011',
@@ -84,6 +84,14 @@ assert.match(historicalPanel, /historical-stock-recalculate/)
 assert.match(historicalPanel, /Bestaande bonnen opnieuw controleren/)
 assert.match(historicalPanel, /historical-stock-outcome/)
 assert.match(historicalPanel, /history-recalculate/)
+
+const inviteOrigin = 'https://inhuis.example.nl'
+const inviteUrl = inviteOrigin + '/uitnodiging/' + 'a'.repeat(43)
+assert.deepEqual(secureInvitationUrl(inviteUrl, inviteOrigin), { origin: inviteOrigin, url: inviteUrl })
+assert.deepEqual(secureInvitationUrl(inviteUrl), { origin: inviteOrigin, url: inviteUrl })
+for (const invalid of [inviteUrl.replace('https:', 'http:'), inviteUrl + '?x=1', inviteUrl + '#x', inviteUrl.replace('inhuis.example.nl','other.example.nl'), inviteUrl.replace('https://','https://user@'), inviteUrl + '/extra']) assert.equal(secureInvitationUrl(invalid, inviteOrigin), null)
+assert.match(appSource, /url: invitation\?\.url \|\| origin/)
+assert.match(appSource, /localStorage\.setItem\('inhuis-secure-origin', origin\)/)
 
 assert.match(appSource, /inhuisMessages = inhuisMessages\.then\(\(\) => handleInhuisMessage\(event\)\)/)
 assert.match(appSource, /jumbo === run && run\.scriptInjected\) await InAppBrowser\.hide/)

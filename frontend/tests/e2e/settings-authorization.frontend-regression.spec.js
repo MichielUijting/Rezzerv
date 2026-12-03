@@ -143,10 +143,11 @@ test.describe('Autorisaties frontend-regressie', () => {
 
       if (method === 'POST' && path === '/api/household/invitations') {
         const payload = JSON.parse(request.postData() || '{}')
+        expect(payload).toEqual({ link_only: true })
         const invitation = {
           id: 'invite-new',
           household_id: '1',
-          invitee_email: payload.email,
+          invitee_email: null,
           role_key: 'household.member',
           status: 'pending',
           expires_at: '2026-08-31T07:00:00+00:00',
@@ -161,21 +162,14 @@ test.describe('Autorisaties frontend-regressie', () => {
           body: JSON.stringify({
             ok: true,
             invitation,
-            delivery: { status: 'disabled', message: 'Uitnodigingsmail is uitgeschakeld.', provider_message_id: null },
+            invitation_token: 'a'.repeat(43),
           }),
         })
         return
       }
 
-      if (method === 'POST' && path === '/api/household/invitations/invite-new/resend') {
-        invitations = invitations.map((item) => item.id === 'invite-new'
-          ? { ...item, delivery_status: 'disabled', delivery_attempt_count: 2, last_delivery_error: 'Uitnodigingsmail is uitgeschakeld.' }
-          : item)
-        await route.fulfill({
-          status: 503,
-          contentType: 'application/json',
-          body: JSON.stringify({ detail: { code: 'invitation_delivery_failed', delivery: { status: 'disabled', message: 'Uitnodigingsmail is uitgeschakeld.' } } }),
-        })
+      if (method === 'POST' && path === '/api/household/invitations/invite-new/new-link') {
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, invitation: invitations[0], invitation_token: 'b'.repeat(43) }) })
         return
       }
 
@@ -213,38 +207,34 @@ test.describe('Autorisaties frontend-regressie', () => {
 
     await expect(page.getByRole('heading', { name: 'Gebruiker uitnodigen', exact: true })).toBeVisible()
     await expect(page.getByTestId('household-settings-page').getByLabel('Wachtwoord')).toHaveCount(0)
-    await page.getByTestId('household-invitation-email-input').fill('nieuw-lid@example.com')
+    await expect(page.getByTestId('household-invitation-email-input')).toHaveCount(0)
+    await expect(page.getByText('Plak de link in bijv. Signal of WhatsApp.')).toBeVisible()
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
     await page.getByTestId('household-invitation-submit').click()
     const invitationFeedback = page.getByTestId('app-feedback-success')
-    await expect(invitationFeedback).toContainText('Uitnodiging aangemaakt. E-mailverzending is nog niet geactiveerd.')
+    await expect(invitationFeedback).toContainText('Uitnodigingslink gekopieerd.')
     await invitationFeedback.getByRole('button', { name: 'OK' }).click()
 
     const invitationCard = page.getByTestId('household-invitation-invite-new')
-    await expect(invitationCard).toContainText('nieuw-lid@example.com')
+    await expect(invitationCard).toContainText('Uitnodigingslink')
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(new URL('/uitnodiging/' + 'a'.repeat(43), page.url()).href)
     await expect(page.getByTestId('household-invitation-status-invite-new')).toHaveText('In afwachting')
-    await expect(page.getByTestId('household-invitation-delivery-invite-new')).toHaveText('E-mail nog niet geactiveerd')
-
-    await page.getByTestId('household-invitation-resend-invite-new').click()
-    const resendFeedback = page.getByTestId('app-feedback-error')
-    await expect(resendFeedback).toContainText('Uitnodigingsmail is uitgeschakeld.')
-    await resendFeedback.getByRole('button', { name: 'OK' }).click()
+    await page.getByTestId('household-invitation-new-link-invite-new').click()
+    const renewFeedback = page.getByTestId('app-feedback-success')
+    await expect(renewFeedback).toContainText('Nieuwe uitnodigingslink gekopieerd.')
+    await renewFeedback.getByRole('button', { name: 'OK' }).click()
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(new URL('/uitnodiging/' + 'b'.repeat(43), page.url()).href)
     await expect(page.getByTestId('household-invitation-status-invite-new')).toHaveText('In afwachting')
 
     await page.getByTestId('household-invitation-revoke-invite-new').click()
     await expect(page.getByTestId('household-invitation-revoke-modal')).toBeVisible()
     await page.getByTestId('household-invitation-revoke-confirm').click()
     const revokeFeedback = page.getByTestId('app-feedback-success')
-    await expect(revokeFeedback).toContainText('Uitnodiging voor nieuw-lid@example.com ingetrokken.')
+    await expect(revokeFeedback).toContainText('Uitnodiging voor de genodigde ingetrokken.')
     await revokeFeedback.getByRole('button', { name: 'OK' }).click()
     await expect(page.getByTestId('household-invitation-status-invite-new')).toHaveText('Ingetrokken')
-    await expect(page.getByTestId('household-invitation-resend-invite-new')).toHaveCount(0)
+    await expect(page.getByTestId('household-invitation-new-link-invite-new')).toHaveCount(0)
 
-    const expectedResendConsoleErrors = consoleErrors.filter((message) =>
-      message.includes('status of 503 (Service Unavailable)')
-      && message.includes('/api/household/invitations/invite-new/resend')
-    )
-    expect(expectedResendConsoleErrors).toHaveLength(1)
-    const unexpectedConsoleErrors = consoleErrors.filter((message) => !expectedResendConsoleErrors.includes(message))
-    await expectNoConsoleErrors(unexpectedConsoleErrors)
+    await expectNoConsoleErrors(consoleErrors)
   })
 })

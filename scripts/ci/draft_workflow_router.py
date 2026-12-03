@@ -649,6 +649,18 @@ jobs:
     assert set(prerequisites) == set(NATIVE_DIRECT_PREREQUISITES)
     assert native["name"] not in prerequisites
     assert "Draft CI targeted router" not in prerequisites
+    # Direct prerequisites must really trigger on every PR synchronization.
+    # Otherwise the router polls for a run GitHub never creates.
+    direct_by_name = {}
+    for workflow_path in WORKFLOW_DIR.glob("*.yml"):
+        source = workflow_path.read_text(encoding="utf-8")
+        name = workflow_name(source, workflow_path.name)
+        if name in NATIVE_DIRECT_PREREQUISITES:
+            assert name not in direct_by_name, name
+            direct_by_name[name] = source
+    assert set(direct_by_name) == set(NATIVE_DIRECT_PREREQUISITES)
+    for name, source in direct_by_name.items():
+        assert not extract_pull_request_paths(source), f"{name}: required direct gate has a PR path filter"
     with patch.object(module, "current_draft", return_value=True), \
          patch.object(module, "latest_runs_by_name", return_value={n: exact for n in prerequisites}):
         assert wait_for_platform_prerequisites("owner/repo", "test", "new", "task", 1, prerequisites)

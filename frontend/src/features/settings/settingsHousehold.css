@@ -341,3 +341,28 @@
     justify-content: flex-start;
   }
 }
+
+.rz-household-invitation-share {
+  display: grid;
+  gap: 12px;
+  max-width: 760px;
+  padding: 14px;
+  border: 1px solid #dfe4ea;
+  border-radius: 12px;
+  min-width: 0;
+}
+
+.rz-household-invitation-share .rz-input-field {
+  min-width: 0;
+}
+
+.rz-household-invitation-share .rz-input {
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rz-household-invitation-share button {
+  justify-self: start;
+}

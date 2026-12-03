@@ -38,6 +38,7 @@ from app.services.picnic_account_secure_store import (
 
 from app.services.retailer_receipt_import_service import import_retailer_receipt
 from app.services.retailer_import_queue import stage_confirmed_receipts
+from app.services.personal_retailer_history_service import begin_personal_history, complete_personal_history
 from app.services.retailer_receipt_import_dates import latest_retailer_import_dates
 from app.services.jumbo_history_import_service import (
     begin_jumbo_history, complete_jumbo_history,
@@ -232,6 +233,9 @@ def begin_jumbo_history_import(
 ):
     household_id = _import_bound_household_id(authorization, x_inhuis_expected_user, x_inhuis_expected_household)
     try:
+        _, scope = _ah_account_scope(authorization)
+        if scope:
+            return begin_personal_history(engine, household_id, scope["user_id"], "jumbo")
         return begin_jumbo_history(engine, household_id)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -246,6 +250,10 @@ def complete_jumbo_history_import(
 ):
     household_id = _import_bound_household_id(authorization, x_inhuis_expected_user, x_inhuis_expected_household)
     try:
+        _, scope = _ah_account_scope(authorization)
+        if scope:
+            return complete_personal_history(engine, household_id, scope["user_id"], "jumbo",
+                run_id=payload.run_id, queue_ids=payload.queue_ids,)
         return complete_jumbo_history(
             engine, household_id, run_id=payload.run_id, queue_ids=payload.queue_ids,
         )
@@ -269,6 +277,9 @@ def begin_lidl_browser_history(
     household_id = _import_bound_household_id(authorization, x_inhuis_expected_user, x_inhuis_expected_household)
     try:
         # The browser must use the automatic historical range during onboarding.
+        _, scope = _ah_account_scope(authorization)
+        if scope:
+            return begin_personal_history(engine, household_id, scope["user_id"], "lidl")
         return begin_lidl_browser_import(engine, household_id)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -283,6 +294,10 @@ def complete_lidl_browser_history(
 ):
     household_id = _import_bound_household_id(authorization, x_inhuis_expected_user, x_inhuis_expected_household)
     try:
+        _, scope = _ah_account_scope(authorization)
+        if scope:
+            return complete_personal_history(engine, household_id, scope["user_id"], "lidl",
+                run_id=payload.run_id, queue_ids=payload.queue_ids, from_date=payload.from_date, to_date=payload.to_date,)
         return complete_lidl_browser_import(
             engine, household_id, run_id=payload.run_id,
             queue_ids=payload.queue_ids, from_date=payload.from_date,
@@ -342,8 +357,9 @@ def stage_structured_retailer_receipts(
     """Durably accept confirmed receipts; does NOT claim Kassa completion."""
     household_id = _import_bound_household_id(authorization, x_inhuis_expected_user, x_inhuis_expected_household)
     try:
+        _, scope = _ah_account_scope(authorization)
         rows = stage_confirmed_receipts(
-            engine, household_id=household_id, envelopes=payload,
+            engine, household_id=household_id, envelopes=payload, **scope,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -380,6 +396,27 @@ def get_structured_retailer_receipt_queue_status(
     return {"items": [dict(row) for row in result]}
 
 
+def _ah_account_scope(authorization: str | None) -> tuple[str, dict]:
+    """Legacy household account is administrator-only; members use their own scope."""
+    from app.main import require_household_context
+    runtime = require_household_context(authorization)
+    household_id = household_context_from_runtime_context(runtime).active_household_id
+    with engine.connect() as conn:
+        context, membership_id = _context_and_membership(conn)
+        if str(context.active_household_id) != str(household_id):
+            raise HTTPException(status_code=403, detail="Ongeldige winkelcontext")
+        decision = evaluate_household_permission(
+            conn, household_id=str(household_id), membership_id=membership_id,
+            permission_key="household_settings.manage",
+        )
+    if decision.allowed:
+        return household_id, {}
+    user_id = str(context.user_id or "").strip()
+    if not user_id or context.context_type != "regular":
+        raise HTTPException(status_code=403, detail="Regulier gebruikersaccount vereist")
+    return household_id, {"user_id": user_id}
+
+
 @router.get("/ah/connect")
 def start_ah_account_connection(
     request: Request,
@@ -387,15 +424,16 @@ def start_ah_account_connection(
     onboarding: bool = Query(default=False),
     authorization: Optional[str] = Header(None),
 ):
-    household_id = _authorized_household_id(authorization)
+    household_id, scope = _ah_account_scope(authorization)
     flow = create_ah_oauth_flow(
         request,
         household_id=household_id,
         return_to=return_to,
         onboarding=onboarding,
+        **scope,
     )
     return {
-        **ah_session_status(engine, household_id),
+        **ah_session_status(engine, household_id, **scope),
         "login_url": build_ah_oauth_launch_url(flow),
         "attempt_id": flow.attempt_id,
         "redirect_uri": "automatic",
@@ -412,12 +450,13 @@ def complete_ah_account_connection(
     payload: AHConnectRequest,
     authorization: Optional[str] = Header(None),
 ):
-    household_id = _authorized_household_id(authorization)
+    household_id, scope = _ah_account_scope(authorization)
     try:
         return connect_ah_account(
             engine,
             household_id=household_id,
             code_or_redirect=payload.code_or_redirect,
+            **scope,
         )
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=502, detail="Albert Heijn-login kon niet worden voltooid") from exc
@@ -430,10 +469,10 @@ def get_ah_account_status(
     authorization: Optional[str] = Header(None),
     attempt_id: str | None = Query(default=None, max_length=36),
 ):
-    household_id = _authorized_household_id(authorization)
-    status = ah_session_status(engine, household_id)
+    household_id, scope = _ah_account_scope(authorization)
+    status = ah_session_status(engine, household_id, **scope)
     if isinstance(attempt_id, str):
-        status["attempt_status"] = ah_oauth_attempt_status(household_id, attempt_id)
+        status["attempt_status"] = ah_oauth_attempt_status(household_id, attempt_id, **scope)
     return status
 
 
@@ -441,8 +480,8 @@ def get_ah_account_status(
 def remove_ah_account_connection(
     authorization: Optional[str] = Header(None),
 ):
-    household_id = _authorized_household_id(authorization)
-    return disconnect_ah_account(engine, household_id=household_id)
+    household_id, scope = _ah_account_scope(authorization)
+    return disconnect_ah_account(engine, household_id=household_id, **scope)
 
 
 
@@ -580,15 +619,16 @@ def preview_picnic_delivery(delivery_id: str, authorization: Optional[str] = Hea
 def get_retailer_pending_receipt_summary(
     authorization: Optional[str] = Header(None),
 ):
-    household_id = _authorized_household_id(authorization)
+    household_id, scope = _ah_account_scope(authorization)
     try:
         ah = count_pending_ah_receipts(
             engine,
             household_id=household_id,
             limit=100,
+            **scope,
         )
     except (httpx.HTTPError, ValueError):
-        status = ah_session_status(engine, household_id)
+        status = ah_session_status(engine, household_id, **scope)
         ah = {
             "provider": "ah",
             "connected": bool(status.get("connected")),
@@ -615,13 +655,14 @@ def sync_ah_account_receipts(
     payload: AHSyncRequest,
     authorization: Optional[str] = Header(None),
 ):
-    household_id = _authorized_household_id(authorization)
+    household_id, scope = _ah_account_scope(authorization)
     try:
         return sync_ah_receipts(
             engine,
             RECEIPT_STORAGE_ROOT,
             household_id=household_id,
             limit=payload.limit,
+            **scope,
         )
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=502, detail="Albert Heijn-bonnen konden niet worden opgehaald") from exc

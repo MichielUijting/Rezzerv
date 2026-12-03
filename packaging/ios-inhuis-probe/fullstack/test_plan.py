@@ -131,6 +131,25 @@ class PlanContractTests(unittest.TestCase):
         self.assertIsNone(check(dict(data, head="b"*40)))
         self.assertIsNone(check(dict(data, carried=["shopping"])))
 
+    def test_retained_attempt_requires_matching_original_execution(self):
+        from plan import verified_shard_origin
+        head = "a" * 40
+        old = {"name": "iPhone functional shard (1)", "run_id": 123,
+               "head_sha": head, "run_attempt": 3, "status": "completed",
+               "conclusion": "success", "started_at": "2026-12-02T20:45:01Z",
+               "completed_at": "2026-12-02T20:53:33Z"}
+        latest = dict(old, run_attempt=5)
+        artifact = {"name": "inhuis-ios-group-results-1", "created_at": "2026-12-02T20:53:10Z",
+                    "workflow_run": {"id": 123, "head_sha": head}}
+        with patch.dict("os.environ", {"GITHUB_REPOSITORY": "test/repo"}), \
+             patch("plan.api", return_value={"jobs": [old]}):
+            self.assertTrue(verified_shard_origin(123, head, 5, 3, 1, "success", [latest], [artifact], "test"))
+            self.assertFalse(verified_shard_origin(123, head, 5, 6, 1, "success", [latest], [artifact], "test"))
+            self.assertFalse(verified_shard_origin(123, head, 5, 3, 1, "success",
+                [dict(latest, started_at="2026-12-02T20:46:01Z")], [artifact], "test"))
+            self.assertFalse(verified_shard_origin(123, head, 5, 3, 1, "success", [latest],
+                [dict(artifact, created_at="2026-12-02T21:00:00Z")], "test"))
+
     def test_interrupted_third_shard_recovers_four_green_groups(self):
         run = {"id": 123, "head_sha": "a" * 40, "run_attempt": 1}
         jobs = [{"name": name, "conclusion": "success"} for name in (

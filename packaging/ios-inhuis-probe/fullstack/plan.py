@@ -182,6 +182,43 @@ def api(path, token):
         return json.load(response)
 
 
+def verified_shard_origin(run_id, head, attempt, origin, slot, conclusion, jobs, records, token):
+    """Prove that a retained artifact belongs to the latest actual execution.
+
+    GitHub copies successful jobs into later attempts with new job IDs, but
+    preserves the original execution timestamps. Never trust a claimed older
+    attempt without matching the original and latest job and artifact metadata.
+    """
+    if type(origin) is not int or not 1 <= origin <= attempt:
+        return False
+    name = f"iPhone functional shard ({slot})"
+    latest = [j for j in jobs if j.get("name") == name]
+    artifacts = [a for a in records if a.get("name") == f"inhuis-ios-group-results-{slot}"]
+    if len(latest) != 1 or len(artifacts) != 1:
+        return False
+    job, artifact = latest[0], artifacts[0]
+    repo = os.environ["GITHUB_REPOSITORY"]
+    historical = api(f"/repos/{repo}/actions/runs/{run_id}/attempts/{origin}/jobs?per_page=100", token)
+    original = [j for j in historical["jobs"] if j.get("name") == name]
+    if historical.get("total_count", len(historical["jobs"])) >= 100 or len(original) != 1:
+        return False
+    old = original[0]
+    for item in (job, old):
+        if (str(item.get("run_id")) != str(run_id) or item.get("head_sha") != head
+                or item.get("conclusion") != conclusion or item.get("status") != "completed"
+                or not item.get("started_at") or not item.get("completed_at")):
+            return False
+    if old.get("run_attempt") != origin or job.get("run_attempt") != attempt:
+        return False
+    if any(old[k] != job[k] for k in ("started_at", "completed_at")):
+        return False
+    source = artifact.get("workflow_run") or {}
+    created = artifact.get("created_at")
+    return (not artifact.get("expired") and str(source.get("id")) == str(run_id)
+            and source.get("head_sha") == head and isinstance(created, str)
+            and old["started_at"] <= created <= old["completed_at"])
+
+
 def partial_shard_jobs(run, jobs):
     """Recover only actual successful group results from completed shard artifacts.
 
@@ -225,8 +262,14 @@ def partial_shard_jobs(run, jobs):
                 return None
             data = json.loads(archive.read("group-results.json"))
         if (data.get("head") != run["head_sha"] or data.get("run_id") != str(run["id"])
-                or data.get("run_attempt") != attempt or data.get("slot") != slot
+                or type(data.get("run_attempt")) is not int or not 1 <= data["run_attempt"] <= attempt
+                or data.get("slot") != slot
                 or data.get("carried") != []):
+            return None
+        origin = data["run_attempt"]
+        if origin != attempt and not verified_shard_origin(
+                run["id"], run["head_sha"], attempt, origin, slot,
+                job["conclusion"], jobs, records, token):
             return None
         selected, results = data.get("selected"), data.get("results")
         if (not isinstance(selected, list) or not selected or len(selected) != len(set(selected))
@@ -241,7 +284,7 @@ def partial_shard_jobs(run, jobs):
         seen.update(selected)
         for g in selected:
             if results[g]["exit_code"] == 0:
-                passed[g] = {"head": run["head_sha"], "run_id": str(run["id"]), "run_attempt": attempt}
+                passed[g] = {"head": run["head_sha"], "run_id": str(run["id"]), "run_attempt": origin}
             else:
                 failed.add(g)
     # Require successful common preflight, real backend and compiled app.

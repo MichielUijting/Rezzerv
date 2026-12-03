@@ -53,7 +53,7 @@ def _due(last_sync_at, now: datetime) -> bool:
 
 
 @writer_operation
-def _admitted_ah_sync(engine: Engine, receipt_root: Path, household_id: str) -> bool:
+def _admitted_ah_sync(engine: Engine, receipt_root: Path, household_id: str, *, user_id: str | None = None) -> bool:
     # Admission is durable until the entire receipt import finishes.
     # During server maintenance, the existing write barrier refuses new work.
     # Import on the actual execution path, not during application registration
@@ -66,6 +66,7 @@ def _admitted_ah_sync(engine: Engine, receipt_root: Path, household_id: str) -> 
             household_id=household_id,
             limit=AH_AUTO_SYNC_LIMIT,
             classify_preimport_failures=True,
+            **({'user_id': user_id} if user_id is not None else {}),
         )
     except AHPreImportFailure:
         # No receipt import or persisted sync mutation was attempted. The
@@ -89,10 +90,14 @@ def sync_due_ah_households(
 
     with engine.connect() as conn:
         rows = conn.execute(text("""
-            SELECT household_id, last_sync_at
+            SELECT household_id, last_sync_at, CAST(NULL AS TEXT) AS user_id
             FROM retailer_account_credentials
             WHERE provider = 'ah'
-            ORDER BY household_id
+            UNION ALL
+            SELECT household_id, last_sync_at, user_id
+            FROM personal_retailer_account_credentials
+            WHERE provider = 'ah'
+            ORDER BY household_id, user_id
         """)).mappings().all()
 
     now = datetime.now(timezone.utc)
@@ -102,6 +107,7 @@ def sync_due_ah_households(
         if (stop_requested is not None and stop_requested()) or not _imports_allowed(engine):
             break
         household_id = str(row.get("household_id") or "").strip()
+        user_id = row.get("user_id")
         if only_household_id is not None and household_id != only_household_id:
             continue
         if not household_id or not _due(row.get("last_sync_at"), now):
@@ -118,15 +124,20 @@ def sync_due_ah_households(
             try:
                 # Recheck freshness under the lock: another API process may
                 # already have finished this household while we were waiting.
-                last_run = lock_conn.execute(text("""
+                table = "personal_retailer_account_credentials" if user_id is not None else "retailer_account_credentials"
+                owner = " AND user_id = :user_id" if user_id is not None else ""
+                params = {"household_id": household_id}
+                if user_id is not None:
+                    params["user_id"] = user_id
+                last_run = lock_conn.execute(text(f"""
                     SELECT last_sync_at
-                    FROM retailer_account_credentials
-                    WHERE provider = 'ah' AND household_id = :household_id
-                """), {"household_id": household_id}).scalar_one_or_none()
+                    FROM {table}
+                    WHERE provider = 'ah' AND household_id = :household_id{owner}
+                """), params).scalar_one_or_none()
                 if not _due(last_run, datetime.now(timezone.utc)):
                     continue
                 try:
-                    completed = _admitted_ah_sync(engine, receipt_root, household_id)
+                    completed = _admitted_ah_sync(engine, receipt_root, household_id, **({'user_id': user_id} if user_id is not None else {}))
                 except Exception:
                     # Fail closed for this household. Do not log provider errors,
                     # access tokens, receipt IDs or potentially sensitive bodies.

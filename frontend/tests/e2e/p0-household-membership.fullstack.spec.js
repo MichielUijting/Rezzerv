@@ -89,21 +89,6 @@ async function switchHouseholdAndWait(page, switcher, label, expectedHouseholdId
   }, { timeout: 12_000 }).toBe(expectedId)
 }
 
-async function latestInvitationToken(request, sinkUrl) {
-  await expect.poll(async () => {
-    const response = await request.get(`${sinkUrl}/latest`)
-    return response.status()
-  }, { timeout: 10_000 }).toBe(200)
-
-  const response = await request.get(`${sinkUrl}/latest`)
-  expect(response.ok()).toBeTruthy()
-  const payload = await response.json()
-  const text = String(payload?.text || '')
-  const match = text.match(/\/uitnodiging\/([^\s]+)/)
-  expect(match, 'uitnodigingstoken ontbreekt in afgevangen externe mail').not.toBeNull()
-  return decodeURIComponent(match[1])
-}
-
 test('L4-02 admin invite -> accept -> permissions -> household switch -> isolation', async ({ browser, request }, testInfo) => {
   const expectedAdminEmail = required('PLAYWRIGHT_L4_MEMBERSHIP_ADMIN_EMAIL', adminEmail).toLowerCase()
   const expectedMemberEmail = required('PLAYWRIGHT_L4_MEMBERSHIP_MEMBER_EMAIL', memberEmail).toLowerCase()
@@ -132,8 +117,9 @@ test('L4-02 admin invite -> accept -> permissions -> household switch -> isolati
 
     await adminPage.goto('/instellingen/huishouden')
     await expect(adminPage.getByTestId('household-settings-page')).toBeVisible()
-    await expect(adminPage.getByTestId('household-invitation-email-input')).toBeEnabled()
-    await adminPage.getByTestId('household-invitation-email-input').fill(expectedMemberEmail)
+    await expect(adminPage.getByTestId('household-invitation-email-input')).toHaveCount(0)
+    await adminContext.grantPermissions(['clipboard-read', 'clipboard-write'])
+    await expect(adminPage.getByTestId('household-invitation-submit')).toBeEnabled()
 
     const invitationResponsePromise = adminPage.waitForResponse((response) => (
       response.url().includes('/api/household/invitations')
@@ -143,11 +129,25 @@ test('L4-02 admin invite -> accept -> permissions -> household switch -> isolati
     const invitationResponse = await invitationResponsePromise
     expect(invitationResponse.status()).toBe(201)
     const invitationPayload = await invitationResponse.json()
-    expect(invitationPayload.delivery.status).toBe('sent')
-    await expect(adminPage.getByTestId('household-invitations-list')).toContainText(expectedMemberEmail)
+    expect(invitationResponse.request().postDataJSON()).toEqual({ link_only: true })
+    expect(invitationPayload.delivery).toBeUndefined()
+    expect(invitationPayload.invitation.invitee_email).toBeNull()
+    await expect(adminPage.getByTestId('household-invitations-list')).toContainText('Uitnodigingslink')
     await expect(adminPage.getByTestId('household-invitations-list')).toContainText('In afwachting')
 
-    const rawToken = await latestInvitationToken(request, sinkUrl)
+    const rawToken = invitationPayload.invitation_token
+    expect(rawToken).toMatch(/^[A-Za-z0-9_-]{43}$/)
+    const expectedLink = new URL(`/uitnodiging/${rawToken}`, baseURL).href
+    // HTTP Compose endpoints are not secure contexts: exercise the visible fallback there.
+    // The secure-context authorization browser test separately verifies real clipboard writes.
+    if (await adminPage.evaluate(() => Boolean(navigator.clipboard?.readText))) {
+      await expect.poll(() => adminPage.evaluate(() => navigator.clipboard.readText())).toBe(expectedLink)
+    } else {
+      await expect(adminPage.getByTestId('household-invitation-link')).toHaveValue(expectedLink)
+      await expect(adminPage.getByTestId('app-feedback-error')).toContainText('Kopieer de getoonde link handmatig.')
+    }
+    const mailResponse = await request.get(`${sinkUrl}/latest`)
+    expect(mailResponse.status()).toBe(404)
     const acceptedInvitationTokenHash = createHash('sha256')
       .update(rawToken.trim(), 'utf8')
       .digest('hex')
@@ -157,7 +157,7 @@ test('L4-02 admin invite -> accept -> permissions -> household switch -> isolati
       'utf8',
     )
 
-    await memberPage.goto(`/uitnodiging/${encodeURIComponent(rawToken)}`)
+    await memberPage.goto(expectedLink)
     await expect(memberPage.getByTestId('invitation-acceptance-page')).toBeVisible()
     await expect(memberPage.getByTestId('invitation-authenticated-actions')).toBeVisible()
     await expect(memberPage.getByText(expectedAdminHousehold, { exact: false })).toBeVisible()
@@ -169,7 +169,15 @@ test('L4-02 admin invite -> accept -> permissions -> household switch -> isolati
     await memberPage.getByTestId('invitation-accept-current').click()
     const acceptResponse = await acceptResponsePromise
     expect(acceptResponse.ok()).toBeTruthy()
+    await expect(memberPage).toHaveURL(/\/onboarding\/winkels$/)
+    await expect(memberPage.getByTestId('store-onboarding-selection')).toBeVisible()
+    const personal = await memberPage.request.get('/api/onboarding/stores')
+    expect(personal.ok()).toBeTruthy()
+    expect(await personal.json()).toMatchObject({ personal: true, pending: true, selected: [], results: {} })
+    await memberPage.getByTestId('onboarding-stores-later').click()
     await expect(memberPage).toHaveURL(/\/home$/)
+    const skipped = await memberPage.request.get('/api/onboarding/stores')
+    expect(await skipped.json()).toMatchObject({ personal: true, pending: false, selected: [] })
 
     const memberInAdminHousehold = await readSession(memberPage)
     expect(memberInAdminHousehold.role).toBe('member')
@@ -195,7 +203,8 @@ test('L4-02 admin invite -> accept -> permissions -> household switch -> isolati
 
     await memberPage.goto('/instellingen/huishouden')
     await expect(memberPage.getByTestId('household-settings-page')).toBeVisible()
-    await expect(memberPage.getByTestId('household-invitation-email-input')).toBeEnabled()
+    await expect(memberPage.getByTestId('household-invitation-submit')).toBeEnabled()
+    await expect(memberPage.getByTestId('household-invitation-email-input')).toHaveCount(0)
     await expect(memberPage.getByTestId(`household-member-${expectedMemberEmail}`)).toBeVisible()
     await expect(memberPage.getByTestId(`household-member-${expectedAdminEmail}`)).toHaveCount(0)
 
@@ -216,6 +225,8 @@ test('L4-02 admin invite -> accept -> permissions -> household switch -> isolati
     await expect(adminPage.getByTestId('household-invitations-list')).toContainText(expectedMemberEmail)
     await expect(adminPage.getByTestId('household-invitations-list')).toContainText('Geaccepteerd')
 
+    const replay = await memberPage.request.get(`/api/household/invitations/accept/${rawToken}`)
+    expect(replay.status()).toBe(409)
     console.log('P0_L4_02_MEMBERSHIP_SWITCH_BROWSER_GREEN')
   } finally {
     await adminContext.close()

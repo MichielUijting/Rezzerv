@@ -235,7 +235,7 @@ jobs:
               assert str(invitation["invitee_email"]).strip().lower() == member_email, invitation
               assert invitation["role_key"] == "household.member", invitation
               assert invitation["status"] == "accepted", invitation
-              assert invitation["delivery_status"] == "sent", invitation
+              assert invitation["delivery_status"] == "not_sent", invitation
               assert str(invitation["accepted_by_user_id"]) == member_user_id, invitation
               assert invitation["accepted_at"] is not None, invitation
               assert invitation["token_hash"] == token_hash, invitation
@@ -253,7 +253,7 @@ jobs:
           print("target_role=household.member")
           print("own_role=household.admin")
           print("invitation_status=accepted")
-          print("invitation_delivery=sent")
+          print("invitation_delivery=not_sent")
           print("cross_household_admin_memberships=0")
           print("P0_L4_02_POSTGRESQL_END_STATE_GREEN")
           PY

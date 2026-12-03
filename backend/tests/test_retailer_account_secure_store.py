@@ -33,3 +33,37 @@ def test_ah_session_ciphertext_and_key_survive_runtime_cache_reset(tmp_path, mon
     assert loaded.member_id == session.member_id
     assert loaded.expires_at == session.expires_at
     assert key_path.read_bytes() == original_key
+
+
+def test_personal_credential_scope_never_falls_back_to_household(monkeypatch):
+    from app.services import server_session_service as sessions
+    import pytest
+
+    class Result:
+        def scalar_one_or_none(self):
+            return 1 if self.allowed else None
+
+    class Connection:
+        def execute(self, statement, params):
+            assert params["household_id"] == "household-a"
+            assert "u.id = :user_id" in str(statement)
+            result = Result()
+            result.allowed = params["user_id"] in {"member-a", "member-b"}
+            return result
+
+    monkeypatch.setattr(sessions, "resolve_session_context_type", lambda *_: "regular")
+    monkeypatch.setattr(sessions, "membership_user_join_condition", lambda *_: "hm.user_email = u.email")
+    monkeypatch.setattr(sessions, "membership_active_condition", lambda *_: "1 = 1")
+    conn = Connection()
+    legacy = store._credential_scope(conn, "household-a", None)
+    a = store._credential_scope(conn, "household-a", "member-a")
+    b = store._credential_scope(conn, "household-a", "member-b")
+    assert legacy[0] == "retailer_account_credentials"
+    assert a[0] == b[0] == "personal_retailer_account_credentials"
+    assert a[1] == b[1] == " AND user_id = :user_id"
+    assert a[2]["user_id"] != b[2]["user_id"]
+    for invalid in ("outsider", ""):
+        with pytest.raises(ValueError):
+            store._credential_scope(conn, "household-a", invalid)
+    with pytest.raises(ValueError):
+        store._credential_scope(conn, "0", "member-a")

@@ -67,6 +67,30 @@ import SettingsGuard from './SettingsGuard'
 import SuperuserGuard from './SuperuserGuard.jsx'
 import MobileAppChrome from '../MobileAppChrome.jsx'
 
+function InvitationStartupRoute() {
+  const navigate = useNavigate()
+  React.useEffect(() => {
+    let cancelled = false
+    async function resume() {
+      const standalone = Boolean(window.matchMedia?.('(display-mode: standalone)').matches || window.navigator.standalone)
+      let target = '/login'
+      if (standalone) {
+        try {
+          const result = await fetch('/api/household/invitations/accept/resume-install', {
+            credentials: 'same-origin', cache: 'no-store',
+          })
+          const data = result.ok ? await result.json() : null
+          if (/^\/uitnodiging\/[A-Za-z0-9_-]{43}$/.test(data?.invitation_path || '')) target = data.invitation_path
+        } catch { /* Ordinary login remains available. */ }
+      }
+      if (!cancelled) navigate(target, { replace: true })
+    }
+    void resume()
+    return () => { cancelled = true }
+  }, [navigate])
+  return null
+}
+
 function LoginRoute() {
   const navigate = useNavigate()
   async function handleLogin() {
@@ -103,7 +127,17 @@ function OnboardingRoute() {
 
 function OnboardingStoresRoute() {
   const navigate = useNavigate()
-  return <StoreConnectionsPage onboardingMode onFinish={() => navigate('/home', { replace: true })} />
+  const [authorized, setAuthorized] = React.useState(false)
+  React.useEffect(() => {
+    let cancelled = false
+    fetchStoreOnboardingProgress().then(progress => {
+      if (cancelled) return
+      if (progress?.available === true) setAuthorized(true)
+      else navigate('/home', { replace: true })
+    }).catch(() => { if (!cancelled) navigate('/home', { replace: true }) })
+    return () => { cancelled = true }
+  }, [navigate])
+  return authorized ? <StoreConnectionsPage onboardingMode onFinish={() => navigate('/home', { replace: true })} /> : null
 }
 
 // Recover a misplaced AH callback only when the authenticated household has
@@ -217,9 +251,9 @@ const router = createBrowserRouter([
   { path: '/wachtwoord-herstellen', element: <ResetPasswordPage /> },
   { path: '/uitnodiging/:token', element: <InvitationAcceptancePage /> },
   { path: '/reset-session', element: <ResetSessionRoute /> },
-  { path: '/', element: <Navigate to="/login" replace /> },
+  { path: '/', element: <InvitationStartupRoute /> },
   { path: '/onboarding', element: <Protected><OnboardingRoute /></Protected> },
-  { path: '/onboarding/winkels', element: <ProtectedPermission permission="household_settings.manage" message="Alleen de beheerder kan winkels aansluiten."><OnboardingStoresRoute /></ProtectedPermission> },
+  { path: '/onboarding/winkels', element: <Protected><OnboardingStoresRoute /></Protected> },
   { path: '/home', element: <Protected allowNone><HomePage /></Protected> },
   { path: '/ip-eigenaar/superusers', element: <ProtectedPermission permission="platform.special_roles.manage" allowNone message="Alleen de IP-eigenaar kan Superusers beheren."><IpOwnerSuperusersPage /></ProtectedPermission> },
   { path: '/dashboard/:metric', element: <Protected><DashboardDetailPage /></Protected> },

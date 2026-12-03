@@ -79,6 +79,7 @@ class AHOAuthFlow:
     return_to: str
     expires_at: datetime
     attempt_id: str = ""
+    user_id: str | None = None
 
     def expired(self) -> bool:
         return datetime.now(timezone.utc) >= self.expires_at
@@ -87,7 +88,7 @@ class AHOAuthFlow:
 _flow_lock = RLock()
 _flows: dict[str, AHOAuthFlow] = {}
 # Independent opaque correlation ID, not the OAuth launch credential.
-_attempts: dict[str, tuple[str, datetime, str]] = {}
+_attempts: dict[str, tuple[str, datetime, str, str | None]] = {}
 
 
 def _clean_expired_flows() -> None:
@@ -95,7 +96,7 @@ def _clean_expired_flows() -> None:
         expired = [flow_id for flow_id, flow in _flows.items() if flow.expired()]
         for flow_id in expired:
             _flows.pop(flow_id, None)
-        for key, (_, expires, _) in list(_attempts.items()):
+        for key, (_, expires, _, _) in list(_attempts.items()):
             if datetime.now(timezone.utc) >= expires:
                 _attempts.pop(key, None)
 
@@ -184,6 +185,7 @@ def create_ah_oauth_flow(
     household_id: str,
     return_to: str | None = None,
     onboarding: bool = False,
+    user_id: str | None = None,
 ) -> AHOAuthFlow:
     _clean_expired_flows()
     flow = AHOAuthFlow(
@@ -191,28 +193,29 @@ def create_ah_oauth_flow(
         attempt_id=str(uuid4()),
         installation_id=str(uuid4()).upper(),
         household_id=str(household_id),
+        user_id=user_id,
         backend_origin=resolve_backend_public_origin(request),
         return_to=_safe_return_to(request, return_to, onboarding=onboarding),
         expires_at=datetime.now(timezone.utc) + _FLOW_TTL,
     )
     with _flow_lock:
         _flows[flow.flow_id] = flow
-        _attempts[flow.attempt_id] = (flow.household_id, flow.expires_at, "pending")
+        _attempts[flow.attempt_id] = (flow.household_id, flow.expires_at, "pending", flow.user_id)
     return flow
 
 
-def ah_oauth_attempt_status(household_id: str, attempt_id: str) -> str:
+def ah_oauth_attempt_status(household_id: str, attempt_id: str, *, user_id: str | None = None) -> str:
     _clean_expired_flows()
     with _flow_lock:
         item = _attempts.get(attempt_id)
-        return item[2] if item and item[0] == str(household_id) else "unknown"
+        return item[2] if item and item[0] == str(household_id) and item[3] == user_id else "unknown"
 
 
 def _record_ah_attempt(flow: AHOAuthFlow, status: str) -> None:
     with _flow_lock:
         item = _attempts.get(flow.attempt_id)
         if item and item[0] == flow.household_id and item[2] != "connected":
-            _attempts[flow.attempt_id] = (item[0], item[1], status)
+            _attempts[flow.attempt_id] = (item[0], item[1], status, item[3])
 
 
 def get_ah_oauth_flow(flow_id: str | None) -> AHOAuthFlow | None:
@@ -510,7 +513,7 @@ async def ah_oauth_callback(request: Request, code: str | None = None):
     client = AHReceiptClient()
     try:
         session = client.exchange_code(str(code))
-        save_ah_session(engine, flow.household_id, session)
+        save_ah_session(engine, flow.household_id, session, **({"user_id": flow.user_id} if flow.user_id is not None else {}))
         _record_ah_attempt(flow, "connected")
         consume_ah_oauth_flow(flow.flow_id)
         response = RedirectResponse(url=_return_with_status(flow, "connected"), status_code=302)

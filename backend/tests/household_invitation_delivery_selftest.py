@@ -315,6 +315,41 @@ def run() -> int:
                 assert token not in serialized
             assert "token_hash" not in serialized
         checks.append("delivery_and_rotation_audit_never_contains_bearer_token_material")
+
+        sent_before = len(transport.payloads)
+        with _client(app, admin_a_session) as admin:
+            link = admin.post("/api/household/invitations", json={"email": "link-only@example.com", "link_only": True})
+            assert link.status_code == 201, link.status_code
+            assert link.headers.get("cache-control") == "no-store"
+            link_body = link.json()
+            link_id = link_body["invitation"]["id"]
+            first_link_token = link_body["invitation_token"]
+            assert first_link_token and "token_hash" not in link.text
+            listed = admin.get("/api/household/invitations")
+            assert first_link_token not in listed.text
+        with _client(app, member_a_session) as member:
+            assert member.post("/api/household/invitations", json={"email": "denied@example.com", "link_only": True}).status_code == 403
+            assert member.post(f"/api/household/invitations/{link_id}/new-link").status_code == 403
+        with _client(app, admin_b_session) as other:
+            assert other.post(f"/api/household/invitations/{link_id}/new-link").status_code == 404
+        with _client(app, admin_a_session) as admin:
+            rotated = admin.post(f"/api/household/invitations/{link_id}/new-link")
+            assert rotated.status_code == 200, rotated.status_code
+            assert rotated.headers.get("cache-control") == "no-store"
+            second_link_token = rotated.json()["invitation_token"]
+            assert first_link_token != second_link_token
+        assert len(transport.payloads) == sent_before
+        with engine.begin() as conn:
+            assert resolve_pending_invitation_token(conn, raw_token=second_link_token)["id"] == link_id
+            try:
+                resolve_pending_invitation_token(conn, raw_token=first_link_token)
+            except InvitationNotFoundError:
+                pass
+            else:
+                raise AssertionError("Previous link still valid")
+            stored = conn.execute(text("SELECT token_hash FROM household_invitations WHERE id = :id"), {"id": link_id}).scalar_one()
+            assert stored == hash_invitation_token(second_link_token)
+        checks.append("link_only_no_email_admin_scope_rotation_and_no_token_in_list")
     finally:
         engine.dispose()
 

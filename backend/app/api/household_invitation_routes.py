@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, HTTPException, Request, Response, status
 from pydantic import BaseModel, ConfigDict, field_validator
 from sqlalchemy import inspect, text
 from sqlalchemy.engine import Engine
@@ -25,6 +25,7 @@ from app.services.household_invitation_service import (
     InvitationNotFoundError,
     create_household_invitation,
     revoke_household_invitation,
+    rotate_household_invitation_link,
 )
 from app.services.household_invitation_target_policy import (
     InvitationTargetNotAllowedError,
@@ -41,11 +42,14 @@ from app.services.server_session_service import (
 class HouseholdInvitationCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    email: str
+    email: str | None = None
+    link_only: bool = False
 
     @field_validator("email")
     @classmethod
-    def normalize_email(cls, value: str) -> str:
+    def normalize_email(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
         normalized = str(value or "").strip().lower()
         if not normalized or "@" not in normalized:
             raise ValueError("Geldig e-mailadres is verplicht")
@@ -149,18 +153,28 @@ def create_household_invitation_router(
     router = APIRouter(tags=["household-invitations"])
 
     @router.post("/api/household/invitations", status_code=status.HTTP_201_CREATED)
-    def create_invitation(payload: HouseholdInvitationCreateRequest, request: Request):
+    def create_invitation(payload: HouseholdInvitationCreateRequest, request: Request, response: Response):
         try:
             with engine.begin() as conn:
                 context = _actor_context(conn, request)
                 _require_invitation_management(conn, context)
-                assert_household_invitation_target_allowed(conn, payload.email)
+                if payload.email is None and not payload.link_only:
+                    raise ValueError("E-mailadres vereist voor e-mailuitnodiging")
+                if payload.email is not None:
+                    assert_household_invitation_target_allowed(conn, payload.email)
                 result = create_household_invitation(
                     conn,
                     household_id=context["household_id"],
                     invitee_email=payload.email,
                     created_by_user_id=context["user_id"],
                 )
+                if payload.link_only:
+                    response.headers["Cache-Control"] = "no-store"
+                    return {
+                        "ok": True,
+                        "invitation": result.invitation,
+                        "invitation_token": result.raw_token,
+                    }
                 delivery = deliver_created_household_invitation(
                     conn,
                     household_id=context["household_id"],
@@ -175,7 +189,7 @@ def create_household_invitation_router(
                     household_id=context["household_id"],
                     invitation_id=str(result.invitation["id"]),
                 )
-                # The raw bearer token exists only transiently for the outbound email.
+                response.headers["Cache-Control"] = "no-store"
                 return {
                     "ok": True,
                     "invitation": invitation,
@@ -203,6 +217,40 @@ def create_household_invitation_router(
                 "total": len(items),
             }
 
+    @router.post("/api/household/invitations/{invitation_id}/new-link")
+    def create_new_invitation_link(invitation_id: str, request: Request, response: Response):
+        try:
+            with engine.begin() as conn:
+                context = _actor_context(conn, request)
+                _require_invitation_management(conn, context)
+                current = get_household_invitation_with_delivery(
+                    conn,
+                    household_id=context["household_id"],
+                    invitation_id=invitation_id,
+                )
+                if current["invitee_email"]:
+                    assert_household_invitation_target_allowed(conn, str(current["invitee_email"]))
+                renewed = rotate_household_invitation_link(
+                    conn,
+                    household_id=context["household_id"],
+                    invitation_id=invitation_id,
+                    actor_user_id=context["user_id"],
+                )
+                response.headers["Cache-Control"] = "no-store"
+                return {
+                    "ok": True,
+                    "invitation": renewed.invitation,
+                    "invitation_token": renewed.raw_token,
+                }
+        except InvitationTargetNotAllowedError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except InvitationNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except InvitationConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     @router.post("/api/household/invitations/{invitation_id}/resend")
     def resend_invitation(invitation_id: str, request: Request):
         try:
@@ -214,6 +262,8 @@ def create_household_invitation_router(
                     household_id=context["household_id"],
                     invitation_id=invitation_id,
                 )
+                if not current["invitee_email"]:
+                    raise ValueError("Deze uitnodiging is uitsluitend een deelbare link")
                 assert_household_invitation_target_allowed(
                     conn,
                     str(current["invitee_email"]),

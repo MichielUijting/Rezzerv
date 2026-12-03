@@ -4,15 +4,7 @@ on:
   pull_request:
     branches:
       - main
-    paths:
-      - 'quality/acceptance/functional_acceptance_matrix.json'
-      - 'quality/acceptance/p0_residual_closure.json'
-      - 'quality/regression/historical_defect_registry.json'
-      - 'scripts/acceptance/validate_p0_residual_closure.py'
-      - 'scripts/acceptance/validate_historical_defect_registry.py'
-      - 'backend/tests/**'
-      - 'frontend/tests/**'
-      - '.github/workflows/**'
+    # Required exact-candidate prerequisite for native iOS; no path filter.
   workflow_dispatch:
 
 permissions:

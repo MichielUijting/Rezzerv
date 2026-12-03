@@ -429,6 +429,7 @@ jobs:
           merge-multiple: false
       - name: Validate every runner and all original green attestations
         env:
+          GH_TOKEN: ${{ github.token }}
           IOS_CI_SELECTED: ${{ needs.preflight.outputs.groups }}
           IOS_CI_CARRIED: ${{ needs.preflight.outputs.carried }}
           IOS_CI_CARRY_PROOFS: ${{ needs.preflight.outputs.carry_proofs }}

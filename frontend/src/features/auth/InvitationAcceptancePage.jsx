@@ -4,6 +4,7 @@ import Header from '../../ui/Header.jsx'
 import Card from '../../ui/Card.jsx'
 import Input from '../../ui/Input.jsx'
 import Button from '../../ui/Button.jsx'
+import InvitationInstallOptions from './InvitationInstallOptions.jsx'
 import { apiPost } from '../../lib/apiClient.js'
 import { clearAuthSession, fetchAuthContext } from '../../lib/authSession.js'
 
@@ -29,6 +30,7 @@ export default function InvitationAcceptancePage() {
     let cancelled = false
     async function load() {
       setLoading(true)
+      setPreview(null)
       setError('')
       try {
         const response = await fetch(`/api/household/invitations/accept/${encodedToken}`, {
@@ -41,7 +43,10 @@ export default function InvitationAcceptancePage() {
           setMode(data?.account_exists ? 'login' : 'register')
         }
       } catch (err) {
-        if (!cancelled) setError(err?.message || 'Deze uitnodiging is niet geldig.')
+        if (!cancelled) {
+          setPreview(null)
+          setError(err?.message || 'Deze uitnodiging is niet geldig.')
+        }
       } finally {
         if (!cancelled) setLoading(false)
       }
@@ -54,9 +59,9 @@ export default function InvitationAcceptancePage() {
     return () => { cancelled = true }
   }, [encodedToken, token])
 
-  async function finishAcceptance() {
+  async function finishAcceptance(data) {
     await fetchAuthContext({ force: true })
-    navigate('/home', { replace: true })
+    navigate(data?.store_onboarding_required ? '/onboarding/winkels' : '/home', { replace: true })
   }
 
   async function acceptCurrentSession() {
@@ -66,7 +71,7 @@ export default function InvitationAcceptancePage() {
       const response = await apiPost(`/api/household/invitations/accept/${encodedToken}`, {})
       const data = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(detailMessage(data, 'Uitnodiging accepteren mislukt.'))
-      await finishAcceptance()
+      await finishAcceptance(data)
     } catch (err) {
       setError(err?.message || 'Uitnodiging accepteren mislukt.')
     } finally {
@@ -107,7 +112,7 @@ export default function InvitationAcceptancePage() {
       const acceptResponse = await apiPost(`/api/household/invitations/accept/${encodedToken}`, {})
       const acceptData = await acceptResponse.json().catch(() => ({}))
       if (!acceptResponse.ok) throw new Error(detailMessage(acceptData, 'Uitnodiging accepteren mislukt.'))
-      await finishAcceptance()
+      await finishAcceptance(acceptData)
     } catch (err) {
       setError(err?.message || 'Uitnodiging accepteren mislukt.')
     } finally {
@@ -131,7 +136,7 @@ export default function InvitationAcceptancePage() {
       const response = await apiPost(`/api/household/invitations/accept/${encodedToken}/register`, { email, password })
       const data = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(detailMessage(data, 'Account aanmaken en uitnodiging accepteren mislukt.'))
-      await finishAcceptance()
+      await finishAcceptance(data)
     } catch (err) {
       setError(err?.message || 'Account aanmaken en uitnodiging accepteren mislukt.')
     } finally {
@@ -144,7 +149,7 @@ export default function InvitationAcceptancePage() {
 
   return (
     <div className="rz-screen" data-testid="invitation-acceptance-page">
-      <Header title="Uitnodiging" />
+      <Header title="Start Inhuis" />
       <div className="rz-content">
         <div className="rz-content-inner">
           <Card className="rz-card-login">
@@ -154,12 +159,21 @@ export default function InvitationAcceptancePage() {
                 <h2 style={{ marginTop: 0 }}>Je bent uitgenodigd</h2>
                 <p>
                   Je bent uitgenodigd voor <strong>{preview.household_name}</strong> als Gebruiker.
-                  De uitnodiging is gericht aan <strong>{preview.invitee_email_masked}</strong>.
+                  {preview.invitee_email_masked ? <>De uitnodiging is gericht aan <strong>{preview.invitee_email_masked}</strong>.</> : null}
                 </p>
+                <Input
+                  label="Huishouden"
+                  value={preview.household_name}
+                  readOnly
+                  aria-readonly="true"
+                  data-testid="invitation-household-readonly"
+                />
+                <p>De naam van het huishouden is door de uitnodigende beheerder ingesteld en kan hier niet worden gewijzigd.</p>
+                <InvitationInstallOptions key={encodedToken} encodedToken={encodedToken} />
 
                 {authenticatedCorrectAccount ? (
                   <div className="rz-form" data-testid="invitation-authenticated-actions">
-                    <p>Je bent ingelogd met het account waarvoor deze uitnodiging is bedoeld.</p>
+                    <p>Je bent ingelogd. Accepteer de uitnodiging met dit account.</p>
                     <Button type="button" variant="primary" disabled={submitting} onClick={acceptCurrentSession} data-testid="invitation-accept-current">
                       {submitting ? 'Bezig...' : 'Uitnodiging accepteren'}
                     </Button>
@@ -193,7 +207,7 @@ export default function InvitationAcceptancePage() {
                     ) : (
                       <form className="rz-form" onSubmit={registerAndAccept} data-testid="invitation-register-form">
                         <p style={{ marginTop: 0 }}>
-                          Dit account wordt direct gebruiker binnen het uitgenodigde huishouden; er wordt geen extra leeg huishouden aangemaakt.
+                          Start Inhuis in het uitgenodigde huishouden; er wordt geen extra leeg huishouden aangemaakt.
                         </p>
                         <Input label="E-mail" type="email" value={email} onChange={(e) => setEmail(e.target.value)} required data-testid="invitation-register-email" />
                         <Input label="Wachtwoord" type="password" value={password} onChange={(e) => setPassword(e.target.value)} required data-testid="invitation-register-password" />

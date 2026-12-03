@@ -30,11 +30,11 @@ export async function fetchHouseholdInvitations() {
   return parseJson(response)
 }
 
-export async function createHouseholdInvitation(payload) {
+export async function createHouseholdInvitation() {
   const response = await fetchJsonWithAuth('/api/household/invitations', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify({ email: payload?.email }),
+    body: JSON.stringify({ link_only: true }),
   })
   return parseJson(response)
 }
@@ -49,6 +49,14 @@ export async function resendHouseholdInvitation(invitationId) {
 
 export async function revokeHouseholdInvitation(invitationId) {
   const response = await fetchJsonWithAuth(`/api/household/invitations/${encodeURIComponent(invitationId)}/revoke`, {
+    method: 'POST',
+    headers: { Accept: 'application/json' },
+  })
+  return parseJson(response)
+}
+
+export async function renewHouseholdInvitationLink(invitationId) {
+  const response = await fetchJsonWithAuth(`/api/household/invitations/${encodeURIComponent(invitationId)}/new-link`, {
     method: 'POST',
     headers: { Accept: 'application/json' },
   })
