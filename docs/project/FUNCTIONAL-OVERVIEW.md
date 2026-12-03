@@ -669,3 +669,6 @@ De oorspronkelijke uitnodiger krijgt in Meldingen een persoonlijke melding bij s
 
 ### Persoonlijke winkelkoppelingen (PR #740)
 Reguliere leden kunnen via Instellingen hun eigen digitale winkelkoppelingen gebruiken. AH-status en persoonlijke Jumbo/Lidl-importdatums zijn aan het ingelogde lid gebonden; gedeelde bonnen behouden de bestaande huishoudelijke ontdubbeling. Kijkers krijgen geen schrijfroute. De bestaande beheerderskoppeling blijft voorlopig behouden als legacy-huishoudkoppeling; overdracht naar een persoonlijke eigenaar vereist afzonderlijke veilige afhandeling. Het digitale overzicht leest geen legacy-klantenkaartreferenties.
+
+### Inzage huishoudinstellingen (PR #740)
+Winkelimport en Huishoudautomatisering zijn ook voor reguliere leden met household_settings.view toegankelijk. De bestaande servergestuurde beheerrechten blijven bepalend voor wijzigingen; de bediening voor opslaan blijft uitgeschakeld zonder beheerrecht. Overige instellingen worden afzonderlijk gecontroleerd op veilige inzage.

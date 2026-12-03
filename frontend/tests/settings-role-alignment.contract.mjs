@@ -15,8 +15,8 @@ function settingsTile(key) {
 
 assert.equal(
   settingsTile('store-import').permission,
-  'household_settings.manage',
-  'Winkelimport moet household_settings.manage gebruiken',
+  'household_settings.view',
+  'Winkelimport gebruikt inzagerechten; wijzigen blijft afzonderlijk beschermd',
 )
 assert.notEqual(
   settingsTile('store-import').permission,
