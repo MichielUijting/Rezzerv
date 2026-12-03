@@ -221,7 +221,7 @@ test.describe('Autorisatiegestuurde disabled-state', () => {
 
   test('beheerder kan naam, rol, uitnodiging en leden via actiebuttons muteren', async ({ page }) => {
     const consoleErrors = attachConsoleErrorCollector(page)
-    await seedSession(page, { 'household_settings.manage': true, 'members.manage': true, 'roles.manage': true }, 'admin')
+    await seedSession(page, { 'household_settings.view': true, 'household_settings.manage': true, 'members.manage': true, 'roles.manage': true }, 'admin')
     const calls = await mockHouseholdScreen(page, { isAdmin: true })
     await page.goto('/instellingen/huishouden')
 
