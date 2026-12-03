@@ -69,6 +69,7 @@ assert.match(router, /shouldOfferStoreConnectionOnboarding\(completedOnboarding\
 assert.match(router, /path: '\/onboarding\/winkels', element: <Protected><OnboardingStoresRoute/)
 assert.equal(hasStoreOnboardingToResume({ available: true, personal: true, pending: true, selected: [], results: {} }), true)
 assert.equal(hasStoreOnboardingToResume({ available: true, personal: true, pending: false, selected: [], results: {} }), false)
+assert.match(router, /progress\.personal !== true \|\| progress\.pending === true/)
 assert.match(router, /<StoreConnectionsPage onboardingMode onFinish=/)
 assert.match(router, /hasStoreOnboardingToResume\(progress\)/)
 assert.match(onboarding, /onUseCaseSelected\?\.\(updated\)/)

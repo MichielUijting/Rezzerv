@@ -104,6 +104,10 @@ def update_store_selection(conn, household_id: str, selected: list[str], *, user
     state = read_store_onboarding(conn, owner, user_id=user_id)
     if not state["available"]:
         raise ValueError("Deze winkelonboarding is niet actief voor dit huishouden")
+    if user_id is not None and not state["pending"]:
+        if set(selected) == set(state["selected"]):
+            return state
+        raise ValueError("De onboarding is afgerond. Gebruik Winkelkoppelingen in Instellingen.")
     if len(selected) != len(set(selected)) or any(code not in STORE_CODES for code in selected):
         raise ValueError("Ongeldige winkelkeuze")
     # A confirmed success cannot be silently removed or retried.
