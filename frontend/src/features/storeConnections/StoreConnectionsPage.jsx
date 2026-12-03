@@ -68,6 +68,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
   const [storeOnboardingBusy, setStoreOnboardingBusy] = useState(false)
   const [personalImportWaiting, setPersonalImportWaiting] = useState(false)
   const lidlOnboardingQueueIdRef = useRef(null)
+  const resumedPersonalRunRef = useRef('')
   const lastStoreAttemptRef = useRef('')
   const nativeAutoOpenedRef = useRef('')
   const [connectionHelpOpen, setConnectionHelpOpen] = useState(() => new URLSearchParams(window.location.search).has('ah'))
@@ -409,6 +410,34 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       return false
     }
   }
+
+
+  // A reloaded invitation onboarding resumes an already scanned personal run.
+  // Never create another retailer run or reopen the shop just to wait for Kassa.
+  useEffect(() => {
+    if (!onboardingMode || !storeOnboarding?.personal || !storeOnboarding.pending ||
+        activeProvider || personalImportWaiting || storeOnboardingBusy) return undefined
+    const unfinished = (storeOnboarding.selected || []).find(code =>
+      ['jumbo', 'lidl'].includes(code) && storeOnboarding.results?.[code] == null)
+    if (!unfinished) return undefined
+    let cancelled = false
+    async function resumeConfirmedHistory() {
+      try {
+        const progress = await fetchJson('/api/receipts/retailers/personal-history/progress?provider=' +
+          encodeURIComponent(unfinished))
+        if (cancelled || progress?.scan_complete !== true || !progress?.run_id) return
+        const key = unfinished + ':' + progress.run_id
+        if (resumedPersonalRunRef.current === key) return
+        resumedPersonalRunRef.current = key
+        await markOnboardingStoreResult(unfinished, progress.total > 0 ? 'success' : 'empty',
+          progress.queue_id, progress.run_id)
+      } catch {
+        // The user can retry from the persisted server state after a read failure.
+      }
+    }
+    void resumeConfirmedHistory()
+    return () => { cancelled = true }
+  }, [onboardingMode, storeOnboarding, activeProvider, personalImportWaiting, storeOnboardingBusy])
 
   // Checkbox clicks never call the backend, open a browser or navigate.
   function chooseOnboardingStore(provider, checked) {
@@ -1261,8 +1290,12 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
               }
             }
             if (onboardingMode) {
+              // Close the native retailer handoff after safe receipt transfer.
+              // Personal Kassa processing may continue while Inhuis is visible.
+              if (storeOnboarding?.personal) finishNative()
               const saved = await markOnboardingStoreResult('lidl', lidlCounts.queued ? 'success' : 'empty',
-                lidlOnboardingQueueIdRef.current, lidlOnboardingRun.id, finishNative)
+                lidlOnboardingQueueIdRef.current, lidlOnboardingRun.id,
+                storeOnboarding?.personal ? null : finishNative)
               if (!saved) throw new Error('Lidl-onboarding is niet bevestigd.')
             } else finishNative()
           } catch (error) {

@@ -4,7 +4,7 @@ import {
   shouldOfferStoreConnectionOnboarding,
   filterOnboardingReceiptStores,
   hasStoreOnboardingToResume,
-  nextStoreForOnboarding, skipStoreForOnboarding,
+  nextStoreForOnboarding, skipStoreForOnboarding, awaitPersonalHistoryCompletion,
 } from '../src/features/onboarding/onboardingStoreConnections.js'
 import { detectMobileRetailerEnvironment } from '../src/features/storeConnections/retailerMobileEnvironment.js'
 
@@ -347,3 +347,33 @@ assert.match(connections, /await awaitPersonalHistoryCompletion\(provider, runId
 assert.match(connections, /setPersonalImportWaiting\(true\)/)
 assert.match(connections, /personalImportWaiting \|\| isLoading/)
 assert.match(personalClient, /progress\.queue_completed === true/)
+
+// A completed personal run resumes after reload; browser acknowledgement alone does not.
+assert.match(connections, /resumedPersonalRunRef/)
+assert.match(connections, /async function resumeConfirmedHistory\(\)/)
+assert.match(connections, /await markOnboardingStoreResult\(unfinished, progress\.total > 0 \? 'success' : 'empty'/)
+const reportSteps = [
+  { run_id: 'run-1', scan_complete: true, processed: 1, total: 2, review_required: 0, queue_completed: false },
+  { run_id: 'run-1', scan_complete: true, processed: 2, total: 2, review_required: 0, queue_completed: true, queue_id: 'queue-1' },
+]
+const progressSeen = []
+const finished = await awaitPersonalHistoryCompletion('jumbo', 'run-1', {
+  attempts: 2, delay: async () => {},
+  fetchProgress: async () => reportSteps.shift(),
+  onProgress: item => progressSeen.push(item.processed),
+})
+assert.deepEqual(progressSeen, [1, 2])
+assert.equal(finished.queue_id, 'queue-1')
+await assert.rejects(
+  () => awaitPersonalHistoryCompletion('lidl', 'run-2', {
+    attempts: 1, fetchProgress: async () => ({
+      run_id: 'run-2', scan_complete: true, processed: 0, total: 1,
+      review_required: 1, queue_completed: false,
+    }),
+  }), /Controleer eerst de kassabonnen/)
+await assert.rejects(
+  () => awaitPersonalHistoryCompletion('lidl', 'run-2', {
+    attempts: 1, fetchProgress: async () => ({
+      run_id: 'another-run', scan_complete: true, processed: 1, total: 1, queue_completed: true,
+    }),
+  }), /niet meer actueel/)

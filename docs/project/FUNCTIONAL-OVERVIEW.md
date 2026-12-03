@@ -672,3 +672,6 @@ Reguliere leden kunnen via Instellingen hun eigen digitale winkelkoppelingen geb
 
 ### Inzage huishoudinstellingen (PR #740)
 Winkelimport en Huishoudautomatisering zijn ook voor reguliere leden met household_settings.view toegankelijk. De bestaande servergestuurde beheerrechten blijven bepalend voor wijzigingen; de bediening voor opslaan blijft uitgeschakeld zonder beheerrecht. Overige instellingen worden afzonderlijk gecontroleerd op veilige inzage.
+
+### Hervatten van persoonlijke bonimport na onderbreking (PR #740)
+Bij heropenen van persoonlijke winkelonboarding controleert Inhuis eerst read-only of er een eerder afgeronde winkelhistorie-scan bestaat die nog wacht op canonieke Kassa-verwerking. Alleen diezelfde gebruikers- en huishoudgebonden run wordt gevolgd; er wordt niet opnieuw bij de winkel ingelogd, geen nieuwe scan gestart en geen dubbel bonrecord aangemaakt. Bij voltooiing kan de bestaande onboardingresultaatroute de volgende geselecteerde winkel starten.
