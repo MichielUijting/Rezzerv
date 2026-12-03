@@ -110,7 +110,8 @@ function BulkAssignModal({ open, groups, onClose, onSave, busy }) {
 
 export default function SettingsArticleGroupsPage() {
   const householdId = useMemo(() => getActiveHouseholdId(), [])
-  const mayManageDefaults = useMemo(() => canManageDefaults(), [])
+  const canManage = Boolean(getAuthContext()?.permissions?.['article_groups.manage'])
+  const mayManageDefaults = useMemo(() => canManage && canManageDefaults(), [canManage])
   const [groups, setGroups] = useState([])
   const [articles, setArticles] = useState([])
   const [defaults, setDefaults] = useState({})
@@ -219,6 +220,7 @@ export default function SettingsArticleGroupsPage() {
     && visibleArticleIds.every((id) => selectedArticleIds.includes(id))
 
   function toggleAllVisibleGroups() {
+    if (!canManage) return
     const visibleSet = new Set(selectableVisibleGroupIds)
     if (allVisibleGroupsSelected) {
       setSelectedGroupIds((current) => current.filter((id) => !visibleSet.has(id)))
@@ -228,6 +230,7 @@ export default function SettingsArticleGroupsPage() {
   }
 
   function toggleAllVisibleArticles() {
+    if (!canManage) return
     const visibleSet = new Set(visibleArticleIds)
     if (allVisibleArticlesSelected) {
       setSelectedArticleIds((current) => current.filter((id) => !visibleSet.has(id)))
@@ -281,6 +284,7 @@ export default function SettingsArticleGroupsPage() {
   }
 
   async function saveGroupName(group, name) {
+    if (!canManage) return
     const trimmed = String(name || '').trim()
     if (!trimmed || trimmed === group.name) return
     setSaving(true)
@@ -297,6 +301,7 @@ export default function SettingsArticleGroupsPage() {
   }
 
   async function changeArticleGroup(articleId, groupId) {
+    if (!canManage) return
     setSaving(true)
     try {
       await requestJson(`/api/household-articles/${encodeURIComponent(articleId)}/article-group`, {
@@ -311,6 +316,7 @@ export default function SettingsArticleGroupsPage() {
   }
 
   async function addGroup(name) {
+    if (!canManage) return
     setSaving(true)
     try {
       await requestJson('/api/article-groups', { method: 'POST', body: JSON.stringify({ household_id: householdId, name: name.trim() }) })
@@ -325,6 +331,7 @@ export default function SettingsArticleGroupsPage() {
   }
 
   async function deleteSelectedGroups() {
+    if (!canManage) return
     setSaving(true)
     try {
       for (const groupId of selectedGroupIds) {
@@ -341,6 +348,7 @@ export default function SettingsArticleGroupsPage() {
   }
 
   async function bulkAssign(groupId) {
+    if (!canManage) return
     setSaving(true)
     try {
       for (const articleId of selectedArticleIds) await changeArticleGroup(articleId, groupId)
@@ -376,7 +384,8 @@ export default function SettingsArticleGroupsPage() {
     <AppShell title="Artikelgroepen" showExit={false}>
       <Card className="rz-settings-spaces-card">
         <div style={{ display: 'grid', gap: 24, width: '100%' }} data-testid="settings-article-groups-page">
-          <h2 style={{ margin: 0, fontSize: 20 }}>Beheer Artikelgroepen</h2>
+          <h2 style={{ margin: 0, fontSize: 20 }}>Artikelgroepen</h2>
+          {!canManage ? <p data-testid="article-groups-read-only">Je kunt de Artikelgroepen bekijken en exporteren. Alleen een beheerder kan deze indeling wijzigen.</p> : null}
 
           <section style={{ display: 'grid', gap: 18 }}>
             <strong>Artikelgroepen</strong>
@@ -390,7 +399,7 @@ export default function SettingsArticleGroupsPage() {
               <thead>
                 <tr className="rz-table-header">
                   <ResizableHeaderCell columnKey="select" widths={groupColumnWidths} onStartResize={startGroupResize}>
-                    <input type="checkbox" style={greenCheckboxStyle} checked={allVisibleGroupsSelected} disabled={selectableVisibleGroupIds.length === 0} onChange={toggleAllVisibleGroups} aria-label="Selecteer alle zichtbare selecteerbare Artikelgroepen" />
+                    <input type="checkbox" style={greenCheckboxStyle} checked={allVisibleGroupsSelected} disabled={!canManage || selectableVisibleGroupIds.length === 0} onChange={toggleAllVisibleGroups} aria-label="Selecteer alle zichtbare selecteerbare Artikelgroepen" />
                   </ResizableHeaderCell>
                   <ResizableHeaderCell columnKey="name" widths={groupColumnWidths} onStartResize={startGroupResize}>Artikelgroep</ResizableHeaderCell>
                   <ResizableHeaderCell columnKey="articles" widths={groupColumnWidths} onStartResize={startGroupResize} className="rz-num">Aantal artikelen</ResizableHeaderCell>
@@ -410,8 +419,8 @@ export default function SettingsArticleGroupsPage() {
                   const deletable = groupArticles.length === 0
                   return (
                     <tr key={group.id} className={String(selectedGroupId) === String(group.id) ? 'rz-row-selected' : ''} onDoubleClick={() => setSelectedGroupId(String(group.id))}>
-                      <td><input type="checkbox" style={greenCheckboxStyle} checked={selectedGroupIds.includes(String(group.id))} disabled={!deletable} onChange={() => setSelectedGroupIds((current) => current.includes(String(group.id)) ? current.filter((id) => id !== String(group.id)) : [...current, String(group.id)])} /></td>
-                      <td><input className="rz-input rz-inline-input" defaultValue={group.name} onBlur={(event) => saveGroupName(group, event.target.value)} /></td>
+                      <td><input type="checkbox" style={greenCheckboxStyle} checked={selectedGroupIds.includes(String(group.id))} disabled={!deletable || !canManage} onChange={() => setSelectedGroupIds((current) => current.includes(String(group.id)) ? current.filter((id) => id !== String(group.id)) : [...current, String(group.id)])} /></td>
+                      <td><input className="rz-input rz-inline-input" defaultValue={group.name} disabled={!canManage} onBlur={(event) => saveGroupName(group, event.target.value)} /></td>
                       <td className="rz-num">{groupArticles.length}</td>
                       <td style={{ textAlign: 'center' }}><input type="checkbox" style={greenCheckboxStyle} checked={directChecked} disabled={!mayManageDefaults || saving || groupArticles.length === 0} onChange={(event) => setGroupHandling(group.id, event.target.checked)} aria-label={`Directe consumptie Artikelgroep ${group.name}`} /></td>
                     </tr>
@@ -421,8 +430,8 @@ export default function SettingsArticleGroupsPage() {
             </Table>
             {groupPageCount > 1 ? <Pagination page={currentGroupPage} pageCount={groupPageCount} onPageChange={setGroupPage} /> : null}
             <div className="rz-stock-table-actions" style={{ justifyContent: 'flex-end', gap: 12 }}>
-              <Button type="button" variant="secondary" onClick={deleteSelectedGroups} disabled={saving || selectedGroupIds.length === 0}>Verwijderen</Button>
-              <Button type="button" onClick={() => setGroupModalOpen(true)} disabled={saving}>Toevoegen Artikelgroep</Button>
+              <Button type="button" variant="secondary" onClick={deleteSelectedGroups} disabled={!canManage || saving || selectedGroupIds.length === 0}>Verwijderen</Button>
+              <Button type="button" onClick={() => setGroupModalOpen(true)} disabled={!canManage || saving}>Toevoegen Artikelgroep</Button>
             </div>
           </section>
 
@@ -439,7 +448,7 @@ export default function SettingsArticleGroupsPage() {
               <thead>
                 <tr className="rz-table-header">
                   <ResizableHeaderCell columnKey="select" widths={articleColumnWidths} onStartResize={startArticleResize}>
-                    <input type="checkbox" style={greenCheckboxStyle} checked={allVisibleArticlesSelected} disabled={visibleArticleIds.length === 0} onChange={toggleAllVisibleArticles} aria-label="Selecteer alle zichtbare huishoudartikelen" />
+                    <input type="checkbox" style={greenCheckboxStyle} checked={allVisibleArticlesSelected} disabled={!canManage || visibleArticleIds.length === 0} onChange={toggleAllVisibleArticles} aria-label="Selecteer alle zichtbare huishoudartikelen" />
                   </ResizableHeaderCell>
                   <ResizableHeaderCell columnKey="article" widths={articleColumnWidths} onStartResize={startArticleResize}>Artikel</ResizableHeaderCell>
                   <ResizableHeaderCell columnKey="group" widths={articleColumnWidths} onStartResize={startArticleResize}>Artikelgroep</ResizableHeaderCell>
@@ -455,9 +464,9 @@ export default function SettingsArticleGroupsPage() {
               <tbody>
                 {visibleArticles.length === 0 ? <tr><td colSpan={4}>{loading ? 'Huishoudartikelen laden…' : 'Geen huishoudartikelen gevonden.'}</td></tr> : pageArticles.map((article) => (
                   <tr key={article.id} className={selectedArticleIds.includes(String(article.id)) ? 'rz-row-selected' : ''}>
-                    <td><input type="checkbox" style={greenCheckboxStyle} checked={selectedArticleIds.includes(String(article.id))} onChange={() => setSelectedArticleIds((current) => current.includes(String(article.id)) ? current.filter((id) => id !== String(article.id)) : [...current, String(article.id)])} /></td>
+                    <td><input type="checkbox" style={greenCheckboxStyle} checked={selectedArticleIds.includes(String(article.id))} disabled={!canManage} onChange={() => setSelectedArticleIds((current) => current.includes(String(article.id)) ? current.filter((id) => id !== String(article.id)) : [...current, String(article.id)])} /></td>
                     <td>{article.article_name || 'Onbekend artikel'}</td>
-                    <td><select className="rz-input rz-inline-input" value={article.article_group_id || ''} onChange={(event) => changeArticleGroup(article.id, event.target.value)} disabled={saving}><option value="">{UNASSIGNED_LABEL}</option>{sortedGroups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</select></td>
+                    <td><select className="rz-input rz-inline-input" value={article.article_group_id || ''} onChange={(event) => changeArticleGroup(article.id, event.target.value)} disabled={!canManage || saving}><option value="">{UNASSIGNED_LABEL}</option>{sortedGroups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</select></td>
                     <td style={{ textAlign: 'center' }}><input type="checkbox" style={greenCheckboxStyle} checked={normalizeHandling(defaults[String(article.id)]) === DIRECT_CONSUMPTION} disabled={!mayManageDefaults || saving} onChange={(event) => setArticleHandling(article.id, event.target.checked)} aria-label={`Directe consumptie ${article.article_name || 'huishoudartikel'}`} /></td>
                   </tr>
                 ))}
@@ -466,15 +475,15 @@ export default function SettingsArticleGroupsPage() {
             {articlePageCount > 1 ? <Pagination page={currentArticlePage} pageCount={articlePageCount} onPageChange={setArticlePage} /> : null}
             <div className="rz-stock-table-actions" style={{ justifyContent: 'flex-end', gap: 12, flexWrap: 'wrap' }}>
               <Button type="button" variant="secondary" onClick={exportArticles} disabled={loading}>Exporteren</Button>
-              <Button type="button" variant="secondary" onClick={() => setBulkModalOpen(true)} disabled={saving || selectedArticleIds.length === 0}>Toewijzen aan Artikelgroep</Button>
+              <Button type="button" variant="secondary" onClick={() => setBulkModalOpen(true)} disabled={!canManage || saving || selectedArticleIds.length === 0}>Toewijzen aan Artikelgroep</Button>
               <Button type="button" variant="secondary" onClick={() => bulkAssign('')} disabled={saving || selectedArticleIds.length === 0}>Verwijderen</Button>
             </div>
           </section>
         </div>
       </Card>
 
-      <GroupModal open={groupModalOpen} onClose={() => setGroupModalOpen(false)} onSave={addGroup} busy={saving} />
-      <BulkAssignModal open={bulkModalOpen} groups={sortedGroups} onClose={() => setBulkModalOpen(false)} onSave={bulkAssign} busy={saving} />
+      <GroupModal open={canManage && groupModalOpen} onClose={() => setGroupModalOpen(false)} onSave={addGroup} busy={saving} />
+      <BulkAssignModal open={canManage && bulkModalOpen} groups={sortedGroups} onClose={() => setBulkModalOpen(false)} onSave={bulkAssign} busy={saving} />
     </AppShell>
   )
 }

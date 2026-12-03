@@ -29,6 +29,11 @@ assert.notEqual(
   'Winkelimport mag niet catalog.manage gebruiken',
 )
 assert.equal(
+  settingsTile('article-groups').permission,
+  'household_settings.view',
+  'Artikelgroepen moet voor reguliere leden leesbaar zijn zonder beheerrechten',
+)
+assert.equal(
   settingsTile('locations').permission,
   'household_settings.view',
   'Locaties moet voor reguliere leden leesbaar zijn zonder locaties te mogen wijzigen',

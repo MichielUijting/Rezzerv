@@ -91,7 +91,7 @@ const SETTINGS_TILES = [
     title: 'Artikelgroepen',
     description: 'Beheer je eigen indeling van voorraadartikelen',
     to: '/instellingen/artikelgroepen',
-    permission: 'article_groups.manage',
+    permission: 'household_settings.view',
     relevance: 'inventory',
     section: 'usage',
     scope: 'household',
