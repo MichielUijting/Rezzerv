@@ -61,3 +61,35 @@ def test_invalid_offset_is_rejected_by_real_ah_connector():
     with pytest.raises(ValueError, match="Ongeldige AH-bonnenpagina"):
         client.list_receipts(session, offset=-1)
     client.close()
+
+
+def test_only_full_initial_history_can_persist_personal_onboarding_proof(monkeypatch, tmp_path):
+    from contextlib import contextmanager
+    from app.services import ah_receipt_sync_service as sync
+    from app.services import store_onboarding_progress_service as onboarding
+
+    class Engine:
+        @contextmanager
+        def begin(self):
+            yield object()
+
+    class Client:
+        def list_receipts(self, session, *, limit, offset=0):
+            return session, []
+
+    proof_calls = []
+    monkeypatch.setattr(sync, "get_ah_session", lambda *_args, **_kwargs: "session")
+    monkeypatch.setattr(sync, "save_ah_session", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(sync, "get_known_ah_receipt_ids", lambda *_args, **_kwargs: set())
+    monkeypatch.setattr(sync, "touch_ah_sync", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(sync, "ah_session_status", lambda *_args, **_kwargs: {"last_sync_at": None})
+    monkeypatch.setattr(onboarding, "confirm_personal_ah_sync",
+                        lambda *_args: proof_calls.append("confirmed"))
+
+    sync.sync_ah_receipts(Engine(), tmp_path, household_id="home",
+                          user_id="member-1", client=Client(), limit=100)
+    assert proof_calls == [], "An incremental first-page scan cannot prove full history"
+
+    sync.sync_ah_receipts(Engine(), tmp_path, household_id="home",
+                          user_id="member-1", client=Client(), full_history=True)
+    assert proof_calls == ["confirmed"], "An empty but fully paginated personal history is valid"

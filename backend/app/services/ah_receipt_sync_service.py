@@ -226,7 +226,7 @@ def sync_ah_receipts(
         else:
             touch_ah_sync(engine, household_id, **({"user_id": user_id} if user_id is not None else {}))
 
-        if user_id is not None and not errors and len(imported) == len(pending):
+        if user_id is not None and full_history and not errors and len(imported) == len(pending):
             from app.services.store_onboarding_progress_service import confirm_personal_ah_sync
             with engine.begin() as conn:
                 confirm_personal_ah_sync(conn, household_id, user_id)
