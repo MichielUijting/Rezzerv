@@ -1,0 +1,77 @@
+# PR #740 – uitnodigingen, persoonlijke winkelimport en autorisatie
+
+**Status:** implementatiecontract. Deze tekst is geen acceptatie- of runtimebewijs.
+**Risicoklasse:** L. Definitieve vrijgave vereist de normale/preflightchecks,
+F7 exact-candidate en een lokale PO-proef volgens de repositoryregels.
+
+## Uitnodigingen
+
+- `start.bat` gebruikt de bestaande origin-resolver, gebaseerd op de private
+  Tailscale Serve-configuratie. Een expliciete geldige HTTPS-origin heeft
+  voorrang; de applicatie configureert geen publieke Tailscale Funnel.
+- De backend weigert een `link_only`-uitnodiging **vóór** een databasewrite
+  wanneer geen valide HTTPS-uitnodigingsadres is ingesteld.
+- Meerdere onafhankelijke uitnodigingen mogen naast elkaar geldig zijn.
+  De token zelf wordt niet blijvend plaintext in de database opgeslagen.
+- Acceptatie en werkelijk ongebruikt verlopen schrijven ieder via de bestaande
+  idempotente lifecycle hoogstens één persoonlijke melding voor de uitnodiger.
+- De bestaande onderhoudsbeveiligde achtergrondcyclus verwerkt vervaldatums
+  periodiek zonder actief verzoek van de uitnodiger, los van AH-autoimport.
+
+## Persoonlijke digitale winkelverbindingen
+
+- Een nieuw uitgenodigd regulier lid start alleen zijn of haar eigen
+  eenmalige onboarding, met server-side voortgang per gebruiker/huishouden.
+- AH OAuth-verbindingen en accountcheckpoint zijn persoonlijk. Een nieuwe
+  expliciete OAuth-login reset het persoonlijke importbewijs en boncheckpoint;
+  een reguliere tokenverversing doet dit niet.
+- Jumbo en Lidl gebruiken een server-side gebonden persoonlijke run-ID,
+  geautoriseerde wachtrij-ID's en voltooiingsbewijs uit de canonieke Kassa.
+  Er is geen succesvol onboardingsresultaat zolang daarin niet alle bonnen
+  de vereiste verwerkingsstatus hebben bereikt.
+- Voor Lidl geeft `GET /api/receipts/retailers/lidl/import-window`
+  afzonderlijk `can_manage` en `personal_import` terug. De frontend
+  beslist via `personal_import`, niet via een veronderstelde rol.
+- `GET /api/receipts/retailers/import-queue/status` laat voor een persoonlijke
+  import alleen wachtrij-ID's zien waarvoor het huidige lid een eigen
+  `personal_retailer_history_queue`-relatie heeft.
+- `GET /api/receipts/retailers/history-progress` blijft de gedeelde bon- en
+  voorraadstatistieken tonen, maar gebruikt bij persoonlijke verbindingen
+  alleen de huidige eigenaar voor importwachtrijstatistieken.
+- Bij rolwijziging blijft een bestaande persoonlijke winkelidentiteit en
+  historie persoonsgebonden. Legacy-beheerderscredentials worden niet
+  automatisch overgenomen, vermengd of van eigenaar veranderd.
+
+## Gedeelde import en huishoudinstellingen
+
+- De oude `/api/store-connections`-routes zijn beheergebonden. Een
+  `latest-batch`-opvraag vereist huishoudbeheerder en filtert op het
+  werkelijk geautoriseerde huishouden.
+- Legacy `/api/purchase-import-batches/{id}` en de oude
+  `/api/purchase-import-lines/{id}`-lees- en schrijfroutes gebruiken de
+  actuele sessie en het huishouden uit de betreffende batch. De bestaande
+  functionele rechten van leden blijven behouden, maar Kijkers kunnen
+  geen importregels muteren.
+- Huishoudleden kunnen de toepasselijke huishoudinstellingen bekijken,
+  zonder toegang tot het gedetailleerde persoonlijke rolwijzigingslogboek.
+  Het afzonderlijke `/api/household/role-audit` vereist beheerdersrol.
+
+## Visuele presentatie
+
+- Centrale thumbnails en detailoverlay blijven de bronnen voor de
+  representatieve artikelfoto. Geen willekeurige gelijknamige match.
+- De selectievakjes voor de gehele desktop-tabel hebben overal dezelfde
+  formulering. Mobiele 'Deze pagina'-selectie raakt alleen de zichtbare pagina.
+- Bestaande filters, bulkacties, paginering en CSV-export blijven apart
+  testbaar in Voorraad, Bijna op en Winkelen.
+
+## Acceptatie en beperkingen
+
+De contracttests onder `backend/tests/test_personal_*`,
+`backend/tests/test_legacy_*`, de uitnodigingstests en de
+relevante `frontend/tests/*.contract.mjs` bewaken regressies.
+Dit garandeert niet dat een werkelijk extern toestel de Tailscale Serve-origin
+kan bereiken of dat een echt AH/Jumbo/Lidl-account op de testdag succesvol
+bonnen teruglevert. Die proef vergt de werkende, niet-destructief bewaarde
+lokale runtime en afzonderlijk bewijs. Een Draft-groene check van een eerdere
+SHA geldt nooit als F7-bewijs voor de definitieve kandidaat.
