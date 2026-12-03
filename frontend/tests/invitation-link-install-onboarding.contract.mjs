@@ -50,6 +50,7 @@ assert.match(settings, /isBusy \|\| !invitationOrigin/)
 for (const bad of ['', 'http://example.test', 'http://100.64.1.2:5174', 'http://localhost:5174', 'http://localhost.localdomain', 'http://127.1', 'http://2130706433', 'http://[::1]', 'http://[::ffff:127.0.0.1]', 'http://0.0.0.0', 'https://user:secret@example.test', 'https://example.test/path', 'javascript:alert(1)']) {
   assert.equal(normalizeInvitationOrigin(bad), '', bad)
   assert.equal(invitationLinkFromToken('test-token', bad), '', bad)
+  assert.equal(invitationNetworkHint(bad), '', bad)
 }
 assert.equal(invitationLinkFromToken('test-token', 'https://node.example.ts.net'), 'https://node.example.ts.net/uitnodiging/test-token')
 assert.equal(invitationLinkFromToken('test-token', 'https://inhuis.example.test/'), 'https://inhuis.example.test/uitnodiging/test-token')

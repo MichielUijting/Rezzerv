@@ -330,10 +330,10 @@ def run() -> int:
                 listed = admin.get("/api/household/invitations")
                 assert listed.json()["invitation_base_url"] == "https://inhuis.example.test"
             assert first_link_token not in listed.text
-            with patch.dict("os.environ", {"REZZERV_INVITATION_BASE_URL": "", "REZZERV_INVITATION_AUTO_BASE_URL": "http://100.64.1.2:5174"}):
+            with patch.dict("os.environ", {"REZZERV_INVITATION_BASE_URL": "", "REZZERV_INVITATION_AUTO_BASE_URL": "https://node.example.ts.net"}):
                 assert admin.get("/api/household/invitations").json()["invitation_base_url"] == "https://node.example.ts.net"
             for invalid in ("http://example.test", "http://100.64.1.2:5174", "http://localhost:5174", "http://127.0.0.1:5174", "http://127.1", "http://2130706433", "http://[::1]", "http://[::ffff:127.0.0.1]", "https://user:secret@example.test", "https://example.test/path", "javascript:alert(1)"):
-                with patch.dict("os.environ", {"REZZERV_INVITATION_BASE_URL": invalid, "REZZERV_INVITATION_AUTO_BASE_URL": "http://100.64.1.2:5174"}):
+                with patch.dict("os.environ", {"REZZERV_INVITATION_BASE_URL": invalid, "REZZERV_INVITATION_AUTO_BASE_URL": "https://node.example.ts.net"}):
                     assert configured_invitation_base_url() == ""
             with patch.dict("os.environ", {"REZZERV_INVITATION_BASE_URL": "", "REZZERV_INVITATION_AUTO_BASE_URL": ""}):
                 assert configured_invitation_base_url() == ""

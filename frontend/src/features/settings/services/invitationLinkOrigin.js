@@ -22,13 +22,14 @@ export function invitationLinkFromToken(token, origin) {
 }
 
 export function invitationNetworkHint(origin) {
-  if (!origin) return ''
-  const url = new URL(origin)
+  const validated = normalizeInvitationOrigin(origin)
+  if (!validated) return ''
+  const url = new URL(validated)
   const host = url.hostname.toLowerCase().replace(/\.$/, '')
   if (/^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host) || host.endsWith('.ts.net')) {
     return 'De ontvanger moet via Tailscale toegang hebben tot deze Inhuis-server.'
   }
-  if (url.protocol === 'http:' || /^192\.168\.|^10\.|^172\.(?:1[6-9]|2\d|3[01])\./.test(host)) {
+  if (/^192\.168\.|^10\.|^172\.(?:1[6-9]|2\d|3[01])\./.test(host)) {
     return 'De ontvanger moet toegang hebben tot het netwerk van deze Inhuis-server.'
   }
   return 'De ontvanger moet de Inhuis-server via dit adres kunnen bereiken.'
