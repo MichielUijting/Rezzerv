@@ -276,4 +276,62 @@ test.describe('Autorisatiegestuurde disabled-state', () => {
     expect(status).toBe(403)
     expect(calls.forbidden).toBe(1)
   })
+
+  test('gebruiker kan Functionaliteiten inzien maar niet configureren', async ({ page }) => {
+    await seedSession(page, { 'household_settings.view': true }, 'member')
+    await page.route('**/api/onboarding/capabilities', route => route.fulfill({ json: {
+      household_id: HOUSEHOLD_ID, onboarding_status: 'completed',
+      active_use_cases: ['wat_inhuis'], can_manage: false,
+      product_configuration: {
+        inventory_tracking_level: 'quantity', location_tracking_level: 'global',
+        unpacking_enabled: false, shopping_enabled: true, almost_out_enabled: true,
+        receipt_processing_enabled: true,
+      },
+    } }))
+    await page.goto('/instellingen/mogelijkheden')
+    await expect(page.getByTestId('settings-capabilities-page')).toBeVisible()
+    await expect(page.getByTestId('capabilities-read-only')).toBeVisible()
+    await expect(page.getByTestId('workflow-location-level')).toBeDisabled()
+    await expect(page.getByTestId('workflow-preferences-save')).toBeDisabled()
+    await expect(page.getByTestId('capability-add-inhuis_halen')).toHaveCount(0)
+    await expect(page.getByTestId('capability-inactive-inhuis_halen')).toBeVisible()
+  })
+
+  test('gebruiker kan Artikelgroepen inzien en exporteren maar niet wijzigen', async ({ page }) => {
+    await seedSession(page, { 'household_settings.view': true }, 'member')
+    await page.route(/\/api\/article-groups(?:\?.*)?$/, route => route.fulfill({
+      json: { items: [{ id: 'group-one', name: 'Koelkast' }] },
+    }))
+    await page.route(/\/api\/article-groups\/household-articles(?:\?.*)?$/, route => route.fulfill({
+      json: { items: [{ id: 'article-one', article_name: 'Melk', article_group_id: 'group-one' }] },
+    }))
+    await page.route(/\/api\/households\/1\/articles\/inventory-handling\/batch$/, route => route.fulfill({
+      json: { items: [{ id: 'article-one', default_inventory_handling: 'STOCK' }] },
+    }))
+    await page.goto('/instellingen/artikelgroepen')
+    await expect(page.getByTestId('settings-article-groups-page')).toBeVisible()
+    await expect(page.getByTestId('article-groups-read-only')).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Toevoegen Artikelgroep' })).toBeDisabled()
+    await expect(page.getByRole('button', { name: 'Exporteren' })).toBeVisible()
+    await expect(page.locator('tbody .rz-inline-input').first()).toBeDisabled()
+    await expect(page.locator('tbody select.rz-inline-input').first()).toBeDisabled()
+  })
+
+  test('gebruiker kan Locaties inzien en exporteren zonder mutatiebediening', async ({ page }) => {
+    await seedSession(page, { 'household_settings.view': true }, 'member')
+    await page.route('**/api/onboarding', route => route.fulfill({ json: {
+      onboarding_status: 'completed',
+      product_configuration: { inventory_tracking_level: 'quantity', location_tracking_level: 'global' },
+    } }))
+    await page.route('**/api/spaces', route => route.fulfill({
+      json: { items: [{ id: 'space-one', naam: 'Keuken', active: true, sublocation_count: 0 }] },
+    }))
+    await page.goto('/instellingen/locaties')
+    await expect(page.getByTestId('settings-locations-page')).toBeVisible()
+    await expect(page.getByTestId('locations-read-only')).toBeVisible()
+    await expect(page.getByLabel('Locatienaam Keuken')).toBeDisabled()
+    await expect(page.getByTestId('new-main-location-row')).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Exporteren' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Verwijderen' })).toBeDisabled()
+  })
 })
