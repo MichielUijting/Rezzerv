@@ -71,7 +71,7 @@ export function deriveReceiptConnectionOverview(existingRows, ahConnection, impo
         statusLabel: connected ? 'Gekoppeld' : 'Niet gekoppeld',
         typeLabel: connected ? 'Automatisch' : 'Direct koppelen',
         actionLabel: connected ? 'Bekijken' : 'Koppelen',
-        lastSyncLabel: connected ? legacy?.lastSyncLabel || '—' : '—',
+        lastSyncLabel: connected && ahConnection?.last_sync_at ? new Date(ahConnection.last_sync_at).toLocaleDateString('nl-NL') : '—',
       }
     }
     if (store.code === 'jumbo' || store.code === 'lidl') {

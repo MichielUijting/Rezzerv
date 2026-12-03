@@ -666,3 +666,6 @@ Catalogus blijft het centrale read-only overzicht voor het openen en beoordelen 
 
 ### Persoonlijke uitnodigingsmeldingen (PR #740)
 De oorspronkelijke uitnodiger krijgt in Meldingen een persoonlijke melding bij succesvolle acceptatie en bij ongebruikt verlopen. De lifecycle-transitie en melding worden in dezelfde transactie opgeslagen; intrekken of vervangen van een nog geldige link veroorzaakt geen verloopmelding. Bij ophalen van Meldingen worden verstreken uitnodigingen van het actieve huishouden bijgewerkt. Geen token of inloggegeven wordt in de melding opgenomen.
+
+### Persoonlijke winkelkoppelingen (PR #740)
+Reguliere leden kunnen via Instellingen hun eigen digitale winkelkoppelingen gebruiken. AH-status en persoonlijke Jumbo/Lidl-importdatums zijn aan het ingelogde lid gebonden; gedeelde bonnen behouden de bestaande huishoudelijke ontdubbeling. Kijkers krijgen geen schrijfroute. De bestaande beheerderskoppeling blijft voorlopig behouden als legacy-huishoudkoppeling; overdracht naar een persoonlijke eigenaar vereist afzonderlijke veilige afhandeling. Het digitale overzicht leest geen legacy-klantenkaartreferenties.

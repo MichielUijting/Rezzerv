@@ -93,3 +93,26 @@ def complete_personal_history(engine, household_id, user_id, provider, *, run_id
         """),{**params,"run_id":run_id,"ids":json.dumps(ids)})
     return {"run_id":run_id,"scan_complete":True,"queue_completed":all(item["status"]=="completed" for item in acknowledged),
             "staged_receipts":len(ids),"message":"De persoonlijke historie is gecontroleerd; ontvangen bonnen worden in Kassa verwerkt."}
+
+
+def personal_history_dates(engine, household_id, user_id):
+    """Report only the caller's successfully processed browser import dates."""
+    result = {"jumbo": None, "lidl": None}
+    with engine.connect() as conn:
+        for provider in result:
+            params = _identity(conn, household_id, user_id, provider)
+            value = conn.execute(text("""
+                SELECT MAX(CAST(rt.purchase_at AS date))
+                FROM personal_retailer_history_queue a
+                JOIN retailer_import_queue q ON q.id=a.queue_id
+                  AND q.household_id=a.household_id AND q.provider=a.provider
+                JOIN receipt_tables rt ON rt.raw_receipt_id=q.raw_receipt_id
+                  AND rt.household_id=a.household_id AND rt.deleted_at IS NULL
+                WHERE a.household_id=:household_id AND a.user_id=:user_id
+                  AND a.provider=:provider AND q.status='completed'
+                  AND rt.purchase_at IS NOT NULL
+                  AND LOWER(TRIM(COALESCE(rt.purchase_at_source, ''))) <> 'import_default'
+                  AND LOWER(TRIM(COALESCE(rt.parse_status, ''))) IN ('parsed', 'approved')
+            """), params).scalar_one_or_none()
+            result[provider] = value.isoformat() if value is not None else None
+    return result

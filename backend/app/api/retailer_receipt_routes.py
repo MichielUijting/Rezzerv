@@ -38,7 +38,7 @@ from app.services.picnic_account_secure_store import (
 
 from app.services.retailer_receipt_import_service import import_retailer_receipt
 from app.services.retailer_import_queue import stage_confirmed_receipts
-from app.services.personal_retailer_history_service import begin_personal_history, complete_personal_history
+from app.services.personal_retailer_history_service import begin_personal_history, complete_personal_history, personal_history_dates
 from app.services.retailer_receipt_import_dates import latest_retailer_import_dates
 from app.services.jumbo_history_import_service import (
     begin_jumbo_history, complete_jumbo_history,
@@ -216,7 +216,9 @@ def get_retailer_history_evidence(
 
 @router.get("/last-updated")
 def get_retailer_import_dates(authorization: Optional[str] = Header(None)):
-    household_id = _authorized_household_id(authorization)
+    household_id, scope = _ah_account_scope(authorization)
+    if scope:
+        return {"dates": personal_history_dates(engine, household_id, scope["user_id"])}
     return {"dates": latest_retailer_import_dates(engine, household_id=household_id)}
 
 
@@ -411,6 +413,8 @@ def _ah_account_scope(authorization: str | None) -> tuple[str, dict]:
         )
     if decision.allowed:
         return household_id, {}
+    if str(runtime.get("display_role") or "").lower() != "member":
+        raise HTTPException(status_code=403, detail="Regulier huishoudlid vereist")
     user_id = str(context.user_id or "").strip()
     if not user_id or context.context_type != "regular":
         raise HTTPException(status_code=403, detail="Regulier gebruikersaccount vereist")

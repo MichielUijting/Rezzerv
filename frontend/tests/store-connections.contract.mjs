@@ -86,3 +86,9 @@ console.log('STORE_CONNECTIONS_AH_TABLE_GREEN')
 
 // PR7 tests run through the existing store-connection workflow path contract.
 import './onboarding-pr7-journey.contract.mjs'
+
+const navigation = readFileSync(new URL('../src/features/settings/settingsNavigation.js', import.meta.url), 'utf8')
+const personalTile = navigation.slice(navigation.indexOf("key: 'store-connections'"), navigation.indexOf("key: 'household-profile'"))
+assert.match(personalTile, /scope: 'personal'/)
+assert.doesNotMatch(personalTile, /household_settings.manage/)
+assert.doesNotMatch(page, /fetchJson\(`\/api\/store-connections\?householdId=/)

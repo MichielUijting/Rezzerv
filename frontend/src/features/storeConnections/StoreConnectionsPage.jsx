@@ -310,7 +310,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       const householdData = await fetchJson('/api/household')
       const [providerData, connectionData] = await Promise.all([
         fetchJson('/api/store-providers'),
-        fetchJson(`/api/store-connections?householdId=${encodeURIComponent(householdData.id)}`),
+        Promise.resolve([]), // Digital connections use their own authenticated provider APIs, not legacy household cards.
       ])
       setHousehold(householdData)
       setProviders(providerData)
