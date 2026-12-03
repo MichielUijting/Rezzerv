@@ -7,6 +7,7 @@ full-stack authority and browser onboarding journey.
 from __future__ import annotations
 
 import unittest
+from unittest.mock import patch as mock_patch
 
 from app.services.store_onboarding_progress_service import (
     read_store_onboarding, record_store_result, seed_store_onboarding,
@@ -37,6 +38,7 @@ class HouseholdBoundConnection:
         self.credentials = set()
         self.queues = set()
         self.runs = {}
+        self.personal_runs = {}
 
     def execute(self, statement, params):
         sql = " ".join(str(statement).split()).upper()
@@ -64,6 +66,11 @@ class HouseholdBoundConnection:
                 return _Result(rowcount=0)
             self.settings[key] = params["setting_value"]
             return _Result(rowcount=1)
+        if "FROM PERSONAL_RETAILER_HISTORY_RUNS" in sql:
+            assert "HOUSEHOLD_ID=:HOUSEHOLD_ID" in sql
+            assert "USER_ID=:USER_ID" in sql
+            assert "PROVIDER=:PROVIDER" in sql
+            return _Result(self.personal_runs.get((owner, params["user_id"], params["provider"])))
         if "FROM HOUSEHOLD_JUMBO_IMPORT_RUNS" in sql:
             assert "WHERE HOUSEHOLD_ID=:HOUSEHOLD_ID" in sql
             return _Result(self.runs.get((owner, "jumbo")))
@@ -215,6 +222,45 @@ class StoreOnboardingProgressTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             record_store_result(self.conn, "first", provider="lidl",
                                 result="empty", run_id="shared")
+
+
+    def test_personal_receipts_must_be_processed_before_result_success(self):
+        seed_store_onboarding(self.conn, "first", user_id="invitee")
+        update_store_selection(self.conn, "first", ["jumbo"], user_id="invitee")
+        self.conn.personal_runs[("first", "invitee", "jumbo")] = {
+            "run_id": "current-personal-run", "scan_complete": True,
+            "queue_ids": '["personal-receipt"]',
+        }
+        self.conn.queues.add(("first", "jumbo", "personal-receipt"))
+        progress = {"run_id": "current-personal-run", "queue_completed": False}
+        with mock_patch("app.services.store_onboarding_progress_service.read_personal_history_progress",
+                        return_value=progress) as checked:
+            with self.assertRaisesRegex(ValueError, "nog in Kassa verwerkt"):
+                record_store_result(
+                    self.conn, "first", provider="jumbo", result="success",
+                    queue_id="personal-receipt", run_id="current-personal-run",
+                    user_id="invitee",
+                )
+            checked.assert_called_once_with(self.conn, "first", "invitee", "jumbo")
+        self.assertNotIn("jumbo", read_store_onboarding(self.conn, "first", user_id="invitee")["results"])
+        with mock_patch("app.services.store_onboarding_progress_service.read_personal_history_progress",
+                        return_value={"run_id": "other-user-run", "queue_completed": True}):
+            with self.assertRaises(ValueError):
+                record_store_result(
+                    self.conn, "first", provider="jumbo", result="success",
+                    queue_id="personal-receipt", run_id="current-personal-run",
+                    user_id="invitee",
+                )
+        with mock_patch("app.services.store_onboarding_progress_service.read_personal_history_progress",
+                        return_value={"run_id": "current-personal-run", "queue_completed": True}):
+            saved = record_store_result(
+                self.conn, "first", provider="jumbo", result="success",
+                queue_id="personal-receipt", run_id="current-personal-run",
+                user_id="invitee",
+            )
+        self.assertEqual(saved["results"], {"jumbo": "success"})
+        self.assertFalse(saved["pending"])
+        self.assertEqual(read_store_onboarding(self.conn, "first")["results"], {})
 
     def test_no_result_for_unselected_store(self):
         with self.assertRaisesRegex(ValueError, "Kies deze winkel"):
