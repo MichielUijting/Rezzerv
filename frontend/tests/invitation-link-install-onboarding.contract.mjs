@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { invitationLinkFromToken, invitationNetworkHint, normalizeInvitationOrigin } from '../src/features/settings/services/invitationLinkOrigin.js'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const read = (file) => fs.readFileSync(path.join(root, file), 'utf8')
@@ -40,4 +41,17 @@ assert.match(installer, /De toekomstige native iOS-app is nog niet beschikbaar/)
 assert.match(installer, /prepare-install/)
 assert.match(router, /resume-install/)
 assert.doesNotMatch(installer, /(?:localStorage|sessionStorage)\.setItem/)
+assert.doesNotMatch(settings, /window\.location\.origin/)
+assert.match(settings, /invitationLinkFromToken\(payload\?\.invitation_token, invitationOrigin\)/)
+assert.match(settings, /!canManageInvitations \|\| !invitationOrigin \|\| isInvitationSaving/)
+assert.match(settings, /isBusy \|\| !invitationOrigin/)
+for (const bad of ['', 'http://localhost:5174', 'http://localhost.localdomain', 'http://127.1', 'http://2130706433', 'http://[::1]', 'http://[::ffff:127.0.0.1]', 'http://0.0.0.0', 'https://user:secret@example.test', 'https://example.test/path', 'javascript:alert(1)']) {
+  assert.equal(normalizeInvitationOrigin(bad), '', bad)
+  assert.equal(invitationLinkFromToken('test-token', bad), '', bad)
+}
+assert.equal(invitationLinkFromToken('test-token', 'http://100.64.1.2:5174'), 'http://100.64.1.2:5174/uitnodiging/test-token')
+assert.equal(invitationLinkFromToken('test-token', 'https://inhuis.example.test/'), 'https://inhuis.example.test/uitnodiging/test-token')
+assert.match(invitationNetworkHint('http://100.64.1.2:5174'), /Tailscale/)
+assert.match(invitationNetworkHint('https://node.example.ts.net'), /Tailscale/)
+assert.match(invitationNetworkHint('http://192.168.1.2:5174'), /netwerk/)
 console.log('INVITATION_LINK_INSTALL_ONBOARDING_CONTRACT_GREEN')

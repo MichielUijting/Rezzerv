@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+import ipaddress
+import os
+import re
+from urllib.parse import urlsplit
+
 from fastapi import APIRouter, HTTPException, Request, Response, status
 from pydantic import BaseModel, ConfigDict, field_validator
 from sqlalchemy import inspect, text
@@ -37,6 +42,46 @@ from app.services.server_session_service import (
     membership_id_expression,
     resolve_server_session,
 )
+
+
+def configured_invitation_base_url() -> str:
+    """Return only a configured shareable origin, never a request-derived host."""
+    explicit = os.environ.get("REZZERV_INVITATION_BASE_URL", "").strip()
+    raw = explicit or os.environ.get("REZZERV_INVITATION_AUTO_BASE_URL", "").strip()
+    if not raw or any(char.isspace() or ord(char) < 32 for char in raw) or "\\" in raw:
+        return ""
+    try:
+        url = urlsplit(raw)
+        host = (url.hostname or "").rstrip(".").lower()
+        port = url.port
+        if (
+            url.scheme not in {"http", "https"} or not host
+            or url.username is not None or url.password is not None
+            or url.path not in {"", "/"} or url.query or url.fragment
+            or "?" in raw or "#" in raw
+            or host == "localhost" or host.startswith("localhost.")
+            or host.endswith(".localhost")
+            or port == 0
+        ):
+            return ""
+        try:
+            address = ipaddress.ip_address(host)
+        except ValueError:
+            if (
+                not re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+", host)
+                or re.fullmatch(r"[0-9.]+", host)
+                or host.split(".")[-1].isdigit()
+                or host.split(".")[-1].startswith("0x")
+            ):
+                return ""
+        else:
+            address = getattr(address, "ipv4_mapped", None) or address
+            if address.is_loopback or address.is_unspecified or address.is_link_local or address.is_multicast:
+                return ""
+        authority = f"[{host}]" if ":" in host else host
+        return f"{url.scheme}://{authority}" + (f":{port}" if port is not None else "")
+    except ValueError:
+        return ""
 
 
 class HouseholdInvitationCreateRequest(BaseModel):
@@ -215,6 +260,7 @@ def create_household_invitation_router(
                 "household_id": context["household_id"],
                 "items": items,
                 "total": len(items),
+                "invitation_base_url": configured_invitation_base_url(),
             }
 
     @router.post("/api/household/invitations/{invitation_id}/new-link")

@@ -5,12 +5,13 @@ from __future__ import annotations
 from datetime import timedelta
 import re
 import urllib.parse
+from unittest.mock import patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 
-from app.api.household_invitation_routes import create_household_invitation_router
+from app.api.household_invitation_routes import configured_invitation_base_url, create_household_invitation_router
 from app.services.authorization_foundation_service import ensure_authorization_foundation
 from app.services.authorization_membership_service import create_canonical_membership_role
 from app.services.household_invitation_delivery_service import InvitationEmailConfiguration
@@ -325,8 +326,17 @@ def run() -> int:
             link_id = link_body["invitation"]["id"]
             first_link_token = link_body["invitation_token"]
             assert first_link_token and "token_hash" not in link.text
-            listed = admin.get("/api/household/invitations")
+            with patch.dict("os.environ", {"REZZERV_INVITATION_BASE_URL": "https://inhuis.example.test", "REZZERV_INVITATION_AUTO_BASE_URL": "http://100.64.1.2:5174"}):
+                listed = admin.get("/api/household/invitations")
+                assert listed.json()["invitation_base_url"] == "https://inhuis.example.test"
             assert first_link_token not in listed.text
+            with patch.dict("os.environ", {"REZZERV_INVITATION_BASE_URL": "", "REZZERV_INVITATION_AUTO_BASE_URL": "http://100.64.1.2:5174"}):
+                assert admin.get("/api/household/invitations").json()["invitation_base_url"] == "http://100.64.1.2:5174"
+            for invalid in ("http://localhost:5174", "http://127.0.0.1:5174", "http://127.1", "http://2130706433", "http://[::1]", "http://[::ffff:127.0.0.1]", "https://user:secret@example.test", "https://example.test/path", "javascript:alert(1)"):
+                with patch.dict("os.environ", {"REZZERV_INVITATION_BASE_URL": invalid, "REZZERV_INVITATION_AUTO_BASE_URL": "http://100.64.1.2:5174"}):
+                    assert configured_invitation_base_url() == ""
+            with patch.dict("os.environ", {"REZZERV_INVITATION_BASE_URL": "", "REZZERV_INVITATION_AUTO_BASE_URL": ""}):
+                assert configured_invitation_base_url() == ""
         with _client(app, member_a_session) as member:
             assert member.post("/api/household/invitations", json={"email": "denied@example.com", "link_only": True}).status_code == 403
             assert member.post(f"/api/household/invitations/{link_id}/new-link").status_code == 403

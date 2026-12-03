@@ -10,7 +10,7 @@ const invitationServiceSource = fs.readFileSync(path.join(settingsRoot, 'service
 const checks = [
   ['users_roles_heading', pageSource.includes('Gebruikers &amp; rollen')],
   ['invitation_heading', pageSource.includes('Gebruiker uitnodigen')],
-  ['account_email_copy', !pageSource.includes('household-invitation-email-input') && pageSource.includes('Plak de link in bijv. Signal of WhatsApp.')],
+  ['account_email_copy', !pageSource.includes('household-invitation-email-input') && pageSource.includes('Plak de link in bijv. Signal of WhatsApp of gebruik Link delen.')],
   ['invitation_submit', pageSource.includes('Link aanmaken')],
   ['pending_label', pageSource.includes("pending: 'In afwachting'")],
   ['accepted_label', pageSource.includes("accepted: 'Geaccepteerd'")],
@@ -19,6 +19,8 @@ const checks = [
   ['renew_link_action', pageSource.includes('Nieuwe link') && !pageSource.includes('Opnieuw versturen')],
   ['revoke_action', pageSource.includes('Intrekken')],
   ['link_only_copy', pageSource.includes('navigator.clipboard.writeText(url)') && pageSource.includes('Uitnodigingslink gekopieerd.') && invitationServiceSource.includes('JSON.stringify({ link_only: true })')],
+  ['configured_invitation_origin', pageSource.includes('invitationPayload?.invitation_base_url') && !pageSource.includes('window.location.origin')],
+  ['missing_origin_blocks_creation_and_rotation', pageSource.includes('!canManageInvitations || !invitationOrigin || isInvitationSaving') && pageSource.includes('isBusy || !invitationOrigin')],
   ['uses_invitation_service', pageSource.includes("from './services/householdInvitationsService'")],
   ['no_old_create_member_import', !pageSource.includes('createHouseholdMember')],
   ['no_old_heading', !pageSource.includes('Nieuw huishoudlid koppelen')],

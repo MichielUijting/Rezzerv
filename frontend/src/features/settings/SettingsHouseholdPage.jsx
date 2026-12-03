@@ -20,14 +20,13 @@ import {
   fetchAuthorizationOverview,
   updateAuthorizationRole,
 } from './services/authorizationMembershipService'
+import { invitationLinkFromToken, invitationNetworkHint, normalizeInvitationOrigin } from './services/invitationLinkOrigin.js'
 import './settingsHousehold.css'
 
 
 // Only an administrator receives the one-time token after creation or renewal.
 // Keep the URL in component state, never in persistent browser storage.
-function invitationLinkFromToken(token) {
-  return token ? `${window.location.origin}/uitnodiging/${encodeURIComponent(token)}` : ''
-}
+const INVITATION_ORIGIN_MISSING = 'Geen bereikbaar uitnodigingsadres ingesteld. Laat de Inhuis-beheerder Tailscale of het centrale uitnodigingsadres controleren.'
 
 // Rich clipboard is optional: messaging apps may only accept plain URL text.
 async function copyInvitationUrl(url) {
@@ -123,6 +122,7 @@ export default function SettingsHouseholdPage() {
   const [data, setData] = useState(null)
   const [authorization, setAuthorization] = useState({ members: [], roles: [] })
   const [invitations, setInvitations] = useState([])
+  const [invitationOrigin, setInvitationOrigin] = useState('')
   const [memberPage, setMemberPage] = useState(1)
   const [invitationPage, setInvitationPage] = useState(1)
   const memberCount = data?.members?.length || 0
@@ -183,6 +183,7 @@ export default function SettingsHouseholdPage() {
   async function refreshInvitations() {
     const payload = await fetchHouseholdInvitations()
     setInvitations(Array.isArray(payload?.items) ? payload.items : [])
+    setInvitationOrigin(normalizeInvitationOrigin(payload?.invitation_base_url))
     return payload
   }
 
@@ -196,14 +197,17 @@ export default function SettingsHouseholdPage() {
           fetchAuthorizationOverview(),
         ])
         let invitationItems = []
+        let origin = ''
         if (payloadCanManageInvitations(householdPayload)) {
           const invitationPayload = await fetchHouseholdInvitations()
           invitationItems = Array.isArray(invitationPayload?.items) ? invitationPayload.items : []
+          origin = normalizeInvitationOrigin(invitationPayload?.invitation_base_url)
         }
         if (active) {
           applyPayload(householdPayload)
           setAuthorization(authorizationPayload)
           setInvitations(invitationItems)
+          setInvitationOrigin(origin)
         }
       } catch (error) {
         if (active) showFeedback({ variant: 'error', title: 'Huishouden niet geladen', message: error?.message || 'De huishoudgegevens konden niet worden geladen.' })
@@ -238,10 +242,14 @@ export default function SettingsHouseholdPage() {
 
   async function handleCreateInvitation(event) {
     event.preventDefault()
+    if (!invitationOrigin) {
+      showFeedback({ variant: 'error', message: INVITATION_ORIGIN_MISSING })
+      return
+    }
     setIsInvitationSaving(true)
     try {
       const payload = await createHouseholdInvitation()
-      const url = invitationLinkFromToken(payload?.invitation_token)
+      const url = invitationLinkFromToken(payload?.invitation_token, invitationOrigin)
       if (!url) throw new Error('De uitnodigingslink is niet ontvangen.')
       setNewInvitationLink({ url, invitationId: String(payload?.invitation?.id || '') })
       try {
@@ -259,12 +267,16 @@ export default function SettingsHouseholdPage() {
   }
 
   async function handleRenewInvitationLink(invitation) {
+    if (!invitationOrigin) {
+      showFeedback({ variant: 'error', message: INVITATION_ORIGIN_MISSING })
+      return
+    }
     const invitationId = String(invitation?.id || '')
     if (!invitationId) return
     setBusyInvitationId(invitationId)
     try {
       const payload = await renewHouseholdInvitationLink(invitationId)
-      const url = invitationLinkFromToken(payload?.invitation_token)
+      const url = invitationLinkFromToken(payload?.invitation_token, invitationOrigin)
       if (!url) throw new Error('De nieuwe link is niet ontvangen. Probeer het opnieuw.')
       setNewInvitationLink({
         url,
@@ -425,18 +437,20 @@ export default function SettingsHouseholdPage() {
                   </div>
                   <form onSubmit={handleCreateInvitation} className="rz-form rz-household-invitation-form">
                     <div className="rz-household-form-actions">
-                      <Button type="submit" disabled={!canManageInvitations || isInvitationSaving} data-testid="household-invitation-submit">
+                      <Button type="submit" disabled={!canManageInvitations || !invitationOrigin || isInvitationSaving} data-testid="household-invitation-submit">
                         {isInvitationSaving ? 'Uitnodigen…' : 'Link aanmaken'}
                       </Button>
                     </div>
                   </form>
-                  <p className="rz-household-section-copy">Deel de link of plak hem in bijv. Signal of WhatsApp.</p>
+                  <p className="rz-household-section-copy">Plak de link in bijv. Signal of WhatsApp of gebruik Link delen.</p>
+                  {canManageInvitations && !invitationOrigin ? <p className="rz-household-warning" data-testid="household-invitation-origin-warning">{INVITATION_ORIGIN_MISSING}</p> : null}
+                  {canManageInvitations && invitationOrigin ? <p className="rz-household-section-copy" data-testid="household-invitation-network-hint">{invitationNetworkHint(invitationOrigin)}</p> : null}
 
                   {canManageInvitations && newInvitationLink ? (
                     <div className="rz-household-invitation-share" data-testid="household-invitation-share">
                       <p className="rz-household-section-copy">
                         Kopieer de link nu: na het verlaten van dit scherm is hij niet meer opvraagbaar.
-                        Deel hem uitsluitend met de genodigde. De ontvanger moet de Inhuis-server kunnen bereiken.
+                        Deel hem uitsluitend met de genodigde.
                       </p>
                       <Input
                         label="Uitnodigingslink"
@@ -472,7 +486,7 @@ export default function SettingsHouseholdPage() {
                             </div>
                             {isPending ? (
                               <div className="rz-household-member-actions">
-                                <Button variant="secondary" onClick={() => handleRenewInvitationLink(invitation)} disabled={isBusy} data-testid={`household-invitation-new-link-${invitation.id}`}>
+                                <Button variant="secondary" onClick={() => handleRenewInvitationLink(invitation)} disabled={isBusy || !invitationOrigin} data-testid={`household-invitation-new-link-${invitation.id}`}>
                                   Nieuwe link
                                 </Button>
                                 <Button variant="secondary" onClick={() => setInvitationToRevoke(invitation)} disabled={isBusy} data-testid={`household-invitation-revoke-${invitation.id}`}>Intrekken</Button>

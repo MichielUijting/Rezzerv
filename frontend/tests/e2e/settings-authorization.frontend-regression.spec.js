@@ -110,6 +110,7 @@ test.describe('Autorisaties frontend-regressie', () => {
     let roleKey = 'household.advanced_member'
     let householdName = 'Molenstraat 19 Driel'
     let invitations = []
+    let invitationBaseUrl = 'http://localhost:5174'
     const householdPayload = () => ({
       household_name: householdName,
       member_count: 2,
@@ -137,7 +138,7 @@ test.describe('Autorisaties frontend-regressie', () => {
       const path = url.pathname
 
       if (method === 'GET' && path === '/api/household/invitations') {
-        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ household_id: '1', items: invitations, total: invitations.length }) })
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ household_id: '1', items: invitations, total: invitations.length, invitation_base_url: invitationBaseUrl }) })
         return
       }
 
@@ -208,7 +209,14 @@ test.describe('Autorisaties frontend-regressie', () => {
     await expect(page.getByRole('heading', { name: 'Gebruiker uitnodigen', exact: true })).toBeVisible()
     await expect(page.getByTestId('household-settings-page').getByLabel('Wachtwoord')).toHaveCount(0)
     await expect(page.getByTestId('household-invitation-email-input')).toHaveCount(0)
-    await expect(page.getByText('Plak de link in bijv. Signal of WhatsApp.')).toBeVisible()
+    await expect(page.getByText('Plak de link in bijv. Signal of WhatsApp of gebruik Link delen.')).toBeVisible()
+    await expect(page.getByTestId('household-invitation-origin-warning')).toBeVisible()
+    await expect(page.getByTestId('household-invitation-submit')).toBeDisabled()
+    expect(invitations).toHaveLength(0)
+    invitationBaseUrl = 'http://100.64.1.2:5174'
+    await page.reload()
+    await expect(page.getByTestId('household-invitation-network-hint')).toContainText('Tailscale')
+    await expect(page.getByTestId('household-invitation-submit')).toBeEnabled()
     await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
     await page.getByTestId('household-invitation-submit').click()
     const invitationFeedback = page.getByTestId('app-feedback-success')
@@ -217,13 +225,14 @@ test.describe('Autorisaties frontend-regressie', () => {
 
     const invitationCard = page.getByTestId('household-invitation-invite-new')
     await expect(invitationCard).toContainText('Uitnodigingslink')
-    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(new URL('/uitnodiging/' + 'a'.repeat(43), page.url()).href)
+    await expect(page.getByTestId('household-invitation-hyperlink')).toHaveAttribute('href', new URL('/uitnodiging/' + 'a'.repeat(43), invitationBaseUrl).href)
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(new URL('/uitnodiging/' + 'a'.repeat(43), invitationBaseUrl).href)
     await expect(page.getByTestId('household-invitation-status-invite-new')).toHaveText('In afwachting')
     await page.getByTestId('household-invitation-new-link-invite-new').click()
     const renewFeedback = page.getByTestId('app-feedback-success')
     await expect(renewFeedback).toContainText('Nieuwe uitnodigingslink gekopieerd.')
     await renewFeedback.getByRole('button', { name: 'OK' }).click()
-    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(new URL('/uitnodiging/' + 'b'.repeat(43), page.url()).href)
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(new URL('/uitnodiging/' + 'b'.repeat(43), invitationBaseUrl).href)
     await expect(page.getByTestId('household-invitation-status-invite-new')).toHaveText('In afwachting')
 
     await page.getByTestId('household-invitation-revoke-invite-new').click()

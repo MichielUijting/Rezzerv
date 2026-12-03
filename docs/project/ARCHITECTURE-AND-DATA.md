@@ -133,3 +133,8 @@ Deze aanwijzing geldt voor alle bonregels met diezelfde aliasnaam,
 ongeacht winkel en nummer, maar leidt niet tot samenvoegen van
 verschillende Catalogusproducten of product-product-synoniemen.
 Huishoudartikelen, bonnen en voorraad worden niet gemuteerd.
+
+
+### Bereikbaar adres voor persoonlijke huishoud-uitnodigingen
+
+De server geeft aan geautoriseerde huishoudbeheerders in de bestaande uitnodigingenlijst `invitation_base_url` terug. De gewone Windows-start `start.bat` leest indien beschikbaar de actieve Tailscale-node uit en geeft uitsluitend diens eenduidige IPv4-adres (100.64.0.0/10) met de bestaande frontendpoort door. Er wordt niets gestart of aan Tailscale, netwerktoegang of firewall gewijzigd. Een expliciete `REZZERV_INVITATION_BASE_URL` in de bestaande lokale `.env` of procesomgeving heeft voorrang. Gebruik daarvoor een origin zonder pad, query of credentials, bijvoorbeeld `https://inhuis.example.test` voor toekomstige hosting. Een expliciet ongeldig adres blokkeert de UI; het valt niet stilzwijgend terug op een ander adres. Zonder geldige origin maakt of roteert de UI geen uitnodiging. De bestaande API-tokencontracten, mailconfiguratie en zeven dagen TTL wijzigen niet. Een Tailscale-adres is alleen bereikbaar voor ontvangers met passende toegang tot de node; HTTPS en een publiek domein worden niet automatisch aangezet. De daadwerkelijke bereikbaarheid moet op het ontvangende apparaat worden getest.
