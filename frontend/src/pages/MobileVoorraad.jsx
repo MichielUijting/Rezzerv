@@ -500,7 +500,7 @@ export default function MobileVoorraad({ locationTrackingEnabled = true }) {
           </section>
         ) : null}
         <div style={{ pointerEvents: isLoading ? 'none' : undefined }}><MobilePaginationControls {...inventoryPagination} ariaLabel="Paginering Voorraad" /></div>
-        <div className="rz-article-export-actions"><Button type="button" variant="secondary" disabled={selectionBusy || isLoading || !selection.selectedIds.length} onClick={exportStockSelection}>Exporteren</Button></div>
+        <div className="rz-article-export-actions"><Button allowMobileExport type="button" variant="secondary" disabled={selectionBusy || isLoading || !selection.selectedIds.length} onClick={exportStockSelection}>Exporteren</Button></div>
       </main>
 
     </div>

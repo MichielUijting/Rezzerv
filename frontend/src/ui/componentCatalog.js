@@ -96,6 +96,14 @@ export const APPROVED_UI_COMPONENTS = Object.freeze([
     contractTests: ['tests/mobile-winkelen.contract.mjs', 'tests/ui-component-reuse.contract.mjs'],
   },
   {
+    id: 'article-selection',
+    source: 'src/ui/ArticleSelection.jsx',
+    publicApi: 'ArticleSelectionToolbar, useArticleSelection',
+    purpose: 'Onafhankelijke artikelselectie per pagina en over alle pagina’s.',
+    reuseRule: 'Gebruik voor bulkselectie in artikeloverzichten; scheid selectie van koopstatus en domeinmutaties.',
+    contractTests: ['tests/mobile-winkelen.contract.mjs', 'tests/ui-component-reuse.contract.mjs'],
+  },
+  {
     id: 'quantity-stepper',
     source: 'src/ui/QuantityStepper.jsx',
     publicApi: 'QuantityStepper ({ valueEditable, valueDisabled, onValueCommit })',

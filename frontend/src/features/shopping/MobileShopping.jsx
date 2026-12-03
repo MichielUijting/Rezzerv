@@ -421,7 +421,7 @@ export default function MobileShopping() {
               <MobilePaginationControls {...cartPagination} ariaLabel="Paginering In winkelwagen" />
             </section>
             <div className="rz-mobile-shopping-complete rz-article-export-actions">
-              <Button type="button" variant="secondary" disabled={saving || !(list.items || []).some(item => selection.selectedIds.includes(item.id))} onClick={() => downloadCsv({ filenamePrefix: 'inhuis-winkelen-selectie', rows: (list.items || []).filter(item => selection.selectedIds.includes(item.id)), columns: [{ label: 'Artikel', key: 'article_name' }, { label: 'Aantal', key: 'quantity' }, { label: 'Gekocht', getValue: item => item.checked ? 'Ja' : 'Nee' }, { label: 'Producttype', key: 'product_type_name' }, { label: 'Omvang', key: 'size' }, { label: 'Opmerking', key: 'note' }] })}>Exporteren</Button>
+              <Button allowMobileExport type="button" variant="secondary" disabled={saving || !(list.items || []).some(item => selection.selectedIds.includes(item.id))} onClick={() => downloadCsv({ filenamePrefix: 'inhuis-winkelen-selectie', rows: (list.items || []).filter(item => selection.selectedIds.includes(item.id)), columns: [{ label: 'Artikel', key: 'article_name' }, { label: 'Aantal', key: 'quantity' }, { label: 'Gekocht', getValue: item => item.checked ? 'Ja' : 'Nee' }, { label: 'Producttype', key: 'product_type_name' }, { label: 'Omvang', key: 'size' }, { label: 'Opmerking', key: 'note' }] })}>Exporteren</Button>
               <Button type="button" variant="primary" onClick={completeShopping} disabled={saving || Number(list.item_count || 0) === 0} data-testid="mobile-shopping-complete">
                 Boodschappen afgerond
               </Button>

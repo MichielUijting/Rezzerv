@@ -283,7 +283,7 @@ export default function MobileAlmostOut({ locationTrackingEnabled = true }) {
         ) : null}
         <MobilePaginationControls {...almostOutPagination} ariaLabel="Paginering Bijna op" />
         <section className="rz-article-export-actions" aria-label="Overige Bijna op bulkacties">
-          <Button type="button" variant="secondary" disabled={!selectedRows.length || bulkBusy} onClick={() => handleBulkAction('export')}>Exporteren</Button>
+          <Button allowMobileExport type="button" variant="secondary" disabled={!selectedRows.length || bulkBusy} onClick={() => handleBulkAction('export')}>Exporteren</Button>
           <Button type="button" disabled={!selectedRows.length || bulkBusy} onClick={() => handleBulkAction('shopping')}>Naar Boodschappenlijst</Button>
           <Button type="button" variant="secondary" disabled={!selectedRows.length || bulkBusy} onClick={() => handleBulkAction('hide')}>Verwijderen</Button>
         </section>

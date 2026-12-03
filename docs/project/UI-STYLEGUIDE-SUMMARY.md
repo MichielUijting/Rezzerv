@@ -2190,3 +2190,5 @@ Desktop en mobiel tonen per artikel uitsluitend de representatieve foto en de no
 
 ### PO-besluit 3 december 2026: uniforme artikelrijen
 Voorraad is de presentatiebaseline voor Bijna op en Winkelen. Mobiel wordt de bestaande `MobileArticleRow` hergebruikt: links bulkselectie, foto, normale artikelnaam en bestaande schermspecifieke acties rechts. Selectie van de huidige pagina en van alle artikelen zijn afzonderlijke acties; selectie blijft behouden tijdens paginering. Exporteren exporteert uitsluitend de geselecteerde artikelen via CSV. De normale voorraadstart blijft gepagineerd; volledige selectie/export mag pas op expliciete gebruikersactie de volledige voorraad opvragen. De koopstatus is onafhankelijk van bulkselectie. Foto's volgen de bestaande Catalogusautoriteit, zonder nieuwe matches of gegevensmutaties.
+
+De expliciete PO-uitzondering op de bestaande desktop-only exportregel geldt uitsluitend voor de mobiele artikeloverzichten Voorraad, Bijna op en Winkelen. Gebruik `Button allowMobileExport`; overige exports blijven onder de bestaande viewportregel vallen.
