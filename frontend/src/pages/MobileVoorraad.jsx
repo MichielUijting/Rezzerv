@@ -433,7 +433,7 @@ export default function MobileVoorraad({ locationTrackingEnabled = true }) {
         ) : null}
 
         <div className="rz-article-selection-toolbar">
-          <label><input type="checkbox" checked={selection.allSelected(filteredRows)} disabled={selectionBusy || isLoading || !filteredRows.length} onChange={event => toggleStockRows(filteredRows, event.target.checked)} /> Deze pagina</label>
+          <label><input type="checkbox" checked={selection.allSelected(inventoryPagination.pageItems)} disabled={selectionBusy || isLoading || !inventoryPagination.pageItems.length} onChange={event => toggleStockRows(inventoryPagination.pageItems, event.target.checked)} /> Deze pagina</label>
           <label><input type="checkbox" checked={allStockSelected} disabled={selectionBusy || isLoading || !inventoryOverallTotal} onChange={event => toggleAllStock(event.target.checked)} /> Alle artikelen</label>
         </div>
         {!error && filteredRows.length > 0 ? (

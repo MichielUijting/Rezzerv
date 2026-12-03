@@ -1632,7 +1632,7 @@ export default function Voorraad() {
       <div className="rz-content">
         <div className="rz-content-inner rz-inventory-content-inner">
           <div className="rz-card rz-inventory-card">
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: 12 }}><label><input type="checkbox" checked={allStockSelected} disabled={selectionBusy || serverLoading || completeInventoryLoading} onChange={event => toggleAllStock(event.target.checked)} /> Alle artikelen</label></div>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 12 }}><label><input type="checkbox" checked={allStockSelected} disabled={selectionBusy || serverLoading || completeInventoryLoading} onChange={event => toggleAllStock(event.target.checked)} /> Alle rijen in de tabel</label></div>
             <Table wrapperClassName="rz-stock-table-wrapper" tableClassName="rz-stock-table rz-data-table--sticky-header rz-data-table--sticky-filters" dataTestId="inventory-table" tableStyle={{ tableLayout: 'fixed', width: buildTableWidth(inventoryColumnWidths), minWidth: buildTableWidth(inventoryColumnWidths) }}>
                 <colgroup>
                   <col style={{ width: `${inventoryColumnWidths.select}px` }} />

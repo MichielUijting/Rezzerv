@@ -153,8 +153,8 @@ export default function AlmostOutPage({ locationTrackingEnabled = false }) {
   }, [showFeedback, refreshTick])
 
   const rows = useMemo(() => {
-    return (items || []).map((item) => ({
-      id: String(item?.household_article_id || item?.article_id || item?.article_name || Math.random()),
+    return (items || []).map((item, index) => ({
+      id: String(item?.household_article_id || item?.article_id || `almost-out-${index}`),
       ...buildArticleNames(item),
       detailId: String(item?.household_article_id || item?.article_id || '').trim(),
       predictedDepletionDate: item?.predicted_depletion_date,
@@ -287,7 +287,7 @@ export default function AlmostOutPage({ locationTrackingEnabled = false }) {
             </select></label>
             <label>Volgorde <select className="rz-input" value={tableSort.direction} onChange={event => setTableSort(current => ({ ...current, direction: event.target.value }))}><option value="asc">Oplopend</option><option value="desc">Aflopend</option></select></label>
           </details>
-          <div style={{ display: 'flex', justifyContent: 'flex-end' }}><label><input type="checkbox" checked={rows.length > 0 && rows.every(row => selectedIds.includes(row.id))} onChange={event => setSelectedIds(event.target.checked ? rows.map(row => row.id) : [])} disabled={bulkBusy || !rows.length} /> Alle artikelen</label></div>
+          <div style={{ display: 'flex', justifyContent: 'flex-end' }}><label><input type="checkbox" checked={rows.length > 0 && rows.every(row => selectedIds.includes(row.id))} onChange={event => setSelectedIds(event.target.checked ? rows.map(row => row.id) : [])} disabled={bulkBusy || !rows.length} /> Alle rijen in de tabel</label></div>
           <Table tableClassName="rz-stock-table rz-data-table--sticky-header rz-data-table--sticky-filters" dataTestId="almost-out-table" tableStyle={{ tableLayout: 'fixed', width: buildTableWidth(tableWidths), minWidth: buildTableWidth(tableWidths) }}>
               <colgroup>
                 <col style={{ width: `${tableWidths.select}px` }} />

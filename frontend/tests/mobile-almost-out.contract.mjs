@@ -128,3 +128,17 @@ for (const source of [desktopSource, mobileSource]) {
 assert.doesNotMatch(mobileSource.slice(listView, actionPanel), /row\.(amountToBuy|currentQuantity|minStock|idealStock|photoMissingReason)/)
 assert.match(desktopSource, /colSpan=\{2\}/)
 console.log('MOBILE_ALMOST_OUT_CONTRACT_GREEN')
+
+
+// PR #740: page-only selection must never select rows from subsequent pages.
+const inventoryPage = readFileSync(new URL('../src/pages/MobileVoorraad.jsx', import.meta.url), 'utf8')
+assert.match(inventoryPage, /checked=\{selection\.allSelected\(inventoryPagination\.pageItems\)\}/)
+assert.match(inventoryPage, /toggleStockRows\(inventoryPagination\.pageItems, event\.target\.checked\)/)
+assert.doesNotMatch(inventoryPage, /toggleStockRows\(filteredRows, event\.target\.checked\)/)
+const stockDesktop = readFileSync(new URL('../src/pages/Voorraad.jsx', import.meta.url), 'utf8')
+const almostOutDesktop = readFileSync(new URL('../src/features/almostOut/AlmostOutPage.jsx', import.meta.url), 'utf8')
+const shoppingDesktop = readFileSync(new URL('../src/features/shopping/ShoppingPage.jsx', import.meta.url), 'utf8')
+for (const page of [stockDesktop, almostOutDesktop, shoppingDesktop]) {
+  assert.match(page, /Alle rijen in de tabel/)
+}
+assert.doesNotMatch(almostOutDesktop, /Math\.random\(\)/)

@@ -623,7 +623,7 @@ export default function ShoppingPage() {
             </div>
 
 
-            <div style={{ display: 'flex', justifyContent: 'flex-end' }}><label><input type="checkbox" checked={Boolean(list.items?.length) && list.items.every(item => selectedItemIds.includes(item.id))} disabled={saving || loading || !list.items?.length} onChange={event => setSelectedItemIds(event.target.checked ? list.items.map(item => item.id) : [])} /> Alle artikelen</label></div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end' }}><label><input type="checkbox" checked={Boolean(list.items?.length) && list.items.every(item => selectedItemIds.includes(item.id))} disabled={saving || loading || !list.items?.length} onChange={event => setSelectedItemIds(event.target.checked ? list.items.map(item => item.id) : [])} /> Alle rijen in de tabel</label></div>
             <DataTable
               columns={shoppingColumns}
               data={list.items || []}
