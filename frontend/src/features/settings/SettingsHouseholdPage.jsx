@@ -192,10 +192,12 @@ export default function SettingsHouseholdPage() {
     async function load() {
       setIsLoading(true)
       try {
-        const [householdPayload, authorizationPayload] = await Promise.all([
-          fetchHouseholdMembers(),
-          fetchAuthorizationOverview(),
-        ])
+        const householdPayload = await fetchHouseholdMembers()
+        // Members need only the ordinary household overview, not the
+        // administrator's membership-permission override projections.
+        const authorizationPayload = householdPayload?.is_household_admin
+          ? await fetchAuthorizationOverview()
+          : { members: [], roles: [], permissions: [] }
         let invitationItems = []
         let origin = ''
         if (payloadCanManageInvitations(householdPayload)) {
@@ -411,16 +413,22 @@ export default function SettingsHouseholdPage() {
                           <div className="rz-household-member-actions">
                             <label className="rz-household-form-field" style={{ minWidth: '180px' }}>
                               <span className="rz-label">Rol</span>
-                              <select
-                                className="rz-input rz-household-select"
-                                value={currentRoleKey}
-                                onChange={(event) => handleRoleChange(member, event.target.value)}
-                                disabled={!isAdmin || isSaving || !linkedAuthorization}
-                                data-testid={`household-role-select-${member.email}`}
-                                aria-label={`Rol ${member.email}`}
-                              >
-                                {roleOptions.map((role) => <option key={role.role_key} value={role.role_key}>{displayRoleOptionLabel(role)}</option>)}
-                              </select>
+                              {isAdmin ? (
+                                <select
+                                  className="rz-input rz-household-select"
+                                  value={currentRoleKey}
+                                  onChange={(event) => handleRoleChange(member, event.target.value)}
+                                  disabled={isSaving || !linkedAuthorization}
+                                  data-testid={`household-role-select-${member.email}`}
+                                  aria-label={`Rol ${member.email}`}
+                                >
+                                  {roleOptions.map((role) => <option key={role.role_key} value={role.role_key}>{displayRoleOptionLabel(role)}</option>)}
+                                </select>
+                              ) : (
+                                <span data-testid={`household-role-label-${member.email}`} className="rz-household-role-readonly">
+                                  {String(member.display_role || '').toLowerCase() === 'admin' ? 'Beheerder' : 'Gebruiker'}
+                                </span>
+                              )}
                             </label>
                             {isAdmin ? <Button variant="secondary" onClick={() => setMemberToRemove(member)} disabled={isSaving || !member.can_remove} data-testid={`household-remove-${member.email}`}>Ontkoppelen</Button> : null}
                           </div>

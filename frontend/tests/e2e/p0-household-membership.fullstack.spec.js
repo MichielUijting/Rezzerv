@@ -187,7 +187,10 @@ test('L4-02 admin invite -> accept -> permissions -> household switch -> isolati
 
     await memberPage.goto('/instellingen/huishouden')
     await expect(memberPage).toHaveURL(/\/home$/)
-    await expect(memberPage.getByTestId('household-settings-page')).toHaveCount(0)
+    await expect(memberPage.getByTestId('household-settings-page')).toBeVisible()
+    await expect(memberPage.getByTestId('household-name-input')).toBeDisabled()
+    await expect(memberPage.getByTestId('household-invitations-section')).toHaveCount(0)
+    await expect(memberPage.getByTestId(`household-role-label-${expectedAdminEmail}`)).toHaveText('Beheerder')
 
     const switcherInAdminHousehold = memberPage.getByTestId('household-switcher')
     await expect(switcherInAdminHousehold).toBeVisible()

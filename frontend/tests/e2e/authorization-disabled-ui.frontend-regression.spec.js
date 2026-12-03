@@ -86,8 +86,8 @@ async function dismissSuccessFeedback(page) {
 
 function householdPayload({ isAdmin = true, name = 'Testhuishouden' } = {}) {
   const members = [
-    { email: 'admin@rezzerv.local', is_current_user: true, can_remove: false },
-    { email: 'lid@rezzerv.local', is_current_user: false, can_remove: true },
+    { email: 'admin@rezzerv.local', display_role: 'admin', is_current_user: true, can_remove: false },
+    { email: 'lid@rezzerv.local', display_role: 'lid', is_current_user: false, can_remove: true },
   ]
   return { household_name: name, member_count: members.length, is_household_admin: isAdmin, members }
 }
@@ -258,7 +258,8 @@ test.describe('Autorisatiegestuurde disabled-state', () => {
     await expect(page).toHaveURL(/\/instellingen\/huishouden$/)
     await expect(page.getByTestId('household-settings-page')).toBeVisible()
     await expect(page.getByTestId('household-name-input')).toBeDisabled()
-    await expect(page.getByTestId('household-role-select-lid@rezzerv.local')).toBeDisabled()
+    await expect(page.getByTestId('household-role-label-lid@rezzerv.local')).toHaveText('Gebruiker')
+    await expect(page.getByTestId('household-role-select-lid@rezzerv.local')).toHaveCount(0)
     await expect(page.getByTestId('household-invitations-section')).toHaveCount(0)
     await expect(page.getByTestId('household-name-save')).toHaveCount(0)
     await expect(page.getByTestId('household-remove-lid@rezzerv.local')).toHaveCount(0)
