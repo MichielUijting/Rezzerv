@@ -47,15 +47,15 @@ assert.match(settings, /!canManageInvitations \|\| isInvitationSaving/)
 assert.match(settings, /if \(!origin\) throw new Error\(INVITATION_ORIGIN_MISSING\)/)
 assert.match(settings, /invitationLinkFromToken\(payload\?\.invitation_token, origin\)/)
 assert.match(settings, /isBusy \|\| !invitationOrigin/)
-for (const bad of ['', 'http://localhost:5174', 'http://localhost.localdomain', 'http://127.1', 'http://2130706433', 'http://[::1]', 'http://[::ffff:127.0.0.1]', 'http://0.0.0.0', 'https://user:secret@example.test', 'https://example.test/path', 'javascript:alert(1)']) {
+for (const bad of ['', 'http://example.test', 'http://100.64.1.2:5174', 'http://localhost:5174', 'http://localhost.localdomain', 'http://127.1', 'http://2130706433', 'http://[::1]', 'http://[::ffff:127.0.0.1]', 'http://0.0.0.0', 'https://user:secret@example.test', 'https://example.test/path', 'javascript:alert(1)']) {
   assert.equal(normalizeInvitationOrigin(bad), '', bad)
   assert.equal(invitationLinkFromToken('test-token', bad), '', bad)
 }
-assert.equal(invitationLinkFromToken('test-token', 'http://100.64.1.2:5174'), 'http://100.64.1.2:5174/uitnodiging/test-token')
+assert.equal(invitationLinkFromToken('test-token', 'https://node.example.ts.net'), 'https://node.example.ts.net/uitnodiging/test-token')
 assert.equal(invitationLinkFromToken('test-token', 'https://inhuis.example.test/'), 'https://inhuis.example.test/uitnodiging/test-token')
-assert.match(invitationNetworkHint('http://100.64.1.2:5174'), /Tailscale/)
+assert.match(invitationNetworkHint('https://100.64.1.2:5174'), /Tailscale/)
 assert.match(invitationNetworkHint('https://node.example.ts.net'), /Tailscale/)
-assert.match(invitationNetworkHint('http://192.168.1.2:5174'), /netwerk/)
+assert.match(invitationNetworkHint('https://192.168.1.2:5174'), /netwerk/)
 // An automatic URL is only advertised for an existing private HTTPS Serve.
 const tailscaleDiscovery = read('../tools/resolve_invitation_base_url.ps1')
 const startup = read('../start.bat')

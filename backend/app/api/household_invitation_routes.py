@@ -55,7 +55,7 @@ def configured_invitation_base_url() -> str:
         host = (url.hostname or "").rstrip(".").lower()
         port = url.port
         if (
-            url.scheme not in {"http", "https"} or not host
+            url.scheme != "https" or not host
             or url.username is not None or url.password is not None
             or url.path not in {"", "/"} or url.query or url.fragment
             or "?" in raw or "#" in raw

@@ -217,7 +217,7 @@ test.describe('Autorisaties frontend-regressie', () => {
     await expect(missingOriginFeedback).toContainText('Geen bereikbaar uitnodigingsadres ingesteld')
     expect(invitations).toHaveLength(0)
     await missingOriginFeedback.getByRole('button', { name: 'OK' }).click()
-    invitationBaseUrl = 'http://100.64.1.2:5174'
+    invitationBaseUrl = 'https://node.example.ts.net'
     await expect(page.getByTestId('household-invitation-submit')).toBeEnabled()
     await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
     await page.getByTestId('household-invitation-submit').click()
