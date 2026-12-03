@@ -2186,3 +2186,7 @@ In Bijna op worden artikelnamen op desktop en mobiel in normaal lettergewicht (4
 
 ### Bijna op — compact artikeloverzicht en detailoverlay (3 december 2026)
 Desktop en mobiel tonen per artikel uitsluitend de representatieve foto en de normale artikelnaam naast de bestaande selectie. Alle bestaande rijmetadata staat in de gedeelde detailoverlay, inclusief voorraad, te kopen hoeveelheid, GPC, verpakking, beschikbare prognose en locatie indien van toepassing. De foto en naam openen dezelfde overlay; fotovergroting blijft in de overlay beschikbaar. De bestaande volledige artikeldetailroute blijft toegankelijk vanuit de overlay. Selectie, bulkacties, zoeken, sortering en paginering blijven behouden; aanvullende desktopfilters zijn inklapbaar.
+
+
+### PO-besluit 3 december 2026: uniforme artikelrijen
+Voorraad is de presentatiebaseline voor Bijna op en Winkelen. Mobiel wordt de bestaande `MobileArticleRow` hergebruikt: links bulkselectie, foto, normale artikelnaam en bestaande schermspecifieke acties rechts. Selectie van de huidige pagina en van alle artikelen zijn afzonderlijke acties; selectie blijft behouden tijdens paginering. Exporteren exporteert uitsluitend de geselecteerde artikelen via CSV. De normale voorraadstart blijft gepagineerd; volledige selectie/export mag pas op expliciete gebruikersactie de volledige voorraad opvragen. De koopstatus is onafhankelijk van bulkselectie. Foto's volgen de bestaande Catalogusautoriteit, zonder nieuwe matches of gegevensmutaties.

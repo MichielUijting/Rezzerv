@@ -7,6 +7,7 @@ export default function MobileArticleRow({
   imageUrl = '',
   imageProductName = '',
   leading = null,
+  zoomEnabled = true,
   side = null,
   onActivate = null,
   activationRole = 'link',
@@ -31,6 +32,7 @@ export default function MobileArticleRow({
       {leading ? <div className="rz-mobile-article-row-leading" onClick={(event) => event.stopPropagation()}>{leading}</div> : null}
       <CatalogArticleThumbnail
         imageUrl={imageUrl}
+        zoomEnabled={zoomEnabled}
         productName={imageProductName || title}
         className="rz-mobile-inventory-product-thumbnail"
       />

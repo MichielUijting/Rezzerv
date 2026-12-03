@@ -274,7 +274,7 @@ export default function MobileAlmostOut({ locationTrackingEnabled = true }) {
             {almostOutPagination.pageItems.map((row) => {
               const title = row.householdName || row.primaryName
               return <MobileArticleRow key={row.id} title={title} imageUrl={row.imageUrl}
-                imageProductName={row.productName || title} activationRole="button"
+                imageProductName={row.productName || title} zoomEnabled={false} activationRole="button"
                 onActivate={() => setDetailRow(row)} testId={`mobile-almost-out-open-detail-${row.detailId}`}
                 leading={<input type="checkbox" aria-label={`Selecteer ${title}`} checked={selectedIds.includes(row.id)} disabled={bulkBusy} onChange={() => toggleSelected(row.id)} />}
               />

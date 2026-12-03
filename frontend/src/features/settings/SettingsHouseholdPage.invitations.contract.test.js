@@ -20,7 +20,7 @@ const checks = [
   ['revoke_action', pageSource.includes('Intrekken')],
   ['link_only_copy', pageSource.includes('navigator.clipboard.writeText(url)') && pageSource.includes('Uitnodigingslink gekopieerd.') && invitationServiceSource.includes('JSON.stringify({ link_only: true })')],
   ['configured_invitation_origin', pageSource.includes('invitationPayload?.invitation_base_url') && !pageSource.includes('window.location.origin')],
-  ['missing_origin_blocks_creation_and_rotation', pageSource.includes('!canManageInvitations || !invitationOrigin || isInvitationSaving') && pageSource.includes('isBusy || !invitationOrigin')],
+  ['missing_origin_blocks_token_not_retry', pageSource.includes('!canManageInvitations || isInvitationSaving') && pageSource.includes('if (!origin) throw new Error(INVITATION_ORIGIN_MISSING)') && pageSource.includes('isBusy || !invitationOrigin')],
   ['uses_invitation_service', pageSource.includes("from './services/householdInvitationsService'")],
   ['no_old_create_member_import', !pageSource.includes('createHouseholdMember')],
   ['no_old_heading', !pageSource.includes('Nieuw huishoudlid koppelen')],

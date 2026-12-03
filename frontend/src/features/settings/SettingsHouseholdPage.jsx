@@ -242,14 +242,14 @@ export default function SettingsHouseholdPage() {
 
   async function handleCreateInvitation(event) {
     event.preventDefault()
-    if (!invitationOrigin) {
-      showFeedback({ variant: 'error', message: INVITATION_ORIGIN_MISSING })
-      return
-    }
+    if (!canManageInvitations || isInvitationSaving) return
     setIsInvitationSaving(true)
     try {
+      const current = await refreshInvitations()
+      const origin = normalizeInvitationOrigin(current?.invitation_base_url)
+      if (!origin) throw new Error(INVITATION_ORIGIN_MISSING)
       const payload = await createHouseholdInvitation()
-      const url = invitationLinkFromToken(payload?.invitation_token, invitationOrigin)
+      const url = invitationLinkFromToken(payload?.invitation_token, origin)
       if (!url) throw new Error('De uitnodigingslink is niet ontvangen.')
       setNewInvitationLink({ url, invitationId: String(payload?.invitation?.id || '') })
       try {
@@ -437,7 +437,7 @@ export default function SettingsHouseholdPage() {
                   </div>
                   <form onSubmit={handleCreateInvitation} className="rz-form rz-household-invitation-form">
                     <div className="rz-household-form-actions">
-                      <Button type="submit" disabled={!canManageInvitations || !invitationOrigin || isInvitationSaving} data-testid="household-invitation-submit">
+                      <Button type="submit" disabled={!canManageInvitations || isInvitationSaving} data-testid="household-invitation-submit">
                         {isInvitationSaving ? 'Uitnodigen…' : 'Link aanmaken'}
                       </Button>
                     </div>
