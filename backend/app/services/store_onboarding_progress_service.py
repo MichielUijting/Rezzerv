@@ -12,6 +12,7 @@ import json
 from uuid import uuid4
 
 from sqlalchemy import text
+from app.services.personal_retailer_history_service import read_personal_history_progress
 
 STORE_CODES = ("ah", "jumbo", "lidl")
 SETTING_KEY = "first_store_onboarding_v1"
@@ -184,6 +185,10 @@ def record_store_result(
                     or not isinstance(run.get("queue_ids"), list)):
                 raise ValueError("Deze winkelimport is niet door Inhuis afgerond")
             confirmed_ids = run["queue_ids"]
+            if user_id is not None:
+                progress = read_personal_history_progress(conn, owner, user_id, provider)
+                if progress["run_id"] != run_id or not progress["queue_completed"]:
+                    raise ValueError("De bonnen worden nog in Kassa verwerkt; voltooiing is niet bevestigd")
             if result == "empty":
                 if confirmed_ids or queue_id:
                     raise ValueError("Een lege historie vereist nul bevestigde winkelbonnen")

@@ -38,7 +38,7 @@ from app.services.picnic_account_secure_store import (
 
 from app.services.retailer_receipt_import_service import import_retailer_receipt
 from app.services.retailer_import_queue import stage_confirmed_receipts
-from app.services.personal_retailer_history_service import begin_personal_history, complete_personal_history, personal_history_dates
+from app.services.personal_retailer_history_service import begin_personal_history, complete_personal_history, personal_history_dates, read_personal_history_progress
 from app.services.retailer_receipt_import_dates import latest_retailer_import_dates
 from app.services.jumbo_history_import_service import (
     begin_jumbo_history, complete_jumbo_history,
@@ -220,6 +220,18 @@ def get_retailer_import_dates(authorization: Optional[str] = Header(None)):
     if scope:
         return {"dates": personal_history_dates(engine, household_id, scope["user_id"])}
     return {"dates": latest_retailer_import_dates(engine, household_id=household_id)}
+
+
+@router.get("/personal-history/progress")
+def get_personal_history_progress(provider: str = Query(...), authorization: Optional[str] = Header(None)):
+    """Read-only processing evidence scoped to the logged-in member and active household."""
+    if provider not in {"jumbo", "lidl"}:
+        raise HTTPException(status_code=422, detail="Ongeldige winkel")
+    household_id, scope = _ah_account_scope(authorization)
+    if not scope:
+        raise HTTPException(status_code=403, detail="Persoonlijke winkelimport vereist")
+    with engine.connect() as conn:
+        return read_personal_history_progress(conn, household_id, scope["user_id"], provider)
 
 
 class JumboHistoryCompleteRequest(BaseModel):

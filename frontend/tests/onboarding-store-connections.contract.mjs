@@ -337,3 +337,13 @@ assert.match(sharedProgress, /accentColor: 'var\(--color-ui-primary\)'/)
 assert.doesNotMatch(sharedProgress, /#005F6A/i)
 assert.match(sharedProgress, /<progress aria-label=/)
 assert.match(connections, /setAhProgress\(\{ processed: processed \+ skipped, total: found \}\)/)
+
+// Personal imports may only complete after canonical queue processing.
+const personalClient = read('../src/features/onboarding/onboardingStoreConnections.js')
+assert.match(progressBackend, /read_personal_history_progress/)
+assert.match(progressBackend, /progress\["queue_completed"\]/)
+assert.match(read('../../backend/app/api/retailer_receipt_routes.py'), /personal-history\/progress/)
+assert.match(connections, /await awaitPersonalHistoryCompletion\(provider, runId/)
+assert.match(connections, /setPersonalImportWaiting\(true\)/)
+assert.match(connections, /personalImportWaiting \|\| isLoading/)
+assert.match(personalClient, /progress\.queue_completed === true/)

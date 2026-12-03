@@ -35,7 +35,7 @@ import ImportProgress from './ImportProgress.jsx'
 import StoreOnboardingSelection from '../onboarding/StoreOnboardingSelection.jsx'
 import {
   fetchStoreOnboardingProgress, saveStoreOnboardingSelection,
-  saveStoreOnboardingResult, nextStoreForOnboarding, skipStoreForOnboarding,
+  saveStoreOnboardingResult, nextStoreForOnboarding, skipStoreForOnboarding, awaitPersonalHistoryCompletion,
 } from '../onboarding/onboardingStoreConnections.js'
 import HistoricalImportProgress from './HistoricalImportProgress.jsx'
 import { hasPendingHistoryWork } from './historicalImportStatusModel.js'
@@ -66,6 +66,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
   const [storeOnboarding, setStoreOnboarding] = useState(null)
   const [pendingStoreSelection, setPendingStoreSelection] = useState(null)
   const [storeOnboardingBusy, setStoreOnboardingBusy] = useState(false)
+  const [personalImportWaiting, setPersonalImportWaiting] = useState(false)
   const lidlOnboardingQueueIdRef = useRef(null)
   const lastStoreAttemptRef = useRef('')
   const nativeAutoOpenedRef = useRef('')
@@ -350,6 +351,34 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         // were successfully synchronized. Attempt the initial sync now.
         const synced = await syncAhReceipts()
         if (!synced) result = 'failed'
+      }
+      if (storeOnboarding?.personal && ['jumbo', 'lidl'].includes(provider) &&
+          ['success', 'empty'].includes(result)) {
+        // Only a completed current personal queue may advance to the next retailer.
+        setPersonalImportWaiting(true)
+        setActiveProvider(provider)
+        const showProgress = progress => {
+          const values = { processed: progress.processed, total: progress.total }
+          const message = progress.processed + ' van ' + progress.total +
+            ' bonnen verwerkt in Kassa. De volgende winkel start na afronding.'
+          if (provider === 'jumbo') {
+            setJumboPhase('importing')
+            setJumboProgress(values)
+            setJumboPocProgress(message)
+          } else {
+            setLidlPhase('importing')
+            setLidlTransferProgress(values)
+            setLidlWebProgress(message)
+          }
+        }
+        try {
+          const progress = await awaitPersonalHistoryCompletion(provider, runId, { onProgress: showProgress })
+          queueId = progress.queue_id
+          if (provider === 'jumbo') setJumboPhase('completed')
+          else setLidlPhase('completed')
+        } finally {
+          setPersonalImportWaiting(false)
+        }
       }
       const confirmed = await saveStoreOnboardingResult(provider, result, queueId, runId)
       if (beforeAdvance) {
@@ -1657,7 +1686,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       onFinish?.()
       return
     }
-    if (storeOnboardingBusy) return
+    if (storeOnboardingBusy || personalImportWaiting) return
     // "Later koppelen" must persist an intentional opt-out: an unfinished
     // selection must not force the user back to onboarding at next login.
     // Previously confirmed stores stay intact; settings can reconnect others.
@@ -1723,7 +1752,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
             <StoreOnboardingSelection
               selected={visibleOnboardingSelection}
               results={storeOnboarding.results}
-              busy={storeOnboardingBusy || isLoading || ahBusy || jumboImportBusy || lidlWindowSaving || (nativeJumbo && ((activeProvider === 'jumbo' && jumboPhase !== 'failed') || (activeProvider === 'lidl' && lidlPhase !== 'failed')))}
+              busy={storeOnboardingBusy || personalImportWaiting || isLoading || ahBusy || jumboImportBusy || lidlWindowSaving || (nativeJumbo && ((activeProvider === 'jumbo' && jumboPhase !== 'failed') || (activeProvider === 'lidl' && lidlPhase !== 'failed')))}
               onSelect={chooseOnboardingStore}
               onStart={startOnboardingStore}
               onRetry={startOnboardingStore}
