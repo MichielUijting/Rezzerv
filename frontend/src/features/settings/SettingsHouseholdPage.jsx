@@ -29,6 +29,23 @@ function invitationLinkFromToken(token) {
   return token ? `${window.location.origin}/uitnodiging/${encodeURIComponent(token)}` : ''
 }
 
+// Rich clipboard is optional: messaging apps may only accept plain URL text.
+async function copyInvitationUrl(url) {
+  if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+    try {
+      const escaped = url.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;')
+      await navigator.clipboard.write([new ClipboardItem({
+        'text/plain': new Blob([url], { type: 'text/plain' }),
+        'text/html': new Blob(['<a href="' + escaped + '">' + escaped + '</a>'], { type: 'text/html' }),
+      })])
+      return
+    } catch {
+      // Preserve the plain URL fallback when rich clipboard is unavailable.
+    }
+  }
+  await navigator.clipboard.writeText(url)
+}
+
 const ROLE_LABELS = {
   'household.viewer': 'Gebruiker',
   'household.member': 'Gebruiker',
@@ -228,8 +245,7 @@ export default function SettingsHouseholdPage() {
       if (!url) throw new Error('De uitnodigingslink is niet ontvangen.')
       setNewInvitationLink({ url, invitationId: String(payload?.invitation?.id || '') })
       try {
-        await navigator.clipboard.writeText(url)
-        setNewInvitationLink(null)
+        await copyInvitationUrl(url)
         showFeedback({ variant: 'success', message: 'Uitnodigingslink gekopieerd.' })
       } catch {
         showFeedback({ variant: 'error', message: 'Kopiëren is niet toegestaan. Kopieer de getoonde link handmatig.' })
@@ -256,8 +272,7 @@ export default function SettingsHouseholdPage() {
       })
       await refreshInvitations()
       try {
-        await navigator.clipboard.writeText(url)
-        setNewInvitationLink(null)
+        await copyInvitationUrl(url)
         showFeedback({ variant: 'success', message: 'Nieuwe uitnodigingslink gekopieerd. De vorige link is niet meer geldig.' })
       } catch {
         showFeedback({ variant: 'error', message: 'Kopieer de getoonde nieuwe link handmatig.' })
@@ -272,10 +287,24 @@ export default function SettingsHouseholdPage() {
   async function copyInvitationLink() {
     if (!newInvitationLink?.url) return
     try {
-      await navigator.clipboard.writeText(newInvitationLink.url)
+      await copyInvitationUrl(newInvitationLink.url)
       showFeedback({ variant: 'success', message: 'Uitnodigingslink gekopieerd. Deel deze alleen met de bedoelde ontvanger.' })
     } catch {
       showFeedback({ variant: 'error', message: 'Kopiëren is niet toegestaan in deze browser. Selecteer de link en kopieer deze zelf.' })
+    }
+  }
+
+  async function shareInvitationLink() {
+    if (!newInvitationLink?.url) return
+    try {
+      if (typeof navigator.share !== 'function') {
+        await copyInvitationLink()
+        return
+      }
+      await navigator.share({ url: newInvitationLink.url })
+    } catch (error) {
+      if (error?.name === 'AbortError') return
+      showFeedback({ variant: 'error', message: 'Delen is niet gelukt. Gebruik Link kopiëren en plak de URL in je berichtenapp.' })
     }
   }
 
@@ -401,7 +430,7 @@ export default function SettingsHouseholdPage() {
                       </Button>
                     </div>
                   </form>
-                  <p className="rz-household-section-copy">Plak de link in bijv. Signal of WhatsApp.</p>
+                  <p className="rz-household-section-copy">Deel de link of plak hem in bijv. Signal of WhatsApp.</p>
 
                   {canManageInvitations && newInvitationLink ? (
                     <div className="rz-household-invitation-share" data-testid="household-invitation-share">
@@ -416,7 +445,9 @@ export default function SettingsHouseholdPage() {
                         onFocus={(event) => event.target.select()}
                         data-testid="household-invitation-link"
                       />
+                      <a href={newInvitationLink.url} target="_blank" rel="noopener noreferrer" data-testid="household-invitation-hyperlink">Uitnodigingslink openen</a>
                       <Button type="button" onClick={copyInvitationLink} data-testid="household-invitation-copy-link">Link kopiëren</Button>
+                      {typeof navigator.share === 'function' ? <Button type="button" onClick={shareInvitationLink} data-testid="household-invitation-share-link">Link delen</Button> : null}
                     </div>
                   ) : null}
 
