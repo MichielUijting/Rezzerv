@@ -18128,12 +18128,25 @@ def find_external_product_candidates_for_purchase_line(conn, line_id: str) -> li
 
 
 @app.post("/api/purchase-import-lines/{line_id}/external-product-candidates/search")
-def search_purchase_import_line_external_product_candidates(line_id: str):
+def search_purchase_import_line_external_product_candidates(
+    line_id: str, authorization: Optional[str] = Header(None),
+):
     normalized_line_id = str(line_id or '').strip()
     if not normalized_line_id:
         raise HTTPException(status_code=400, detail="line_id is verplicht")
 
     with engine.begin() as conn:
+        owner = conn.execute(text("""
+            SELECT pib.household_id
+            FROM purchase_import_lines pil
+            JOIN purchase_import_batches pib ON pib.id = pil.batch_id
+            WHERE pil.id = :line_id LIMIT 1
+        """), {"line_id": normalized_line_id}).mappings().first()
+        if not owner:
+            raise HTTPException(status_code=404, detail="Importregel niet gevonden")
+        context = require_household_context(authorization, str(owner["household_id"]))
+        if str(context.get("display_role") or "").strip().lower() == "viewer":
+            raise HTTPException(status_code=403, detail="Kijkers mogen geen externe productkandidaten ophalen")
         candidates = find_external_product_candidates_for_purchase_line(conn, normalized_line_id)
 
     return {
@@ -18144,7 +18157,9 @@ def search_purchase_import_line_external_product_candidates(line_id: str):
 
 
 @app.get("/api/purchase-import-lines/{line_id}/external-product-candidates")
-def get_purchase_import_line_external_product_candidates(line_id: str):
+def get_purchase_import_line_external_product_candidates(
+    line_id: str, authorization: Optional[str] = Header(None),
+):
     normalized_line_id = str(line_id or '').strip()
     if not normalized_line_id:
         raise HTTPException(status_code=400, detail="line_id is verplicht")
@@ -18159,8 +18174,10 @@ def get_purchase_import_line_external_product_candidates(line_id: str):
                     pil.article_name_raw,
                     pil.brand_raw,
                     pil.external_article_code,
-                    pil.matched_global_product_id
+                    pil.matched_global_product_id,
+                    pib.household_id
                 FROM purchase_import_lines pil
+                JOIN purchase_import_batches pib ON pib.id = pil.batch_id
                 WHERE pil.id = :line_id
                 LIMIT 1
                 """
@@ -18170,7 +18187,7 @@ def get_purchase_import_line_external_product_candidates(line_id: str):
 
         if not line:
             raise HTTPException(status_code=404, detail="Importregel niet gevonden")
-
+        require_household_context(authorization, str(line["household_id"]))
         candidates = get_external_product_candidates_for_purchase_line(conn, normalized_line_id)
 
     return {
@@ -18188,20 +18205,27 @@ def get_purchase_import_line_external_product_candidates(line_id: str):
 
 
 @app.post("/api/purchase-import-lines/{line_id}/map")
-def map_purchase_import_line(line_id: str, payload: MapLineRequest):
+def map_purchase_import_line(
+    line_id: str, payload: MapLineRequest, authorization: Optional[str] = Header(None),
+):
     with engine.begin() as conn:
         line = conn.execute(
-            text("SELECT id, batch_id, external_line_ref, target_location_id, location_override_mode FROM purchase_import_lines WHERE id = :id"),
+            text("""
+                SELECT pil.id, pil.batch_id, pil.external_line_ref, pil.target_location_id,
+                       pil.location_override_mode, pib.household_id
+                FROM purchase_import_lines pil
+                JOIN purchase_import_batches pib ON pib.id = pil.batch_id
+                WHERE pil.id = :id
+            """),
             {"id": line_id},
         ).mappings().first()
         if not line:
             raise HTTPException(status_code=404, detail="Onbekende importregel")
 
-        batch_row = conn.execute(
-            text("SELECT household_id FROM purchase_import_batches WHERE id = :id LIMIT 1"),
-            {"id": line["batch_id"]},
-        ).mappings().first()
-        household_id = str((batch_row or {}).get('household_id') or '')
+        context = require_household_context(authorization, str(line["household_id"]))
+        if str(context.get("display_role") or "").strip().lower() == "viewer":
+            raise HTTPException(status_code=403, detail="Kijkers mogen artikelkoppelingen niet wijzigen")
+        household_id = str(line["household_id"])
         article_id = resolve_household_article_selection_to_id(
             conn,
             household_id,
@@ -18444,14 +18468,24 @@ def set_purchase_import_line_article_group(
 
 
 @app.post("/api/purchase-import-lines/{line_id}/target-location")
-def set_purchase_import_line_target_location(line_id: str, payload: TargetLocationRequest):
+def set_purchase_import_line_target_location(
+    line_id: str, payload: TargetLocationRequest, authorization: Optional[str] = Header(None),
+):
     with engine.begin() as conn:
         line = conn.execute(
-            text("SELECT id, batch_id, matched_household_article_id FROM purchase_import_lines WHERE id = :id"),
+            text("""
+                SELECT pil.id, pil.batch_id, pil.matched_household_article_id, pib.household_id
+                FROM purchase_import_lines pil
+                JOIN purchase_import_batches pib ON pib.id = pil.batch_id
+                WHERE pil.id = :id
+            """),
             {"id": line_id},
         ).mappings().first()
         if not line:
             raise HTTPException(status_code=404, detail="Onbekende importregel")
+        context = require_household_context(authorization, str(line["household_id"]))
+        if str(context.get("display_role") or "").strip().lower() == "viewer":
+            raise HTTPException(status_code=403, detail="Kijkers mogen importlocaties niet wijzigen")
 
         resolved_location, line_ref = validate_purchase_import_storage_target_location(conn, line_id, payload.target_location_id)
         if payload.target_location_id and not resolved_location:
@@ -18520,14 +18554,19 @@ def set_purchase_import_line_target_location(line_id: str, payload: TargetLocati
 
 
 @app.post("/api/purchase-import-batches/{batch_id}/complete-review")
-def complete_purchase_import_batch_review(batch_id: str):
+def complete_purchase_import_batch_review(
+    batch_id: str, authorization: Optional[str] = Header(None),
+):
     with engine.begin() as conn:
         batch = conn.execute(
-            text("SELECT id FROM purchase_import_batches WHERE id = :id"),
+            text("SELECT id, household_id FROM purchase_import_batches WHERE id = :id"),
             {"id": batch_id},
-        ).first()
+        ).mappings().first()
         if not batch:
             raise HTTPException(status_code=404, detail="Onbekende purchase import batch")
+        context = require_household_context(authorization, str(batch["household_id"]))
+        if str(context.get("display_role") or "").strip().lower() == "viewer":
+            raise HTTPException(status_code=403, detail="Kijkers mogen de importbeoordeling niet afronden")
         status = update_batch_status(conn, batch_id)
         if status == "new":
             status = "in_review"
