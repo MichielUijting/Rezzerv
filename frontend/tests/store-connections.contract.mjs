@@ -101,3 +101,8 @@ assert.match(page, /\(await fetchJson\('\/api\/receipts\/retailers\/lidl\/import
 assert.match(page, /const period = personalHistoryRun/)
 assert.match(page, /!onboardingMode && !lidlOnboardingRun && event\.source/)
 assert.match(page, /if \(onboardingMode \|\| lidlOnboardingRun \|\| event\.source/)
+
+
+// Only the new account's one-time onboarding may claim complete historical AH
+// coverage. Normal later account sync remains incremental and paged.
+assert.match(page, /limit: 100, full_history: Boolean\(onboardingMode\)/)

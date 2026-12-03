@@ -128,6 +128,7 @@ class AHConnectRequest(BaseModel):
 
 class AHSyncRequest(BaseModel):
     limit: int = Field(default=20, ge=1, le=100)
+    full_history: bool = False
 
 
 def _authorized_household_id(authorization: str | None) -> str:
@@ -732,6 +733,7 @@ def sync_ah_account_receipts(
             RECEIPT_STORAGE_ROOT,
             household_id=household_id,
             limit=payload.limit,
+            **({"full_history": True} if payload.full_history else {}),
             **scope,
         )
     except httpx.HTTPError as exc:

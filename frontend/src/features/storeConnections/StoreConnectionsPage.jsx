@@ -1541,7 +1541,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
     try {
       const result = await fetchJson('/api/receipts/retailers/ah/sync', {
         method: 'POST',
-        body: JSON.stringify({ limit: 100 }),
+        body: JSON.stringify({ limit: 100, full_history: Boolean(onboardingMode) }),
       })
       const found = Number(result?.receipts_found || 0)
       const processed = Number(result?.receipts_processed || 0)

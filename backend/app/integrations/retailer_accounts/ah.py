@@ -206,11 +206,14 @@ class AHReceiptClient:
         session: AHAccountSession,
         *,
         limit: int = 100,
+        offset: int = 0,
     ) -> tuple[AHAccountSession, list[AHReceiptSummary]]:
+        if not isinstance(offset, int) or offset < 0:
+            raise ValueError("Ongeldige AH-bonnenpagina")
         active, data = self._graphql(
             session,
             _RECEIPTS_QUERY,
-            {"offset": 0, "limit": max(1, min(int(limit), 100))},
+            {"offset": offset, "limit": max(1, min(int(limit), 100))},
         )
         page = data.get("posReceiptsPage") or {}
         rows = page.get("posReceipts") if isinstance(page, dict) else []

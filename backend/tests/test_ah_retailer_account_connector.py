@@ -286,3 +286,24 @@ def test_ah_empty_products_exposes_only_safe_structure_counts() -> None:
         "payments_count": 1,
     }
     assert "private" not in str(report).lower()
+
+
+def test_ah_receipt_list_supports_real_offset_pagination():
+    requests = []
+    def handler(request: httpx.Request) -> httpx.Response:
+        import json
+        payload = json.loads(request.content)
+        offset = payload["variables"]["offset"]
+        requests.append(offset)
+        return httpx.Response(200, json={"data":{"posReceiptsPage":{"posReceipts":[
+            {"id": "receipt-" + str(offset), "dateTime": "2026-01-02T10:00:00Z",
+             "totalAmount": {"amount": 1.99}}
+        ]}}})
+    client = AHReceiptClient(
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+        base_url="https://api.ah.nl",
+    )
+    session = AHAccountSession(access_token="valid", refresh_token="token", expires_at=None, member_id="member")
+    session, page = client.list_receipts(session, offset=100, limit=100)
+    assert requests == [100]
+    assert [row.receipt_id for row in page] == ["receipt-100"]
