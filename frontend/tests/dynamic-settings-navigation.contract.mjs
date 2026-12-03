@@ -23,6 +23,7 @@ assert.deepEqual(
 assert.deepEqual(SETTINGS_ROOT_POLICY.allowedContexts, ['regular', 'system'])
 assert.equal(SETTINGS_ROOT_POLICY.allowViewer, true)
 assert.equal(SETTINGS_TILES.length, 16)
+assert.equal(SETTINGS_TILES.find((tile) => tile.key === 'capabilities').permission, 'household_settings.view')
 for (const tile of SETTINGS_TILES) {
   assert.ok(['account', 'household', 'usage', 'help'].includes(tile.section))
   assert.ok(['personal', 'household'].includes(tile.scope))

@@ -74,7 +74,7 @@ class ExpandWaarInhuisRequest(BaseModel):
     almost_out_enabled: bool = False
 
 
-def _require_manage_context():
+def _authorized_context(permission_key: str):
     context = resolve_current_server_session()
     if context.context_type != "regular" or not context.active_household_id:
         raise HTTPException(status_code=403, detail="Een regulier huishouden is vereist")
@@ -106,17 +106,28 @@ def _require_manage_context():
             conn,
             household_id=str(context.active_household_id),
             membership_id=str(membership_id),
-            permission_key="household_settings.manage",
+            permission_key=permission_key,
         )
     if not decision.allowed:
         raise HTTPException(
             status_code=403,
-            detail="Ontbrekende huishoudpermissie: household_settings.manage",
+            detail=f"Ontbrekende huishoudpermissie: {permission_key}",
         )
-    return context
+    # A read-only member must never receive the capability write flag.
+    can_manage = evaluate_household_permission(
+        conn,
+        household_id=str(context.active_household_id),
+        membership_id=str(membership_id),
+        permission_key="household_settings.manage",
+    ).allowed
+    return context, bool(can_manage)
 
 
-def _projection(conn, household_id: str) -> dict:
+def _require_manage_context():
+    return _authorized_context("household_settings.manage")[0]
+
+
+def _projection(conn, household_id: str, *, can_manage: bool = True) -> dict:
     state = resolve_household_onboarding_state(conn, household_id)
     try:
         configuration = resolve_household_product_configuration(conn, household_id)
@@ -137,7 +148,7 @@ def _projection(conn, household_id: str) -> dict:
             primary_use_case=state.primary_use_case,
         ),
         "product_configuration": configuration_payload,
-        "can_manage": True,
+        "can_manage": can_manage,
     }
 
 
@@ -161,11 +172,11 @@ def _already_active(conn, household_id: str, use_case: str) -> bool:
 
 @router.get("/api/onboarding/capabilities")
 def get_household_capabilities():
-    context = _require_manage_context()
+    context, can_manage = _authorized_context("household_settings.view")
     household_id = str(context.active_household_id)
     with engine.begin() as conn:
         _require_completed(conn, household_id)
-        return _projection(conn, household_id)
+        return _projection(conn, household_id, can_manage=can_manage)
 
 
 @router.put("/api/onboarding/workflow-preferences")

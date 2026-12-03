@@ -68,7 +68,7 @@ const SETTINGS_TILES = [
     title: 'Wat wil je met Inhuis doen?',
     description: 'Voeg later extra mogelijkheden toe zonder opnieuw te beginnen',
     to: '/instellingen/mogelijkheden',
-    permission: 'household_settings.manage',
+    permission: 'household_settings.view',
     relevance: 'always',
     section: 'usage',
     scope: 'household',

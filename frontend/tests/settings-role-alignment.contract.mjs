@@ -14,6 +14,11 @@ function settingsTile(key) {
 }
 
 assert.equal(
+  settingsTile('capabilities').permission,
+  'household_settings.view',
+  'Mogelijkheden moet voor reguliere leden leesbaar zijn zonder beheermachtiging',
+)
+assert.equal(
   settingsTile('store-import').permission,
   'household_settings.view',
   'Winkelimport gebruikt inzagerechten; wijzigen blijft afzonderlijk beschermd',
