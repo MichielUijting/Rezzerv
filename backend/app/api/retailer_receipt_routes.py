@@ -430,26 +430,52 @@ def get_structured_retailer_receipt_queue_status(
 
 
 def _ah_account_scope(authorization: str | None) -> tuple[str, dict]:
-    """Legacy household account is administrator-only; members use their own scope."""
+    """Select an authenticated person's own store scope across role changes.
+
+    A legacy household-wide AH credential is used only by an authorized admin
+    with no pre-existing personal retailer identity; it is never handed out to
+    a member simply because someone granted a settings permission.
+    """
+    from sqlalchemy import text
     from app.main import require_household_context
+    from app.services.store_onboarding_progress_service import read_store_onboarding
+
     runtime = require_household_context(authorization)
     household_id = household_context_from_runtime_context(runtime).active_household_id
+    role = str(runtime.get("display_role") or "").strip().lower()
     with engine.connect() as conn:
         context, membership_id = _context_and_membership(conn)
         if str(context.active_household_id) != str(household_id):
             raise HTTPException(status_code=403, detail="Ongeldige winkelcontext")
+        user_id = str(context.user_id or "").strip()
+        if not user_id or context.context_type != "regular":
+            raise HTTPException(status_code=403, detail="Regulier gebruikersaccount vereist")
+        if role == "member":
+            # Never grant a household-wide retailer account through a custom
+            # household_settings.manage permission on a regular member.
+            return household_id, {"user_id": user_id}
+        if role != "admin":
+            raise HTTPException(status_code=403, detail="Regulier huishoudlid vereist")
         decision = evaluate_household_permission(
             conn, household_id=str(household_id), membership_id=membership_id,
             permission_key="household_settings.manage",
         )
-    if decision.allowed:
-        return household_id, {}
-    if str(runtime.get("display_role") or "").lower() != "member":
-        raise HTTPException(status_code=403, detail="Regulier huishoudlid vereist")
-    user_id = str(context.user_id or "").strip()
-    if not user_id or context.context_type != "regular":
-        raise HTTPException(status_code=403, detail="Regulier gebruikersaccount vereist")
-    return household_id, {"user_id": user_id}
+        if not decision.allowed:
+            raise HTTPException(status_code=403, detail="Winkelbeheerrechten ontbreken")
+        # A promoted member retains existing personal connections and import
+        # runs. No legacy administrator credential is silently assigned to them.
+        onboarded = read_store_onboarding(conn, str(household_id), user_id=user_id)
+        if onboarded.get("available") or conn.execute(text("""
+            SELECT 1 WHERE EXISTS (
+                SELECT 1 FROM personal_retailer_account_credentials
+                WHERE household_id=:household_id AND user_id=:user_id
+            ) OR EXISTS (
+                SELECT 1 FROM personal_retailer_history_runs
+                WHERE household_id=:household_id AND user_id=:user_id
+            )
+        """), {"household_id": str(household_id), "user_id": user_id}).scalar_one_or_none():
+            return household_id, {"user_id": user_id}
+    return household_id, {}
 
 
 @router.get("/ah/connect")
