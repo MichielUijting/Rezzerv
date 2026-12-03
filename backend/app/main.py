@@ -17029,7 +17029,7 @@ def pull_purchases(connection_id: str, payload: PullPurchasesRequest, authorizat
 
 
 @app.get("/api/purchase-import-batches/{batch_id}")
-def get_purchase_import_batch(batch_id: str):
+def get_purchase_import_batch(batch_id: str, authorization: Optional[str] = Header(None)):
     with engine.begin() as conn:
         batch = conn.execute(
             text(
@@ -17055,6 +17055,9 @@ def get_purchase_import_batch(batch_id: str):
 
         if not batch:
             raise HTTPException(status_code=404, detail="Onbekende purchase import batch")
+        # This shared batch is readable only within the authenticated household.
+        # The following receipt sync may update canonical unpacking data.
+        require_household_context(authorization, str(batch["household_id"]))
 
         batch = dict(batch)
         if batch["source_type"] == "receipt":
@@ -17549,7 +17552,7 @@ def get_store_location_options(householdId: Optional[str] = Query(None), authori
 
 
 @app.post("/api/purchase-import-batches/{batch_id}/prefill")
-def prefill_purchase_import_batch(batch_id: str):
+def prefill_purchase_import_batch(batch_id: str, authorization: Optional[str] = Header(None)):
     with engine.begin() as conn:
         batch = conn.execute(
             text(
@@ -17564,6 +17567,9 @@ def prefill_purchase_import_batch(batch_id: str):
         ).mappings().first()
         if not batch:
             raise HTTPException(status_code=404, detail="Onbekende purchase import batch")
+        context = require_household_context(authorization, str(batch["household_id"]))
+        if str(context.get("display_role") or "").strip().lower() == "viewer":
+            raise HTTPException(status_code=403, detail="Kijkers mogen importregels niet voorbereiden")
         summary = apply_prefill_to_batch(conn, batch_id, str(batch["household_id"]), batch["store_provider_code"])
         status = update_batch_status(conn, batch_id)
     return {"batch_id": batch_id, "import_status": status, **summary}
@@ -17659,14 +17665,24 @@ def correct_purchase_import_line_quantity(
 
 
 @app.post("/api/purchase-import-lines/{line_id}/review")
-def review_purchase_import_line(line_id: str, payload: ReviewLineRequest):
+def review_purchase_import_line(
+    line_id: str, payload: ReviewLineRequest, authorization: Optional[str] = Header(None),
+):
     with engine.begin() as conn:
         line = conn.execute(
-            text("SELECT id, batch_id FROM purchase_import_lines WHERE id = :id"),
+            text("""
+                SELECT pil.id, pil.batch_id, pib.household_id
+                FROM purchase_import_lines pil
+                JOIN purchase_import_batches pib ON pib.id = pil.batch_id
+                WHERE pil.id = :id
+            """),
             {"id": line_id},
         ).mappings().first()
         if not line:
             raise HTTPException(status_code=404, detail="Onbekende importregel")
+        context = require_household_context(authorization, str(line["household_id"]))
+        if str(context.get("display_role") or "").strip().lower() == "viewer":
+            raise HTTPException(status_code=403, detail="Kijkers mogen importregels niet beoordelen")
 
         conn.execute(
             text(
