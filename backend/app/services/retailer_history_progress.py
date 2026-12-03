@@ -169,8 +169,20 @@ _QUEUE_COUNTS_SQL = text("""
     GROUP BY provider, status
 """)
 
+_PERSONAL_QUEUE_COUNTS_SQL = text("""
+    SELECT q.provider, q.status, COUNT(DISTINCT q.id) AS item_count
+    FROM retailer_import_queue q
+    JOIN personal_retailer_history_queue owner
+      ON owner.household_id = q.household_id
+     AND owner.queue_id = q.id
+     AND owner.provider = q.provider
+    WHERE q.household_id = :household_id AND owner.user_id = :user_id
+      AND q.provider IN ('lidl', 'jumbo')
+    GROUP BY q.provider, q.status
+""")
 
-def load_retailer_history_progress(engine: Engine, *, household_id: str) -> dict:
+
+def load_retailer_history_progress(engine: Engine, *, household_id: str, user_id: str | None = None) -> dict:
     """Read counts only, never receipt data or credentials.
 
     Caller MUST resolve household_id via existing server-side session auth.
@@ -201,9 +213,14 @@ def load_retailer_history_progress(engine: Engine, *, household_id: str) -> dict
         historical_outcome = (dict(conn.execute(
             _HISTORICAL_OUTCOME_SQL, {"household_id": owner},
         ).mappings().first()) if cutoff else None)
+        # Household receipts and stock are shared, personal import queue status
+        # and completion evidence must not reveal another member's activity.
         queue = {
             (str(row["provider"]), str(row["status"])): int(row["item_count"])
-            for row in conn.execute(_QUEUE_COUNTS_SQL, {"household_id": owner}).mappings().all()
+            for row in conn.execute(
+                _PERSONAL_QUEUE_COUNTS_SQL if user_id is not None else _QUEUE_COUNTS_SQL,
+                {"household_id": owner, **({"user_id": str(user_id)} if user_id is not None else {})},
+            ).mappings().all()
         }
         maintenance_state = conn.execute(text(
             "SELECT state FROM maintenance_control WHERE id = 1"

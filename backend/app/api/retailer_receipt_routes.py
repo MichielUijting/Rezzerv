@@ -168,9 +168,9 @@ def _import_bound_household_id(
 
 @router.get("/history-progress")
 def get_retailer_history_progress(authorization: Optional[str] = Header(None)):
-    """Observed Kassa/queue history for the authorized active household only."""
-    household_id = _authorized_household_id(authorization)
-    return load_retailer_history_progress(engine, household_id=household_id)
+    """Shared receipt history but never another member's import queue status."""
+    household_id, scope = _ah_account_scope(authorization)
+    return load_retailer_history_progress(engine, household_id=household_id, **scope)
 
 
 @router.post("/history-recalculate")
