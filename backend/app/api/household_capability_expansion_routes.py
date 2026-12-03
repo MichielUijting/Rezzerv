@@ -108,19 +108,19 @@ def _authorized_context(permission_key: str):
             membership_id=str(membership_id),
             permission_key=permission_key,
         )
-    if not decision.allowed:
-        raise HTTPException(
-            status_code=403,
-            detail=f"Ontbrekende huishoudpermissie: {permission_key}",
-        )
-    # A read-only member must never receive the capability write flag.
-    can_manage = evaluate_household_permission(
-        conn,
-        household_id=str(context.active_household_id),
-        membership_id=str(membership_id),
-        permission_key="household_settings.manage",
-    ).allowed
-    return context, bool(can_manage)
+        if not decision.allowed:
+            raise HTTPException(
+                status_code=403,
+                detail=f"Ontbrekende huishoudpermissie: {permission_key}",
+            )
+        # Evaluate both permissions within the active database transaction.
+        can_manage = evaluate_household_permission(
+            conn,
+            household_id=str(context.active_household_id),
+            membership_id=str(membership_id),
+            permission_key="household_settings.manage",
+        ).allowed
+        return context, bool(can_manage)
 
 
 def _require_manage_context():
