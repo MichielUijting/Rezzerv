@@ -665,6 +665,7 @@ Catalogus blijft het centrale read-only overzicht voor het openen en beoordelen 
 **Artikelbeheer → Synoniemen** toont de aantallen Catalogusproducten met 0, 1, 2 en 3+ **direct bevestigd gekoppelde** synoniemen. De tellers zijn ook filters op de linker artikeltabel en gebruiken de bestaande centrale analyse met canonieke product-ID's. De tellers gelden over de complete Catalogus, onafhankelijk van het aanvullende datumfilter. De bestaande bulk-koppel/ontkoppelacties, conflictdialogen en autorisaties blijven ongewijzigd.
 
 ### Persoonlijke uitnodigingsmeldingen (PR #740)
+De bestaande achtergrondcyclus verwerkt ongebruikte, verlopen uitnodigingen periodiek, ook zonder actieve handeling van de uitnodiger. De vervaltransitie en precies één persoonlijke melding worden samen opgeslagen. De cyclus is onafhankelijk van de AH-autoimportinstelling en respecteert de onderhoudsblokkade.
 De oorspronkelijke uitnodiger krijgt in Meldingen een persoonlijke melding bij succesvolle acceptatie en bij ongebruikt verlopen. De lifecycle-transitie en melding worden in dezelfde transactie opgeslagen; intrekken of vervangen van een nog geldige link veroorzaakt geen verloopmelding. Bij ophalen van Meldingen worden verstreken uitnodigingen van het actieve huishouden bijgewerkt. Geen token of inloggegeven wordt in de melding opgenomen.
 
 ### Persoonlijke winkelkoppelingen (PR #740)

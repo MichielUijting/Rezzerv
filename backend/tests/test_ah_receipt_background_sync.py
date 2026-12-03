@@ -259,3 +259,52 @@ def test_background_worker_keeps_personal_accounts_separate(monkeypatch, tmp_pat
     monkeypatch.setattr(worker, "_admitted_ah_sync", capture)
     assert worker.sync_due_ah_households(engine, tmp_path)["completed"] == 3
     assert calls == [("household-a", None), ("household-a", "member-a"), ("household-a", "member-b")]
+
+
+def test_background_invitation_expiry_uses_canonical_lifecycle(monkeypatch):
+    from app.services import household_invitation_service
+    from contextlib import contextmanager
+    engine = FakeEngine([], imports_enabled=False)
+    calls = []
+
+    @contextmanager
+    def begin():
+        connection = object()
+        calls.append(("begin", connection))
+        yield connection
+
+    engine.begin = begin
+    monkeypatch.setattr(household_invitation_service, "expire_pending_invitations",
+                        lambda connection: calls.append(("expire", connection)) or 2)
+    assert worker._expire_due_invitations.__wrapped__(engine) == 2
+    assert calls[0][0] == "begin"
+    assert calls[1] == ("expire", calls[0][1])
+
+
+def test_background_invitation_expiry_needs_postgresql():
+    engine = FakeEngine([], dialect="sqlite", imports_enabled=False)
+    assert worker._expire_due_invitations.__wrapped__(engine) == 0
+
+
+def test_background_expiry_independent_of_ah_feature_flag(monkeypatch, tmp_path):
+    import asyncio
+    engine = FakeEngine([], imports_enabled=False)
+    calls = []
+
+    async def once():
+        stop = asyncio.Event()
+        async def fake_to_thread(callback, *args):
+            if callback is worker._expire_due_invitations:
+                calls.append("expiry")
+                stop.set()
+                return 0
+            if callback is worker._imports_allowed:
+                return False
+            raise AssertionError("Unexpected background callback")
+
+        monkeypatch.setattr(worker.asyncio, "to_thread", fake_to_thread)
+        monkeypatch.setattr(worker, "AH_AUTO_SYNC_STARTUP_DELAY_SECONDS", 0)
+        await worker.run_ah_background_sync(engine, tmp_path, stop)
+
+    asyncio.run(once())
+    assert calls == ["expiry"]
