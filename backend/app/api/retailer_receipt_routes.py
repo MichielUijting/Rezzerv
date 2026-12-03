@@ -393,7 +393,7 @@ def get_structured_retailer_receipt_queue_status(
     from uuid import UUID
     from sqlalchemy import text
 
-    household_id = _authorized_household_id(authorization)
+    household_id, scope = _ah_account_scope(authorization)
     candidates = ids.split(",")
     if not 1 <= len(candidates) <= 10:
         raise HTTPException(status_code=422, detail="Ongeldige bonnenbatch")
@@ -406,11 +406,26 @@ def get_structured_retailer_receipt_queue_status(
     with engine.connect() as conn:
         # Dynamic input *values* are bound, never interpolated into SQL.
         placeholders = ",".join(f":q{i}" for i in range(len(normalized)))
+        # Shared receipt processing remains household-wide, but a regular
+        # member's personal retailer import status is never exposed to a
+        # different member merely because a queue UUID is known.
+        personal_owner = """
+          AND EXISTS (
+            SELECT 1 FROM personal_retailer_history_queue owner
+            WHERE owner.household_id = retailer_import_queue.household_id
+              AND owner.provider = retailer_import_queue.provider
+              AND owner.queue_id = retailer_import_queue.id
+              AND owner.user_id = :user_id
+          )
+        """ if scope else ""
         result = conn.execute(text(f"""
             SELECT id,provider,status,raw_receipt_id,last_error_code
             FROM retailer_import_queue
             WHERE household_id=:household_id AND id IN ({placeholders})
-        """), {"household_id": household_id, **{f"q{i}": value for i, value in enumerate(normalized)}}).mappings().all()
+            {personal_owner}
+        """), {"household_id": household_id,
+               **({"user_id": scope["user_id"]} if scope else {}),
+               **{f"q{i}": value for i, value in enumerate(normalized)}}).mappings().all()
     return {"items": [dict(row) for row in result]}
 
 
