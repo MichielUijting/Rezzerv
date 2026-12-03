@@ -1087,11 +1087,11 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
           const boundHeaders = nativeExpected
             ? await verifyJumboImportContext(nativeExpected, () => fetchJson('/api/session'))
             : undefined
-          // A regular member uses a personal history run even outside the
-          // invitation wizard. Only administrators retain the legacy shared
-          // window/checkpoint; do not infer this from a cached frontend role.
+          // A personal retailer identity remains personal even after promotion or
+          // custom manage permission. Let the server decide the import scope,
+          // never infer it from stale role flags or settings permissions.
           const personalHistoryRun = onboardingMode || nativeLidlSource ||
-            (await fetchJson('/api/receipts/retailers/lidl/import-window')).can_manage === false
+            (await fetchJson('/api/receipts/retailers/lidl/import-window')).personal_import === true
           const period = personalHistoryRun
             ? await fetchJson('/api/receipts/retailers/lidl/history/begin', {
               method: 'POST', headers: boundHeaders, body: JSON.stringify({}),
