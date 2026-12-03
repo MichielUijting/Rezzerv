@@ -276,11 +276,6 @@ def create_household_invitation_router(
             with engine.begin() as conn:
                 context = _actor_context(conn, request)
                 _require_invitation_management(conn, context)
-                if not configured_invitation_base_url():
-                    raise HTTPException(
-                        status_code=409,
-                        detail="Nieuwe uitnodigingslink niet aangemaakt: configureer eerst een bereikbaar HTTPS-uitnodigingsadres via Tailscale Serve.",
-                    )
                 current = get_household_invitation_with_delivery(
                     conn,
                     household_id=context["household_id"],
@@ -288,6 +283,13 @@ def create_household_invitation_router(
                 )
                 if current["invitee_email"]:
                     assert_household_invitation_target_allowed(conn, str(current["invitee_email"]))
+                # Do not mask an unknown or foreign invitation as origin error.
+                # Only a valid, authorized invitation can reach origin checks.
+                if not configured_invitation_base_url():
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Nieuwe uitnodigingslink niet aangemaakt: configureer eerst een bereikbaar HTTPS-uitnodigingsadres via Tailscale Serve.",
+                    )
                 renewed = rotate_household_invitation_link(
                     conn,
                     household_id=context["household_id"],

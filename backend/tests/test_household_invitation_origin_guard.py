@@ -72,6 +72,8 @@ def test_renewal_without_https_origin_preserves_existing_invitation(monkeypatch)
     monkeypatch.setattr(routes, "_require_invitation_management", lambda *_args: None)
     rotate = MagicMock(side_effect=AssertionError("Do not replace an invitation without HTTPS"))
     monkeypatch.setattr(routes, "rotate_household_invitation_link", rotate)
+    monkeypatch.setattr(routes, "get_household_invitation_with_delivery",
+                        lambda *_args, **_kwargs: {"invitee_email": None})
     router = routes.create_household_invitation_router(engine)
     endpoint = next(
         route.endpoint for route in router.routes
