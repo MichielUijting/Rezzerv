@@ -226,8 +226,13 @@ async function expectAlmostOutPresence(page, articleName, finalQuantity, minStoc
   await expect(table).toBeVisible()
   const row = table.getByRole('row').filter({ hasText: articleName })
   await expect(row).toHaveCount(1)
-  await expect(row).toContainText(String(finalQuantity))
-  await expect(row).toContainText(String(minStock))
+  await row.getByTestId('almost-out-open-detail').click()
+  const overlay = page.getByTestId('almost-out-detail-overlay')
+  await expect(overlay).toBeVisible()
+  await expect(overlay.locator('dt').filter({ hasText: /^Huidige voorraad$/ }).locator('..').locator('dd')).toHaveText(String(finalQuantity))
+  await expect(overlay.locator('dt').filter({ hasText: /^Minimumvoorraad$/ }).locator('..').locator('dd')).toHaveText(String(minStock))
+  await overlay.getByRole('button', { name: 'Sluiten', exact: true }).click()
+  await expect(overlay).toHaveCount(0)
 }
 
 async function consumeThroughArticleStock(page, householdArticleId, inventoryId, consumeQuantity) {

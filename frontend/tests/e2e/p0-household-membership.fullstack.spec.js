@@ -169,15 +169,17 @@ test('L4-02 admin invite -> accept -> permissions -> household switch -> isolati
     await memberPage.getByTestId('invitation-accept-current').click()
     const acceptResponse = await acceptResponsePromise
     expect(acceptResponse.ok()).toBeTruthy()
-    await expect(memberPage).toHaveURL(/\/onboarding\/winkels$/)
-    await expect(memberPage.getByTestId('store-onboarding-selection')).toBeVisible()
-    const personal = await memberPage.request.get('/api/onboarding/stores')
-    expect(personal.ok()).toBeTruthy()
-    expect(await personal.json()).toMatchObject({ personal: true, pending: true, selected: [], results: {} })
-    await memberPage.getByTestId('onboarding-stores-later').click()
+    expect(await acceptResponse.json()).toMatchObject({ store_onboarding_required: false })
     await expect(memberPage).toHaveURL(/\/home$/)
-    const skipped = await memberPage.request.get('/api/onboarding/stores')
-    expect(await skipped.json()).toMatchObject({ personal: true, pending: false, selected: [] })
+    await expect(memberPage.getByTestId('store-onboarding-selection')).toHaveCount(0)
+    const personal = await memberPage.request.get('/api/onboarding/stores')
+    // An existing account must not acquire a new personal onboarding run.
+    if (personal.ok()) {
+      const progress = await personal.json()
+      expect(Boolean(progress.personal && progress.pending)).toBe(false)
+    } else {
+      expect(personal.status()).toBe(403)
+    }
 
     const memberInAdminHousehold = await readSession(memberPage)
     expect(memberInAdminHousehold.role).toBe('member')

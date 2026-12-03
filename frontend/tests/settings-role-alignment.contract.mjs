@@ -25,8 +25,8 @@ assert.notEqual(
 )
 assert.equal(
   settingsTile('almost-out').permission,
-  'household_settings.manage',
-  'Bijna-op-instellingen moeten household_settings.manage gebruiken',
+  'household_settings.view',
+  'Bijna-op-instellingen gebruiken inzagerechten; server bepaalt afzonderlijke schrijfrechten',
 )
 assert.notEqual(
   settingsTile('almost-out').permission,

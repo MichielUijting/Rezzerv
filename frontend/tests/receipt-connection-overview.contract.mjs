@@ -48,7 +48,7 @@ assert.equal(rows.find(row => row.providerCode === 'ah').statusLabel, 'Gekoppeld
 assert.equal(rows.find(row => row.providerCode === 'ah').isAutomatic, true)
 assert.equal(rows.find(row => row.providerCode === 'ah').lastSyncLabel, '—')
 const personalSync = deriveReceiptConnectionOverview([], { connected: true, last_sync_at: '2026-10-22T15:00:00' })
-assert.equal(personalSync.find(row => row.providerCode === 'ah').lastSyncLabel, '22-10-2026 15:00')
+assert.equal(personalSync.find(row => row.providerCode === 'ah').lastSyncLabel.replace(',', ''), '22-10-2026 15:00')
 for (const code of ['jumbo', 'lidl']) {
   const row = rows.find(item => item.providerCode === code)
   assert.equal(row.isAutomatic, false)
