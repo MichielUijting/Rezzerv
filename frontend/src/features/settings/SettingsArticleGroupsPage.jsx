@@ -240,6 +240,7 @@ export default function SettingsArticleGroupsPage() {
   }
 
   async function saveHandling(articleId, checked) {
+    if (!mayManageDefaults) return
     const next = checked ? DIRECT_CONSUMPTION : STOCK
     const previous = defaults[String(articleId)] || STOCK
     setDefaults((current) => ({ ...current, [String(articleId)]: next }))
@@ -476,7 +477,7 @@ export default function SettingsArticleGroupsPage() {
             <div className="rz-stock-table-actions" style={{ justifyContent: 'flex-end', gap: 12, flexWrap: 'wrap' }}>
               <Button type="button" variant="secondary" onClick={exportArticles} disabled={loading}>Exporteren</Button>
               <Button type="button" variant="secondary" onClick={() => setBulkModalOpen(true)} disabled={!canManage || saving || selectedArticleIds.length === 0}>Toewijzen aan Artikelgroep</Button>
-              <Button type="button" variant="secondary" onClick={() => bulkAssign('')} disabled={saving || selectedArticleIds.length === 0}>Verwijderen</Button>
+              <Button type="button" variant="secondary" onClick={() => bulkAssign('')} disabled={!canManage || saving || selectedArticleIds.length === 0}>Verwijderen</Button>
             </div>
           </section>
         </div>

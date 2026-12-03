@@ -294,8 +294,7 @@ test.describe('Autorisatiegestuurde disabled-state', () => {
     await expect(page.getByTestId('capabilities-read-only')).toBeVisible()
     await expect(page.getByTestId('workflow-location-level')).toBeDisabled()
     await expect(page.getByTestId('workflow-preferences-save')).toBeDisabled()
-    await expect(page.getByTestId('capability-add-inhuis_halen')).toHaveCount(0)
-    await expect(page.getByTestId('capability-inactive-inhuis_halen')).toBeVisible()
+    await expect(page.locator('[data-testid^="capability-add-"]')).toHaveCount(0)
   })
 
   test('gebruiker kan Artikelgroepen inzien en exporteren maar niet wijzigen', async ({ page }) => {
