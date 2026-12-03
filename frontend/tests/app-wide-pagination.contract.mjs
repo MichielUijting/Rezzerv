@@ -262,11 +262,15 @@ const backendMain = readFileSync(new URL('../../backend/app/main.py', import.met
 assert.match(backendMain, /@app\.post\("\/api\/households\/\{household_id\}\/almost-out\/mark-in-shopping"\)/)
 for (const [name, component, containerClose] of [
   ['desktop', almostOutPage, '</ScreenCard>'],
-  ['mobile', mobileAlmostOutPage, '</main>'],
+  ['mobile', mobileAlmostOutPage, 'aria-label="Overige Bijna op bulkacties"'],
 ]) {
   const restoreButton = component.indexOf('>Verwijderingen ongedaan maken</Button>')
   const panelEnd = component.lastIndexOf(containerClose)
   assert.ok(restoreButton > panelEnd, `The undo action must be below the table panel on ${name}`)
+  if (name === 'mobile') {
+    assert.ok(restoreButton < component.lastIndexOf('</main>'), 'Undo must remain in the scrollable mobile content above fixed navigation')
+    assert.ok(restoreButton > component.indexOf('ariaLabel="Paginering Bijna op"'), 'Undo must follow the article pagination')
+  }
   assert.ok(component.includes("action === 'shopping'"), `Refresh transferred rows on ${name}`)
   assert.ok(!component.includes('>Verborgen meldingen herstellen</Button>'), `Old undo label remains on ${name}`)
 }
