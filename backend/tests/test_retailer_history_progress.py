@@ -272,7 +272,7 @@ def test_personal_queue_progress_never_counts_another_members_import():
     class Connection:
         def __init__(self):
             self.queries = []
-        def execute(self, query, params):
+        def execute(self, query, params=None):
             sql = str(query)
             self.queries.append((sql, params))
             if "FROM household_receipt_history_cutovers" in sql:
