@@ -13754,7 +13754,38 @@ def get_household_almost_out_settings_endpoint(authorization: Optional[str] = He
         'shopping_days': int(settings.get('shopping_days') or 0),
         'policy_mode': normalize_almost_out_policy_mode(settings.get('policy_mode')),
         'is_household_admin': is_household_admin,
+        'can_edit_prediction_days': household_id != '0' and context['display_role'] in ('admin', 'member'),
     }
+
+
+class HouseholdPredictionTermUpdateRequest(BaseModel):
+    prediction_days: int
+
+    @field_validator("prediction_days", mode="before")
+    @classmethod
+    def validate_days(cls, value):
+        if type(value) is not int or value < 0:
+            raise ValueError("Voorspeltermijn moet een heel niet-negatief aantal dagen zijn")
+        return value
+
+
+@app.patch("/api/household/almost-out-settings/prediction-term")
+def update_household_prediction_term(payload: HouseholdPredictionTermUpdateRequest, authorization: Optional[str] = Header(None)):
+    context = require_household_context(authorization)
+    household_id = str(context['active_household_id'])
+    if household_id == "0" or context['display_role'] not in ('admin', 'member'):
+        raise HTTPException(status_code=403, detail="Regulier huishoudlid vereist")
+    with engine.begin() as conn:
+        conn.execute(text("""
+            INSERT INTO household_settings (id, household_id, setting_key, setting_value, updated_at)
+            VALUES (:id, :household_id, :setting_key, :setting_value, CURRENT_TIMESTAMP)
+            ON CONFLICT(household_id, setting_key)
+            DO UPDATE SET setting_value = excluded.setting_value, updated_at = CURRENT_TIMESTAMP
+        """), {"id": str(uuid.uuid4()), "household_id": household_id,
+               "setting_key": ALMOST_OUT_PREDICTION_DAYS_KEY, "setting_value": str(payload.prediction_days)})
+        settings = get_household_almost_out_settings(conn, household_id)
+    return {'household_id': household_id, **settings,
+            'is_household_admin': context['display_role'] == 'admin', 'can_edit_prediction_days': True}
 
 
 @app.put("/api/household/almost-out-settings")

@@ -3,7 +3,7 @@ import Button from '../../ui/Button.jsx'
 import { useAppFeedback } from '../../ui/AppFeedbackProvider.jsx'
 import {
   fetchAlmostOutSettings,
-  saveAlmostOutSettings,
+  savePredictionTerm,
   isValidPredictionDays,
 } from '../settings/services/almostOutSettingsService.js'
 
@@ -44,20 +44,20 @@ export default function AlmostOutPredictionTerm({ onSaved }) {
       showFeedback({ variant: 'error', message: 'Voorspeltermijn moet een heel niet-negatief aantal dagen zijn.' })
       return
     }
-    if (!settings?.isHouseholdAdmin || busy) return
+    if (!settings?.canEditPredictionDays || busy) return
     setBusy(true)
     try {
       // Refresh immediately before the write so unrelated prediction/shopping
       // settings are preserved. Detect a concurrent edit to this same value.
       const latest = await fetchAlmostOutSettings()
-      if (!latest.isHouseholdAdmin) throw new Error('Alleen de huishoudbeheerder kan de voorspeltermijn wijzigen.')
+      if (!latest.canEditPredictionDays) throw new Error('Je mag de voorspeltermijn niet wijzigen.')
       if (latest.predictionDays !== settings.predictionDays) {
         setSettings(latest)
         setValue(String(latest.predictionDays))
         setEditing(false)
         throw new Error('De voorspeltermijn is inmiddels aangepast. De nieuwste waarde is geladen.')
       }
-      const saved = await saveAlmostOutSettings({ ...latest, predictionDays: days })
+      const saved = await savePredictionTerm(days)
       setSettings(saved)
       setValue(String(saved.predictionDays))
       setEditing(false)
@@ -77,7 +77,7 @@ export default function AlmostOutPredictionTerm({ onSaved }) {
       {settings ? `${settings.predictionDays} dagen` : 'Laden…'}
       {settings && !settings.predictionEnabled ? ' (voorspelling uitgeschakeld)' : ''}
     </span>
-    {settings?.isHouseholdAdmin && !editing ? (
+    {settings?.canEditPredictionDays && !editing ? (
       <Button type="button" variant="secondary" disabled={busy} onClick={() => setEditing(true)}
         data-testid="almost-out-prediction-edit">Wijzigen</Button>
     ) : null}

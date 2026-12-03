@@ -10,6 +10,7 @@ import {
   ALMOST_OUT_POLICY_MODES,
   fetchAlmostOutSettings,
   saveAlmostOutSettings,
+  savePredictionTerm,
   isValidPredictionDays,
 } from './services/almostOutSettingsService'
 
@@ -27,6 +28,7 @@ export default function SettingsAlmostOutPage() {
   const [shoppingDays, setShoppingDays] = useState('0')
   const [policyMode, setPolicyMode] = useState(ALMOST_OUT_POLICY_MODES.ADVISORY)
   const [canEdit, setCanEdit] = useState(false)
+  const [canEditPredictionDays, setCanEditPredictionDays] = useState(false)
   const [isLoading, setIsLoading] = useState(true)
   const [isSaving, setIsSaving] = useState(false)
   const { showFeedback } = useAppFeedback()
@@ -43,6 +45,7 @@ export default function SettingsAlmostOutPage() {
         setShoppingDays(String(settings.shoppingDays ?? 0))
         setPolicyMode(settings.policyMode || ALMOST_OUT_POLICY_MODES.ADVISORY)
         setCanEdit(Boolean(settings.isHouseholdAdmin))
+        setCanEditPredictionDays(Boolean(settings.canEditPredictionDays))
       })
       .catch((error) => {
         if (cancelled) return
@@ -98,12 +101,12 @@ export default function SettingsAlmostOutPage() {
     }
     setIsSaving(true)
     try {
-      const saved = await saveAlmostOutSettings({
+      const saved = canEdit ? await saveAlmostOutSettings({
         predictionEnabled,
         predictionDays: Math.max(0, Number(predictionDays) || 0),
         shoppingDays: days,
         policyMode,
-      })
+      }) : await savePredictionTerm(Number(predictionDays))
       const nextSettings = {
         predictionEnabled: Boolean(saved.predictionEnabled),
         predictionDays: Math.max(0, Number(saved.predictionDays) || 0),
@@ -153,7 +156,7 @@ export default function SettingsAlmostOutPage() {
               </p>
               {!isLoading && !canEdit ? (
                 <p style={{ margin: '8px 0 0 0', color: '#b54708', fontWeight: 600 }}>
-                  Alleen de beheerder van het huishouden kan deze instelling wijzigen.
+                  Je kunt de voorspeltermijn wijzigen. De overige instellingen zijn alleen-lezen.
                 </p>
               ) : null}
             </div>
@@ -208,7 +211,7 @@ export default function SettingsAlmostOutPage() {
                 onChange={(event) => {
                                 setPredictionDays(event.target.value)
                 }}
-                disabled={!canEdit || isSaving}
+                disabled={!canEditPredictionDays || isSaving}
                 data-testid="almost-out-prediction-days"
                 placeholder="Bijvoorbeeld: 7"
               />
@@ -246,7 +249,7 @@ export default function SettingsAlmostOutPage() {
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '12px', flexWrap: 'wrap' }}>
               <div />
               <div className="rz-save-cluster">
-                <Button onClick={handleSave} disabled={isSaving || !canEdit || isLoading} data-testid="almost-out-settings-save">
+                <Button onClick={handleSave} disabled={isSaving || (!canEdit && !canEditPredictionDays) || isLoading} data-testid="almost-out-settings-save">
                   {isSaving ? 'Opslaan…' : 'Opslaan'}
                 </Button>
               </div>

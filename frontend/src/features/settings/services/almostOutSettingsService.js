@@ -44,6 +44,7 @@ function normalizeSettings(value = {}) {
     shoppingDays: Math.max(0, Number(value.shopping_days ?? value.shoppingDays ?? 0) || 0),
     policyMode: allowed.has(normalizedPolicyMode) ? normalizedPolicyMode : ALMOST_OUT_POLICY_MODES.ADVISORY,
     isHouseholdAdmin: Boolean(value.is_household_admin ?? value.isHouseholdAdmin),
+    canEditPredictionDays: Boolean(value.can_edit_prediction_days ?? value.canEditPredictionDays ?? value.is_household_admin ?? value.isHouseholdAdmin),
   }
 }
 
@@ -81,5 +82,16 @@ export async function saveAlmostOutSettings(settings = {}) {
   if (!response.ok) {
     throw new Error(settingsErrorMessage(data?.detail, 'De instellingen voor Bijna op konden niet worden opgeslagen. Probeer het opnieuw.'))
   }
+  return normalizeSettings(data)
+}
+
+export async function savePredictionTerm(days) {
+  const response = await fetchJsonWithAuth(`${API_BASE_URL}/api/household/almost-out-settings/prediction-term`, {
+    method: 'PATCH', credentials: 'include',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...getAuthHeaders() },
+    body: JSON.stringify({ prediction_days: days }),
+  })
+  const data = await response.json().catch(() => ({}))
+  if (!response.ok) throw new Error(settingsErrorMessage(data?.detail, 'Voorspeltermijn kon niet worden opgeslagen.'))
   return normalizeSettings(data)
 }
