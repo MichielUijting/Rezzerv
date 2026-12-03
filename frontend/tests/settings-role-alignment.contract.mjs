@@ -29,6 +29,11 @@ assert.notEqual(
   'Winkelimport mag niet catalog.manage gebruiken',
 )
 assert.equal(
+  settingsTile('locations').permission,
+  'household_settings.view',
+  'Locaties moet voor reguliere leden leesbaar zijn zonder locaties te mogen wijzigen',
+)
+assert.equal(
   settingsTile('almost-out').permission,
   'household_settings.view',
   'Bijna-op-instellingen gebruiken inzagerechten; server bepaalt afzonderlijke schrijfrechten',

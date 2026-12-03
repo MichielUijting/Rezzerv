@@ -114,7 +114,7 @@ const SETTINGS_TILES = [
     title: 'Locaties',
     description: 'Beheer locaties en sublocaties voor Voorraad, Kassa en Incidentele aankoop',
     to: '/instellingen/locaties',
-    permission: 'locations.manage',
+    permission: 'household_settings.view',
     relevance: 'locations',
     section: 'usage',
     scope: 'household',
