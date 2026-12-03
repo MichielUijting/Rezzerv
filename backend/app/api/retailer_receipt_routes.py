@@ -99,7 +99,11 @@ class LidlImportCompleteRequest(BaseModel):
 
 @router.post("/lidl/complete")
 def complete_lidl_import(payload: LidlImportCompleteRequest, authorization: Optional[str] = Header(None)):
-    household_id = _authorized_household_id(authorization)
+    household_id, personal_scope = _ah_account_scope(authorization)
+    if personal_scope:
+        # This compatibility route advances a shared household import checkpoint.
+        # Personal Lidl runs must use /lidl/history/complete instead.
+        raise HTTPException(status_code=403, detail="Gebruik de persoonlijke Lidl-importafronding.")
     try:
         return complete_import(
             engine, household_id,

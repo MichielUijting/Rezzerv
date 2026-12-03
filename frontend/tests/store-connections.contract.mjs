@@ -92,3 +92,12 @@ const personalTile = navigation.slice(navigation.indexOf("key: 'store-connection
 assert.match(personalTile, /scope: 'personal'/)
 assert.doesNotMatch(personalTile, /household_settings.manage/)
 assert.doesNotMatch(page, /fetchJson\(`\/api\/store-connections\?householdId=/)
+
+
+// A non-admin desktop member must not finalize Lidl through the shared
+// household checkpoint merely because the invitation wizard is closed.
+assert.match(page, /const personalHistoryRun = onboardingMode \|\| nativeLidlSource \|\|/)
+assert.match(page, /\(await fetchJson\('\/api\/receipts\/retailers\/lidl\/import-window'\)\)\.can_manage === false/)
+assert.match(page, /const period = personalHistoryRun/)
+assert.match(page, /!onboardingMode && !lidlOnboardingRun && event\.source/)
+assert.match(page, /if \(onboardingMode \|\| lidlOnboardingRun \|\| event\.source/)

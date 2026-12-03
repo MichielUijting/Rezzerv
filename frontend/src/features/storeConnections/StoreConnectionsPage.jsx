@@ -1087,14 +1087,19 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
           const boundHeaders = nativeExpected
             ? await verifyJumboImportContext(nativeExpected, () => fetchJson('/api/session'))
             : undefined
-          const period = (onboardingMode || nativeLidlSource)
+          // A regular member uses a personal history run even outside the
+          // invitation wizard. Only administrators retain the legacy shared
+          // window/checkpoint; do not infer this from a cached frontend role.
+          const personalHistoryRun = onboardingMode || nativeLidlSource ||
+            (await fetchJson('/api/receipts/retailers/lidl/import-window')).can_manage === false
+          const period = personalHistoryRun
             ? await fetchJson('/api/receipts/retailers/lidl/history/begin', {
               method: 'POST', headers: boundHeaders, body: JSON.stringify({}),
             })
             : await fetchJson('/api/receipts/retailers/lidl/import-window' +
               (mobileRetailer ? '?automatic=true' : ''))
           if (cancelled || lidlSourceWindow !== event.source) return
-          if (onboardingMode || nativeLidlSource) {
+          if (personalHistoryRun) {
             if (!/^[0-9a-f-]{36}$/.test(String(period?.run_id || '')) ||
                 !/^20\d{2}-\d{2}-\d{2}$/.test(period?.from_date || '') ||
                 !/^20\d{2}-\d{2}-\d{2}$/.test(period?.to_date || '')) {
@@ -1232,7 +1237,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       if (data.type === 'inhuis:lidl-complete') {
         // The old import-window checkpoint means *processed*, not merely queued.
         // Do not advance it until the worker has confirmed completion.
-        if (!onboardingMode && event.source !== nativeLidlTransportRef.current &&
+        if (!onboardingMode && !lidlOnboardingRun && event.source !== nativeLidlTransportRef.current &&
             data.mode === 'history' && lidlCounts.failed === 0 && lidlCounts.queued === 0) {
           try {
             const updated = await fetchJson('/api/receipts/retailers/lidl/complete', {
@@ -1260,7 +1265,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         setLidlCountsView({ ...lidlCounts })
         void refreshHistoricalProgress()
         setLidlPhase(lidlCounts.failed ? 'failed' : lidlCounts.queued ? 'queued' : 'completed')
-        if (onboardingMode || event.source === nativeLidlTransportRef.current) {
+        if (onboardingMode || lidlOnboardingRun || event.source === nativeLidlTransportRef.current) {
           try {
             if (lidlCounts.failed || !lidlOnboardingRun ||
                 data.mode !== 'history' || data.count !== lidlCounts.queued ||
