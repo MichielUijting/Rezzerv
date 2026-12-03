@@ -273,6 +273,11 @@ def create_household_invitation_router(
 
     @router.post("/api/household/invitations/{invitation_id}/new-link")
     def create_new_invitation_link(invitation_id: str, request: Request, response: Response):
+        if not configured_invitation_base_url():
+            raise HTTPException(
+                status_code=409,
+                detail="Nieuwe uitnodigingslink niet aangemaakt: configureer eerst een bereikbaar HTTPS-uitnodigingsadres via Tailscale Serve.",
+            )
         try:
             with engine.begin() as conn:
                 context = _actor_context(conn, request)

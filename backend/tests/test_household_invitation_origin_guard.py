@@ -54,3 +54,18 @@ def test_explicit_configured_https_origin_allows_link_creation(monkeypatch):
     assert result["invitation_token"] == "secret-token"
     assert response.headers["Cache-Control"] == "no-store"
     engine.begin.assert_called_once()
+
+
+def test_renewal_without_https_origin_preserves_existing_invitation(monkeypatch):
+    engine = MagicMock()
+    monkeypatch.setattr(routes, "configured_invitation_base_url", lambda: "")
+    router = routes.create_household_invitation_router(engine)
+    endpoint = next(
+        route.endpoint for route in router.routes
+        if route.path == "/api/household/invitations/{invitation_id}/new-link"
+        and "POST" in route.methods
+    )
+    with pytest.raises(HTTPException) as exc:
+        endpoint("inv-previous", _request(), Response())
+    assert exc.value.status_code == 409
+    engine.begin.assert_not_called()
