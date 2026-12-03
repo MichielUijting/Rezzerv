@@ -114,7 +114,7 @@ AH_INITIAL_HISTORY_MAX_RECEIPTS = 5000
 AH_INITIAL_HISTORY_PAGE_SIZE = 100
 
 
-def _list_complete_ah_history(client, session):
+def _list_complete_ah_history(client, session, *, on_page=None):
     """Read every AH receipt page before declaring personal onboarding complete.
 
     Never turn a truncated or unstable provider response into a success proof.
@@ -126,6 +126,10 @@ def _list_complete_ah_history(client, session):
         session, page = client.list_receipts(
             session, limit=AH_INITIAL_HISTORY_PAGE_SIZE, offset=offset,
         )
+        # Persist rotating OAuth refresh tokens between pages, not only after
+        # the last page. A temporary later-page error must remain retryable.
+        if on_page is not None:
+            on_page(session)
         if len(page) > AH_INITIAL_HISTORY_PAGE_SIZE or (offset == AH_INITIAL_HISTORY_MAX_RECEIPTS and page):
             raise ValueError("AH-historie is groter dan de veilige importgrens; de onboarding is niet afgerond")
         for item in page:
@@ -163,7 +167,13 @@ def sync_ah_receipts(
     try:
         try:
             if full_history:
-                session, summaries = _list_complete_ah_history(active_client, session)
+                session, summaries = _list_complete_ah_history(
+                    active_client, session,
+                    on_page=lambda active: save_ah_session(
+                        engine, household_id, active,
+                        **({'user_id': user_id} if user_id is not None else {}),
+                    ),
+                )
             else:
                 session, summaries = active_client.list_receipts(session, limit=limit)
         except Exception as exc:

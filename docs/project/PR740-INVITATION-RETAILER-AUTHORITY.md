@@ -25,6 +25,14 @@ F7 exact-candidate en een lokale PO-proef volgens de repositoryregels.
 - AH OAuth-verbindingen en accountcheckpoint zijn persoonlijk. Een nieuwe
   expliciete OAuth-login reset het persoonlijke importbewijs en boncheckpoint;
   een reguliere tokenverversing doet dit niet.
+- De eerste persoonlijke AH-onboarding pagineert over de **volledige**
+  beschikbare historie, met pagina's van maximaal 100 bonnen. Ook bij exact
+  100 bonnen wordt een volgende lege pagina gecontroleerd. De veiligheidsgrens
+  is 5.000 bonnen; overschrijding of overlappende pagina's faalt zichtbaar
+  zonder vals voltooiingsbewijs. Vernieuwde OAuth-sessies worden per pagina
+  veilig vastgelegd. Latere losse synchronisaties blijven incrementeel.
+  Alleen een aantoonbaar complete eerste scan mag het AH-onboardingbewijs
+  opslaan.
 - Jumbo en Lidl gebruiken een server-side gebonden persoonlijke run-ID,
   geautoriseerde wachtrij-ID's en voltooiingsbewijs uit de canonieke Kassa.
   Er is geen succesvol onboardingsresultaat zolang daarin niet alle bonnen

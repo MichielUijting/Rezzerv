@@ -93,3 +93,14 @@ def test_only_full_initial_history_can_persist_personal_onboarding_proof(monkeyp
     sync.sync_ah_receipts(Engine(), tmp_path, household_id="home",
                           user_id="member-1", client=Client(), full_history=True)
     assert proof_calls == ["confirmed"], "An empty but fully paginated personal history is valid"
+
+
+def test_full_history_persists_rotating_session_after_each_page():
+    client = _PagedClient(205)
+    saved = []
+    session, receipts = _list_complete_ah_history(
+        client, "session", on_page=lambda active: saved.append(active),
+    )
+    assert session == "session"
+    assert len(receipts) == 205
+    assert len(saved) == 3
