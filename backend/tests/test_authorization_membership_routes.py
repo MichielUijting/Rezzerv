@@ -277,3 +277,25 @@ def test_platform_permission_cannot_be_assigned_in_household_scope():
         assert response.status_code == 400
     finally:
         engine.dispose()
+
+
+def test_regular_member_cannot_read_other_users_permission_override_reasons():
+    admin, engine = _client()
+    try:
+        inserted = admin.put(
+            '/api/households/h1/authorization/members/m-member/permissions/inventory.view',
+            json={'effect': 'deny', 'reason': 'Private administrative note'},
+        )
+        assert inserted.status_code == 200
+        member, _ = _client('member@example.test')
+        response = member.get('/api/households/h1/authorization/members')
+        # A member without the granted members.view permission is denied. If
+        # viewing is authorized, permission-management internals stay hidden.
+        if response.status_code == 200:
+            assert response.json()['total'] == 2
+            assert all(not row['permission_overrides'] for row in response.json()['items'])
+            assert 'Private administrative note' not in response.text
+        else:
+            assert response.status_code == 403
+    finally:
+        engine.dispose()

@@ -139,6 +139,13 @@ def list_authorization_members(
     with engine.begin() as conn:
         context = _actor_context(conn, household_id)
         _require(conn, context, "members.view")
+        # A regular member may inspect household roles, but private reasons
+        # and per-person permission overrides are administrative metadata.
+        can_manage_permissions = evaluate_household_permission(
+            conn, household_id=str(household_id),
+            membership_id=context["membership_id"],
+            permission_key="permissions.manage",
+        ).allowed
         membership_columns = _column_names(conn, "household_memberships")
         id_column = "id" if "id" in membership_columns else "user_email"
         email_column = "user_email" if "user_email" in membership_columns else "NULL"
@@ -161,12 +168,14 @@ def list_authorization_members(
         items = []
         for row in rows:
             membership_id = str(row["membership_id"])
-            overrides = conn.execute(text("""
-                SELECT permission_key, effect, reason
-                FROM auth_membership_permission_overrides
-                WHERE household_id = :household_id AND membership_id = :membership_id
-                ORDER BY permission_key
-            """), {"household_id": str(household_id), "membership_id": membership_id}).mappings().all()
+            overrides = []
+            if can_manage_permissions:
+                overrides = conn.execute(text("""
+                    SELECT permission_key, effect, reason
+                    FROM auth_membership_permission_overrides
+                    WHERE household_id = :household_id AND membership_id = :membership_id
+                    ORDER BY permission_key
+                """), {"household_id": str(household_id), "membership_id": membership_id}).mappings().all()
             items.append({
                 "membership_id": membership_id,
                 "email": row.get("email"),

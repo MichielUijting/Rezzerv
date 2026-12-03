@@ -62,6 +62,9 @@ F7 exact-candidate en een lokale PO-proef volgens de repositoryregels.
   geen importregels muteren.
 - Huishoudleden kunnen de toepasselijke huishoudinstellingen bekijken,
   zonder toegang tot het gedetailleerde persoonlijke rolwijzigingslogboek.
+  De afzonderlijke `authorization/members`-lezing geeft alleen bij
+  `permissions.manage` de persoonlijke permission overrides met interne
+  beheerdersredenen terug. Een regulier lid mag die redenen niet uitlezen.
   Het afzonderlijke `/api/household/role-audit` vereist beheerdersrol.
 
 ## Visuele presentatie
