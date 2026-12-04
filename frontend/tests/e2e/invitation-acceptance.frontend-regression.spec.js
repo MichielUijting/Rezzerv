@@ -127,24 +127,7 @@ test('invitation registration refuses onboarding when the new server session bel
   await page.getByTestId('invitation-register-password-repeat').fill('NewPersonPassword123')
   await page.getByTestId('invitation-register-submit').click()
   await expect(page.getByTestId('invitation-error')).toContainText('sessie kon niet worden bevestigd')
-  await expect(page).toHaveURL(new RegExp('/uitnodiging/' + token + ' async ({ page }) => {
-  const token = 'a'.repeat(43)
-  await page.addInitScript(() => {
-    const original = window.matchMedia.bind(window)
-    window.matchMedia = query => query === '(display-mode: standalone)' ? { matches: true } : original(query)
-  })
-  await page.route('**/api/household/invitations/accept/resume-install', route => route.fulfill({
-    json: { invitation_path: '/uitnodiging/' + token },
-  }))
-  await page.route('**/api/household/invitations/accept/' + token, route => route.fulfill({
-    json: { status: 'pending', household_name: 'Samen thuis', account_exists: false, authenticated: false, invitee_email_masked: 'a***@example.com' },
-  }))
-  await page.goto('/')
-  await expect(page.getByTestId('invitation-household-readonly')).toHaveValue('Samen thuis')
-  await expect(page.getByTestId('invitation-register-form')).toBeVisible()
-  await expect(page.getByTestId('invitation-already-installed')).toBeVisible()
-})
-))
+  await expect(page).toHaveURL(new RegExp('/uitnodiging/' + token + '$'))
   await expect(page.getByTestId('store-onboarding-selection')).toHaveCount(0)
 })
 
