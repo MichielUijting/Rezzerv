@@ -30,7 +30,10 @@ class CheckpointProtocolTests(unittest.TestCase):
         self.assertLess(block.index('self.json(503'), block.index('completed.append(step)'))
         self.assertLess(block.index('screenshot.stat().st_size'), block.index('completed.append(step)'))
         driver = Path(__file__).with_name("driver.js").read_text()
-        self.assertIn('response.status === 503 && attempt === 1', driver)
+        self.assertIn('response.status === 503 && attempt < 3', driver)
+        self.assertIn('attempt === 3 ||', driver)
+        self.assertIn("lastApi = {scope:'other',status:checkpointStatus}", driver)
+        self.assertIn('INHUIS_IOS_CHECKPOINT_ORIGIN_REJECTED', server)
 
 if __name__ == "__main__":
     unittest.main()

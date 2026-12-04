@@ -205,6 +205,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path in ("/__ios_probe/checkpoint", "/__ios_probe/error") and self.command == "POST":
             if self.headers.get("Origin") != ORIGIN:
+                print("INHUIS_IOS_CHECKPOINT_ORIGIN_REJECTED", flush=True)
                 self.json(403, {"detail": "Invalid checkpoint origin"})
                 return
             try:
