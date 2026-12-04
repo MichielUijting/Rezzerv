@@ -100,8 +100,8 @@ test.describe('Uitpakken frontend-regressie', () => {
           role: 'admin',
           display_role: 'admin',
           household_role: 'household.admin',
-          permissions: { 'locations.manage': true },
-          supported_permissions: ['locations.manage'],
+          permissions: { 'household_settings.view': true, 'locations.view': true, 'locations.manage': true },
+          supported_permissions: ['household_settings.view', 'locations.view', 'locations.manage'],
           is_viewer: false,
           is_platform_superuser: false,
           is_frontteam: false,
@@ -124,12 +124,11 @@ test.describe('Uitpakken frontend-regressie', () => {
       body: JSON.stringify({ items: [] }),
     }));
 
-    await expectRouteLoads(page, '/instellingen/locaties', [
-      'Beheer locaties',
-      'Locaties',
-      'Sublocaties',
-      'Actief',
-    ]);
+    await page.goto('/instellingen/locaties');
+    await expect(page).toHaveURL(/\/instellingen\/locaties$/);
+    await expect(page.getByTestId('settings-locations-page')).toBeVisible();
+    await expect(page.getByTestId('locations-read-only')).toHaveCount(0);
+    await expect(page.getByTestId('new-main-location-row')).toBeVisible();
 
     await expectNoConsoleErrors(consoleErrors);
   });
