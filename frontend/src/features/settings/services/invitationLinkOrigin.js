@@ -35,7 +35,7 @@ export function invitationNetworkHint(origin) {
   return 'De ontvanger moet de Inhuis-server via dit adres kunnen bereiken.'
 }
 
- 
+
 // Rich HTML links are useful for Signal/WhatsApp sharing, with plain-text
 // clipboard fallback when the native rich clipboard API is unavailable.
 export async function copyInvitationUrl(url) {

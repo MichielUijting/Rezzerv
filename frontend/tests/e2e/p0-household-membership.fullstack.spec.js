@@ -137,7 +137,9 @@ test('L4-02 admin invite -> accept -> permissions -> household switch -> isolati
 
     const rawToken = invitationPayload.invitation_token
     expect(rawToken).toMatch(/^[A-Za-z0-9_-]{43}$/)
-    const expectedLink = new URL(`/uitnodiging/${rawToken}`, baseURL).href
+    const expectedLink = new URL(`/uitnodiging/${rawToken}`, 'https://inhuis.example.test').href
+    await expect(adminPage.getByTestId('household-invitation-link')).toHaveValue(expectedLink)
+    await expect(adminPage.getByTestId('household-invitation-hyperlink')).toHaveAttribute('href', expectedLink)
     // HTTP Compose endpoints are not secure contexts: exercise the visible fallback there.
     // The secure-context authorization browser test separately verifies real clipboard writes.
     if (await adminPage.evaluate(() => Boolean(navigator.clipboard?.readText))) {
@@ -157,7 +159,9 @@ test('L4-02 admin invite -> accept -> permissions -> household switch -> isolati
       'utf8',
     )
 
-    await memberPage.goto(expectedLink)
+    // Exercise the same token against the isolated HTTP Compose runtime; the
+    // published HTTPS origin is asserted separately above, not contacted in CI.
+    await memberPage.goto(new URL(expectedLink).pathname)
     await expect(memberPage.getByTestId('invitation-acceptance-page')).toBeVisible()
     await expect(memberPage.getByTestId('invitation-authenticated-actions')).toBeVisible()
     await expect(memberPage.getByText(expectedAdminHousehold, { exact: false })).toBeVisible()
@@ -186,7 +190,7 @@ test('L4-02 admin invite -> accept -> permissions -> household switch -> isolati
     expect(memberInAdminHousehold.active_household_name).toBe(expectedAdminHousehold)
 
     await memberPage.goto('/instellingen/huishouden')
-    await expect(memberPage).toHaveURL(/\/home$/)
+    await expect(memberPage).toHaveURL(/\/instellingen\/huishouden$/)
     await expect(memberPage.getByTestId('household-settings-page')).toBeVisible()
     await expect(memberPage.getByTestId('household-name-input')).toBeDisabled()
     await expect(memberPage.getByTestId('household-invitations-section')).toHaveCount(0)

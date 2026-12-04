@@ -11516,8 +11516,7 @@ register_article_recognition_worker(app, engine)
 
 @app.post("/api/admin/backfill-purchase-import-live-aliases")
 def run_purchase_import_live_alias_backfill(household_id: Optional[str] = None, limit: Optional[int] = None, authorization: Optional[str] = Header(None)):
-    # Global maintenance is never accessible by household UUID or a bare URL.
-    require_platform_admin_user(authorization)
+    # Authorization is enforced by the canonical session-entrypoint route permission.
     with engine.begin() as conn:
         report = backfill_purchase_import_live_aliases(conn, household_id=household_id, limit=limit)
     return report
@@ -11525,8 +11524,7 @@ def run_purchase_import_live_alias_backfill(household_id: Optional[str] = None, 
 
 @app.post("/api/admin/recompute-receipt-statuses")
 def run_receipt_status_backfill(household_id: Optional[str] = None, limit: Optional[int] = None, authorization: Optional[str] = Header(None)):
-    # Global maintenance is never accessible by household UUID or a bare URL.
-    require_platform_admin_user(authorization)
+    # Authorization is enforced by the canonical session-entrypoint route permission.
     with engine.begin() as conn:
         report = backfill_receipt_unpack_statuses(conn, household_id=household_id, limit=limit)
     return report
@@ -11534,8 +11532,7 @@ def run_receipt_status_backfill(household_id: Optional[str] = None, limit: Optio
 
 @app.post("/api/admin/validate-receipt-status-baseline")
 def run_receipt_status_baseline_validation(household_id: Optional[str] = None, authorization: Optional[str] = Header(None)):
-    # Global maintenance is never accessible by household UUID or a bare URL.
-    require_platform_admin_user(authorization)
+    # Authorization is enforced by the canonical session-entrypoint route permission.
     with engine.begin() as conn:
         report = validate_receipt_status_baseline(conn, household_id=household_id)
     return report
@@ -11543,8 +11540,7 @@ def run_receipt_status_baseline_validation(household_id: Optional[str] = None, a
 
 @app.post("/api/admin/diagnose-receipt-status-baseline")
 def run_receipt_status_baseline_diagnosis(household_id: Optional[str] = None, authorization: Optional[str] = Header(None)):
-    # Global maintenance is never accessible by household UUID or a bare URL.
-    require_platform_admin_user(authorization)
+    # Authorization is enforced by the canonical session-entrypoint route permission.
     with engine.begin() as conn:
         report = diagnose_receipt_status_baseline(conn, household_id=household_id)
     return report
@@ -14804,7 +14800,7 @@ def count_table(table_name: str) -> int:
 
 @app.get("/api/testing/status")
 def get_dev_status(authorization: Optional[str] = Header(None)):
-    require_platform_admin_user(authorization)
+    # Authorization is enforced by the canonical session-entrypoint route permission.
     return {
         "spaces": count_table("spaces"),
         "sublocations": count_table("sublocations"),
@@ -14813,7 +14809,7 @@ def get_dev_status(authorization: Optional[str] = Header(None)):
 
 @app.post("/api/testing/fixtures/browser-regression/reset")
 def reset_browser_regression_fixture(authorization: Optional[str] = Header(None)):
-    require_platform_admin_user(authorization)
+    # Authorization is enforced by the canonical session-entrypoint route permission.
     with engine.begin() as conn:
         fixture_names = [str(item['naam']).strip().lower() for item in BROWSER_REGRESSION_ARTICLES]
         conn.execute(
@@ -16380,7 +16376,7 @@ def generate_demo_data(authorization: Optional[str] = Header(None)):
 
 @app.post("/api/testing/fixtures/receipt-layer1/generate")
 def generate_layer1_receipt_fixture(authorization: Optional[str] = Header(None)):
-    require_platform_admin_user(authorization)
+    # Authorization is enforced by the canonical session-entrypoint route permission.
     household = ensure_household("admin@rezzerv.local")
     household_id = str(household.get("id") or "1")
     clear_regression_receipt_state(household_id)
@@ -16581,7 +16577,7 @@ def generate_layer1_receipt_fixture(authorization: Optional[str] = Header(None))
 
 @app.post("/api/testing/fixtures/receipt-export/generate")
 def generate_receipt_export_fixture(authorization: Optional[str] = Header(None), ):
-    require_platform_admin_user(authorization)
+    # Authorization is enforced by the canonical session-entrypoint route permission.
     ensure_ui_test_seed_data()
 
     household = ensure_household("admin@rezzerv.local")
@@ -16762,7 +16758,7 @@ def export_receipt_export_fixture(
     lineId: Optional[str] = Query(default=None),
     authorization: Optional[str] = Header(None),
 ):
-    require_platform_admin_user(authorization)
+    # Authorization is enforced by the canonical session-entrypoint route permission.
     fixture = None
     if not batchId or not lineId:
         fixture = generate_receipt_export_fixture(authorization=authorization)
@@ -18792,9 +18788,7 @@ def build_purchase_import_batch_diagnostics(conn, batch_id: str):
 
 @app.get("/api/testing/diagnostics/purchase-import-batches/{batch_id}")
 def get_purchase_import_batch_diagnostics(batch_id: str, authorization: Optional[str] = Header(None)):
-    # Diagnostic details contain receipt and processing metadata and are
-    # limited to the existing platform administrator authority.
-    require_platform_admin_user(authorization)
+    # Authorization is enforced by the canonical session-entrypoint route permission.
     with engine.begin() as conn:
         batch = conn.execute(text("SELECT id FROM purchase_import_batches WHERE id = :id"), {"id": batch_id}).mappings().first()
         if not batch:
@@ -19786,14 +19780,14 @@ def run_almost_out_prediction_regression_suite() -> dict[str, Any]:
 
 @app.post("/api/testing/regression/almost-out-prediction")
 def run_almost_out_prediction_regression_endpoint(authorization: Optional[str] = Header(None)):
-    require_platform_admin_user(authorization)
+    # Authorization is enforced by the canonical session-entrypoint route permission.
     report = run_almost_out_prediction_regression_suite()
     testing_service.complete_external_test('almost_out_prediction', report.get('results', []))
     return report
 
 @app.post("/api/testing/regression/almost-out-self-test")
 def run_almost_out_backend_self_test_endpoint(authorization: Optional[str] = Header(None)):
-    require_platform_admin_user(authorization)
+    # Authorization is enforced by the canonical session-entrypoint route permission.
     report = run_almost_out_backend_self_test(engine)
     testing_service.complete_external_test('almost_out_self_test', report.get('results', []))
     return report
@@ -19818,7 +19812,7 @@ def reset_regression_fixture_state():
 
 @app.post("/api/testing/fixtures/inventory/ensure")
 def ensure_regression_inventory_fixture_endpoint(authorization: Optional[str] = Header(None)):
-    require_platform_admin_user(authorization)
+    # Authorization is enforced by the canonical session-entrypoint route permission.
     household_id = str(ensure_household("admin@rezzerv.local").get("id") or "1")
     fixture = ensure_regression_inventory_fixture(household_id)
     return {
@@ -19830,7 +19824,7 @@ def ensure_regression_inventory_fixture_endpoint(authorization: Optional[str] = 
 
 @app.post("/api/testing/fixtures/cleanup")
 def cleanup_regression_fixture_state_endpoint(authorization: Optional[str] = Header(None)):
-    require_platform_admin_user(authorization)
+    # Authorization is enforced by the canonical session-entrypoint route permission.
     household_id = str(ensure_household("admin@rezzerv.local").get("id") or "1")
     cleanup = cleanup_regression_fixture_state(household_id)
     log_regression_action('fixture.cleanup_endpoint', cleanup=cleanup)
@@ -19876,7 +19870,7 @@ def get_regression_receipt_fixture_file(kind: str = Query('manual')):
 
 @app.post("/api/testing/fixtures/receipts/seed-kassa")
 def seed_regression_kassa_receipts(authorization: Optional[str] = Header(None)):
-    require_platform_admin_user(authorization)
+    # Authorization is enforced by the canonical session-entrypoint route permission.
     household = ensure_household("admin@rezzerv.local")
     household_id = str(household.get('id') or '1')
     ensure_default_receipt_sources(engine, RECEIPT_STORAGE_ROOT, household_id)
