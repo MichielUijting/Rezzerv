@@ -14804,6 +14804,7 @@ def count_table(table_name: str) -> int:
 
 @app.get("/api/testing/status")
 def get_dev_status(authorization: Optional[str] = Header(None)):
+    require_platform_admin_user(authorization)
     return {
         "spaces": count_table("spaces"),
         "sublocations": count_table("sublocations"),
@@ -14812,6 +14813,7 @@ def get_dev_status(authorization: Optional[str] = Header(None)):
 
 @app.post("/api/testing/fixtures/browser-regression/reset")
 def reset_browser_regression_fixture(authorization: Optional[str] = Header(None)):
+    require_platform_admin_user(authorization)
     with engine.begin() as conn:
         fixture_names = [str(item['naam']).strip().lower() for item in BROWSER_REGRESSION_ARTICLES]
         conn.execute(
@@ -14950,8 +14952,13 @@ def reset_data():
 
 
 @app.post("/api/testing/diagnostics/store-location-options")
-def run_store_location_diagnostic(payload: DiagnosticRequest):
-    effective_household_id = str(payload.household_id or 'demo-household')
+def run_store_location_diagnostic(
+    payload: DiagnosticRequest, authorization: Optional[str] = Header(None),
+):
+    # This diagnostics endpoint inserts locations. Reject foreign households
+    # before the first database write.
+    context = require_household_admin_context(authorization, payload.household_id)
+    effective_household_id = str(context["active_household_id"])
     test_space_name = f"ZZ diagnose ruimte {uuid.uuid4().hex[:6]}"
     test_sublocation_name = f"ZZ diagnose sub {uuid.uuid4().hex[:6]}"
 
@@ -15012,7 +15019,11 @@ def run_store_location_diagnostic(payload: DiagnosticRequest):
 
 
 @app.get("/api/testing/diagnostics/store-process-validation")
-def run_store_process_validation_diagnostic(householdId: str = Query(...)):
+def run_store_process_validation_diagnostic(
+    householdId: str = Query(...), authorization: Optional[str] = Header(None),
+):
+    context = require_household_admin_context(authorization, householdId)
+    effective_household_id = str(context["active_household_id"])
     with engine.begin() as conn:
         batch = conn.execute(
             text(
@@ -16369,6 +16380,7 @@ def generate_demo_data(authorization: Optional[str] = Header(None)):
 
 @app.post("/api/testing/fixtures/receipt-layer1/generate")
 def generate_layer1_receipt_fixture(authorization: Optional[str] = Header(None)):
+    require_platform_admin_user(authorization)
     household = ensure_household("admin@rezzerv.local")
     household_id = str(household.get("id") or "1")
     clear_regression_receipt_state(household_id)
@@ -16569,6 +16581,7 @@ def generate_layer1_receipt_fixture(authorization: Optional[str] = Header(None))
 
 @app.post("/api/testing/fixtures/receipt-export/generate")
 def generate_receipt_export_fixture(authorization: Optional[str] = Header(None), ):
+    require_platform_admin_user(authorization)
     ensure_ui_test_seed_data()
 
     household = ensure_household("admin@rezzerv.local")
@@ -16744,10 +16757,15 @@ def generate_receipt_export_fixture(authorization: Optional[str] = Header(None),
     }
 
 @app.get("/api/testing/fixtures/receipt-export/download")
-def export_receipt_export_fixture(batchId: Optional[str] = Query(default=None), lineId: Optional[str] = Query(default=None)):
+def export_receipt_export_fixture(
+    batchId: Optional[str] = Query(default=None),
+    lineId: Optional[str] = Query(default=None),
+    authorization: Optional[str] = Header(None),
+):
+    require_platform_admin_user(authorization)
     fixture = None
     if not batchId or not lineId:
-        fixture = generate_receipt_export_fixture()
+        fixture = generate_receipt_export_fixture(authorization=authorization)
     target_batch_id = str(batchId or (fixture or {}).get('latestBatchId') or (fixture or {}).get('batchId') or '')
     target_line_id = str(lineId or (fixture or {}).get('exportLineId') or '')
     if not target_batch_id or not target_line_id:
@@ -19767,13 +19785,15 @@ def run_almost_out_prediction_regression_suite() -> dict[str, Any]:
 
 
 @app.post("/api/testing/regression/almost-out-prediction")
-def run_almost_out_prediction_regression_endpoint():
+def run_almost_out_prediction_regression_endpoint(authorization: Optional[str] = Header(None)):
+    require_platform_admin_user(authorization)
     report = run_almost_out_prediction_regression_suite()
     testing_service.complete_external_test('almost_out_prediction', report.get('results', []))
     return report
 
 @app.post("/api/testing/regression/almost-out-self-test")
-def run_almost_out_backend_self_test_endpoint():
+def run_almost_out_backend_self_test_endpoint(authorization: Optional[str] = Header(None)):
+    require_platform_admin_user(authorization)
     report = run_almost_out_backend_self_test(engine)
     testing_service.complete_external_test('almost_out_self_test', report.get('results', []))
     return report
@@ -19797,7 +19817,8 @@ def reset_regression_fixture_state():
 
 
 @app.post("/api/testing/fixtures/inventory/ensure")
-def ensure_regression_inventory_fixture_endpoint():
+def ensure_regression_inventory_fixture_endpoint(authorization: Optional[str] = Header(None)):
+    require_platform_admin_user(authorization)
     household_id = str(ensure_household("admin@rezzerv.local").get("id") or "1")
     fixture = ensure_regression_inventory_fixture(household_id)
     return {
@@ -19809,6 +19830,7 @@ def ensure_regression_inventory_fixture_endpoint():
 
 @app.post("/api/testing/fixtures/cleanup")
 def cleanup_regression_fixture_state_endpoint(authorization: Optional[str] = Header(None)):
+    require_platform_admin_user(authorization)
     household_id = str(ensure_household("admin@rezzerv.local").get("id") or "1")
     cleanup = cleanup_regression_fixture_state(household_id)
     log_regression_action('fixture.cleanup_endpoint', cleanup=cleanup)
@@ -19854,6 +19876,7 @@ def get_regression_receipt_fixture_file(kind: str = Query('manual')):
 
 @app.post("/api/testing/fixtures/receipts/seed-kassa")
 def seed_regression_kassa_receipts(authorization: Optional[str] = Header(None)):
+    require_platform_admin_user(authorization)
     household = ensure_household("admin@rezzerv.local")
     household_id = str(household.get('id') or '1')
     ensure_default_receipt_sources(engine, RECEIPT_STORAGE_ROOT, household_id)
