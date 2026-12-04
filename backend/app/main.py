@@ -11515,7 +11515,7 @@ register_article_recognition_worker(app, engine)
 
 
 @app.post("/api/admin/backfill-purchase-import-live-aliases")
-def run_purchase_import_live_alias_backfill(household_id: Optional[str] = None, limit: Optional[int] = None, authorization: Optional[str] = Header(None)):
+def run_purchase_import_live_alias_backfill(household_id: Optional[str] = None, limit: Optional[int] = None):
     # Authorization is enforced by the canonical session-entrypoint route permission.
     with engine.begin() as conn:
         report = backfill_purchase_import_live_aliases(conn, household_id=household_id, limit=limit)
@@ -11523,7 +11523,7 @@ def run_purchase_import_live_alias_backfill(household_id: Optional[str] = None, 
 
 
 @app.post("/api/admin/recompute-receipt-statuses")
-def run_receipt_status_backfill(household_id: Optional[str] = None, limit: Optional[int] = None, authorization: Optional[str] = Header(None)):
+def run_receipt_status_backfill(household_id: Optional[str] = None, limit: Optional[int] = None):
     # Authorization is enforced by the canonical session-entrypoint route permission.
     with engine.begin() as conn:
         report = backfill_receipt_unpack_statuses(conn, household_id=household_id, limit=limit)
@@ -11531,7 +11531,7 @@ def run_receipt_status_backfill(household_id: Optional[str] = None, limit: Optio
 
 
 @app.post("/api/admin/validate-receipt-status-baseline")
-def run_receipt_status_baseline_validation(household_id: Optional[str] = None, authorization: Optional[str] = Header(None)):
+def run_receipt_status_baseline_validation(household_id: Optional[str] = None):
     # Authorization is enforced by the canonical session-entrypoint route permission.
     with engine.begin() as conn:
         report = validate_receipt_status_baseline(conn, household_id=household_id)
@@ -11539,7 +11539,7 @@ def run_receipt_status_baseline_validation(household_id: Optional[str] = None, a
 
 
 @app.post("/api/admin/diagnose-receipt-status-baseline")
-def run_receipt_status_baseline_diagnosis(household_id: Optional[str] = None, authorization: Optional[str] = Header(None)):
+def run_receipt_status_baseline_diagnosis(household_id: Optional[str] = None):
     # Authorization is enforced by the canonical session-entrypoint route permission.
     with engine.begin() as conn:
         report = diagnose_receipt_status_baseline(conn, household_id=household_id)
@@ -16753,15 +16753,11 @@ def generate_receipt_export_fixture(authorization: Optional[str] = Header(None),
     }
 
 @app.get("/api/testing/fixtures/receipt-export/download")
-def export_receipt_export_fixture(
-    batchId: Optional[str] = Query(default=None),
-    lineId: Optional[str] = Query(default=None),
-    authorization: Optional[str] = Header(None),
-):
+def export_receipt_export_fixture(batchId: Optional[str] = Query(default=None), lineId: Optional[str] = Query(default=None)):
     # Authorization is enforced by the canonical session-entrypoint route permission.
     fixture = None
     if not batchId or not lineId:
-        fixture = generate_receipt_export_fixture(authorization=authorization)
+        fixture = generate_receipt_export_fixture()
     target_batch_id = str(batchId or (fixture or {}).get('latestBatchId') or (fixture or {}).get('batchId') or '')
     target_line_id = str(lineId or (fixture or {}).get('exportLineId') or '')
     if not target_batch_id or not target_line_id:
@@ -19779,14 +19775,14 @@ def run_almost_out_prediction_regression_suite() -> dict[str, Any]:
 
 
 @app.post("/api/testing/regression/almost-out-prediction")
-def run_almost_out_prediction_regression_endpoint(authorization: Optional[str] = Header(None)):
+def run_almost_out_prediction_regression_endpoint():
     # Authorization is enforced by the canonical session-entrypoint route permission.
     report = run_almost_out_prediction_regression_suite()
     testing_service.complete_external_test('almost_out_prediction', report.get('results', []))
     return report
 
 @app.post("/api/testing/regression/almost-out-self-test")
-def run_almost_out_backend_self_test_endpoint(authorization: Optional[str] = Header(None)):
+def run_almost_out_backend_self_test_endpoint():
     # Authorization is enforced by the canonical session-entrypoint route permission.
     report = run_almost_out_backend_self_test(engine)
     testing_service.complete_external_test('almost_out_self_test', report.get('results', []))
