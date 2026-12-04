@@ -22,15 +22,32 @@ final class InhuisNativeUITests: XCTestCase {
 
     func testNativeKeyboardAndSessionResume() throws {
         let app = XCUIApplication(bundleIdentifier: "nl.inhuis.iosprobe")
-        app.launch()
-        // XCTest may relaunch/reinstall the app: prove a real native sign-in
-        // if the previous webview session is not present. No injected cookies.
+        // The isolated driver has already proved real login and opened Bijna op.
+        // Attach to that live app for the keyboard and suspend/resume authority.
+        // launch() unconditionally terminates a running app; on the failed run
+        // that destroyed the proven screen before any native input was tested.
+        // A genuinely stopped app still needs a real launch and login if needed.
+        if app.state == .notRunning || app.state == .unknown {
+            app.launch()
+        } else {
+            app.activate()
+        }
+        // Prove a real native sign-in if the previous webview session is not
+        // present. No injected cookies.
         let email = app.textFields.firstMatch
         let password = app.secureTextFields.firstMatch
         let search = app.searchFields.firstMatch
         let near = app.links["Bijna op"]
         let more = app.buttons["Meer"]
-        if password.waitForExistence(timeout: 10) {
+        // Wait for either a real login form or usable authenticated navigation.
+        // A white WebView must fail as startup, not be misreported as a login.
+        let ready = NSPredicate { _, _ in
+            password.exists || search.exists || near.exists || more.exists
+        }
+        let readyExpectation = XCTNSPredicateExpectation(predicate: ready, object: app)
+        XCTAssertEqual(XCTWaiter.wait(for: [readyExpectation], timeout: 40), .completed,
+                       "Inhuis startup did not expose a login or authenticated navigation")
+        if password.exists {
             XCTAssertTrue(email.exists, "Login email field missing")
             focusKeyboard(email, in: app)
             // WebKit can rebuild its accessibility snapshot during keyboard
