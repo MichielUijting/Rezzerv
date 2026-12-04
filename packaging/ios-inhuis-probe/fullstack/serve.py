@@ -16,6 +16,9 @@ import ssl
 import subprocess
 import sys
 import threading
+import time
+import itertools
+from article_trace import article_scope, safe_client_event
 from urllib.parse import urlsplit
 from policy import ORIGIN, allowed_api
 
@@ -46,6 +49,23 @@ completed = []
 acknowledged = {}
 failed = False
 offline = False
+trace_lock = threading.Lock()
+trace_ids = itertools.count(1)
+trace_count = 0
+
+def article_trace(event):
+    # All callers construct fixed fields only. Bound evidence size; never
+    # include URLs, IDs from the application, headers, payloads or exceptions.
+    global trace_count
+    with trace_lock:
+        if trace_count >= 4000:
+            return
+        trace_count += 1
+        record = {"time_ms": time.time_ns() // 1000000, **event}
+        with (EVIDENCE / "article-api-trace.jsonl").open("a") as out:
+            out.write(json.dumps(record, separators=(",", ":")) + "\n")
+        print("INHUIS_IOS_ARTICLE_TRACE " + json.dumps(record, separators=(",", ":")), flush=True)
+
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
        "connect-src 'self'; img-src 'self' data: blob:; font-src 'self' data:; "
        "worker-src 'self' blob:; media-src 'self' blob:; frame-src 'none'; "
@@ -59,6 +79,7 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def reply(self, status, data=b"", mime="application/json", headers=()):
+        self.article_status = status
         self.send_response(status)
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(data)))
@@ -73,6 +94,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(data)
             except (BrokenPipeError, ConnectionResetError, ssl.SSLEOFError):
                 # Cancelled WKWebView reads are not proof of a passed checkpoint.
+                self.article_disconnected = True
                 print("INHUIS_IOS_CLIENT_DISCONNECTED", flush=True)
 
     def json(self, status, payload):
@@ -99,7 +121,15 @@ class Handler(BaseHTTPRequestHandler):
         try:
             conn.request(self.command, self.path, body=body or None, headers=headers)
             response = conn.getresponse()
+            if getattr(self, "article_trace_id", None) is not None:
+                article_trace({"side": "proxy", "scope": self.article_scope, "request": self.article_trace_id,
+                               "phase": "backend_headers", "status": response.status,
+                               "elapsed_ms": int((time.monotonic() - self.article_started) * 1000)})
             payload = response.read()
+            if getattr(self, "article_trace_id", None) is not None:
+                article_trace({"side": "proxy", "scope": self.article_scope, "request": self.article_trace_id,
+                               "phase": "backend_body_done", "status": response.status,
+                               "elapsed_ms": int((time.monotonic() - self.article_started) * 1000)})
             # Never follow upstream redirects to stores or other external sites.
             location = response.getheader("Location")
             if 300 <= response.status < 400 and location and not location.startswith("/"):
@@ -164,6 +194,24 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/__ios_probe/driver.js" and self.command == "GET":
             print("INHUIS_IOS_BOOT_PHASE=driver", flush=True)
             self.reply(200, DRIVER, "text/javascript; charset=utf-8")
+            return
+        if GROUP == "native" and path == "/__ios_probe/article-trace.js" and self.command == "GET":
+            self.reply(200, Path(__file__).with_name("article_trace.js").read_bytes(),
+                       "text/javascript; charset=utf-8")
+            return
+        if GROUP == "native" and path == "/__ios_probe/article-trace" and self.command == "POST":
+            if self.headers.get("Origin") != ORIGIN:
+                self.json(403, {"detail": "Invalid trace origin"})
+                return
+            try:
+                event = safe_client_event(json.loads(self.read_body()))
+            except (ValueError, TypeError):
+                event = None
+            if event is None:
+                self.json(400, {"detail": "Invalid article trace"})
+                return
+            article_trace({"side": "client", **event})
+            self.json(200, {"ok": True})
             return
         if path == "/__ios_probe/trace" and self.command == "POST":
             if self.headers.get("Origin") != ORIGIN:
@@ -267,10 +315,29 @@ class Handler(BaseHTTPRequestHandler):
             if is_offline:
                 self.json(503, {"detail": "Testserver tijdelijk niet bereikbaar"})
                 return
+            self.article_trace_id = None
+            scope = article_scope(self.command, self.path) if GROUP == "native" else None
+            outcome = "complete"
+            if scope:
+                self.article_scope = scope
+                self.article_trace_id = next(trace_ids)
+                self.article_started = time.monotonic()
+                self.article_status = 0
+                self.article_disconnected = False
+                article_trace({"side": "proxy", "scope": scope, "request": self.article_trace_id,
+                               "phase": "start", "status": 0, "elapsed_ms": 0})
             try:
                 self.forward(self.read_body())
-            except (ValueError, OSError, http.client.HTTPException):
+            except (ValueError, OSError, http.client.HTTPException) as error:
+                outcome = "timeout" if isinstance(error, TimeoutError) else "transport_error"
                 self.json(502, {"detail": "CI backend unavailable"})
+            finally:
+                if scope:
+                    article_trace({"side": "proxy", "scope": scope, "request": self.article_trace_id,
+                                   "phase": "end", "status": self.article_status,
+                                   "outcome": "client_disconnected" if self.article_disconnected else outcome,
+                                   "elapsed_ms": int((time.monotonic() - self.article_started) * 1000)})
+                self.article_trace_id = None
             return
         if self.command not in ("GET", "HEAD") or path.startswith("/__ios_probe/"):
             self.json(403, {"detail": "Unsupported request"})
@@ -289,6 +356,11 @@ class Handler(BaseHTTPRequestHandler):
         if "</body>" not in html:
             self.json(500, {"detail": "Frontend entry missing"})
             return
+        if GROUP == "native":
+            if "<head>" not in html:
+                self.json(500, {"detail": "Frontend head missing for native trace"})
+                return
+            html = html.replace("<head>", '<head><script src="/__ios_probe/article-trace.js"></script>', 1)
         if not (TMP / "native-ui-mode").exists():
             html = html.replace("</body>", '<script type="module" src="/__ios_probe/driver.js"></script></body>', 1)
         print("INHUIS_IOS_BOOT_PHASE=html", flush=True)

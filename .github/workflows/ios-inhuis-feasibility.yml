@@ -62,6 +62,7 @@ jobs:
           python -m py_compile packaging/ios-inhuis-probe/fullstack/*.py
           python quality/ci/validate_long_running_test_contracts.py
           node --check packaging/ios-inhuis-probe/fullstack/driver.js
+          node --check packaging/ios-inhuis-probe/fullstack/article_trace.js
           bash -n packaging/ios-inhuis-probe/fullstack/run.sh
           cd packaging/ios-inhuis-probe
           npm test
@@ -351,6 +352,7 @@ jobs:
           python -m unittest discover -s packaging/ios-inhuis-probe/fullstack -p 'test_*.py'
           python -m py_compile packaging/ios-inhuis-probe/fullstack/*.py
           node --check packaging/ios-inhuis-probe/fullstack/driver.js
+          node --check packaging/ios-inhuis-probe/fullstack/article_trace.js
           bash -n packaging/ios-inhuis-probe/fullstack/run.sh
       # Compiled frontend contains only public static assets. Never cache any
       # session, environment file, key, credential, database or app data.
