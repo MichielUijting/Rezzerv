@@ -8,6 +8,7 @@ from sqlalchemy import inspect, text
 from app.db import engine
 from app.services.authorization_foundation_service import (
     HOUSEHOLD_PERMISSIONS,
+    evaluate_household_permission,
     write_authorization_audit,
 )
 from app.services.authorization_membership_service import (
