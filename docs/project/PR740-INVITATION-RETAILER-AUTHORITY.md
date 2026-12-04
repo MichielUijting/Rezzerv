@@ -13,6 +13,13 @@ F7 exact-candidate en een lokale PO-proef volgens de repositoryregels.
   wanneer geen valide HTTPS-uitnodigingsadres is ingesteld.
 - Meerdere onafhankelijke uitnodigingen mogen naast elkaar geldig zijn.
   De token zelf wordt niet blijvend plaintext in de database opgeslagen.
+- Ook het scherm voor het **inrichten van een nieuw gedeeld huishouden**
+  gebruikt nu uitsluitend `Link aanmaken`, niet het eerdere verplichte
+  e-mailveld of een e-mailverzendknop. Het hergebruikt dezelfde origincontrole,
+  eenmalige token-link, rijke/gewone klembordfunctionaliteit en mobiele
+  deeloptie als de reguliere huishoudinstellingen. De link is direct klikbaar.
+  Eventueel tijdens de inrichting aangemaakte links worden ingetrokken als
+  de beheerder die inrichting naar Alleen terugzet.
 - Acceptatie en werkelijk ongebruikt verlopen schrijven ieder via de bestaande
   idempotente lifecycle hoogstens één persoonlijke melding voor de uitnodiger.
 - De bestaande onderhoudsbeveiligde achtergrondcyclus verwerkt vervaldatums
@@ -55,6 +62,10 @@ F7 exact-candidate en een lokale PO-proef volgens de repositoryregels.
 - De oude `/api/store-connections`-routes zijn beheergebonden. Een
   `latest-batch`-opvraag vereist huishoudbeheerder en filtert op het
   werkelijk geautoriseerde huishouden.
+- Legacy admin-, diagnose- en testfixture-routes die kassabon- of
+  voorraadgegevens muteren of gedetailleerd uitlezen vereisen platformadmin
+  of huishoudbeheerder, en controleren dat vóór de eerste databasewrite.
+  Een bekende batch-UUID of een directe test-API-link is geen bevoegdheid.
 - Legacy `/api/purchase-import-batches/{id}` en de oude
   `/api/purchase-import-lines/{id}`-lees- en schrijfroutes gebruiken de
   actuele sessie en het huishouden uit de betreffende batch. De bestaande
