@@ -11515,28 +11515,36 @@ register_article_recognition_worker(app, engine)
 
 
 @app.post("/api/admin/backfill-purchase-import-live-aliases")
-def run_purchase_import_live_alias_backfill(household_id: Optional[str] = None, limit: Optional[int] = None):
+def run_purchase_import_live_alias_backfill(household_id: Optional[str] = None, limit: Optional[int] = None, authorization: Optional[str] = Header(None)):
+    # Global maintenance is never accessible by household UUID or a bare URL.
+    require_platform_admin_user(authorization)
     with engine.begin() as conn:
         report = backfill_purchase_import_live_aliases(conn, household_id=household_id, limit=limit)
     return report
 
 
 @app.post("/api/admin/recompute-receipt-statuses")
-def run_receipt_status_backfill(household_id: Optional[str] = None, limit: Optional[int] = None):
+def run_receipt_status_backfill(household_id: Optional[str] = None, limit: Optional[int] = None, authorization: Optional[str] = Header(None)):
+    # Global maintenance is never accessible by household UUID or a bare URL.
+    require_platform_admin_user(authorization)
     with engine.begin() as conn:
         report = backfill_receipt_unpack_statuses(conn, household_id=household_id, limit=limit)
     return report
 
 
 @app.post("/api/admin/validate-receipt-status-baseline")
-def run_receipt_status_baseline_validation(household_id: Optional[str] = None):
+def run_receipt_status_baseline_validation(household_id: Optional[str] = None, authorization: Optional[str] = Header(None)):
+    # Global maintenance is never accessible by household UUID or a bare URL.
+    require_platform_admin_user(authorization)
     with engine.begin() as conn:
         report = validate_receipt_status_baseline(conn, household_id=household_id)
     return report
 
 
 @app.post("/api/admin/diagnose-receipt-status-baseline")
-def run_receipt_status_baseline_diagnosis(household_id: Optional[str] = None):
+def run_receipt_status_baseline_diagnosis(household_id: Optional[str] = None, authorization: Optional[str] = Header(None)):
+    # Global maintenance is never accessible by household UUID or a bare URL.
+    require_platform_admin_user(authorization)
     with engine.begin() as conn:
         report = diagnose_receipt_status_baseline(conn, household_id=household_id)
     return report
@@ -18766,6 +18774,9 @@ def build_purchase_import_batch_diagnostics(conn, batch_id: str):
 
 @app.get("/api/testing/diagnostics/purchase-import-batches/{batch_id}")
 def get_purchase_import_batch_diagnostics(batch_id: str, authorization: Optional[str] = Header(None)):
+    # Diagnostic details contain receipt and processing metadata and are
+    # limited to the existing platform administrator authority.
+    require_platform_admin_user(authorization)
     with engine.begin() as conn:
         batch = conn.execute(text("SELECT id FROM purchase_import_batches WHERE id = :id"), {"id": batch_id}).mappings().first()
         if not batch:
