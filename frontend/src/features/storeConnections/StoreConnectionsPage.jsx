@@ -1812,7 +1812,6 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
             </Card>
           ) : (
             <Card>
-              <p data-testid="store-onboarding-load-error" role="alert">De winkelkeuze kon niet worden opgehaald. Probeer opnieuw.</p>
               <Button type="button" onClick={() => void loadPageData()} data-testid="store-onboarding-retry">Opnieuw proberen</Button>
             </Card>
           )
