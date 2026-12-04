@@ -3,6 +3,7 @@ import { attachConsoleErrorCollector, expectNoConsoleErrors } from './helpers/re
 
 async function seedAdminSession(page) {
   const permissions = {
+    'household_settings.view': true,
     'household_settings.manage': true,
     'members.manage': true,
     'permissions.view': true,
@@ -209,7 +210,7 @@ test.describe('Autorisaties frontend-regressie', () => {
     await expect(page.getByRole('heading', { name: 'Gebruiker uitnodigen', exact: true })).toBeVisible()
     await expect(page.getByTestId('household-settings-page').getByLabel('Wachtwoord')).toHaveCount(0)
     await expect(page.getByTestId('household-invitation-email-input')).toHaveCount(0)
-    await expect(page.getByText('Plak de link in bijv. Signal of WhatsApp of gebruik Link delen.')).toBeVisible()
+    await expect(page.getByText('Plak de link in bijv. Signal of WhatsApp.')).toBeVisible()
     await expect(page.getByTestId('household-invitation-origin-warning')).toBeVisible()
     await expect(page.getByTestId('household-invitation-submit')).toBeEnabled()
     await page.getByTestId('household-invitation-submit').click()
