@@ -236,6 +236,81 @@ test('L4-02 admin invite -> accept -> permissions -> household switch -> isolati
 
     const replay = await memberPage.request.get(`/api/household/invitations/accept/${rawToken}`)
     expect(replay.status()).toBe(409)
+    // A second invitation is accepted by a brand-new account, rather than a
+    // previously registered member. This closes the missing browser chain:
+    // link -> registration -> live cookie -> personal AH/Jumbo/Lidl choice.
+    const invitedEmail = expectedMemberEmail.replace('@', '+invitation-onboarding@')
+    const newInvitationResponsePromise = adminPage.waitForResponse(response => (
+      response.url().includes('/api/household/invitations')
+      && response.request().method() === 'POST'
+    ))
+    await adminPage.getByTestId('household-invitation-submit').click()
+    const newInvitationResponse = await newInvitationResponsePromise
+    expect(newInvitationResponse.status()).toBe(201)
+    const newToken = (await newInvitationResponse.json()).invitation_token
+    expect(newToken).toMatch(/^[A-Za-z0-9_-]{43}$/)
+
+    const invitedContext = await browser.newContext({ baseURL })
+    const invitedPage = await invitedContext.newPage()
+    try {
+      await invitedPage.goto('/uitnodiging/' + newToken)
+      await expect(invitedPage.getByTestId('invitation-register-form')).toBeVisible()
+      await expect(invitedPage.getByTestId('invitation-household-readonly')).toHaveValue(expectedAdminHousehold)
+      await invitedPage.getByTestId('invitation-register-email').fill(invitedEmail)
+      await invitedPage.getByTestId('invitation-register-password').fill(accountPassword)
+      await invitedPage.getByTestId('invitation-register-password-repeat').fill(accountPassword)
+      const registerResponsePromise = invitedPage.waitForResponse(response => (
+        response.url().includes('/api/household/invitations/accept/' + newToken + '/register')
+        && response.request().method() === 'POST'
+      ))
+      await invitedPage.getByTestId('invitation-register-submit').click()
+      const registrationResponse = await registerResponsePromise
+      expect(registrationResponse.status()).toBe(201)
+      expect(await registrationResponse.json()).toMatchObject({
+        store_onboarding_required: true,
+        active_household_id: adminSessionBeforeInvite.active_household_id,
+      })
+      // The GET is real, using the Set-Cookie received by this new browser.
+      const invitationSession = await readSession(invitedPage)
+      expect(invitationSession.email).toBe(invitedEmail.toLowerCase())
+      expect(invitationSession.role).toBe('member')
+      expect(invitationSession.active_household_id).toBe(adminSessionBeforeInvite.active_household_id)
+      await expect(invitedPage).toHaveURL(/\/onboarding\/winkels$/)
+      await expect(invitedPage.getByTestId('store-onboarding-selection')).toBeVisible()
+      await expect(invitedPage.getByTestId('store-onboarding-unavailable')).toHaveCount(0)
+      for (const retailer of ['ah', 'jumbo', 'lidl']) {
+        await expect(invitedPage.getByTestId('onboarding-select-' + retailer)).toBeVisible()
+      }
+      for (const path of [
+        '/api/receipts/retailers/ah/status',
+        '/api/receipts/retailers/lidl/import-window',
+        '/api/receipts/retailers/personal-history/progress?provider=jumbo',
+      ]) {
+        const response = await invitedPage.request.get(path)
+        expect(response.status(), path + ': ' + (await response.text()).slice(0, 300)).toBe(200)
+      }
+      const saved = await invitedPage.request.put('/api/onboarding/stores/selection', {
+        data: { selected: ['jumbo', 'lidl'] },
+      })
+      expect(saved.status()).toBe(200)
+      await invitedPage.reload()
+      await expect(invitedPage.getByTestId('store-onboarding-selection')).toBeVisible()
+      await expect(invitedPage.getByTestId('onboarding-select-jumbo')).toBeChecked()
+      await expect(invitedPage.getByTestId('onboarding-select-lidl')).toBeChecked()
+      // Completing the member's selection may not restart first onboarding.
+      const complete = await invitedPage.request.put('/api/onboarding/stores/selection', {
+        data: { selected: [] },
+      })
+      expect(complete.status()).toBe(200)
+      expect((await complete.json()).pending).toBe(false)
+      await invitedPage.reload()
+      await expect(invitedPage).toHaveURL(/\/home$/)
+      await invitedPage.goto('/onboarding/winkels')
+      await expect(invitedPage).toHaveURL(/\/home$/)
+    } finally {
+      await invitedContext.close()
+    }
+
     console.log('P0_L4_02_MEMBERSHIP_SWITCH_BROWSER_GREEN')
   } finally {
     await adminContext.close()

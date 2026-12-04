@@ -114,6 +114,27 @@ class StoreOnboardingProgressTests(unittest.TestCase):
         self.assertEqual(read_store_onboarding(self.conn, "first")["selected"], [])
         self.assertFalse(read_store_onboarding(self.conn, "second", user_id="member-a")["available"])
 
+    def test_invited_member_resumes_without_restarting_after_completion(self):
+        seed_store_onboarding(self.conn, "first", user_id="invitee")
+        update_store_selection(self.conn, "first", ["jumbo", "lidl"], user_id="invitee")
+        record_store_result(self.conn, "first", provider="jumbo", result="failed", user_id="invitee")
+        seed_store_onboarding(self.conn, "first", user_id="invitee")
+        interrupted = read_store_onboarding(self.conn, "first", user_id="invitee")
+        self.assertTrue(interrupted["pending"])
+        self.assertEqual(interrupted["selected"], ["jumbo", "lidl"])
+        self.assertEqual(interrupted["results"], {"jumbo": "failed"})
+        # The user's explicit skip/finish is durable across subsequent reads
+        # and re-seeding, independent of the member's current household role.
+        update_store_selection(self.conn, "first", [], user_id="invitee")
+        seed_store_onboarding(self.conn, "first", user_id="invitee")
+        completed = read_store_onboarding(self.conn, "first", user_id="invitee")
+        self.assertTrue(completed["personal"])
+        self.assertFalse(completed["pending"])
+        self.assertEqual(completed["selected"], [])
+        with self.assertRaisesRegex(ValueError, "afgerond"):
+            update_store_selection(self.conn, "first", ["ah"], user_id="invitee")
+        self.assertFalse(read_store_onboarding(self.conn, "second", user_id="invitee")["available"])
+
     def test_only_new_households_have_the_state(self):
         self.assertEqual(read_store_onboarding(self.conn, "legacy"), {
             "available": False, "selected": [], "results": {},

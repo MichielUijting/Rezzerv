@@ -109,6 +109,45 @@ test('new-account invitation UI posts only to invitation-specific registration',
 })
 
 
+test('invitation registration refuses onboarding when the new server session belongs to another user', async ({ page }) => {
+  const token = 'session-mismatch-invitation'
+  await page.route('**/api/household/invitations/accept/' + token, route => route.fulfill({
+    json: { household_name: 'Samen thuis', account_exists: false, authenticated: false, authenticated_email_matches: false },
+  }))
+  await page.route('**/api/household/invitations/accept/' + token + '/register', route => route.fulfill({
+    status: 201,
+    json: { store_onboarding_required: true, user_id: 'invited-user', active_household_id: 'invited-household' },
+  }))
+  await page.route('**/api/session', route => route.fulfill({
+    json: { user_id: 'other-user', context_type: 'regular', active_household_id: 'invited-household', role: 'member' },
+  }))
+  await page.goto('/uitnodiging/' + token)
+  await page.getByTestId('invitation-register-email').fill('new-invitee@example.com')
+  await page.getByTestId('invitation-register-password').fill('NewPersonPassword123')
+  await page.getByTestId('invitation-register-password-repeat').fill('NewPersonPassword123')
+  await page.getByTestId('invitation-register-submit').click()
+  await expect(page.getByTestId('invitation-error')).toContainText('sessie kon niet worden bevestigd')
+  await expect(page).toHaveURL(new RegExp('/uitnodiging/' + token + ' async ({ page }) => {
+  const token = 'a'.repeat(43)
+  await page.addInitScript(() => {
+    const original = window.matchMedia.bind(window)
+    window.matchMedia = query => query === '(display-mode: standalone)' ? { matches: true } : original(query)
+  })
+  await page.route('**/api/household/invitations/accept/resume-install', route => route.fulfill({
+    json: { invitation_path: '/uitnodiging/' + token },
+  }))
+  await page.route('**/api/household/invitations/accept/' + token, route => route.fulfill({
+    json: { status: 'pending', household_name: 'Samen thuis', account_exists: false, authenticated: false, invitee_email_masked: 'a***@example.com' },
+  }))
+  await page.goto('/')
+  await expect(page.getByTestId('invitation-household-readonly')).toHaveValue('Samen thuis')
+  await expect(page.getByTestId('invitation-register-form')).toBeVisible()
+  await expect(page.getByTestId('invitation-already-installed')).toBeVisible()
+})
+))
+  await expect(page.getByTestId('store-onboarding-selection')).toHaveCount(0)
+})
+
 test('standalone startup resumes only a valid prepared invitation', async ({ page }) => {
   const token = 'a'.repeat(43)
   await page.addInitScript(() => {
