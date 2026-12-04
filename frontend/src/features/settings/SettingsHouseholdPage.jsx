@@ -20,30 +20,13 @@ import {
   fetchAuthorizationOverview,
   updateAuthorizationRole,
 } from './services/authorizationMembershipService'
-import { invitationLinkFromToken, invitationNetworkHint, normalizeInvitationOrigin } from './services/invitationLinkOrigin.js'
+import { copyInvitationUrl, invitationLinkFromToken, invitationNetworkHint, normalizeInvitationOrigin } from './services/invitationLinkOrigin.js'
 import './settingsHousehold.css'
 
 
 // Only an administrator receives the one-time token after creation or renewal.
 // Keep the URL in component state, never in persistent browser storage.
 const INVITATION_ORIGIN_MISSING = 'Geen bereikbaar uitnodigingsadres ingesteld. Laat de Inhuis-beheerder Tailscale of het centrale uitnodigingsadres controleren.'
-
-// Rich clipboard is optional: messaging apps may only accept plain URL text.
-async function copyInvitationUrl(url) {
-  if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
-    try {
-      const escaped = url.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;')
-      await navigator.clipboard.write([new ClipboardItem({
-        'text/plain': new Blob([url], { type: 'text/plain' }),
-        'text/html': new Blob(['<a href="' + escaped + '">' + escaped + '</a>'], { type: 'text/html' }),
-      })])
-      return
-    } catch {
-      // Preserve the plain URL fallback when rich clipboard is unavailable.
-    }
-  }
-  await navigator.clipboard.writeText(url)
-}
 
 const ROLE_LABELS = {
   'household.viewer': 'Gebruiker',
