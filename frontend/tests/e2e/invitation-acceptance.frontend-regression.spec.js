@@ -134,6 +134,8 @@ test('invitation registration refuses onboarding when the new server session bel
 async function mockInvitedOnboardingApi(page, { failStoreReads = 0, failProfileReads = 0 } = {}) {
   let storeReads = 0
   let profileReads = 0
+  let storeRecovered = false
+  let profileRecovered = false
   // Only test routing and rendering; the separate PostgreSQL P0 authority
   // exercises actual registration, cookies, memberships and personal scope.
   await page.route('**/api/**', route => route.fulfill({ json: {} }))
@@ -143,14 +145,14 @@ async function mockInvitedOnboardingApi(page, { failStoreReads = 0, failProfileR
   }))
   await page.route('**/api/onboarding', route => {
     profileReads += 1
-    if (profileReads <= failProfileReads) return route.fulfill({
+    if (failProfileReads && !profileRecovered) return route.fulfill({
       status: 503, json: { detail: 'Tijdelijke fout bij onboardingstatus' },
     })
     return route.fulfill({ json: { onboarding_status: 'completed', can_manage: false } })
   })
   await page.route('**/api/onboarding/stores', route => {
     storeReads += 1
-    if (storeReads <= failStoreReads) return route.fulfill({
+    if (failStoreReads && !storeRecovered) return route.fulfill({
       status: 503, json: { detail: 'Tijdelijke fout bij winkelkeuze' },
     })
     return route.fulfill({
@@ -170,32 +172,38 @@ async function mockInvitedOnboardingApi(page, { failStoreReads = 0, failProfileR
   await page.route('**/api/receipts/retailers/last-updated', route => route.fulfill({
     json: { dates: {} },
   }))
-  return () => ({ storeReads, profileReads })
+  return {
+    counts: () => ({ storeReads, profileReads }),
+    restoreStore: () => { storeRecovered = true },
+    restoreProfile: () => { profileRecovered = true },
+  }
 }
 
 test('failed retailer progress read shows retry instead of falsely ending onboarding', async ({ page }) => {
-  const reads = await mockInvitedOnboardingApi(page, { failStoreReads: 1 })
+  const api = await mockInvitedOnboardingApi(page, { failStoreReads: 1 })
   await page.goto('/onboarding/winkels')
   await expect(page.getByTestId('store-onboarding-route-error')).toContainText('Tijdelijke fout bij winkelkeuze')
   await expect(page).toHaveURL(/\/onboarding\/winkels$/)
   await expect(page.getByTestId('store-onboarding-unavailable')).toHaveCount(0)
+  api.restoreStore()
   await page.getByTestId('store-onboarding-route-retry').click()
   await expect(page.getByTestId('store-onboarding-selection')).toBeVisible()
   for (const retailer of ['ah', 'jumbo', 'lidl']) {
     await expect(page.getByTestId('onboarding-select-' + retailer)).toBeVisible()
   }
-  expect(reads().storeReads).toBeGreaterThanOrEqual(2)
+  expect(api.counts().storeReads).toBeGreaterThanOrEqual(2)
 })
 
 test('temporary household onboarding lookup failure preserves the active member session', async ({ page }) => {
-  const reads = await mockInvitedOnboardingApi(page, { failProfileReads: 1 })
+  const api = await mockInvitedOnboardingApi(page, { failProfileReads: 1 })
   await page.goto('/onboarding/winkels')
   await expect(page.getByTestId('onboarding-status-load-error')).toContainText('Tijdelijke fout bij onboardingstatus')
   await expect(page).toHaveURL(/\/onboarding\/winkels$/)
+  api.restoreProfile()
   await page.getByTestId('onboarding-status-load-error').getByRole('button', { name: 'Opnieuw proberen' }).click()
   await expect(page.getByTestId('store-onboarding-selection')).toBeVisible()
   await expect(page.getByTestId('store-onboarding-unavailable')).toHaveCount(0)
-  expect(reads().profileReads).toBeGreaterThanOrEqual(2)
+  expect(api.counts().profileReads).toBeGreaterThanOrEqual(2)
 })
 
 test('standalone startup resumes only a valid prepared invitation', async ({ page }) => {
