@@ -355,6 +355,105 @@ def run() -> int:
         assert shared_probe.read_text(encoding="utf-8") == "keep shared household data"
         checks.append("platform_delete_suspended_admin_preserves_shared_receipts_and_promotes_successor")
 
+        # PR740 local PO regression: remove a regular member with personal store
+        # credentials, onboarding proof and history associations. Other users
+        # may refer to exactly the same canonical receipt queue ID.
+        from app.services.store_onboarding_progress_service import _personal_key, _personal_ah_sync_key
+        personal_member = _id("personal-store-member")
+        personal_email = personal_member + "@example.test"
+        shared_queue = _id("shared-receipt-queue")
+        owners = (personal_member, users[2])
+        personal_tables = (
+            "personal_retailer_account_credentials",
+            "personal_retailer_history_runs",
+            "personal_retailer_history_queue",
+        )
+        with engine.begin() as conn:
+            seed_user(conn, user_id=personal_member, email=personal_email, password="TestPassword123!")
+            seed_membership(conn, membership_id=_id("membership"), household_id=shared,
+                            user_id=personal_member, email=personal_email, role="member")
+            for owner in owners:
+                for provider in ("ah", "jumbo", "lidl"):
+                    params = {"hid": shared, "uid": owner, "provider": provider,
+                              "run": _id("run"), "queue": shared_queue}
+                    conn.execute(text("""
+                        INSERT INTO personal_retailer_account_credentials
+                            (household_id, user_id, provider, credential_ciphertext)
+                        VALUES (:hid, :uid, :provider, 'synthetic-test-only')
+                    """), params)
+                    conn.execute(text("""
+                        INSERT INTO personal_retailer_history_runs
+                            (household_id, user_id, provider, run_id, from_date, to_date)
+                        VALUES (:hid, :uid, :provider, :run, CURRENT_DATE, CURRENT_DATE)
+                    """), params)
+                    conn.execute(text("""
+                        INSERT INTO personal_retailer_history_queue
+                            (household_id, user_id, provider, run_id, queue_id)
+                        VALUES (:hid, :uid, :provider, :run, :queue)
+                    """), params)
+                for key in (_personal_key(owner), _personal_ah_sync_key(owner)):
+                    conn.execute(text("""
+                        INSERT INTO household_settings(id, household_id, setting_key, setting_value, updated_at)
+                        VALUES (:id, :hid, :key, 'true', CURRENT_TIMESTAMP)
+                        ON CONFLICT (household_id, setting_key) DO UPDATE SET setting_value='true'
+                    """), {"id": _id("setting"), "hid": shared, "key": key})
+            before = {table: [dict(row) for row in conn.execute(text(
+                f"SELECT * FROM {table} WHERE user_id=:uid ORDER BY provider"
+            ), {"uid": users[2]}).mappings()] for table in personal_tables}
+            shared_settings_before = [dict(row) for row in conn.execute(text("""
+                SELECT * FROM household_settings WHERE household_id=:hid
+                AND setting_key NOT IN (:onboarding, :ah) ORDER BY setting_key
+            """), {"hid": shared, "onboarding": _personal_key(personal_member),
+                   "ah": _personal_ah_sync_key(personal_member)}).mappings()]
+        expect_conflict(actor=platform_actor, target=personal_member, confirmation="WRONG")
+        try:
+            with engine.begin() as conn:
+                outcome = delete_platform_managed_account(
+                    conn, actor_user_id=platform_actor, user_id=personal_member,
+                    confirmation="VERWIJDER " + personal_email,
+                )
+                assert outcome["deleted"] is True
+                raise RuntimeError("deliberate personal deletion rollback")
+        except RuntimeError as exc:
+            assert str(exc) == "deliberate personal deletion rollback"
+        with engine.begin() as conn:
+            for table in personal_tables:
+                assert _count(conn, table, "user_id=:uid", {"uid": personal_member}) == 3
+            assert _count(conn, "app_users", "id=:uid", {"uid": personal_member}) == 1
+            assert _count(conn, "household_settings", "setting_key IN (:a,:b)",
+                          {"a": _personal_key(personal_member), "b": _personal_ah_sync_key(personal_member)}) == 2
+        with engine.begin() as conn:
+            outcome = delete_platform_managed_account(
+                conn, actor_user_id=platform_actor, user_id=personal_member,
+                confirmation="VERWIJDER " + personal_email,
+            )
+            assert outcome == {"deleted": True, "households_deleted": 0,
+                               "households_preserved": 1, "admins_transferred": 0}
+        with engine.connect() as conn:
+            assert _count(conn, "app_users", "id=:uid", {"uid": personal_member}) == 0
+            assert _count(conn, "household_memberships", "user_email=:email", {"email": personal_email}) == 0
+            for table in personal_tables:
+                assert _count(conn, table, "user_id=:uid", {"uid": personal_member}) == 0
+                actual = [dict(row) for row in conn.execute(text(
+                    f"SELECT * FROM {table} WHERE user_id=:uid ORDER BY provider"
+                ), {"uid": users[2]}).mappings()]
+                assert actual == before[table]
+            assert _count(conn, "household_settings", "setting_key IN (:a,:b)",
+                          {"a": _personal_key(personal_member), "b": _personal_ah_sync_key(personal_member)}) == 0
+            assert [dict(row) for row in conn.execute(text("""
+                SELECT * FROM household_settings WHERE household_id=:hid ORDER BY setting_key
+            """), {"hid": shared}).mappings()] == shared_settings_before
+            assert _count(conn, "raw_receipts", "household_id=:hid", {"hid": shared}) == 2
+            assert _count(conn, "spaces", "household_id=:hid", {"hid": shared}) == 1
+            assert _count(conn, "app_users", "id=:uid", {"uid": users[2]}) == 1
+            assert conn.execute(text("""
+                SELECT role_key FROM auth_membership_roles
+                WHERE household_id=:hid AND membership_id=:mid
+            """), {"hid": shared, "mid": newest_membership}).scalar_one() == "household.admin"
+        assert shared_probe.read_text(encoding="utf-8") == "keep shared household data"
+        assert retailer_shared.exists()
+        checks.append("platform_delete_regular_personal_store_member_atomic_and_other_owner_preserved")
+
         # Platform-managed deletion of a *sole-member* household is the precise
         # product path that failed in the local PO test. Use the real PostgreSQL
         # runtime role, a receipt row and a staged private file, never PO data.

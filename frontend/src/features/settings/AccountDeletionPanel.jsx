@@ -46,7 +46,7 @@ export default function AccountDeletionPanel() {
       })
       const payload = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(payload.detail || 'Account verwijderen is niet gelukt.')
-      clearAuthSession('Je account is verwijderd.')
+      clearAuthSession('Je account en persoonlijke winkelkoppelingen zijn definitief verwijderd. Gegevens van gedeelde huishoudens zijn behouden.')
       window.location.replace('/login')
     } catch (reason) {
       showFeedback({ variant: 'error', message: reason?.message || 'Account verwijderen is niet gelukt.' })

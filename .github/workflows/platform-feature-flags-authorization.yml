@@ -12,6 +12,8 @@ on:
       - 'backend/app/services/external_database_route_authorization.py'
       - 'backend/app/services/authorization_foundation_service.py'
       - 'backend/app/services/session_request_context.py'
+      - 'backend/requirements.txt'
+      - 'backend/requirements-hybrid-authorization-ci.txt'
       - 'backend/tests/platform_feature_flag_migrated_fixture.py'
       - 'backend/tests/test_platform_feature_flags_route_authorization.py'
       - 'backend/tests/test_functional_feature_availability.py'
@@ -74,7 +76,10 @@ jobs:
       - name: Install focused test dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install pytest fastapi pydantic sqlalchemy alembic httpx 'psycopg[binary]'
+          # Install the existing focused pinned set as requirements, not constraints.
+          # pip constraints cannot contain extras such as psycopg[binary].
+          python -m pip install -r requirements-hybrid-authorization-ci.txt 'httpx==0.28.1'
+          python -m pip check
 
       - name: Configure isolated migration and runtime roles
         env:

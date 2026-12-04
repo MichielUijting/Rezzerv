@@ -17,7 +17,7 @@ Per huishoudlidmaatschap:
 
 - Nooit een huishouden verwijderen zolang een ander lid aanwezig is, óók niet bij een onduidelijke/inactieve membership. Bij twijfel afbreken.
 - Bestaande voorraad- en kassabondata van gedeelde huishoudens blijven onaangetast, ongeacht welke gebruiker de oorspronkelijke aankoop deed.
-- Persoonlijke sessies, wachtwoordresetgegevens, memberships, rechten en persoonlijke meldingen verwijderen. Identiteitsreferenties in bewaarde gedeelde berichten/audit moeten niet naar het verwijderde account blijven verwijzen. Tijdstippen en onpersoonlijke integriteitsinformatie in audit blijven bewaard.
+- Persoonlijke sessies, wachtwoordresetgegevens, memberships, rechten en persoonlijke meldingen verwijderen. Verwijder ook de persoonlijke winkelcredentials, import-runrecords, wachtrijrelaties en de persoonsgebonden onboarding- en AH-voltooiingsinstellingen van uitsluitend het vertrekkende account. De canonieke gedeelde importwachtrij, reeds ontvangen bonnen, voorraad en de persoonlijke winkelgegevens van overige leden blijven bij een gedeeld huishouden behouden. Identiteitsreferenties in bewaarde gedeelde berichten/audit moeten niet naar het verwijderde account blijven verwijzen. Tijdstippen en onpersoonlijke integriteitsinformatie in audit blijven bewaard.
 - Bij onbekende persoonsgerelateerde tabel- of bestandsrelaties de operatie **niet** gedeeltelijk uitvoeren. Dat heeft voorrang boven een succesmelding.
 - Fysieke bijlagen, backups, externe winkelaccounts en ongestructureerde velden vergen expliciete lifecycle-controle; als volledige verwijdering daar niet gegarandeerd kan worden, mag de praktijkacceptatie niet groen zijn.
 

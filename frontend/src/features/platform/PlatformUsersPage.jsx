@@ -252,7 +252,7 @@ export default function PlatformUsersPage() {
     setUsers((current) => current.filter((entry) => entry.user_id !== user.user_id))
     setSelectedIds((current) => current.filter((id) => id !== user.user_id))
     previewTokenRef.current += 1
-    showAction(`${user.email} is definitief verwijderd. ${payload.households_preserved} huishouden(s) behouden.`)
+    showAction(`${user.email} is definitief verwijderd. Persoonlijke winkelkoppelingen zijn verwijderd. ${payload.households_preserved} gedeelde huishouden(s) met hun gegevens behouden.`)
   }
 
   async function openDelete(user) {

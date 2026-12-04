@@ -7,6 +7,7 @@ from __future__ import annotations
 from typing import Any
 from pathlib import Path
 import hashlib
+import logging
 import os
 
 from sqlalchemy import inspect, text
@@ -22,6 +23,7 @@ from app.services.password_service import verify_password
 
 CONFIRMATION = "VERWIJDER MIJN ACCOUNT"
 DELETED_IDENTITY = "verwijderde-gebruiker"
+logger = logging.getLogger(__name__)
 
 
 class AccountDeletionConflictError(RuntimeError):
@@ -277,6 +279,26 @@ def _purge_personal_references(conn: Connection, uid: str, email: str) -> None:
             WHERE request_email_hash=:email_hash
         """), {"email_hash": hashlib.sha256(email.encode("utf-8")).hexdigest()})
 
+    # These are personal ownership links, not the canonical shared receipt queue.
+    # Delete the associations before their runs and credentials, by exact user ID
+    # across all households. Keep all other owners and shared receipts intact.
+    for table in (
+        "personal_retailer_history_queue",
+        "personal_retailer_history_runs",
+        "personal_retailer_account_credentials",
+    ):
+        _required_columns(conn, table, {"user_id", "household_id"})
+        change(table, "user_id", "delete")
+
+    # Personal onboarding state and AH completion proof are keyed by a hashed
+    # user identity inside household_settings rather than a user_id column.
+    from app.services.store_onboarding_progress_service import _personal_key, _personal_ah_sync_key
+    _required_columns(conn, "household_settings", {"setting_key", "household_id"})
+    conn.execute(text("""
+        DELETE FROM household_settings
+        WHERE setting_key IN (:onboarding_key, :ah_key)
+    """), {"onboarding_key": _personal_key(uid), "ah_key": _personal_ah_sync_key(uid)})
+
     for table, column in (
         ("account_password_reset_tokens", "user_id"),
         ("server_sessions", "user_id"),
@@ -324,8 +346,10 @@ def _purge_personal_references(conn: Connection, uid: str, email: str) -> None:
                     f"SELECT 1 FROM {quote(table)} WHERE CAST({quote(col)} AS TEXT)=:uid LIMIT 1"
                 ), {"uid": uid}).first()
                 if found:
+                    logger.warning("ACCOUNT_DELETE_UNHANDLED_IDENTITY_REFERENCE table=%s column=%s", table, col)
                     raise AccountDeletionConflictError(
-                        f"{table}.{col} verwijst nog naar dit account; niets is verwijderd."
+                        "Het account kon niet veilig worden verwijderd omdat er nog persoonlijke gegevens "
+                        "aan gekoppeld zijn. Er zijn geen gegevens verwijderd. Neem contact op met de beheerder."
                     )
 
 

@@ -28,13 +28,19 @@ try {
     if (-not $rootHandler) { exit 0 }
     $proxyUri = $null
     if (-not [System.Uri]::TryCreate([string]$rootHandler.Value.Proxy, [System.UriKind]::Absolute, [ref]$proxyUri)) { exit 0 }
-    if ($proxyUri.Scheme -ne 'http' -or $proxyUri.Host -notin @('127.0.0.1', 'localhost', '::1') -or
+    if ($proxyUri.Scheme -ne 'http' -or $proxyUri.Host -notin @('127.0.0.1', 'localhost', '::1', '[::1]') -or
         $proxyUri.Port -ne $FrontendPort -or $proxyUri.AbsolutePath -ne '/' -or
         $proxyUri.Query -or $proxyUri.Fragment -or $proxyUri.UserInfo) { exit 0 }
 
     # Funnel is publicly reachable; only a private tailnet Serve may be auto-discovered.
-    $funnel = $serve.AllowFunnel.PSObject.Properties[$site]
-    if ($funnel -and $funnel.Value -eq $true) { exit 0 }
+    # Tailscale omits AllowFunnel entirely when no public routes are enabled.
+    # An absent/null map is private, not an exception. Reject malformed or
+    # enabled entries rather than letting an unexpected value bypass the guard.
+    $funnelMap = $serve.PSObject.Properties['AllowFunnel']
+    if ($funnelMap -and $null -ne $funnelMap.Value) {
+        $funnel = $serve.AllowFunnel.PSObject.Properties[$site]
+        if ($funnel -and ($funnel.Value -isnot [bool] -or $funnel.Value)) { exit 0 }
+    }
     Write-Output ('https://{0}' -f $dnsName)
 } catch {
     # Never advertise an unverified invitation origin.
