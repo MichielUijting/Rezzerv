@@ -289,21 +289,22 @@ test('L4-02 admin invite -> accept -> permissions -> household switch -> isolati
         const response = await invitedPage.request.get(path)
         expect(response.status(), path + ': ' + (await response.text()).slice(0, 300)).toBe(200)
       }
-      const saved = await invitedPage.request.put('/api/onboarding/stores/selection', {
-        data: { selected: ['jumbo', 'lidl'] },
-      })
-      expect(saved.status()).toBe(200)
+      // A reload mid-onboarding keeps the personal store choice available.
+      // No core APIs are mutated directly: this authority uses browser UI only.
+      await invitedPage.getByTestId('onboarding-store-row-lidl').locator('label').click()
+      await expect(invitedPage.getByTestId('onboarding-select-lidl')).toBeChecked()
       await invitedPage.reload()
       await expect(invitedPage.getByTestId('store-onboarding-selection')).toBeVisible()
-      await expect(invitedPage.getByTestId('onboarding-select-jumbo')).toBeChecked()
-      await expect(invitedPage.getByTestId('onboarding-select-lidl')).toBeChecked()
-      // Completing the member's selection may not restart first onboarding.
-      const complete = await invitedPage.request.put('/api/onboarding/stores/selection', {
-        data: { selected: [] },
-      })
-      expect(complete.status()).toBe(200)
-      expect((await complete.json()).pending).toBe(false)
-      await invitedPage.reload()
+      // Unconfirmed checkboxes are deliberately local until the user confirms.
+      await expect(invitedPage.getByTestId('onboarding-select-lidl')).not.toBeChecked()
+      const laterResponsePromise = invitedPage.waitForResponse(response => (
+        new URL(response.url()).pathname === '/api/onboarding/stores/selection'
+        && response.request().method() === 'PUT'
+      ))
+      await invitedPage.getByTestId('onboarding-stores-later').click()
+      const laterResponse = await laterResponsePromise
+      expect(laterResponse.status()).toBe(200)
+      expect((await laterResponse.json()).pending).toBe(false)
       await expect(invitedPage).toHaveURL(/\/home$/)
       await invitedPage.goto('/onboarding/winkels')
       await expect(invitedPage).toHaveURL(/\/home$/)
