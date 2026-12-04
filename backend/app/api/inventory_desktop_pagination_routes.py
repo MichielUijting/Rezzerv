@@ -13,6 +13,7 @@ from sqlalchemy import bindparam, text
 
 from app.db import engine
 from app.services.dutch_gpc_projection_service import dutch_gpc_by_household_article
+from app.services.household_alias_policy import _inventory_alias_projection
 
 
 router = APIRouter()
@@ -105,7 +106,7 @@ def desktop_inventory_page(
     page_data["rows"] = [
         legacy._dev_inventory_preview_row(row) for row in page_data["rows"]
     ]
-    return page_data
+    return _inventory_alias_projection(legacy, page_data, household_id=household_id)
 
 
 @router.post("/api/voorraad/desktop-page-classifications")

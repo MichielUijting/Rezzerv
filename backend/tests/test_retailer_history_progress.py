@@ -249,3 +249,61 @@ def test_progress_queries_use_postgresql_integer_inventory_eligibility(
     assert "COALESCE(rtl.inventory_eligible, FALSE)" not in sql
     # is_deleted is a different, boolean column; its guard stays unchanged.
     assert "COALESCE(rtl.is_deleted, FALSE) = FALSE" in sql
+
+
+def test_personal_queue_progress_never_counts_another_members_import():
+    # The receipt/stock counts remain shared, but retailer import status
+    # must come only from the active user's personal queue memberships.
+    from app.services.retailer_history_progress import load_retailer_history_progress
+
+    class Result:
+        def __init__(self, rows=(), scalar=None):
+            self.rows = list(rows)
+            self.scalar = scalar
+        def mappings(self):
+            return self
+        def all(self):
+            return self.rows
+        def first(self):
+            return self.rows[0] if self.rows else None
+        def scalar_one_or_none(self):
+            return self.scalar
+
+    class Connection:
+        def __init__(self):
+            self.queries = []
+        def execute(self, query, params=None):
+            sql = str(query)
+            self.queries.append((sql, params))
+            if "FROM household_receipt_history_cutovers" in sql:
+                return Result(scalar=None)
+            if "FROM raw_receipts rr" in sql:
+                return Result()
+            if "FROM retailer_import_queue q" in sql:
+                assert "JOIN personal_retailer_history_queue owner" in sql
+                assert "owner.user_id = :user_id" in sql
+                assert params["user_id"] == "user-a"
+                assert params["household_id"] == "home-a"
+                return Result([{"provider":"lidl","status":"completed","item_count":1}])
+            if "FROM retailer_import_queue" in sql:
+                raise AssertionError("Household-wide queue status must not be queried for a regular member")
+            if "FROM maintenance_control" in sql:
+                return Result(scalar="normal")
+            if "FROM platform_feature_flags" in sql:
+                return Result(rows=[{"enabled": True}])
+            raise AssertionError(sql)
+        def __enter__(self):
+            return self
+        def __exit__(self, *_):
+            return None
+
+    class Engine:
+        def __init__(self):
+            self.conn = Connection()
+        def connect(self):
+            return self.conn
+
+    result = load_retailer_history_progress(Engine(), household_id="home-a", user_id="user-a")
+    lidl = next(row for row in result["providers"] if row["code"] == "lidl")
+    assert lidl["queue_completed"] == 1
+    assert lidl["queue_pending"] == 0

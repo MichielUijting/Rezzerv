@@ -1,0 +1,99 @@
+# PR #740 – uitnodigingen, persoonlijke winkelimport en autorisatie
+
+**Status:** implementatiecontract. Deze tekst is geen acceptatie- of runtimebewijs.
+**Risicoklasse:** L. Definitieve vrijgave vereist de normale/preflightchecks,
+F7 exact-candidate en een lokale PO-proef volgens de repositoryregels.
+
+## Uitnodigingen
+
+- `start.bat` gebruikt de bestaande origin-resolver, gebaseerd op de private
+  Tailscale Serve-configuratie. Een expliciete geldige HTTPS-origin heeft
+  voorrang; de applicatie configureert geen publieke Tailscale Funnel.
+- De backend weigert een `link_only`-uitnodiging **vóór** een databasewrite
+  wanneer geen valide HTTPS-uitnodigingsadres is ingesteld.
+- Meerdere onafhankelijke uitnodigingen mogen naast elkaar geldig zijn.
+  De token zelf wordt niet blijvend plaintext in de database opgeslagen.
+- Ook het scherm voor het **inrichten van een nieuw gedeeld huishouden**
+  gebruikt nu uitsluitend `Link aanmaken`, niet het eerdere verplichte
+  e-mailveld of een e-mailverzendknop. Het hergebruikt dezelfde origincontrole,
+  eenmalige token-link, rijke/gewone klembordfunctionaliteit en mobiele
+  deeloptie als de reguliere huishoudinstellingen. De link is direct klikbaar.
+  Eventueel tijdens de inrichting aangemaakte links worden ingetrokken als
+  de beheerder die inrichting naar Alleen terugzet.
+- Acceptatie en werkelijk ongebruikt verlopen schrijven ieder via de bestaande
+  idempotente lifecycle hoogstens één persoonlijke melding voor de uitnodiger.
+- De bestaande onderhoudsbeveiligde achtergrondcyclus verwerkt vervaldatums
+  periodiek zonder actief verzoek van de uitnodiger, los van AH-autoimport.
+
+## Persoonlijke digitale winkelverbindingen
+
+- Een nieuw uitgenodigd regulier lid start alleen zijn of haar eigen
+  eenmalige onboarding, met server-side voortgang per gebruiker/huishouden.
+- AH OAuth-verbindingen en accountcheckpoint zijn persoonlijk. Een nieuwe
+  expliciete OAuth-login reset het persoonlijke importbewijs en boncheckpoint;
+  een reguliere tokenverversing doet dit niet.
+- De eerste persoonlijke AH-onboarding pagineert over de **volledige**
+  beschikbare historie, met pagina's van maximaal 100 bonnen. Ook bij exact
+  100 bonnen wordt een volgende lege pagina gecontroleerd. De veiligheidsgrens
+  is 5.000 bonnen; overschrijding of overlappende pagina's faalt zichtbaar
+  zonder vals voltooiingsbewijs. Vernieuwde OAuth-sessies worden per pagina
+  veilig vastgelegd. Latere losse synchronisaties blijven incrementeel.
+  Alleen een aantoonbaar complete eerste scan mag het AH-onboardingbewijs
+  opslaan.
+- Jumbo en Lidl gebruiken een server-side gebonden persoonlijke run-ID,
+  geautoriseerde wachtrij-ID's en voltooiingsbewijs uit de canonieke Kassa.
+  Er is geen succesvol onboardingsresultaat zolang daarin niet alle bonnen
+  de vereiste verwerkingsstatus hebben bereikt.
+- Voor Lidl geeft `GET /api/receipts/retailers/lidl/import-window`
+  afzonderlijk `can_manage` en `personal_import` terug. De frontend
+  beslist via `personal_import`, niet via een veronderstelde rol.
+- `GET /api/receipts/retailers/import-queue/status` laat voor een persoonlijke
+  import alleen wachtrij-ID's zien waarvoor het huidige lid een eigen
+  `personal_retailer_history_queue`-relatie heeft.
+- `GET /api/receipts/retailers/history-progress` blijft de gedeelde bon- en
+  voorraadstatistieken tonen, maar gebruikt bij persoonlijke verbindingen
+  alleen de huidige eigenaar voor importwachtrijstatistieken.
+- Bij rolwijziging blijft een bestaande persoonlijke winkelidentiteit en
+  historie persoonsgebonden. Legacy-beheerderscredentials worden niet
+  automatisch overgenomen, vermengd of van eigenaar veranderd.
+
+## Gedeelde import en huishoudinstellingen
+
+- De oude `/api/store-connections`-routes zijn beheergebonden. Een
+  `latest-batch`-opvraag vereist huishoudbeheerder en filtert op het
+  werkelijk geautoriseerde huishouden.
+- Legacy admin-, diagnose- en testfixture-routes die kassabon- of
+  voorraadgegevens muteren of gedetailleerd uitlezen vereisen platformadmin
+  of huishoudbeheerder, en controleren dat vóór de eerste databasewrite.
+  Een bekende batch-UUID of een directe test-API-link is geen bevoegdheid.
+- Legacy `/api/purchase-import-batches/{id}` en de oude
+  `/api/purchase-import-lines/{id}`-lees- en schrijfroutes gebruiken de
+  actuele sessie en het huishouden uit de betreffende batch. De bestaande
+  functionele rechten van leden blijven behouden, maar Kijkers kunnen
+  geen importregels muteren.
+- Huishoudleden kunnen de toepasselijke huishoudinstellingen bekijken,
+  zonder toegang tot het gedetailleerde persoonlijke rolwijzigingslogboek.
+  De afzonderlijke `authorization/members`-lezing geeft alleen bij
+  `permissions.manage` de persoonlijke permission overrides met interne
+  beheerdersredenen terug. Een regulier lid mag die redenen niet uitlezen.
+  Het afzonderlijke `/api/household/role-audit` vereist beheerdersrol.
+
+## Visuele presentatie
+
+- Centrale thumbnails en detailoverlay blijven de bronnen voor de
+  representatieve artikelfoto. Geen willekeurige gelijknamige match.
+- De selectievakjes voor de gehele desktop-tabel hebben overal dezelfde
+  formulering. Mobiele 'Deze pagina'-selectie raakt alleen de zichtbare pagina.
+- Bestaande filters, bulkacties, paginering en CSV-export blijven apart
+  testbaar in Voorraad, Bijna op en Winkelen.
+
+## Acceptatie en beperkingen
+
+De contracttests onder `backend/tests/test_personal_*`,
+`backend/tests/test_legacy_*`, de uitnodigingstests en de
+relevante `frontend/tests/*.contract.mjs` bewaken regressies.
+Dit garandeert niet dat een werkelijk extern toestel de Tailscale Serve-origin
+kan bereiken of dat een echt AH/Jumbo/Lidl-account op de testdag succesvol
+bonnen teruglevert. Die proef vergt de werkende, niet-destructief bewaarde
+lokale runtime en afzonderlijk bewijs. Een Draft-groene check van een eerdere
+SHA geldt nooit als F7-bewijs voor de definitieve kandidaat.

@@ -703,3 +703,22 @@ def run_contract() -> None:
 
 if __name__ == '__main__':
     run_contract()
+
+
+def test_paged_inventory_photo_projection_is_scoped_to_active_household():
+    class ScopedConnection(ProjectionConnection):
+        def execute(self, statement, params=None):
+            assert 'AND ha.household_id = :active_household_id' in str(statement)
+            assert params['active_household_id'] == 'household-a'
+            assert params['article_id_0'] == ARTICLE_ID
+            return super().execute(statement, params)
+
+    class ScopedEngine:
+        @contextmanager
+        def begin(self):
+            yield ScopedConnection()
+
+    main = SimpleNamespace(engine=ScopedEngine(), text=lambda value: value)
+    payload = {'rows': [{'household_article_id': ARTICLE_ID, 'id': INVENTORY_ID}]}
+    result = _inventory_alias_projection(main, payload, household_id='household-a')
+    assert result['rows'][0]['image_url'] == 'https://images.example.test/ontbijt.jpg'

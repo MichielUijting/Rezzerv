@@ -4,7 +4,7 @@ import {
   shouldOfferStoreConnectionOnboarding,
   filterOnboardingReceiptStores,
   hasStoreOnboardingToResume,
-  nextStoreForOnboarding, skipStoreForOnboarding,
+  nextStoreForOnboarding, skipStoreForOnboarding, awaitPersonalHistoryCompletion,
 } from '../src/features/onboarding/onboardingStoreConnections.js'
 import { detectMobileRetailerEnvironment } from '../src/features/storeConnections/retailerMobileEnvironment.js'
 
@@ -69,6 +69,7 @@ assert.match(router, /shouldOfferStoreConnectionOnboarding\(completedOnboarding\
 assert.match(router, /path: '\/onboarding\/winkels', element: <Protected><OnboardingStoresRoute/)
 assert.equal(hasStoreOnboardingToResume({ available: true, personal: true, pending: true, selected: [], results: {} }), true)
 assert.equal(hasStoreOnboardingToResume({ available: true, personal: true, pending: false, selected: [], results: {} }), false)
+assert.match(router, /progress\.personal !== true \|\| progress\.pending === true/)
 assert.match(router, /<StoreConnectionsPage onboardingMode onFinish=/)
 assert.match(router, /hasStoreOnboardingToResume\(progress\)/)
 assert.match(onboarding, /onUseCaseSelected\?\.\(updated\)/)
@@ -336,3 +337,43 @@ assert.match(sharedProgress, /accentColor: 'var\(--color-ui-primary\)'/)
 assert.doesNotMatch(sharedProgress, /#005F6A/i)
 assert.match(sharedProgress, /<progress aria-label=/)
 assert.match(connections, /setAhProgress\(\{ processed: processed \+ skipped, total: found \}\)/)
+
+// Personal imports may only complete after canonical queue processing.
+const personalClient = read('../src/features/onboarding/onboardingStoreConnections.js')
+assert.match(progressBackend, /read_personal_history_progress/)
+assert.match(progressBackend, /progress\["queue_completed"\]/)
+assert.match(read('../../backend/app/api/retailer_receipt_routes.py'), /personal-history\/progress/)
+assert.match(connections, /await awaitPersonalHistoryCompletion\(provider, runId/)
+assert.match(connections, /setPersonalImportWaiting\(true\)/)
+assert.match(connections, /personalImportWaiting \|\| isLoading/)
+assert.match(personalClient, /progress\.queue_completed === true/)
+
+// A completed personal run resumes after reload; browser acknowledgement alone does not.
+assert.match(connections, /resumedPersonalRunRef/)
+assert.match(connections, /async function resumeConfirmedHistory\(\)/)
+assert.match(connections, /await markOnboardingStoreResult\(unfinished, progress\.total > 0 \? 'success' : 'empty'/)
+const reportSteps = [
+  { run_id: 'run-1', scan_complete: true, processed: 1, total: 2, review_required: 0, queue_completed: false },
+  { run_id: 'run-1', scan_complete: true, processed: 2, total: 2, review_required: 0, queue_completed: true, queue_id: 'queue-1' },
+]
+const progressSeen = []
+const finished = await awaitPersonalHistoryCompletion('jumbo', 'run-1', {
+  attempts: 2, delay: async () => {},
+  fetchProgress: async () => reportSteps.shift(),
+  onProgress: item => progressSeen.push(item.processed),
+})
+assert.deepEqual(progressSeen, [1, 2])
+assert.equal(finished.queue_id, 'queue-1')
+await assert.rejects(
+  () => awaitPersonalHistoryCompletion('lidl', 'run-2', {
+    attempts: 1, fetchProgress: async () => ({
+      run_id: 'run-2', scan_complete: true, processed: 0, total: 1,
+      review_required: 1, queue_completed: false,
+    }),
+  }), /Controleer eerst de kassabonnen/)
+await assert.rejects(
+  () => awaitPersonalHistoryCompletion('lidl', 'run-2', {
+    attempts: 1, fetchProgress: async () => ({
+      run_id: 'another-run', scan_complete: true, processed: 1, total: 1, queue_completed: true,
+    }),
+  }), /niet meer actueel/)

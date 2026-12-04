@@ -26,6 +26,7 @@ AH_AUTO_SYNC_INTERVAL_SECONDS = 15 * 60
 AH_AUTO_SYNC_STARTUP_DELAY_SECONDS = 60
 AH_AUTO_SYNC_LIMIT = 100
 AH_MAINTENANCE_POLL_SECONDS = 5
+INVITATION_EXPIRY_INTERVAL_SECONDS = 15 * 60
 
 
 def _imports_allowed(engine: Engine) -> bool:
@@ -156,6 +157,20 @@ def sync_due_ah_households(
     return result
 
 
+@writer_operation
+def _expire_due_invitations(engine: Engine) -> int:
+    """Canonical expiration and one notification per invitation.
+
+    This reuses the established background cycle and durable maintenance
+    admission, independent of automatic AH imports being enabled.
+    """
+    if engine.dialect.name != "postgresql":
+        return 0
+    from app.services.household_invitation_service import expire_pending_invitations
+    with engine.begin() as conn:
+        return expire_pending_invitations(conn)
+
+
 async def run_ah_background_sync(engine: Engine, receipt_root: Path, stop: asyncio.Event) -> None:
     try:
         await asyncio.wait_for(stop.wait(), timeout=AH_AUTO_SYNC_STARTUP_DELAY_SECONDS)
@@ -165,8 +180,15 @@ async def run_ah_background_sync(engine: Engine, receipt_root: Path, stop: async
 
     was_paused = False
     next_run = 0.0
+    next_invitation_expiry = 0.0
     loop = asyncio.get_running_loop()
     while not stop.is_set():
+        if loop.time() >= next_invitation_expiry:
+            try:
+                await asyncio.to_thread(_expire_due_invitations, engine)
+            except Exception:
+                LOGGER.warning("Invitation expiry background iteration failed")
+            next_invitation_expiry = loop.time() + INVITATION_EXPIRY_INTERVAL_SECONDS
         try:
             allowed = await asyncio.to_thread(_imports_allowed, engine)
             if not allowed:

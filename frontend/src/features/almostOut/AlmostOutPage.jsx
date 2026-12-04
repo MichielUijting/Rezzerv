@@ -9,6 +9,7 @@ import { fetchJsonWithAuth, readStoredAuthContext } from '../../lib/authSession'
 import { buildTableWidth, ResizableHeaderCell, useResizableColumnWidths } from '../../ui/resizableTable.jsx'
 import { nextSortState, sortItems } from '../../ui/sorting'
 import CatalogArticleThumbnail from '../../ui/CatalogArticleThumbnail.jsx'
+import AlmostOutDetailOverlay from './AlmostOutDetailOverlay.jsx'
 import AlmostOutPredictionTerm from './AlmostOutPredictionTerm.jsx'
 import '../stores/locationlessStoreImport.css'
 import './almostOutCatalogPresentation.css'
@@ -95,8 +96,9 @@ async function syncLocationTrackingLevel() {
   }
 }
 
-export default function AlmostOutPage() {
+export default function AlmostOutPage({ locationTrackingEnabled = false }) {
   const [items, setItems] = useState([])
+  const [detailRow, setDetailRow] = useState(null)
   const [isLoading, setIsLoading] = useState(true)
   const [refreshTick, setRefreshTick] = useState(0)
   const { showFeedback } = useAppFeedback()
@@ -117,14 +119,6 @@ export default function AlmostOutPage() {
   const almostOutTableColumns = useMemo(() => ([
     { key: 'select', width: 52 },
     { key: 'huishoudnaam', width: 220 },
-    { key: 'productnaam', width: 260 },
-    { key: 'gpc', width: 360 },
-    { key: 'huidig', width: 110 },
-    { key: 'minimum', width: 120 },
-    { key: 'streef', width: 120 },
-    { key: 'kopen', width: 130 },
-    { key: 'verpakking', width: 160 },
-    { key: 'locatie', width: 220 },
   ]), [])
   const columnDefaults = useMemo(() => Object.fromEntries(almostOutTableColumns.map(({ key, width }) => [key, width])), [almostOutTableColumns])
   const { widths: tableWidths, startResize: startTableResize } = useResizableColumnWidths(columnDefaults)
@@ -159,9 +153,14 @@ export default function AlmostOutPage() {
   }, [showFeedback, refreshTick])
 
   const rows = useMemo(() => {
-    return (items || []).map((item) => ({
-      id: String(item?.household_article_id || item?.article_id || item?.article_name || Math.random()),
+    return (items || []).map((item, index) => ({
+      id: String(item?.household_article_id || item?.article_id || `almost-out-${index}`),
       ...buildArticleNames(item),
+      detailId: String(item?.household_article_id || item?.article_id || '').trim(),
+      predictedDepletionDate: item?.predicted_depletion_date,
+      predictedDays: item?.predicted_days_until_depletion,
+      predictionThreshold: item?.effective_prediction_days,
+      favoriteStore: item?.favorite_store,
       imageUrl: String(item?.image_url || '').trim(),
       photoMissingReason: String(item?.photo_missing_reason || '').trim(),
       gpcBrickName: String(item?.gpc_brick_name || '').trim(),
@@ -278,70 +277,44 @@ export default function AlmostOutPage() {
       <div style={{ display: 'grid', gap: '16px' }} data-testid="almost-out-page">
         <ScreenCard>
           <AlmostOutPredictionTerm onSaved={() => setRefreshTick((tick) => tick + 1)} />
+          <details className="rz-almost-out-filters">
+            <summary>Meer filters en sortering</summary>
+            {Object.entries({ productName: 'Productnaam', gpc: 'GPC', currentQuantity: 'Huidig', minStock: 'Minimum', idealStock: 'Streef', amountToBuy: 'Te kopen', packaging: 'Verpakking', location: 'Locatie' }).map(([key, label]) => (
+              <label key={key}>{label}<input className="rz-input" value={filters[key]} onChange={event => handleFilterChange(key, event.target.value)} aria-label={'Filter op ' + label} /></label>
+            ))}
+            <label>Sorteren <select className="rz-input" value={tableSort.key} onChange={event => setTableSort({ key: event.target.value, direction: tableSort.direction })}>
+              {Object.entries({ householdName: 'Artikelnaam', productName: 'Productnaam', gpc: 'GPC', currentQuantity: 'Huidig', minStock: 'Minimum', idealStock: 'Streef', amountToBuy: 'Te kopen', packaging: 'Verpakking', location: 'Locatie' }).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+            </select></label>
+            <label>Volgorde <select className="rz-input" value={tableSort.direction} onChange={event => setTableSort(current => ({ ...current, direction: event.target.value }))}><option value="asc">Oplopend</option><option value="desc">Aflopend</option></select></label>
+          </details>
+          <div style={{ display: 'flex', justifyContent: 'flex-end' }}><label><input type="checkbox" checked={rows.length > 0 && rows.every(row => selectedIds.includes(row.id))} onChange={event => setSelectedIds(event.target.checked ? rows.map(row => row.id) : [])} disabled={bulkBusy || !rows.length} /> Alle rijen in de tabel</label></div>
           <Table tableClassName="rz-stock-table rz-data-table--sticky-header rz-data-table--sticky-filters" dataTestId="almost-out-table" tableStyle={{ tableLayout: 'fixed', width: buildTableWidth(tableWidths), minWidth: buildTableWidth(tableWidths) }}>
               <colgroup>
                 <col style={{ width: `${tableWidths.select}px` }} />
                 <col style={{ width: `${tableWidths.huishoudnaam}px` }} />
-                <col style={{ width: `${tableWidths.productnaam}px` }} />
-                <col style={{ width: `${tableWidths.gpc}px` }} />
-                <col style={{ width: `${tableWidths.huidig}px` }} />
-                <col style={{ width: `${tableWidths.minimum}px` }} />
-                <col style={{ width: `${tableWidths.streef}px` }} />
-                <col style={{ width: `${tableWidths.kopen}px` }} />
-                <col style={{ width: `${tableWidths.verpakking}px` }} />
-                <col style={{ width: `${tableWidths.locatie}px` }} />
               </colgroup>
               <thead>
                 <tr className="rz-table-header">
                   <th><input type="checkbox" aria-label="Selecteer alle zichtbare Bijna op-artikelen" checked={pageSelected} onChange={toggleVisible} disabled={bulkBusy || !visiblePageIds.length} /></th>
                   <ResizableHeaderCell columnKey="huishoudnaam" widths={tableWidths} onStartResize={startTableResize} sortable isSorted={tableSort.key === 'householdName'} sortDirection={tableSort.direction} onSort={() => setTableSort((current) => nextSortState(current, 'householdName', { householdName: 'asc', productName: 'asc', currentQuantity: 'desc', minStock: 'asc', idealStock: 'asc', amountToBuy: 'desc', packaging: 'asc', location: 'asc' }))}>Huishoudnaam</ResizableHeaderCell>
-                  <ResizableHeaderCell columnKey="productnaam" widths={tableWidths} onStartResize={startTableResize} sortable isSorted={tableSort.key === 'productName'} sortDirection={tableSort.direction} onSort={() => setTableSort((current) => nextSortState(current, 'productName', { householdName: 'asc', productName: 'asc', gpc: 'asc', currentQuantity: 'desc', minStock: 'asc', idealStock: 'asc', amountToBuy: 'desc', packaging: 'asc', location: 'asc' }))}>Productnaam</ResizableHeaderCell>
-                  <ResizableHeaderCell columnKey="gpc" widths={tableWidths} onStartResize={startTableResize} sortable isSorted={tableSort.key === 'gpc'} sortDirection={tableSort.direction} onSort={() => setTableSort((current) => nextSortState(current, 'gpc', { householdName: 'asc', productName: 'asc', gpc: 'asc', currentQuantity: 'desc', minStock: 'asc', idealStock: 'asc', amountToBuy: 'desc', packaging: 'asc', location: 'asc' }))}>GPC: Brick · Groep · Familie</ResizableHeaderCell>
-                  <ResizableHeaderCell columnKey="huidig" widths={tableWidths} onStartResize={startTableResize} className="rz-num" sortable isSorted={tableSort.key === 'currentQuantity'} sortDirection={tableSort.direction} onSort={() => setTableSort((current) => nextSortState(current, 'currentQuantity', { householdName: 'asc', productName: 'asc', currentQuantity: 'desc', minStock: 'asc', idealStock: 'asc', amountToBuy: 'desc', packaging: 'asc', location: 'asc' }))}>Huidig</ResizableHeaderCell>
-                  <ResizableHeaderCell columnKey="minimum" widths={tableWidths} onStartResize={startTableResize} className="rz-num" sortable isSorted={tableSort.key === 'minStock'} sortDirection={tableSort.direction} onSort={() => setTableSort((current) => nextSortState(current, 'minStock', { householdName: 'asc', productName: 'asc', currentQuantity: 'desc', minStock: 'asc', idealStock: 'asc', amountToBuy: 'desc', packaging: 'asc', location: 'asc' }))}>Minimum</ResizableHeaderCell>
-                  <ResizableHeaderCell columnKey="streef" widths={tableWidths} onStartResize={startTableResize} className="rz-num" sortable isSorted={tableSort.key === 'idealStock'} sortDirection={tableSort.direction} onSort={() => setTableSort((current) => nextSortState(current, 'idealStock', { householdName: 'asc', productName: 'asc', currentQuantity: 'desc', minStock: 'asc', idealStock: 'asc', amountToBuy: 'desc', packaging: 'asc', location: 'asc' }))}>Streef</ResizableHeaderCell>
-                  <ResizableHeaderCell columnKey="kopen" widths={tableWidths} onStartResize={startTableResize} className="rz-num" sortable isSorted={tableSort.key === 'amountToBuy'} sortDirection={tableSort.direction} onSort={() => setTableSort((current) => nextSortState(current, 'amountToBuy', { householdName: 'asc', productName: 'asc', currentQuantity: 'desc', minStock: 'asc', idealStock: 'asc', amountToBuy: 'desc', packaging: 'asc', location: 'asc' }))}>Te kopen</ResizableHeaderCell>
-                  <ResizableHeaderCell columnKey="verpakking" widths={tableWidths} onStartResize={startTableResize} sortable isSorted={tableSort.key === 'packaging'} sortDirection={tableSort.direction} onSort={() => setTableSort((current) => nextSortState(current, 'packaging', { householdName: 'asc', productName: 'asc', currentQuantity: 'desc', minStock: 'asc', idealStock: 'asc', amountToBuy: 'desc', packaging: 'asc', location: 'asc' }))}>Verpakking</ResizableHeaderCell>
-                  <ResizableHeaderCell columnKey="locatie" widths={tableWidths} onStartResize={startTableResize} sortable isSorted={tableSort.key === 'location'} sortDirection={tableSort.direction} onSort={() => setTableSort((current) => nextSortState(current, 'location', { householdName: 'asc', productName: 'asc', currentQuantity: 'desc', minStock: 'asc', idealStock: 'asc', amountToBuy: 'desc', packaging: 'asc', location: 'asc' }))}>Locatie</ResizableHeaderCell>
                 </tr>
                 <tr className="rz-table-filters">
                   <th />
                   <th><input value={filters.householdName} onChange={(event) => handleFilterChange('householdName', event.target.value)} placeholder="Filter" /></th>
-                  <th><input value={filters.productName} onChange={(event) => handleFilterChange('productName', event.target.value)} placeholder="Filter" /></th>
-                  <th><input value={filters.gpc} onChange={(event) => handleFilterChange('gpc', event.target.value)} placeholder="Filter" aria-label="Filter op GPC" /></th>
-                  <th className="rz-num"><input value={filters.currentQuantity} onChange={(event) => handleFilterChange('currentQuantity', event.target.value)} placeholder="Filter" /></th>
-                  <th className="rz-num"><input value={filters.minStock} onChange={(event) => handleFilterChange('minStock', event.target.value)} placeholder="Filter" /></th>
-                  <th className="rz-num"><input value={filters.idealStock} onChange={(event) => handleFilterChange('idealStock', event.target.value)} placeholder="Filter" /></th>
-                  <th className="rz-num"><input value={filters.amountToBuy} onChange={(event) => handleFilterChange('amountToBuy', event.target.value)} placeholder="Filter" /></th>
-                  <th><input value={filters.packaging} onChange={(event) => handleFilterChange('packaging', event.target.value)} placeholder="Filter" /></th>
-                  <th><input value={filters.location} onChange={(event) => handleFilterChange('location', event.target.value)} placeholder="Filter" /></th>
                 </tr>
               </thead>
               <tbody>
                 {filteredRows.length === 0 ? (
-                  <tr><td colSpan={10}>{isLoading ? 'Bijna-op-artikelen laden…' : 'Er zijn op dit moment geen artikelen die aangevuld moeten worden.'}</td></tr>
+                  <tr><td colSpan={2}>{isLoading ? 'Bijna-op-artikelen laden…' : 'Er zijn op dit moment geen artikelen die aangevuld moeten worden.'}</td></tr>
                 ) : visibleAlmostOutRows.map((row) => (
                   <tr key={row.id}>
                     <td><input type="checkbox" aria-label={`Selecteer ${row.householdName || row.primaryName}`} checked={selectedIds.includes(row.id)} onChange={() => toggleSelected(row.id)} disabled={bulkBusy} /></td>
-                    <td title={row.householdName || '—'}>
-                      <div className="rz-product-row-identity">
-                        <span className="rz-almost-out-photo-wrap" title={row.photoMissingReason || undefined}>
-                          <CatalogArticleThumbnail imageUrl={row.imageUrl} productName={row.productName || row.primaryName} />
-                          {!row.imageUrl && row.photoMissingReason ? (
-                            <span className="rz-almost-out-photo-reason">{row.photoMissingReason}</span>
-                          ) : null}
-                        </span>
-                        <span>{row.householdName || '—'}</span>
-                      </div>
+                    <td>
+                      <button type="button" className="rz-product-row-identity rz-almost-out-open" onClick={() => setDetailRow(row)} data-testid="almost-out-open-detail">
+                        <CatalogArticleThumbnail imageUrl={row.imageUrl} productName={row.productName || row.primaryName} zoomEnabled={false} />
+                        <span className="rz-almost-out-article-name">{row.householdName || row.primaryName}</span>
+                      </button>
                     </td>
-                    <td title={row.productName || row.primaryName}>{row.productName || row.primaryName}</td>
-                    <td title={row.gpc || 'Geen GPC-classificatie'}>{row.gpc || 'Geen GPC-classificatie'}</td>
-                    <td className="rz-num">{formatQuantity(row.currentQuantity)}</td>
-                    <td className="rz-num">{formatQuantity(row.minStock)}</td>
-                    <td className="rz-num">{formatQuantity(row.idealStock)}</td>
-                    <td className="rz-num">{formatQuantity(row.amountToBuy)}</td>
-                    <td title={row.packaging}>{row.packaging}</td>
-                    <td title={row.location}>{row.location}</td>
                   </tr>
                 ))}
               </tbody>
@@ -356,6 +329,7 @@ export default function AlmostOutPage() {
         <div className="rz-stock-table-actions" style={{ display: 'flex', justifyContent: 'flex-end', padding: '0 4px' }}>
           <Button type="button" variant="secondary" disabled={bulkBusy} onClick={() => handleBulkAction('restore')}>Verwijderingen ongedaan maken</Button>
         </div>
+        {detailRow ? <AlmostOutDetailOverlay row={detailRow} locationTrackingEnabled={locationTrackingEnabled} onClose={() => setDetailRow(null)} /> : null}
       </div>
     </AppShell>
   )

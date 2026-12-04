@@ -35,7 +35,7 @@ import ImportProgress from './ImportProgress.jsx'
 import StoreOnboardingSelection from '../onboarding/StoreOnboardingSelection.jsx'
 import {
   fetchStoreOnboardingProgress, saveStoreOnboardingSelection,
-  saveStoreOnboardingResult, nextStoreForOnboarding, skipStoreForOnboarding,
+  saveStoreOnboardingResult, nextStoreForOnboarding, skipStoreForOnboarding, awaitPersonalHistoryCompletion,
 } from '../onboarding/onboardingStoreConnections.js'
 import HistoricalImportProgress from './HistoricalImportProgress.jsx'
 import { hasPendingHistoryWork } from './historicalImportStatusModel.js'
@@ -66,7 +66,9 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
   const [storeOnboarding, setStoreOnboarding] = useState(null)
   const [pendingStoreSelection, setPendingStoreSelection] = useState(null)
   const [storeOnboardingBusy, setStoreOnboardingBusy] = useState(false)
+  const [personalImportWaiting, setPersonalImportWaiting] = useState(false)
   const lidlOnboardingQueueIdRef = useRef(null)
+  const resumedPersonalRunRef = useRef('')
   const lastStoreAttemptRef = useRef('')
   const nativeAutoOpenedRef = useRef('')
   const [connectionHelpOpen, setConnectionHelpOpen] = useState(() => new URLSearchParams(window.location.search).has('ah'))
@@ -310,7 +312,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       const householdData = await fetchJson('/api/household')
       const [providerData, connectionData] = await Promise.all([
         fetchJson('/api/store-providers'),
-        fetchJson(`/api/store-connections?householdId=${encodeURIComponent(householdData.id)}`),
+        Promise.resolve([]), // Digital connections use their own authenticated provider APIs, not legacy household cards.
       ])
       setHousehold(householdData)
       setProviders(providerData)
@@ -351,6 +353,34 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         const synced = await syncAhReceipts()
         if (!synced) result = 'failed'
       }
+      if (storeOnboarding?.personal && ['jumbo', 'lidl'].includes(provider) &&
+          ['success', 'empty'].includes(result)) {
+        // Only a completed current personal queue may advance to the next retailer.
+        setPersonalImportWaiting(true)
+        setActiveProvider(provider)
+        const showProgress = progress => {
+          const values = { processed: progress.processed, total: progress.total }
+          const message = progress.processed + ' van ' + progress.total +
+            ' bonnen verwerkt in Kassa. De volgende winkel start na afronding.'
+          if (provider === 'jumbo') {
+            setJumboPhase('importing')
+            setJumboProgress(values)
+            setJumboPocProgress(message)
+          } else {
+            setLidlPhase('importing')
+            setLidlTransferProgress(values)
+            setLidlWebProgress(message)
+          }
+        }
+        try {
+          const progress = await awaitPersonalHistoryCompletion(provider, runId, { onProgress: showProgress })
+          queueId = progress.queue_id
+          if (provider === 'jumbo') setJumboPhase('completed')
+          else setLidlPhase('completed')
+        } finally {
+          setPersonalImportWaiting(false)
+        }
+      }
       const confirmed = await saveStoreOnboardingResult(provider, result, queueId, runId)
       if (beforeAdvance) {
         if (confirmed.results?.[provider] !== result) throw new Error('Het winkelresultaat is niet bevestigd.')
@@ -380,6 +410,34 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       return false
     }
   }
+
+
+  // A reloaded invitation onboarding resumes an already scanned personal run.
+  // Never create another retailer run or reopen the shop just to wait for Kassa.
+  useEffect(() => {
+    if (!onboardingMode || !storeOnboarding?.personal || !storeOnboarding.pending ||
+        activeProvider || personalImportWaiting || storeOnboardingBusy) return undefined
+    const unfinished = (storeOnboarding.selected || []).find(code =>
+      ['jumbo', 'lidl'].includes(code) && !['success', 'empty'].includes(storeOnboarding.results?.[code]))
+    if (!unfinished) return undefined
+    let cancelled = false
+    async function resumeConfirmedHistory() {
+      try {
+        const progress = await fetchJson('/api/receipts/retailers/personal-history/progress?provider=' +
+          encodeURIComponent(unfinished))
+        if (cancelled || progress?.scan_complete !== true || !progress?.run_id) return
+        const key = unfinished + ':' + progress.run_id
+        if (resumedPersonalRunRef.current === key) return
+        resumedPersonalRunRef.current = key
+        await markOnboardingStoreResult(unfinished, progress.total > 0 ? 'success' : 'empty',
+          progress.queue_id, progress.run_id)
+      } catch {
+        // The user can retry using the saved import state after a read failure.
+      }
+    }
+    void resumeConfirmedHistory()
+    return () => { cancelled = true }
+  }, [onboardingMode, storeOnboarding, activeProvider, personalImportWaiting, storeOnboardingBusy])
 
   // Checkbox clicks never call the backend, open a browser or navigate.
   function chooseOnboardingStore(provider, checked) {
@@ -1029,14 +1087,19 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
           const boundHeaders = nativeExpected
             ? await verifyJumboImportContext(nativeExpected, () => fetchJson('/api/session'))
             : undefined
-          const period = (onboardingMode || nativeLidlSource)
+          // A personal retailer identity remains personal even after promotion or
+          // custom manage permission. Let the server decide the import scope,
+          // never infer it from stale role flags or settings permissions.
+          const personalHistoryRun = onboardingMode || nativeLidlSource ||
+            (await fetchJson('/api/receipts/retailers/lidl/import-window')).personal_import === true
+          const period = personalHistoryRun
             ? await fetchJson('/api/receipts/retailers/lidl/history/begin', {
               method: 'POST', headers: boundHeaders, body: JSON.stringify({}),
             })
             : await fetchJson('/api/receipts/retailers/lidl/import-window' +
               (mobileRetailer ? '?automatic=true' : ''))
           if (cancelled || lidlSourceWindow !== event.source) return
-          if (onboardingMode || nativeLidlSource) {
+          if (personalHistoryRun) {
             if (!/^[0-9a-f-]{36}$/.test(String(period?.run_id || '')) ||
                 !/^20\d{2}-\d{2}-\d{2}$/.test(period?.from_date || '') ||
                 !/^20\d{2}-\d{2}-\d{2}$/.test(period?.to_date || '')) {
@@ -1174,7 +1237,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       if (data.type === 'inhuis:lidl-complete') {
         // The old import-window checkpoint means *processed*, not merely queued.
         // Do not advance it until the worker has confirmed completion.
-        if (!onboardingMode && event.source !== nativeLidlTransportRef.current &&
+        if (!onboardingMode && !lidlOnboardingRun && event.source !== nativeLidlTransportRef.current &&
             data.mode === 'history' && lidlCounts.failed === 0 && lidlCounts.queued === 0) {
           try {
             const updated = await fetchJson('/api/receipts/retailers/lidl/complete', {
@@ -1202,7 +1265,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         setLidlCountsView({ ...lidlCounts })
         void refreshHistoricalProgress()
         setLidlPhase(lidlCounts.failed ? 'failed' : lidlCounts.queued ? 'queued' : 'completed')
-        if (onboardingMode || event.source === nativeLidlTransportRef.current) {
+        if (onboardingMode || lidlOnboardingRun || event.source === nativeLidlTransportRef.current) {
           try {
             if (lidlCounts.failed || !lidlOnboardingRun ||
                 data.mode !== 'history' || data.count !== lidlCounts.queued ||
@@ -1226,15 +1289,25 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
             if (result?.scan_complete !== true || result.staged_receipts !== lidlCounts.queued) {
               throw new Error('Lidl-voltooiing is niet door Inhuis bevestigd.')
             }
+            let nativeFinished = false
             const finishNative = () => {
+              if (nativeFinished) return
+              nativeFinished = true
               if (!cancelled && event.source === nativeLidlTransportRef.current) {
                 event.source.postMessage({ type: 'inhuis:lidl-finish' }, LIDL_WEB_ORIGIN)
               }
             }
             if (onboardingMode) {
+              // Close the native retailer handoff after safe receipt transfer.
+              // Personal Kassa processing may continue while Inhuis is visible.
+              if (storeOnboarding?.personal) finishNative()
               const saved = await markOnboardingStoreResult('lidl', lidlCounts.queued ? 'success' : 'empty',
                 lidlOnboardingQueueIdRef.current, lidlOnboardingRun.id, finishNative)
-              if (!saved) throw new Error('Lidl-onboarding is niet bevestigd.')
+              if (!saved) {
+                // An unfinished personal Kassa queue is not an unsuccessful Lidl transfer.
+                if (storeOnboarding?.personal) return
+                throw new Error('Lidl-onboarding is niet bevestigd.')
+              }
             } else finishNative()
           } catch (error) {
             lidlCounts.failed += 1
@@ -1468,7 +1541,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
     try {
       const result = await fetchJson('/api/receipts/retailers/ah/sync', {
         method: 'POST',
-        body: JSON.stringify({ limit: 100 }),
+        body: JSON.stringify({ limit: 100, full_history: Boolean(onboardingMode) }),
       })
       const found = Number(result?.receipts_found || 0)
       const processed = Number(result?.receipts_processed || 0)
@@ -1657,7 +1730,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       onFinish?.()
       return
     }
-    if (storeOnboardingBusy) return
+    if (storeOnboardingBusy || personalImportWaiting) return
     // "Later koppelen" must persist an intentional opt-out: an unfinished
     // selection must not force the user back to onboarding at next login.
     // Previously confirmed stores stay intact; settings can reconnect others.
@@ -1723,7 +1796,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
             <StoreOnboardingSelection
               selected={visibleOnboardingSelection}
               results={storeOnboarding.results}
-              busy={storeOnboardingBusy || isLoading || ahBusy || jumboImportBusy || lidlWindowSaving || (nativeJumbo && ((activeProvider === 'jumbo' && jumboPhase !== 'failed') || (activeProvider === 'lidl' && lidlPhase !== 'failed')))}
+              busy={storeOnboardingBusy || personalImportWaiting || isLoading || ahBusy || jumboImportBusy || lidlWindowSaving || (nativeJumbo && ((activeProvider === 'jumbo' && jumboPhase !== 'failed') || (activeProvider === 'lidl' && lidlPhase !== 'failed')))}
               onSelect={chooseOnboardingStore}
               onStart={startOnboardingStore}
               onRetry={startOnboardingStore}

@@ -182,7 +182,7 @@ def create_household_invitation_acceptance_router(
                     user_id=current.user_id,
                     email=current.email,
                 )
-                seed_store_onboarding(conn, accepted.household_id, user_id=accepted.user_id)
+                # Existing accounts do not repeat first-account onboarding when joining another household.
                 raw_new_session_id, new_context = rotate_active_household(
                     conn,
                     raw_session_id,
@@ -191,7 +191,7 @@ def create_household_invitation_acceptance_router(
                 payload = dict(public_session_payload(new_context))
                 payload["active_household_name"] = accepted.household_name
                 payload["invitation_accepted"] = True
-                payload["store_onboarding_required"] = True
+                payload["store_onboarding_required"] = False
                 payload["membership_id"] = accepted.membership_id
             _clear_install_cookie(response)
             _set_session_cookie(response, raw_new_session_id, configuration)

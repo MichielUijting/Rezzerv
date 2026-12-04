@@ -12,6 +12,7 @@ import json
 from uuid import uuid4
 
 from sqlalchemy import text
+from app.services.personal_retailer_history_service import read_personal_history_progress
 
 STORE_CODES = ("ah", "jumbo", "lidl")
 SETTING_KEY = "first_store_onboarding_v1"
@@ -104,6 +105,10 @@ def update_store_selection(conn, household_id: str, selected: list[str], *, user
     state = read_store_onboarding(conn, owner, user_id=user_id)
     if not state["available"]:
         raise ValueError("Deze winkelonboarding is niet actief voor dit huishouden")
+    if user_id is not None and not state["pending"]:
+        if set(selected) == set(state["selected"]):
+            return state
+        raise ValueError("De onboarding is afgerond. Gebruik Winkelkoppelingen in Instellingen.")
     if len(selected) != len(set(selected)) or any(code not in STORE_CODES for code in selected):
         raise ValueError("Ongeldige winkelkeuze")
     # A confirmed success cannot be silently removed or retried.
@@ -115,6 +120,31 @@ def update_store_selection(conn, household_id: str, selected: list[str], *, user
     if user_id is not None:
         state["pending"] = any(code not in state["results"] or state["results"][code] not in FINISHED for code in state["selected"])
     return _write(conn, owner, state, user_id)
+
+
+def _personal_ah_sync_key(user_id: str) -> str:
+    return _personal_key(user_id) + ":ah_sync_complete"
+
+
+def confirm_personal_ah_sync(conn, household_id: str, user_id: str) -> None:
+    """Persist proof only after a complete, successful server-side AH scan.
+
+    A separate setting avoids overwriting concurrent onboarding selections.
+    The proof belongs to the current personal credential, not another member.
+    """
+    state = read_store_onboarding(conn, household_id, user_id=user_id)
+    if not state["available"] or not state["pending"]:
+        return
+    conn.execute(text("""
+        INSERT INTO household_settings
+          (id, household_id, setting_key, setting_value, updated_at)
+        SELECT :id, household_id, :setting_key, 'true', CURRENT_TIMESTAMP
+        FROM personal_retailer_account_credentials
+        WHERE household_id = :household_id AND user_id = :user_id AND provider = 'ah'
+        ON CONFLICT (household_id, setting_key) DO UPDATE SET
+          setting_value = EXCLUDED.setting_value, updated_at = CURRENT_TIMESTAMP
+    """), {"id": uuid4().hex, "household_id": household_id, "user_id": user_id,
+           "setting_key": _personal_ah_sync_key(user_id)})
 
 
 def record_store_result(
@@ -135,9 +165,14 @@ def record_store_result(
                 raise ValueError("Albert Heijn vereist een bevestigde accountkoppeling")
             if user_id is not None:
                 proof = conn.execute(text("""
-                    SELECT 1 FROM personal_retailer_account_credentials
-                    WHERE household_id = :household_id AND user_id = :user_id AND provider = 'ah' LIMIT 1
-                """), {"household_id": owner, "user_id": user_id}).scalar_one_or_none()
+                    SELECT 1 FROM personal_retailer_account_credentials c
+                    JOIN household_settings s ON s.household_id = c.household_id
+                      AND s.setting_key = :setting_key AND s.setting_value = 'true'
+                      AND s.updated_at >= c.created_at
+                    WHERE c.household_id = :household_id AND c.user_id = :user_id
+                      AND c.provider = 'ah' LIMIT 1
+                """), {"household_id": owner, "user_id": user_id,
+                       "setting_key": _personal_ah_sync_key(user_id)}).scalar_one_or_none()
             else:
                 proof = conn.execute(text("""
                     SELECT 1 FROM retailer_account_credentials
@@ -180,6 +215,10 @@ def record_store_result(
                     or not isinstance(run.get("queue_ids"), list)):
                 raise ValueError("Deze winkelimport is niet door Inhuis afgerond")
             confirmed_ids = run["queue_ids"]
+            if user_id is not None:
+                progress = read_personal_history_progress(conn, owner, user_id, provider)
+                if progress["run_id"] != run_id or not progress["queue_completed"]:
+                    raise ValueError("De bonnen worden nog in Kassa verwerkt; voltooiing is niet bevestigd")
             if result == "empty":
                 if confirmed_ids or queue_id:
                     raise ValueError("Een lege historie vereist nul bevestigde winkelbonnen")

@@ -408,6 +408,14 @@ for (const width of [390, 1280]) {
     await page.route('**/api/**', route => {
       const request = route.request()
       const path = new URL(request.url()).pathname
+      if (path === '/api/household/almost-out-settings/prediction-term') {
+        expect(request.method()).toBe('PATCH')
+        const payload = request.postDataJSON()
+        expect(Object.keys(payload)).toEqual(['prediction_days'])
+        writes.push(payload)
+        settings = { ...settings, prediction_days: payload.prediction_days }
+        return route.fulfill({ json: settings })
+      }
       if (path === '/api/household/almost-out-settings') {
         if (request.method() === 'PUT') {
           const payload = request.postDataJSON()
@@ -448,10 +456,8 @@ for (const width of [390, 1280]) {
     await expect(horizon).toContainText('Voorspeltermijn: 9 dagen')
     await expect.poll(() => almostOutReads).toBeGreaterThan(readsBefore)
     expect(writes).toHaveLength(1)
-    expect(writes[0]).toMatchObject({
-      prediction_enabled: true, prediction_days: 9,
-      shopping_days: 3, policy_mode: 'override',
-    })
+    expect(writes[0]).toEqual({ prediction_days: 9 })
+    expect(settings).toMatchObject({ prediction_enabled: true, prediction_days: 9, shopping_days: 3, policy_mode: 'override' })
     await page.goto('/instellingen/bijna-op-voorspelling')
     const input = page.getByTestId('almost-out-prediction-days')
     await expect(input).toHaveValue('9')
@@ -461,9 +467,18 @@ for (const width of [390, 1280]) {
     await expect.poll(() => settings.prediction_days).toBe(11)
     await page.goto('/bijna-op')
     await expect(page.getByTestId('almost-out-prediction-term')).toContainText('Voorspeltermijn: 11 dagen')
-    settings = { ...settings, is_household_admin: false }
+    settings = { ...settings, is_household_admin: false, can_edit_prediction_days: true }
     await page.reload()
-    await expect(page.getByTestId('almost-out-prediction-term')).toContainText('11 dagen')
+    await expect(page.getByTestId('almost-out-prediction-edit')).toBeVisible()
+    await page.getByTestId('almost-out-prediction-edit').click()
+    await page.getByTestId('almost-out-prediction-input').fill('12')
+    await page.getByTestId('almost-out-prediction-save').click()
+    await expect(page.getByTestId('almost-out-prediction-term')).toContainText('12 dagen')
+    expect(writes.at(-1)).toEqual({ prediction_days: 12 })
+    expect(settings).toMatchObject({ prediction_enabled: true, shopping_days: 3, policy_mode: 'override' })
+    settings = { ...settings, can_edit_prediction_days: false }
+    await page.reload()
+    await expect(page.getByTestId('almost-out-prediction-term')).toContainText('12 dagen')
     await expect(page.getByTestId('almost-out-prediction-edit')).toHaveCount(0)
   })
 }

@@ -53,6 +53,30 @@ export function hasStoreOnboardingToResume(state) {
 }
 
 
+
+/** A browser ACK is not proof that Kassa has processed personal receipts. */
+export async function awaitPersonalHistoryCompletion(provider, runId, {
+  fetchProgress = code => storeOnboardingRequest('/api/receipts/retailers/personal-history/progress?provider=' + encodeURIComponent(code)),
+  onProgress = () => {},
+  delay = ms => new Promise(resolve => setTimeout(resolve, ms)),
+  attempts = 90,
+} = {}) {
+  if (!['jumbo', 'lidl'].includes(provider) || !runId) throw new Error('Geen geldige persoonlijke import.')
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    const progress = await fetchProgress(provider)
+    if (progress?.run_id !== runId || progress?.scan_complete !== true) {
+      throw new Error('Deze persoonlijke import is niet meer actueel. Controleer de winkelkoppeling.')
+    }
+    onProgress(progress)
+    if (progress.review_required > 0) {
+      throw new Error('Controleer eerst de kassabonnen die aandacht vereisen in Kassa.')
+    }
+    if (progress.queue_completed === true) return progress
+    if (attempt < attempts - 1) await delay(2000)
+  }
+  throw new Error('De bonnen worden nog verwerkt. De voortgang is bewaard; hervat de onboarding later.')
+}
+
 /** Cycle through every selected retailer without letting a failed store block
  * the others. Successful transfers are never attempted again automatically. */
 export function nextStoreForOnboarding(selected, results = {}, previous = '', includeFailed = false) {

@@ -137,7 +137,9 @@ test('L4-02 admin invite -> accept -> permissions -> household switch -> isolati
 
     const rawToken = invitationPayload.invitation_token
     expect(rawToken).toMatch(/^[A-Za-z0-9_-]{43}$/)
-    const expectedLink = new URL(`/uitnodiging/${rawToken}`, baseURL).href
+    const expectedLink = new URL(`/uitnodiging/${rawToken}`, 'https://inhuis.example.test').href
+    await expect(adminPage.getByTestId('household-invitation-link')).toHaveValue(expectedLink)
+    await expect(adminPage.getByTestId('household-invitation-hyperlink')).toHaveAttribute('href', expectedLink)
     // HTTP Compose endpoints are not secure contexts: exercise the visible fallback there.
     // The secure-context authorization browser test separately verifies real clipboard writes.
     if (await adminPage.evaluate(() => Boolean(navigator.clipboard?.readText))) {
@@ -157,7 +159,9 @@ test('L4-02 admin invite -> accept -> permissions -> household switch -> isolati
       'utf8',
     )
 
-    await memberPage.goto(expectedLink)
+    // Exercise the same token against the isolated HTTP Compose runtime; the
+    // published HTTPS origin is asserted separately above, not contacted in CI.
+    await memberPage.goto(new URL(expectedLink).pathname)
     await expect(memberPage.getByTestId('invitation-acceptance-page')).toBeVisible()
     await expect(memberPage.getByTestId('invitation-authenticated-actions')).toBeVisible()
     await expect(memberPage.getByText(expectedAdminHousehold, { exact: false })).toBeVisible()
@@ -169,23 +173,28 @@ test('L4-02 admin invite -> accept -> permissions -> household switch -> isolati
     await memberPage.getByTestId('invitation-accept-current').click()
     const acceptResponse = await acceptResponsePromise
     expect(acceptResponse.ok()).toBeTruthy()
-    await expect(memberPage).toHaveURL(/\/onboarding\/winkels$/)
-    await expect(memberPage.getByTestId('store-onboarding-selection')).toBeVisible()
-    const personal = await memberPage.request.get('/api/onboarding/stores')
-    expect(personal.ok()).toBeTruthy()
-    expect(await personal.json()).toMatchObject({ personal: true, pending: true, selected: [], results: {} })
-    await memberPage.getByTestId('onboarding-stores-later').click()
+    expect(await acceptResponse.json()).toMatchObject({ store_onboarding_required: false })
     await expect(memberPage).toHaveURL(/\/home$/)
-    const skipped = await memberPage.request.get('/api/onboarding/stores')
-    expect(await skipped.json()).toMatchObject({ personal: true, pending: false, selected: [] })
+    await expect(memberPage.getByTestId('store-onboarding-selection')).toHaveCount(0)
+    const personal = await memberPage.request.get('/api/onboarding/stores')
+    // An existing account must not acquire a new personal onboarding run.
+    if (personal.ok()) {
+      const progress = await personal.json()
+      expect(Boolean(progress.personal && progress.pending)).toBe(false)
+    } else {
+      expect(personal.status()).toBe(403)
+    }
 
     const memberInAdminHousehold = await readSession(memberPage)
     expect(memberInAdminHousehold.role).toBe('member')
     expect(memberInAdminHousehold.active_household_name).toBe(expectedAdminHousehold)
 
     await memberPage.goto('/instellingen/huishouden')
-    await expect(memberPage).toHaveURL(/\/home$/)
-    await expect(memberPage.getByTestId('household-settings-page')).toHaveCount(0)
+    await expect(memberPage).toHaveURL(/\/instellingen\/huishouden$/)
+    await expect(memberPage.getByTestId('household-settings-page')).toBeVisible()
+    await expect(memberPage.getByTestId('household-name-input')).toBeDisabled()
+    await expect(memberPage.getByTestId('household-invitations-section')).toHaveCount(0)
+    await expect(memberPage.getByTestId(`household-role-label-${expectedAdminEmail}`)).toHaveText('Beheerder')
 
     const switcherInAdminHousehold = memberPage.getByTestId('household-switcher')
     await expect(switcherInAdminHousehold).toBeVisible()

@@ -20,14 +20,13 @@ import {
   fetchAuthorizationOverview,
   updateAuthorizationRole,
 } from './services/authorizationMembershipService'
+import { copyInvitationUrl, invitationLinkFromToken, invitationNetworkHint, normalizeInvitationOrigin } from './services/invitationLinkOrigin.js'
 import './settingsHousehold.css'
 
 
 // Only an administrator receives the one-time token after creation or renewal.
 // Keep the URL in component state, never in persistent browser storage.
-function invitationLinkFromToken(token) {
-  return token ? `${window.location.origin}/uitnodiging/${encodeURIComponent(token)}` : ''
-}
+const INVITATION_ORIGIN_MISSING = 'Geen bereikbaar uitnodigingsadres ingesteld. Laat de Inhuis-beheerder Tailscale of het centrale uitnodigingsadres controleren.'
 
 const ROLE_LABELS = {
   'household.viewer': 'Gebruiker',
@@ -106,6 +105,7 @@ export default function SettingsHouseholdPage() {
   const [data, setData] = useState(null)
   const [authorization, setAuthorization] = useState({ members: [], roles: [] })
   const [invitations, setInvitations] = useState([])
+  const [invitationOrigin, setInvitationOrigin] = useState('')
   const [memberPage, setMemberPage] = useState(1)
   const [invitationPage, setInvitationPage] = useState(1)
   const memberCount = data?.members?.length || 0
@@ -166,6 +166,7 @@ export default function SettingsHouseholdPage() {
   async function refreshInvitations() {
     const payload = await fetchHouseholdInvitations()
     setInvitations(Array.isArray(payload?.items) ? payload.items : [])
+    setInvitationOrigin(normalizeInvitationOrigin(payload?.invitation_base_url))
     return payload
   }
 
@@ -174,19 +175,24 @@ export default function SettingsHouseholdPage() {
     async function load() {
       setIsLoading(true)
       try {
-        const [householdPayload, authorizationPayload] = await Promise.all([
-          fetchHouseholdMembers(),
-          fetchAuthorizationOverview(),
-        ])
+        const householdPayload = await fetchHouseholdMembers()
+        // Members need only the ordinary household overview, not the
+        // administrator's membership-permission override projections.
+        const authorizationPayload = householdPayload?.is_household_admin
+          ? await fetchAuthorizationOverview()
+          : { members: [], roles: [], permissions: [] }
         let invitationItems = []
+        let origin = ''
         if (payloadCanManageInvitations(householdPayload)) {
           const invitationPayload = await fetchHouseholdInvitations()
           invitationItems = Array.isArray(invitationPayload?.items) ? invitationPayload.items : []
+          origin = normalizeInvitationOrigin(invitationPayload?.invitation_base_url)
         }
         if (active) {
           applyPayload(householdPayload)
           setAuthorization(authorizationPayload)
           setInvitations(invitationItems)
+          setInvitationOrigin(origin)
         }
       } catch (error) {
         if (active) showFeedback({ variant: 'error', title: 'Huishouden niet geladen', message: error?.message || 'De huishoudgegevens konden niet worden geladen.' })
@@ -216,20 +222,24 @@ export default function SettingsHouseholdPage() {
 
   async function handleHouseholdNameSubmit(event) {
     event.preventDefault()
+    if (!isAdmin) return
     await runMutation(() => updateHouseholdName({ name: householdNameDraft }), 'Huishoudnaam opgeslagen.', { refreshRoles: false })
   }
 
   async function handleCreateInvitation(event) {
     event.preventDefault()
+    if (!canManageInvitations || isInvitationSaving) return
     setIsInvitationSaving(true)
     try {
+      const current = await refreshInvitations()
+      const origin = normalizeInvitationOrigin(current?.invitation_base_url)
+      if (!origin) throw new Error(INVITATION_ORIGIN_MISSING)
       const payload = await createHouseholdInvitation()
-      const url = invitationLinkFromToken(payload?.invitation_token)
+      const url = invitationLinkFromToken(payload?.invitation_token, origin)
       if (!url) throw new Error('De uitnodigingslink is niet ontvangen.')
       setNewInvitationLink({ url, invitationId: String(payload?.invitation?.id || '') })
       try {
-        await navigator.clipboard.writeText(url)
-        setNewInvitationLink(null)
+        await copyInvitationUrl(url)
         showFeedback({ variant: 'success', message: 'Uitnodigingslink gekopieerd.' })
       } catch {
         showFeedback({ variant: 'error', message: 'Kopiëren is niet toegestaan. Kopieer de getoonde link handmatig.' })
@@ -243,12 +253,16 @@ export default function SettingsHouseholdPage() {
   }
 
   async function handleRenewInvitationLink(invitation) {
+    if (!invitationOrigin) {
+      showFeedback({ variant: 'error', message: INVITATION_ORIGIN_MISSING })
+      return
+    }
     const invitationId = String(invitation?.id || '')
     if (!invitationId) return
     setBusyInvitationId(invitationId)
     try {
       const payload = await renewHouseholdInvitationLink(invitationId)
-      const url = invitationLinkFromToken(payload?.invitation_token)
+      const url = invitationLinkFromToken(payload?.invitation_token, invitationOrigin)
       if (!url) throw new Error('De nieuwe link is niet ontvangen. Probeer het opnieuw.')
       setNewInvitationLink({
         url,
@@ -256,8 +270,7 @@ export default function SettingsHouseholdPage() {
       })
       await refreshInvitations()
       try {
-        await navigator.clipboard.writeText(url)
-        setNewInvitationLink(null)
+        await copyInvitationUrl(url)
         showFeedback({ variant: 'success', message: 'Nieuwe uitnodigingslink gekopieerd. De vorige link is niet meer geldig.' })
       } catch {
         showFeedback({ variant: 'error', message: 'Kopieer de getoonde nieuwe link handmatig.' })
@@ -272,10 +285,24 @@ export default function SettingsHouseholdPage() {
   async function copyInvitationLink() {
     if (!newInvitationLink?.url) return
     try {
-      await navigator.clipboard.writeText(newInvitationLink.url)
+      await copyInvitationUrl(newInvitationLink.url)
       showFeedback({ variant: 'success', message: 'Uitnodigingslink gekopieerd. Deel deze alleen met de bedoelde ontvanger.' })
     } catch {
       showFeedback({ variant: 'error', message: 'Kopiëren is niet toegestaan in deze browser. Selecteer de link en kopieer deze zelf.' })
+    }
+  }
+
+  async function shareInvitationLink() {
+    if (!newInvitationLink?.url) return
+    try {
+      if (typeof navigator.share !== 'function') {
+        await copyInvitationLink()
+        return
+      }
+      await navigator.share({ url: newInvitationLink.url })
+    } catch (error) {
+      if (error?.name === 'AbortError') return
+      showFeedback({ variant: 'error', message: 'Delen is niet gelukt. Gebruik Link kopiëren en plak de URL in je berichtenapp.' })
     }
   }
 
@@ -297,6 +324,7 @@ export default function SettingsHouseholdPage() {
   }
 
   async function handleRoleChange(member, roleKey) {
+    if (!isAdmin) return
     const linkedAuthorization = authorizationByEmail.get(String(member.email || '').toLowerCase())
     if (!linkedAuthorization?.membership_id) {
       showFeedback({ variant: 'error', title: 'Rol niet gewijzigd', message: 'Het gekoppelde huishoudlid kon niet worden gevonden.' })
@@ -309,7 +337,7 @@ export default function SettingsHouseholdPage() {
   }
 
   async function confirmRemoveMember() {
-    if (!memberToRemove) return
+    if (!isAdmin || !memberToRemove) return
     const currentMember = memberToRemove
     const ok = await runMutation(() => deleteHouseholdMember(currentMember.email), `${currentMember.email} is ontkoppeld van het huishouden.`)
     if (ok) setMemberToRemove(null)
@@ -368,16 +396,22 @@ export default function SettingsHouseholdPage() {
                           <div className="rz-household-member-actions">
                             <label className="rz-household-form-field" style={{ minWidth: '180px' }}>
                               <span className="rz-label">Rol</span>
-                              <select
-                                className="rz-input rz-household-select"
-                                value={currentRoleKey}
-                                onChange={(event) => handleRoleChange(member, event.target.value)}
-                                disabled={!isAdmin || isSaving || !linkedAuthorization}
-                                data-testid={`household-role-select-${member.email}`}
-                                aria-label={`Rol ${member.email}`}
-                              >
-                                {roleOptions.map((role) => <option key={role.role_key} value={role.role_key}>{displayRoleOptionLabel(role)}</option>)}
-                              </select>
+                              {isAdmin ? (
+                                <select
+                                  className="rz-input rz-household-select"
+                                  value={currentRoleKey}
+                                  onChange={(event) => handleRoleChange(member, event.target.value)}
+                                  disabled={isSaving || !linkedAuthorization}
+                                  data-testid={`household-role-select-${member.email}`}
+                                  aria-label={`Rol ${member.email}`}
+                                >
+                                  {roleOptions.map((role) => <option key={role.role_key} value={role.role_key}>{displayRoleOptionLabel(role)}</option>)}
+                                </select>
+                              ) : (
+                                <span data-testid={`household-role-label-${member.email}`} className="rz-household-role-readonly">
+                                  {String(member.display_role || '').toLowerCase() === 'admin' ? 'Beheerder' : 'Gebruiker'}
+                                </span>
+                              )}
                             </label>
                             {isAdmin ? <Button variant="secondary" onClick={() => setMemberToRemove(member)} disabled={isSaving || !member.can_remove} data-testid={`household-remove-${member.email}`}>Ontkoppelen</Button> : null}
                           </div>
@@ -388,7 +422,7 @@ export default function SettingsHouseholdPage() {
                   {memberPageCount > 1 ? <Pagination page={currentMemberPage} pageCount={memberPageCount} onPageChange={setMemberPage} /> : null}
                 </section>
 
-                <section className="rz-household-form-section" data-testid="household-invitations-section">
+                {canManageInvitations ? <section className="rz-household-form-section" data-testid="household-invitations-section">
                   <div>
                     <h3 className="rz-household-section-title">Gebruiker uitnodigen</h3>
 
@@ -402,12 +436,14 @@ export default function SettingsHouseholdPage() {
                     </div>
                   </form>
                   <p className="rz-household-section-copy">Plak de link in bijv. Signal of WhatsApp.</p>
+                  {canManageInvitations && !invitationOrigin ? <p className="rz-household-warning" data-testid="household-invitation-origin-warning">{INVITATION_ORIGIN_MISSING}</p> : null}
+                  {canManageInvitations && invitationOrigin ? <p className="rz-household-section-copy" data-testid="household-invitation-network-hint">{invitationNetworkHint(invitationOrigin)}</p> : null}
 
                   {canManageInvitations && newInvitationLink ? (
                     <div className="rz-household-invitation-share" data-testid="household-invitation-share">
                       <p className="rz-household-section-copy">
                         Kopieer de link nu: na het verlaten van dit scherm is hij niet meer opvraagbaar.
-                        Deel hem uitsluitend met de genodigde. De ontvanger moet de Inhuis-server kunnen bereiken.
+                        Deel hem uitsluitend met de genodigde.
                       </p>
                       <Input
                         label="Uitnodigingslink"
@@ -416,7 +452,9 @@ export default function SettingsHouseholdPage() {
                         onFocus={(event) => event.target.select()}
                         data-testid="household-invitation-link"
                       />
+                      <a href={newInvitationLink.url} target="_blank" rel="noopener noreferrer" data-testid="household-invitation-hyperlink">Uitnodigingslink openen</a>
                       <Button type="button" onClick={copyInvitationLink} data-testid="household-invitation-copy-link">Link kopiëren</Button>
+                      {typeof navigator.share === 'function' ? <Button type="button" onClick={shareInvitationLink} data-testid="household-invitation-share-link">Link delen</Button> : null}
                     </div>
                   ) : null}
 
@@ -441,7 +479,7 @@ export default function SettingsHouseholdPage() {
                             </div>
                             {isPending ? (
                               <div className="rz-household-member-actions">
-                                <Button variant="secondary" onClick={() => handleRenewInvitationLink(invitation)} disabled={isBusy} data-testid={`household-invitation-new-link-${invitation.id}`}>
+                                <Button variant="secondary" onClick={() => handleRenewInvitationLink(invitation)} disabled={isBusy || !invitationOrigin} data-testid={`household-invitation-new-link-${invitation.id}`}>
                                   Nieuwe link
                                 </Button>
                                 <Button variant="secondary" onClick={() => setInvitationToRevoke(invitation)} disabled={isBusy} data-testid={`household-invitation-revoke-${invitation.id}`}>Intrekken</Button>
@@ -453,7 +491,7 @@ export default function SettingsHouseholdPage() {
                       {invitationPageCount > 1 ? <Pagination page={currentInvitationPage} pageCount={invitationPageCount} onPageChange={setInvitationPage} /> : null}
                     </div>
                   ) : null}
-                </section>
+                </section> : null}
               </>
             )}
           </div>

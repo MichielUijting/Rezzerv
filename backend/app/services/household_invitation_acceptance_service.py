@@ -19,6 +19,7 @@ from app.services.household_invitation_service import (
 )
 from app.services.household_invitation_target_policy import assert_household_invitation_target_allowed
 from app.services.password_service import hash_password
+from app.services.household_notification_service import publish_household_notification
 from app.services.system_superuser_session_provisioning import SUPERGEBRUIKER_EMAIL
 
 
@@ -367,6 +368,13 @@ def accept_household_invitation(
             "role_key": INVITATION_ROLE_KEY,
         },
         reason="household_invitation_acceptance",
+    )
+    publish_household_notification(
+        conn, household_id=household_id, recipient_user_id=invitation['created_by_user_id'],
+        category='household', severity='success', title='Uitnodiging geaccepteerd',
+        message=f'{normalized_email} heeft jouw uitnodiging geaccepteerd en is lid van het huishouden.',
+        source_type='household_invitation_accepted', source_key=invitation_id,
+        target_route='/instellingen/huishouden',
     )
     return InvitationAcceptanceResult(
         invitation_id=invitation_id,

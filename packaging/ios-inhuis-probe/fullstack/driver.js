@@ -708,7 +708,11 @@ async function run() {
     const restore = await waitFor(() => Array.from(document.querySelectorAll('button')).find(x => visible(x) && !x.disabled && x.textContent.trim() === 'Verwijderingen ongedaan maken'), 'Almost-out restore action')
     restore.click()
     const restoredLink = await element('mobile-almost-out-open-detail-'+articleId)
-    restoredLink.click() // Follow real UI article detail action.
+    restoredLink.click() // Open the actual Almost-out detail overlay.
+    const overlay = await element('almost-out-detail-overlay')
+    const detailAction = await waitFor(() => Array.from(overlay.querySelectorAll('a')).find(node =>
+      visible(node) && node.textContent.trim() === 'Volledige artikeldetails'), 'Almost-out full article detail action')
+    detailAction.click()
     await element('mobile-article-detail-page')
     checkpointName = '20-bijna-op-herberekend'
     const target = await element('mobile-article-stock-value')

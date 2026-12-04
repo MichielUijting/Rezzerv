@@ -277,3 +277,25 @@ def test_platform_permission_cannot_be_assigned_in_household_scope():
         assert response.status_code == 400
     finally:
         engine.dispose()
+
+
+def test_regular_member_cannot_read_other_users_permission_override_reasons():
+    admin, engine = _client()
+    try:
+        inserted = admin.put(
+            '/api/households/h1/authorization/members/m-member/permissions/inventory.view',
+            json={'effect': 'deny', 'reason': 'Private administrative note'},
+        )
+        assert inserted.status_code == 200
+        # Keep the SAME PostgreSQL fixture and switch only the authenticated
+        # actor. A fresh _client() would reset the database and erase our proof.
+        routes.resolve_current_server_session = lambda: _session_context(
+            'member@example.test', 'h1',
+        )
+        response = admin.get('/api/households/h1/authorization/members')
+        assert response.status_code == 200, response.text
+        assert response.json()['total'] == 2
+        assert all(not row['permission_overrides'] for row in response.json()['items'])
+        assert 'Private administrative note' not in response.text
+    finally:
+        engine.dispose()

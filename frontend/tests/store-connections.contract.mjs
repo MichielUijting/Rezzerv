@@ -86,3 +86,23 @@ console.log('STORE_CONNECTIONS_AH_TABLE_GREEN')
 
 // PR7 tests run through the existing store-connection workflow path contract.
 import './onboarding-pr7-journey.contract.mjs'
+
+const navigation = readFileSync(new URL('../src/features/settings/settingsNavigation.js', import.meta.url), 'utf8')
+const personalTile = navigation.slice(navigation.indexOf("key: 'store-connections'"), navigation.indexOf("key: 'household-profile'"))
+assert.match(personalTile, /scope: 'personal'/)
+assert.doesNotMatch(personalTile, /household_settings.manage/)
+assert.doesNotMatch(page, /fetchJson\(`\/api\/store-connections\?householdId=/)
+
+
+// A non-admin desktop member must not finalize Lidl through the shared
+// household checkpoint merely because the invitation wizard is closed.
+assert.match(page, /const personalHistoryRun = onboardingMode \|\| nativeLidlSource \|\|/)
+assert.match(page, /\(await fetchJson\('\/api\/receipts\/retailers\/lidl\/import-window'\)\)\.personal_import === true/)
+assert.match(page, /const period = personalHistoryRun/)
+assert.match(page, /!onboardingMode && !lidlOnboardingRun && event\.source/)
+assert.match(page, /if \(onboardingMode \|\| lidlOnboardingRun \|\| event\.source/)
+
+
+// Only the new account's one-time onboarding may claim complete historical AH
+// coverage. Normal later account sync remains incremental and paged.
+assert.match(page, /limit: 100, full_history: Boolean\(onboardingMode\)/)

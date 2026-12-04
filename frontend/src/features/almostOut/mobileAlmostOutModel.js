@@ -46,8 +46,12 @@ export function buildMobileAlmostOutRows(items = []) {
     const householdArticleId = String(item?.household_article_id || item?.article_id || '').trim()
 
     return {
-      id: householdArticleId || String(item?.article_name || `almost-out-${index}`),
+      id: householdArticleId || `almost-out-${index}`,
       detailId: householdArticleId,
+      predictedDepletionDate: item?.predicted_depletion_date,
+      predictedDays: item?.predicted_days_until_depletion,
+      predictionThreshold: item?.effective_prediction_days,
+      favoriteStore: item?.favorite_store,
       primaryName,
       householdName,
       productName,

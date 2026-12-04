@@ -86,8 +86,8 @@ async function dismissSuccessFeedback(page) {
 
 function householdPayload({ isAdmin = true, name = 'Testhuishouden' } = {}) {
   const members = [
-    { email: 'admin@rezzerv.local', is_current_user: true, can_remove: false },
-    { email: 'lid@rezzerv.local', is_current_user: false, can_remove: true },
+    { email: 'admin@rezzerv.local', display_role: 'admin', is_current_user: true, can_remove: false },
+    { email: 'lid@rezzerv.local', display_role: 'lid', is_current_user: false, can_remove: true },
   ]
   return { household_name: name, member_count: members.length, is_household_admin: isAdmin, members }
 }
@@ -146,10 +146,11 @@ async function mockHouseholdScreen(page, { isAdmin = true, denyMutations = false
       calls.invite += 1
       if (denyMutations) return forbidden(route)
       const payload = await route.request().postDataJSON()
+      expect(payload).toEqual({ link_only: true })
       const invitation = {
         id: 'invite-new',
         household_id: HOUSEHOLD_ID,
-        invitee_email: payload?.email || 'nieuw@rezzerv.local',
+        invitee_email: null,
         role_key: 'household.member',
         status: 'pending',
         expires_at: '2026-08-31T07:00:00+00:00',
@@ -164,7 +165,7 @@ async function mockHouseholdScreen(page, { isAdmin = true, denyMutations = false
         body: JSON.stringify({
           ok: true,
           invitation,
-          delivery: { status: 'disabled', message: 'Uitnodigingsmail is uitgeschakeld.', provider_message_id: null },
+          invitation_token: 'a'.repeat(43),
         }),
       })
       return
@@ -172,7 +173,7 @@ async function mockHouseholdScreen(page, { isAdmin = true, denyMutations = false
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify({ household_id: HOUSEHOLD_ID, items: invitations, total: invitations.length }),
+      body: JSON.stringify({ household_id: HOUSEHOLD_ID, items: invitations, total: invitations.length, invitation_base_url: 'https://inhuis.example.test' }),
     })
   })
 
@@ -209,7 +210,7 @@ test.describe('Autorisatiegestuurde disabled-state', () => {
 
   test('toegekende autorisatie laat normale navigatie toe', async ({ page }) => {
     const consoleErrors = attachConsoleErrorCollector(page)
-    await seedSession(page, { 'article_groups.manage': true, 'permissions.view': true })
+    await seedSession(page, { 'household_settings.view': true, 'permissions.view': true })
     await page.goto('/instellingen')
     const tile = page.getByText('Artikelgroepen', { exact: true })
     await expect(tile.locator('xpath=ancestor::a')).not.toHaveAttribute('aria-disabled', 'true')
@@ -220,7 +221,7 @@ test.describe('Autorisatiegestuurde disabled-state', () => {
 
   test('beheerder kan naam, rol, uitnodiging en leden via actiebuttons muteren', async ({ page }) => {
     const consoleErrors = attachConsoleErrorCollector(page)
-    await seedSession(page, { 'household_settings.manage': true, 'members.manage': true, 'roles.manage': true }, 'admin')
+    await seedSession(page, { 'household_settings.view': true, 'household_settings.manage': true, 'members.manage': true, 'roles.manage': true }, 'admin')
     const calls = await mockHouseholdScreen(page, { isAdmin: true })
     await page.goto('/instellingen/huishouden')
 
@@ -233,10 +234,13 @@ test.describe('Autorisatiegestuurde disabled-state', () => {
     await expect.poll(() => calls.role).toBe(1)
     await dismissSuccessFeedback(page)
 
-    await page.getByTestId('household-invitation-email-input').fill('nieuw@rezzerv.local')
+    await expect(page.getByTestId('household-invitation-email-input')).toHaveCount(0)
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+    await expect(page.getByTestId('household-invitation-submit')).toBeEnabled()
     await page.getByTestId('household-invitation-submit').click()
     await expect.poll(() => calls.invite).toBe(1)
     await dismissSuccessFeedback(page)
+    await expect(page.getByTestId('household-invitation-hyperlink')).toHaveAttribute('href', 'https://inhuis.example.test/uitnodiging/' + 'a'.repeat(43))
 
     await page.getByTestId('household-remove-lid@rezzerv.local').click()
     await page.getByTestId('household-remove-confirm').click()
@@ -245,14 +249,20 @@ test.describe('Autorisatiegestuurde disabled-state', () => {
     await expectNoConsoleErrors(consoleErrors)
   })
 
-  test('niet-beheerder wordt bij huishoudroute geblokkeerd en gemanipuleerde mutatie krijgt 403', async ({ page }) => {
+  test('niet-beheerder leest huishouden zonder mutatieknoppen en gemanipuleerde mutatie krijgt 403', async ({ page }) => {
     const consoleErrors = attachConsoleErrorCollector(page)
-    await seedSession(page, { 'permissions.view': true }, 'member')
+    await seedSession(page, { 'permissions.view': true, 'household_settings.view': true }, 'member')
     const calls = await mockHouseholdScreen(page, { isAdmin: false, denyMutations: true })
     await page.goto('/instellingen/huishouden')
 
-    await expect(page).toHaveURL(/\/home$/)
-    await expect(page.getByTestId('household-settings-page')).toHaveCount(0)
+    await expect(page).toHaveURL(/\/instellingen\/huishouden$/)
+    await expect(page.getByTestId('household-settings-page')).toBeVisible()
+    await expect(page.getByTestId('household-name-input')).toBeDisabled()
+    await expect(page.getByTestId('household-role-label-lid@rezzerv.local')).toHaveText('Gebruiker')
+    await expect(page.getByTestId('household-role-select-lid@rezzerv.local')).toHaveCount(0)
+    await expect(page.getByTestId('household-invitations-section')).toHaveCount(0)
+    await expect(page.getByTestId('household-name-save')).toHaveCount(0)
+    await expect(page.getByTestId('household-remove-lid@rezzerv.local')).toHaveCount(0)
     expect(calls.name + calls.add + calls.invite + calls.role + calls.remove).toBe(0)
     await expectNoConsoleErrors(consoleErrors)
 
@@ -266,5 +276,62 @@ test.describe('Autorisatiegestuurde disabled-state', () => {
     })
     expect(status).toBe(403)
     expect(calls.forbidden).toBe(1)
+  })
+
+  test('gebruiker kan Functionaliteiten inzien maar niet configureren', async ({ page }) => {
+    await seedSession(page, { 'household_settings.view': true }, 'member')
+    await page.route('**/api/onboarding/capabilities', route => route.fulfill({ json: {
+      household_id: HOUSEHOLD_ID, onboarding_status: 'completed',
+      active_use_cases: ['wat_inhuis'], can_manage: false,
+      product_configuration: {
+        inventory_tracking_level: 'quantity', location_tracking_level: 'global',
+        unpacking_enabled: false, shopping_enabled: true, almost_out_enabled: true,
+        receipt_processing_enabled: true,
+      },
+    } }))
+    await page.goto('/instellingen/mogelijkheden')
+    await expect(page.getByTestId('settings-capabilities-page')).toBeVisible()
+    await expect(page.getByTestId('capabilities-read-only')).toBeVisible()
+    await expect(page.getByTestId('workflow-location-level')).toBeDisabled()
+    await expect(page.getByTestId('workflow-preferences-save')).toBeDisabled()
+    await expect(page.locator('[data-testid^="capability-add-"]')).toHaveCount(0)
+  })
+
+  test('gebruiker kan Artikelgroepen inzien en exporteren maar niet wijzigen', async ({ page }) => {
+    await seedSession(page, { 'household_settings.view': true }, 'member')
+    await page.route(/\/api\/article-groups(?:\?.*)?$/, route => route.fulfill({
+      json: { items: [{ id: 'group-one', name: 'Koelkast' }] },
+    }))
+    await page.route(/\/api\/article-groups\/household-articles(?:\?.*)?$/, route => route.fulfill({
+      json: { items: [{ id: 'article-one', article_name: 'Melk', article_group_id: 'group-one' }] },
+    }))
+    await page.route(/\/api\/households\/1\/articles\/inventory-handling\/read-batch$/, route => route.fulfill({
+      json: { items: [{ id: 'article-one', default_inventory_handling: 'STOCK' }] },
+    }))
+    await page.goto('/instellingen/artikelgroepen')
+    await expect(page.getByTestId('settings-article-groups-page')).toBeVisible()
+    await expect(page.getByTestId('article-groups-read-only')).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Toevoegen Artikelgroep' })).toBeDisabled()
+    await expect(page.getByRole('button', { name: 'Exporteren' })).toBeVisible()
+    await expect(page.locator('tbody .rz-inline-input').first()).toBeDisabled()
+    await expect(page.locator('tbody select.rz-inline-input').first()).toBeDisabled()
+  })
+
+  test('gebruiker kan Locaties inzien en exporteren zonder mutatiebediening', async ({ page }) => {
+    await seedSession(page, { 'household_settings.view': true }, 'member')
+    await page.route('**/api/onboarding', route => route.fulfill({ json: {
+      onboarding_status: 'completed',
+      product_configuration: { inventory_tracking_level: 'quantity', location_tracking_level: 'global' },
+    } }))
+    await page.route('**/api/spaces', route => route.fulfill({
+      json: { items: [{ id: 'space-one', naam: 'Keuken', active: true, sublocation_count: 0 }] },
+    }))
+    await page.goto('/instellingen/locaties')
+    await expect(page.getByTestId('settings-locations-page')).toBeVisible()
+    await expect(page.getByTestId('locations-read-only')).toBeVisible()
+    await expect(page.getByLabel('Locatienaam Keuken')).toBeDisabled()
+    await expect(page.getByTestId('new-main-location-row')).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Exporteren' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Verwijderen' })).toBeDisabled()
   })
 })

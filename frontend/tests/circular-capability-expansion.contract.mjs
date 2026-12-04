@@ -62,7 +62,8 @@ for (const onboarding of [
   const navigation = buildSettingsNavigation({ onboarding })
   const capabilityTile = navigation.tiles.find((tile) => tile.key === 'capabilities')
   assert.ok(capabilityTile, 'Wat wil je met Inhuis doen? moet altijd in Instellingen staan')
-  assert.equal(capabilityTile.permission, 'household_settings.manage')
+  assert.equal(capabilityTile.permission, 'household_settings.view')
+  assert.equal(capabilityTile.allowViewer, true, 'Reguliere leden moeten mogelijkheden kunnen bekijken')
 }
 
 const articleStockSource = fs.readFileSync(
@@ -98,6 +99,8 @@ assert.doesNotMatch(
   'Zonder locaties moet Uitpakken onafhankelijk aan kunnen blijven',
 )
 assert.match(workflowPage, /workflow-preferences-save/)
+assert.match(workflowPage, /disabled=\{!canManage \|\| isSavingWorkflow/, 'Leesrecht mag geen workflow-schrijfrecht geven')
+assert.match(workflowPage, /if \(!canManage\) return/, 'Schrijfacties moeten expliciet beveiligd blijven')
 assert.ok(workflowPage.includes('/api/onboarding/workflow-preferences'))
 assert.match(workflowPage, /household-configuration-changed/)
 const workflowRoute = fs.readFileSync(
@@ -106,6 +109,7 @@ const workflowRoute = fs.readFileSync(
 )
 assert.ok(workflowRoute.includes('@router.put("/api/onboarding/workflow-preferences")'))
 assert.ok(workflowRoute.includes('_require_manage_context()'))
+assert.ok(workflowRoute.includes('_authorized_context("household_settings.view")'), 'GET vereist inzagepermissie')
 assert.match(workflowRoute, /save_household_workflow_preferences/)
 const mobile = fs.readFileSync(new URL('../src/app/MobileAppChrome.jsx', import.meta.url), 'utf8')
 assert.match(mobile, /inhuis:household-configuration-changed/)

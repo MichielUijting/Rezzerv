@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Navigate, useBlocker, useLocation, useNavigate } from 'react-router-dom'
+import { useBlocker, useLocation, useNavigate } from 'react-router-dom'
 import './settingsLocationsMobile.css'
 import AppShell from '../../app/AppShell'
 import Button from '../../ui/Button'
@@ -108,7 +108,6 @@ export default function SettingsLocationsManagementPage({ sublocationsEnabled = 
   }
 
   useEffect(() => {
-    if (!isAdmin) return
     loadData().catch((error) => showFeedback({
       variant: 'error',
       message: error?.message || 'Locaties konden niet worden geladen.',
@@ -184,11 +183,13 @@ export default function SettingsLocationsManagementPage({ sublocationsEnabled = 
   }, [hasPendingChanges])
 
   function updateLocationDraft(id, patch) {
+    if (!isAdmin) return
     const key = String(id)
     setLocationDrafts((current) => ({ ...current, [key]: { ...(current[key] || {}), ...patch } }))
   }
 
   function updateSublocationDraft(id, patch) {
+    if (!isAdmin) return
     const key = String(id)
     setSublocationDrafts((current) => ({ ...current, [key]: { ...(current[key] || {}), ...patch } }))
   }
@@ -199,6 +200,7 @@ export default function SettingsLocationsManagementPage({ sublocationsEnabled = 
   }
 
   async function savePendingChanges() {
+    if (!isAdmin) return
     const changedLocations = locations.filter((item) => {
       if (isCanonicalDirect(item)) return false
       const draft = locationDrafts[String(item.id)]
@@ -249,6 +251,7 @@ export default function SettingsLocationsManagementPage({ sublocationsEnabled = 
   }
 
   async function addLocation() {
+    if (!isAdmin) return
     const naam = normalizeName(newLocationName)
     if (!naam) {
       showFeedback({ variant: 'warning', message: 'Vul een naam voor de nieuwe hoofdlocatie in.' })
@@ -283,6 +286,7 @@ export default function SettingsLocationsManagementPage({ sublocationsEnabled = 
   }
 
   async function addSublocation() {
+    if (!isAdmin) return
     const naam = normalizeName(newSublocationName)
     const spaceId = String(newSublocationParentId || selectedLocationId || '').trim()
     if (!spaceId || !naam) {
@@ -322,6 +326,7 @@ export default function SettingsLocationsManagementPage({ sublocationsEnabled = 
   }
 
   async function deleteLocations() {
+    if (!isAdmin) return
     const items = locations.filter((item) => selectedLocationIds.includes(String(item.id)) && !isCanonicalDirect(item))
     if (!items.length) return
     showFeedback({
@@ -346,6 +351,7 @@ export default function SettingsLocationsManagementPage({ sublocationsEnabled = 
   }
 
   async function deleteSublocations() {
+    if (!isAdmin) return
     const items = sublocations.filter((item) => selectedSublocationIds.includes(String(item.id)))
     if (!items.length) return
     showFeedback({
@@ -443,25 +449,24 @@ export default function SettingsLocationsManagementPage({ sublocationsEnabled = 
     },
   ], [allVisibleSublocationsSelected, visibleSublocations, selectedSublocationIds, sublocationDrafts])
 
-  if (!isAdmin) return <Navigate to="/instellingen" replace />
-
   return (
     <AppShell title="Locaties" showExit={false}>
       <Card className="rz-settings-spaces-card">
         <div style={{ display: 'grid', gap: 24, width: '100%' }} data-testid="settings-locations-page" data-sublocations-enabled={sublocationsEnabled ? 'true' : 'false'}>
           <div>
-            <h2 style={{ margin: 0, fontSize: 20 }}>Beheer Locaties</h2>
+            <h2 style={{ margin: 0, fontSize: 20 }}>Locaties</h2>
+            {!isAdmin ? <p data-testid="locations-read-only">Je kunt de locaties bekijken en exporteren. Alleen een beheerder kan locaties wijzigen.</p> : null}
             {!sublocationsEnabled ? (
               <p style={{ margin: '8px 0 0', color: '#667085' }}>Dit huishouden gebruikt globale locaties. Sublocaties zijn daarom niet actief.</p>
             ) : null}
           </div>
 
           {returningToUnpack ? <Button type="button" variant="secondary" onClick={() => navigate(returnTo)} data-testid="locations-return-to-unpack">Naar Uitpakken</Button> : null}
-          <form className="rz-mobile-location-add" data-testid="mobile-location-add" onSubmit={(event) => { event.preventDefault(); if (!isSaving) addLocation() }}>
+          {isAdmin ? <form className="rz-mobile-location-add" data-testid="mobile-location-add" onSubmit={(event) => { event.preventDefault(); if (!isSaving) addLocation() }}>
             <label htmlFor="mobile-new-main-location">Nieuwe hoofdlocatie</label>
             <input id="mobile-new-main-location" className="rz-input" value={newLocationName} onChange={(event) => setNewLocationName(event.target.value)} placeholder="Bijvoorbeeld: Woning" autoComplete="off" />
             <Button type="submit" disabled={isSaving || isLoading}>{isSaving ? 'Toevoegen…' : 'Locatie toevoegen'}</Button>
-          </form>
+          </form> : null}
 
           <section style={{ display: 'grid', gap: 14 }} data-testid="main-locations-section">
             <DataTable
@@ -485,11 +490,11 @@ export default function SettingsLocationsManagementPage({ sublocationsEnabled = 
                       {direct ? (
                         <span data-testid="canonical-direct-location" aria-label="Locatienaam Direct">Direct</span>
                       ) : (
-                        <input className="rz-input rz-inline-input" value={draft.naam} onChange={(event) => updateLocationDraft(item.id, { naam: event.target.value })} aria-label={`Locatienaam ${item.naam}`} />
+                        <input className="rz-input rz-inline-input" value={draft.naam} disabled={!isAdmin} onChange={(event) => updateLocationDraft(item.id, { naam: event.target.value })} aria-label={`Locatienaam ${item.naam}`} />
                       )}
                     </td>
                     <td className="rz-num">
-                      <input type="checkbox" style={checkboxStyle} checked={direct ? true : Boolean(draft.active)} disabled={direct} onChange={(event) => updateLocationDraft(item.id, { active: event.target.checked })} aria-label={`Actief ${item.naam}`} />
+                      <input type="checkbox" style={checkboxStyle} checked={direct ? true : Boolean(draft.active)} disabled={direct || !isAdmin} onChange={(event) => updateLocationDraft(item.id, { active: event.target.checked })} aria-label={`Actief ${item.naam}`} />
                     </td>
                     {sublocationsEnabled ? <td className="rz-num">{Number(item.sublocation_count || 0)}</td> : null}
                   </tr>
@@ -500,13 +505,13 @@ export default function SettingsLocationsManagementPage({ sublocationsEnabled = 
             <div className="rz-stock-table-actions" style={{ justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
               <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
                 <Button type="button" variant="secondary" disabled={selectedLocationIds.length === 0} onClick={() => downloadCsv('inhuis-locaties.csv', ['Locatie,Actief', ...locations.filter((item) => selectedLocationIds.includes(String(item.id))).map((item) => { const draft = locationDrafts[String(item.id)] || item; return [draft.naam, draft.active ? 'Ja' : 'Nee'].map(csvEscape).join(',') })])}>Exporteren</Button>
-                <Button type="button" variant="secondary" disabled={selectedLocationIds.length === 0 || isSaving} onClick={deleteLocations}>Verwijderen</Button>
+                <Button type="button" variant="secondary" disabled={selectedLocationIds.length === 0 || isSaving || !isAdmin} onClick={deleteLocations}>Verwijderen</Button>
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }} data-testid="new-main-location-row" className="rz-desktop-location-add">
+              {isAdmin ? <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }} data-testid="new-main-location-row" className="rz-desktop-location-add">
                 <label htmlFor="new-main-location" style={{ fontWeight: 600, whiteSpace: 'nowrap' }}>Nieuwe hoofdlocatie</label>
                 <input id="new-main-location" className="rz-input" style={{ width: 300 }} value={newLocationName} onChange={(event) => setNewLocationName(event.target.value)} placeholder="Bijvoorbeeld: Woning" />
                 <Button type="button" disabled={isSaving} onClick={addLocation}>Toevoegen</Button>
-              </div>
+              </div> : null}
             </div>
           </section>
 
@@ -528,8 +533,8 @@ export default function SettingsLocationsManagementPage({ sublocationsEnabled = 
                   return (
                     <tr key={item.id} className={selected ? 'rz-row-selected' : ''}>
                       <td><input type="checkbox" style={checkboxStyle} aria-label={`Selecteer ${item.naam}`} checked={selected} onChange={() => toggleSelectedSublocation(item.id)} /></td>
-                      <td><input className="rz-input rz-inline-input" value={draft.naam} onChange={(event) => updateSublocationDraft(item.id, { naam: event.target.value })} aria-label={`Sublocatienaam ${item.naam}`} /></td>
-                      <td className="rz-num"><input type="checkbox" style={checkboxStyle} checked={Boolean(draft.active)} onChange={(event) => updateSublocationDraft(item.id, { active: event.target.checked })} aria-label={`Actief ${item.naam}`} /></td>
+                      <td><input className="rz-input rz-inline-input" value={draft.naam} disabled={!isAdmin} onChange={(event) => updateSublocationDraft(item.id, { naam: event.target.value })} aria-label={`Sublocatienaam ${item.naam}`} /></td>
+                      <td className="rz-num"><input type="checkbox" style={checkboxStyle} checked={Boolean(draft.active)} disabled={!isAdmin} onChange={(event) => updateSublocationDraft(item.id, { active: event.target.checked })} aria-label={`Actief ${item.naam}`} /></td>
                     </tr>
                   )
                 }}
@@ -537,9 +542,9 @@ export default function SettingsLocationsManagementPage({ sublocationsEnabled = 
               <div className="rz-stock-table-actions" style={{ justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
                 <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
                   <Button type="button" variant="secondary" disabled={selectedSublocationIds.length === 0} onClick={() => downloadCsv('inhuis-sublocaties.csv', ['Sublocatie,Locatie,Actief', ...sublocations.filter((item) => selectedSublocationIds.includes(String(item.id))).map((item) => { const draft = sublocationDrafts[String(item.id)] || item; return [draft.naam, item.space_name || '', draft.active ? 'Ja' : 'Nee'].map(csvEscape).join(',') })])}>Exporteren</Button>
-                  <Button type="button" variant="secondary" disabled={selectedSublocationIds.length === 0 || isSaving} onClick={deleteSublocations}>Verwijderen</Button>
+                  <Button type="button" variant="secondary" disabled={selectedSublocationIds.length === 0 || isSaving || !isAdmin} onClick={deleteSublocations}>Verwijderen</Button>
                 </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }} data-testid="new-sublocation-row">
+                {isAdmin ? <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }} data-testid="new-sublocation-row">
                   <label htmlFor="new-sublocation-parent" style={{ fontWeight: 600, whiteSpace: 'nowrap' }}>Nieuwe sublocatie</label>
                   <select id="new-sublocation-parent" className="rz-input" aria-label="Hoofdlocatie voor nieuwe sublocatie" value={newSublocationParentId || selectedLocationId} onChange={(event) => { setNewSublocationParentId(event.target.value); setSelectedLocationId(event.target.value) }}>
                     <option value="">Kies hoofdlocatie</option>
@@ -547,7 +552,7 @@ export default function SettingsLocationsManagementPage({ sublocationsEnabled = 
                   </select>
                   <input className="rz-input" style={{ width: 240 }} aria-label="Naam nieuwe sublocatie" value={newSublocationName} onChange={(event) => setNewSublocationName(event.target.value)} placeholder="Bijvoorbeeld: Kast 1" />
                   <Button type="button" disabled={isSaving || locations.length === 0} onClick={addSublocation}>Toevoegen</Button>
-                </div>
+                </div> : null}
               </div>
             </section>
           ) : null}

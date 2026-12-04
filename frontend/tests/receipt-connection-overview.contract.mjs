@@ -46,7 +46,9 @@ const rows = deriveReceiptConnectionOverview(
 assert.deepEqual(rows.map(row => row.providerCode), ['ah', 'jumbo', 'lidl', 'picnic', 'aldi', 'plus'])
 assert.equal(rows.find(row => row.providerCode === 'ah').statusLabel, 'Gekoppeld')
 assert.equal(rows.find(row => row.providerCode === 'ah').isAutomatic, true)
-assert.equal(rows.find(row => row.providerCode === 'ah').lastSyncLabel, '22-10-2026 15:00')
+assert.equal(rows.find(row => row.providerCode === 'ah').lastSyncLabel, '—')
+const personalSync = deriveReceiptConnectionOverview([], { connected: true, last_sync_at: '2026-10-22T15:00:00' })
+assert.equal(personalSync.find(row => row.providerCode === 'ah').lastSyncLabel.replace(',', ''), '22-10-2026 15:00')
 for (const code of ['jumbo', 'lidl']) {
   const row = rows.find(item => item.providerCode === code)
   assert.equal(row.isAutomatic, false)
@@ -100,7 +102,10 @@ assert.match(page, /openTestId="lidl-web-open-history"/)
 assert.match(page, /onOpen={openLidlWithSavedPeriod}/)
 assert.match(page, /async function openLidlWithSavedPeriod\(\)/)
 assert.match(page, /const needsSave = !onboardingMode && !mobileRetailer && lidlPeriodUnsaved/)
-assert.match(page, /const period = \(onboardingMode \|\| nativeLidlSource\)\s+\? await fetchJson\('\/api\/receipts\/retailers\/lidl\/history\/begin'/)
+// Server-derived personal importer ownership must survive role promotions.
+assert.match(page, /const personalHistoryRun = onboardingMode \|\| nativeLidlSource \|\|/)
+assert.match(page, /\(await fetchJson\('\/api\/receipts\/retailers\/lidl\/import-window'\)\)\.personal_import === true/)
+assert.match(page, /const period = personalHistoryRun\s+\? await fetchJson\('\/api\/receipts\/retailers\/lidl\/history\/begin'/)
 assert.match(page, /needsSave && !lidlWindow\.can_manage/)
 assert.match(page, /window\.open\('about:blank', '_blank'\)/)
 assert.match(page, /lidlTab\.location\.replace\(LIDL_HISTORY_URL\)/)
@@ -165,7 +170,10 @@ assert.doesNotMatch(page, /<summary[^>]*>Eerste keer\? Stel de Jumbo-favoriet in
 assert.doesNotMatch(page, /loyalty-connections-settings/)
 assert.doesNotMatch(page, /Klantenkaarten en bestaande winkelinstellingen/)
 assert.doesNotMatch(page, /Kies je supermarkt in het overzicht/)
-assert.doesNotMatch(page, /server/i)
+// The UI must not expose internal "server" wording in literal customer
+// copy; technical comments describing server-authoritative authorization are
+// intentionally allowed by this user-facing text contract.
+assert.doesNotMatch(page, />\s*[^<{]*\bserver\b[^<{]*</i)
 assert.doesNotMatch(page, /<h2[^>]*>Winkelkoppelingen<\/h2>/)
 assert.match(page, /Deze winkelketen biedt geen digitale kassabonnen aan via haar website of klantenpas/)
 // The main mobile table stays one compact row per shop; never revert to

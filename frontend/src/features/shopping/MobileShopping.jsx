@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import Button from '../../ui/Button.jsx'
 import SearchCandidateList from '../../ui/SearchCandidateList.jsx'
 import MobileArticleRow from '../../ui/MobileArticleRow.jsx'
+import { ArticleSelectionToolbar, useArticleSelection } from '../../ui/ArticleSelection.jsx'
+import { downloadCsv } from '../../lib/csvExport.js'
 import MobileModuleHeader from '../../ui/MobileModuleHeader.jsx'
 import QuantityStepper from '../../ui/QuantityStepper.jsx'
 import { MobilePaginationControls, useMobilePagination } from '../../ui/MobilePagination.jsx'
@@ -43,6 +45,7 @@ function quantityValue(item) {
 
 export default function MobileShopping() {
   const { showFeedback } = useAppFeedback()
+  const selection = useArticleSelection()
   const [list, setList] = useState({ items: [], item_count: 0 })
   const [catalogQuery, setCatalogQuery] = useState('')
   const [catalogResults, setCatalogResults] = useState([])
@@ -271,12 +274,9 @@ export default function MobileShopping() {
       <MobileArticleRow
         key={item.id}
         title={item.article_name}
+        leading={<input type="checkbox" aria-label={`Selecteer ${item.article_name}`} checked={selection.selectedIds.includes(item.id)} disabled={saving} onChange={event => selection.toggleRows([item], event.target.checked)} />}
         subtitle=""
-        meta={[
-          item.gpc_brick_name ? `Brick: ${item.gpc_brick_name}` : '',
-          item.gpc_class_name ? `GPC-groep: ${item.gpc_class_name}` : '',
-          item.gpc_family_name ? `GPC-familie: ${item.gpc_family_name}` : '',
-        ].filter(Boolean)}
+        meta={[]}
         imageUrl={item.image_url}
         imageProductName={item.article_name}
         checked={Boolean(item.checked)}
@@ -392,13 +392,14 @@ export default function MobileShopping() {
 
         {!error && (list.items || []).length > 0 ? (
           <div className="rz-mobile-shopping-groups" aria-busy={loading} style={{ pointerEvents: loading ? 'none' : undefined }}>
+            <ArticleSelectionToolbar pageRows={[...toBuyPagination.pageItems, ...cartPagination.pageItems]} allRows={list.items || []} selection={selection} disabled={saving || loading} />
             <section className="rz-mobile-shopping-group" aria-label="Nog te kopen" data-testid="mobile-shopping-to-buy">
               <div className="rz-mobile-shopping-group-header">
                 <div className="rz-mobile-shopping-group-title">Nog te kopen</div>
                 <span>{toBuyItems.length}</span>
               </div>
               {toBuyItems.length ? (
-                <div className="rz-mobile-shopping-list">
+                <div className="rz-mobile-inventory-list">
                   {toBuyPagination.pageItems.map(renderShoppingRow)}
                 </div>
               ) : (
@@ -413,13 +414,14 @@ export default function MobileShopping() {
                 <span>{cartItems.length}</span>
               </div>
               {cartItems.length ? (
-                <div className="rz-mobile-shopping-list">
+                <div className="rz-mobile-inventory-list">
                   {cartPagination.pageItems.map(renderShoppingRow)}
                 </div>
               ) : null}
               <MobilePaginationControls {...cartPagination} ariaLabel="Paginering In winkelwagen" />
             </section>
-            <div className="rz-mobile-shopping-complete">
+            <div className="rz-mobile-shopping-complete rz-article-export-actions">
+              <Button allowMobileExport type="button" variant="secondary" disabled={saving || !(list.items || []).some(item => selection.selectedIds.includes(item.id))} onClick={() => downloadCsv({ filenamePrefix: 'inhuis-winkelen-selectie', rows: (list.items || []).filter(item => selection.selectedIds.includes(item.id)), columns: [{ label: 'Artikel', key: 'article_name' }, { label: 'Aantal', key: 'quantity' }, { label: 'Gekocht', getValue: item => item.checked ? 'Ja' : 'Nee' }, { label: 'Producttype', key: 'product_type_name' }, { label: 'Omvang', key: 'size' }, { label: 'Opmerking', key: 'note' }] })}>Exporteren</Button>
               <Button type="button" variant="primary" onClick={completeShopping} disabled={saving || Number(list.item_count || 0) === 0} data-testid="mobile-shopping-complete">
                 Boodschappen afgerond
               </Button>

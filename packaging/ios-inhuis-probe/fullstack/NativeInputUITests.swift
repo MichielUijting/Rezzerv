@@ -22,15 +22,42 @@ final class InhuisNativeUITests: XCTestCase {
 
     func testNativeKeyboardAndSessionResume() throws {
         let app = XCUIApplication(bundleIdentifier: "nl.inhuis.iosprobe")
-        app.launch()
-        // XCTest may relaunch/reinstall the app: prove a real native sign-in
-        // if the previous webview session is not present. No injected cookies.
+        // The isolated driver has already proved real login and opened Bijna op.
+        // Attach to that live app for the keyboard and suspend/resume authority.
+        // launch() unconditionally terminates a running app; on the failed run
+        // that destroyed the proven screen before any native input was tested.
+        // A genuinely stopped app still needs a real launch and login if needed.
+        let stateBeforeAttachment = app.state
+        print("INHUIS_IOS_NATIVE_STATE_BEFORE_ATTACH=\(stateBeforeAttachment.rawValue)")
+        // The driver has already opened the authenticated screen. Re-activating
+        // an app that is already foreground can block XCTest's launch service.
+        // Leave that live screen intact; only resume or launch if needed.
+        switch stateBeforeAttachment {
+        case .runningForeground:
+            break
+        case .runningBackground, .runningBackgroundSuspended:
+            app.activate()
+        case .notRunning, .unknown:
+            app.launch()
+        @unknown default:
+            XCTFail("Unexpected native app state before keyboard test")
+        }
+        // Prove a real native sign-in if the previous webview session is not
+        // present. No injected cookies.
         let email = app.textFields.firstMatch
         let password = app.secureTextFields.firstMatch
         let search = app.searchFields.firstMatch
         let near = app.links["Bijna op"]
         let more = app.buttons["Meer"]
-        if password.waitForExistence(timeout: 10) {
+        // Wait for either a real login form or usable authenticated navigation.
+        // A white WebView must fail as startup, not be misreported as a login.
+        let ready = NSPredicate { _, _ in
+            password.exists || search.exists || near.exists || more.exists
+        }
+        let readyExpectation = XCTNSPredicateExpectation(predicate: ready, object: app)
+        XCTAssertEqual(XCTWaiter.wait(for: [readyExpectation], timeout: 40), .completed,
+                       "Inhuis startup did not expose a login or authenticated navigation")
+        if password.exists {
             XCTAssertTrue(email.exists, "Login email field missing")
             focusKeyboard(email, in: app)
             // WebKit can rebuild its accessibility snapshot during keyboard
@@ -129,7 +156,11 @@ final class InhuisNativeUITests: XCTestCase {
             NSPredicate(format: "label CONTAINS %@", "P0 Historische Herberekening")
         ).firstMatch
         XCTAssertTrue(article.waitForExistence(timeout: 25), "Seeded inventory item not accessible")
-        article.tap()
+        // The inventory row contains independent selection and quantity controls.
+        // Tap its article-title area, not the center of the composite accessibility link.
+        article.coordinate(withNormalizedOffset: CGVector(dx: 0.42, dy: 0.5)).tap()
+        let detailHeader = app.staticTexts["Artikel in Voorraad"].firstMatch
+        XCTAssertTrue(detailHeader.waitForExistence(timeout: 20), "Article detail did not open from the inventory row")
 
         let decimal = app.textFields.matching(
             NSPredicate(format: "label CONTAINS %@", "Tik om aan te passen")
@@ -145,7 +176,14 @@ final class InhuisNativeUITests: XCTestCase {
         XCTAssertEqual(String(describing: decimal.value ?? "").replacingOccurrences(of: ",", with: "."), NativeFixture.quantity + ".0", "Native decimal input was not replaced exactly")
         XCTAssertLessThan(decimal.frame.maxY, keyboard.frame.minY, "Keyboard obscures decimal input")
         // Commit the semantically unchanged quantity, so no extra stock mutation is created.
-        app.staticTexts["Actuele voorraad"].firstMatch.tap()
+        detailHeader.tap()
+        XCTAssertFalse(keyboard.waitForExistence(timeout: 5), "Native decimal keyboard did not close on commit")
+        let committed = NSPredicate { _, _ in
+            String(describing: decimal.value ?? "").replacingOccurrences(of: ",", with: ".") == NativeFixture.quantity
+        }
+        let committedExpectation = XCTNSPredicateExpectation(predicate: committed, object: decimal)
+        XCTAssertEqual(XCTWaiter.wait(for: [committedExpectation], timeout: 10), .completed,
+                       "Semantically unchanged quantity did not commit and normalize")
 
         XCUIDevice.shared.press(.home)
         app.activate()

@@ -77,6 +77,7 @@ export default function SettingsCapabilitiesPage() {
     showFeedback({ variant: 'error', message: error?.message || fallback })
   }
 
+  const canManage = Boolean(state?.can_manage)
   const configuration = state?.product_configuration || null
   const questions = useMemo(
     () => buildExpansionQuestions(selectedUseCase, configuration),
@@ -120,6 +121,7 @@ export default function SettingsCapabilitiesPage() {
   }, [selectedUseCase, questions.locationRefinement])
 
   function chooseUseCase(useCase) {
+    if (!canManage) return
     setSelectedUseCase(useCase)
     setForm({ ...EMPTY_FORM, mainLocations: [''], sublocations: [] })
   }
@@ -151,7 +153,7 @@ export default function SettingsCapabilitiesPage() {
   }
 
   async function submitExpansion() {
-    if (!selectedUseCase) return
+    if (!canManage || !selectedUseCase) return
     setIsSaving(true)
     try {
       let url = ''
@@ -206,6 +208,7 @@ export default function SettingsCapabilitiesPage() {
   }
 
   async function saveWorkflowPreferences() {
+    if (!canManage) return
     setIsSavingWorkflow(true)
     try {
       const next = await requestJson('/api/onboarding/workflow-preferences', {
@@ -234,7 +237,7 @@ export default function SettingsCapabilitiesPage() {
   ].filter((value, index, array) => array.indexOf(value) === index)
 
   function renderExpansionForm() {
-    if (!selectedUseCase) return null
+    if (!canManage || !selectedUseCase) return null
     const selected = CAPABILITY_USE_CASES.find((item) => item.key === selectedUseCase)
     if (!selected) return null
 
@@ -333,6 +336,7 @@ export default function SettingsCapabilitiesPage() {
             <div>
               <h2 style={{ margin: '0 0 8px 0', fontSize: 20 }}>Wat wil je met Inhuis doen?</h2>
               <p style={{ margin: 0, color: '#667085' }}>Je kunt Inhuis later uitbreiden. Wat al is ingesteld blijft behouden.</p>
+              {!isLoading && !canManage ? <p data-testid="capabilities-read-only">Je kunt de instellingen bekijken. Alleen een beheerder kan mogelijkheden wijzigen.</p> : null}
             </div>
             {isLoading ? <div>Mogelijkheden laden…</div> : CAPABILITY_USE_CASES.map((item) => {
               const active = isUseCaseActive(state?.active_use_cases, item.key)
@@ -347,6 +351,8 @@ export default function SettingsCapabilitiesPage() {
                   </div>
                   {active ? (
                     <span style={{ fontWeight: 700, color: 'var(--color-ui-primary)' }} data-testid={`capability-active-${item.key}`}>{whereNotInUse ? 'Niet in gebruik' : 'Actief'}</span>
+                  ) : !canManage ? (
+                    <span data-testid={`capability-inactive-${item.key}`}>Niet actief</span>
                   ) : (
                     <Button type="button" variant="secondary" onClick={() => chooseUseCase(item.key)} data-testid={`capability-add-${item.key}`}>Toevoegen</Button>
                   )}
@@ -373,7 +379,7 @@ export default function SettingsCapabilitiesPage() {
                     const nextLocation = event.target.value
                     setWorkflowLocation(nextLocation)
                   }}
-                  disabled={isSavingWorkflow}
+                  disabled={!canManage || isSavingWorkflow}
                   data-testid="workflow-location-level"
                 >
                   <option value="none">Nee, geen locaties</option>
@@ -386,7 +392,7 @@ export default function SettingsCapabilitiesPage() {
                 workflowUnpacking,
                 setWorkflowUnpacking,
                 'workflow-unpacking-enabled',
-                isSavingWorkflow,
+                !canManage || isSavingWorkflow,
               )}
               <p style={{ margin: 0, color: '#475467', fontSize: 14 }}>
                 Zonder Uitpakken gaan goedgekeurde kassabonartikelen rechtstreeks naar Voorraad, als
@@ -396,7 +402,7 @@ export default function SettingsCapabilitiesPage() {
               <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
                 <Button
                   type="button"
-                  disabled={isSavingWorkflow || (workflowLocation === 'exact' && !workflowUnpacking)}
+                  disabled={!canManage || isSavingWorkflow || (workflowLocation === 'exact' && !workflowUnpacking)}
                   onClick={saveWorkflowPreferences}
                   data-testid="workflow-preferences-save"
                 >

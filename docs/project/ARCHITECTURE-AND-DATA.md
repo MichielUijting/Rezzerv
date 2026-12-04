@@ -133,3 +133,16 @@ Deze aanwijzing geldt voor alle bonregels met diezelfde aliasnaam,
 ongeacht winkel en nummer, maar leidt niet tot samenvoegen van
 verschillende Catalogusproducten of product-product-synoniemen.
 Huishoudartikelen, bonnen en voorraad worden niet gemuteerd.
+
+
+### Bereikbaar adres voor persoonlijke huishoud-uitnodigingen
+
+De server geeft aan geautoriseerde huishoudbeheerders in de bestaande uitnodigingenlijst `invitation_base_url` terug. De gewone Windows-start `start.bat` ontdekt uitsluitend een **reeds geconfigureerde private Tailscale Serve op HTTPS-poort 443**, gekoppeld aan de bestaande lokale frontendpoort en rootroute. De read-only helper controleert de actieve Tailscale-node, diens `*.ts.net`-naam en de Serve-proxyconfiguratie; bij een ingeschakelde publieke Funnel wordt geen automatisch adres aangeboden. Het automatische uitnodigingsadres heeft de vorm `https://<node>.<tailnet>.ts.net` en wordt alleen aangeboden wanneer de bestaande configuratie overeenkomt. Er wordt niets gestart of aan Tailscale, Serve, Funnel, netwerktoegang of firewall gewijzigd. Een expliciete `REZZERV_INVITATION_BASE_URL` in de bestaande lokale `.env` of procesomgeving heeft voorrang. Gebruik daarvoor een origin zonder pad, query of credentials, bijvoorbeeld `https://inhuis.example.test` voor toekomstige hosting. Alle voor de UI aangeboden uitnodigingsadressen vereisen HTTPS, ook wanneer de origin expliciet is ingesteld; een HTTP-adres wordt niet als sharebare link geaccepteerd. Een expliciet ongeldig adres blokkeert de UI; het valt niet stilzwijgend terug op een ander adres. De bestaande directe uitnodigings-API blijft onafhankelijk van de beschikbaarheid van een sharebare origin. Zonder geldige origin maakt of roteert de UI geen uitnodiging. De bestaande API-tokencontracten, mailconfiguratie en zeven dagen TTL wijzigen niet. Een private Tailscale Serve is alleen bereikbaar voor ontvangers met passende toegang tot de node. De helper configureert geen HTTPS of publieke verbinding: een nog niet ingestelde Serve resulteert in een duidelijke ontbrekende-originmelding en geen nieuwe UI-uitnodiging. Een expliciet geconfigureerde origin behoudt zijn bestaande validatie en voorrang. De daadwerkelijke bereikbaarheid moet op het ontvangende apparaat worden getest.
+
+### Eenmalige persoonlijke winkelonboarding (PR #740)
+Een nieuw via uitnodiging geregistreerd account krijgt de persoonlijke eerste winkelonboarding. Een bestaand account dat een uitnodiging accepteert krijgt geen nieuwe onboarding. Een afgeronde persoonlijke winkelonboarding kan niet opnieuw worden geactiveerd via de selectie-API of de directe onboardingroute. Overige account- en huishoudrechten blijven ongewijzigd.
+
+
+### Read-only artikelgroepen in huishoudinstellingen (PR #740)
+
+Het scherm Artikelgroepen leest de standaard voorraadverwerking via `POST /api/households/{household_id}/articles/inventory-handling/read-batch` met `articles.view`. De handler voert uitsluitend de bestaande, huishoudgeïsoleerde default-lookup uit en maakt geen Direct-locatie aan. De bestaande `/inventory-handling/batch`-route behoudt voor andere clients zijn bestaande provisioningcontract. Hierdoor leidt het bekijken van Artikelgroepen als gewoon lid niet tot wijzigingen van locaties.

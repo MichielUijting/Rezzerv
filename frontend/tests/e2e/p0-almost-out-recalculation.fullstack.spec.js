@@ -73,8 +73,13 @@ async function expectAlmostOutPresence(page, expectedArticleName, expectedQuanti
   await expect(table).toBeVisible()
   const row = table.getByRole('row').filter({ hasText: expectedArticleName })
   await expect(row).toHaveCount(1)
-  await expect(row).toContainText(expectedQuantity)
-  await expect(row).toContainText(expectedMinStock)
+  await row.getByTestId('almost-out-open-detail').click()
+  const overlay = page.getByTestId('almost-out-detail-overlay')
+  await expect(overlay).toBeVisible()
+  await expect(overlay.locator('dt').filter({ hasText: /^Huidige voorraad$/ }).locator('xpath=following-sibling::dd[1]')).toHaveText(expectedQuantity)
+  await expect(overlay.locator('dt').filter({ hasText: /^Minimumvoorraad$/ }).locator('xpath=following-sibling::dd[1]')).toHaveText(expectedMinStock)
+  await overlay.getByRole('button', { name: 'Sluiten', exact: true }).click()
+  await expect(overlay).toHaveCount(0)
 }
 
 async function expectAlmostOutAbsence(page, expectedArticleName) {

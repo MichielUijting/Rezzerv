@@ -93,3 +93,61 @@ def complete_personal_history(engine, household_id, user_id, provider, *, run_id
         """),{**params,"run_id":run_id,"ids":json.dumps(ids)})
     return {"run_id":run_id,"scan_complete":True,"queue_completed":all(item["status"]=="completed" for item in acknowledged),
             "staged_receipts":len(ids),"message":"De persoonlijke historie is gecontroleerd; ontvangen bonnen worden in Kassa verwerkt."}
+
+
+
+def read_personal_history_progress(conn, household_id, user_id, provider):
+    """Report only the current authenticated member's acknowledged receipts."""
+    identity = _identity(conn, household_id, user_id, provider)
+    run = conn.execute(text("""
+        SELECT run_id, scan_complete, queue_ids FROM personal_retailer_history_runs
+        WHERE household_id=:household_id AND user_id=:user_id AND provider=:provider
+    """), identity).mappings().first()
+    if not run:
+        return {"available": False, "run_id": None, "scan_complete": False,
+                "total": 0, "processed": 0, "review_required": 0,
+                "queue_completed": False, "queue_id": None}
+    try:
+        ids = json.loads(run["queue_ids"])
+    except (ValueError, TypeError) as exc:
+        raise ValueError("Ongeldige persoonlijke winkelwachtrij") from exc
+    if not isinstance(ids, list) or not all(isinstance(item, str) for item in ids):
+        raise ValueError("Ongeldige persoonlijke winkelwachtrij")
+    rows = conn.execute(text("""
+        SELECT q.id, q.status FROM personal_retailer_history_queue a
+        JOIN retailer_import_queue q ON q.id=a.queue_id
+          AND q.household_id=a.household_id AND q.provider=a.provider
+        WHERE a.household_id=:household_id AND a.user_id=:user_id
+          AND a.provider=:provider AND a.run_id=:run_id
+    """), {**identity, "run_id": run["run_id"]}).mappings().all()
+    statuses = {str(item["id"]): item["status"] for item in rows}
+    processed = sum(statuses.get(queue_id) == "completed" for queue_id in ids)
+    review = sum(statuses.get(queue_id) == "review_required" for queue_id in ids)
+    complete = bool(run["scan_complete"] and len(ids) == len(set(ids))
+                    and set(statuses) == set(ids) and processed == len(ids))
+    return {"available": True, "run_id": run["run_id"], "scan_complete": bool(run["scan_complete"]),
+            "total": len(ids), "processed": processed, "review_required": review,
+            "queue_completed": complete, "queue_id": ids[0] if complete and ids else None}
+
+
+def personal_history_dates(engine, household_id, user_id):
+    """Report only the caller's successfully processed browser import dates."""
+    result = {"jumbo": None, "lidl": None}
+    with engine.connect() as conn:
+        for provider in result:
+            params = _identity(conn, household_id, user_id, provider)
+            value = conn.execute(text("""
+                SELECT MAX(CAST(rt.purchase_at AS date))
+                FROM personal_retailer_history_queue a
+                JOIN retailer_import_queue q ON q.id=a.queue_id
+                  AND q.household_id=a.household_id AND q.provider=a.provider
+                JOIN receipt_tables rt ON rt.raw_receipt_id=q.raw_receipt_id
+                  AND rt.household_id=a.household_id AND rt.deleted_at IS NULL
+                WHERE a.household_id=:household_id AND a.user_id=:user_id
+                  AND a.provider=:provider AND q.status='completed'
+                  AND rt.purchase_at IS NOT NULL
+                  AND LOWER(TRIM(COALESCE(rt.purchase_at_source, ''))) <> 'import_default'
+                  AND LOWER(TRIM(COALESCE(rt.parse_status, ''))) IN ('parsed', 'approved')
+            """), params).scalar_one_or_none()
+            result[provider] = value.isoformat() if value is not None else None
+    return result

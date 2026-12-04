@@ -138,11 +138,19 @@ def test_http_page_uses_active_authorized_household_not_request_household(monkey
         lambda runtime: SimpleNamespace(active_household_id="household-1"),
     )
 
+    def project_photos(_legacy, payload, *, household_id):
+        assert household_id == 'household-1'
+        assert len(payload['rows']) == 1
+        payload['rows'][0]['image_url'] = 'https://images.example.test/milk.jpg'
+        return payload
+
+    monkeypatch.setattr(desktop, '_inventory_alias_projection', project_photos)
     page = desktop.desktop_inventory_page(
         page=1, page_size=10, authorization="Bearer okay"
     )
     assert page["total"] == 1
     assert page["rows"][0]["household_article_id"] == "ha-1"
+    assert page["rows"][0]["image_url"] == "https://images.example.test/milk.jpg"
     assert len(conn.calls) == 3
 
 

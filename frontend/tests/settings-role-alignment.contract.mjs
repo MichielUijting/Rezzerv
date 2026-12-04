@@ -14,9 +14,14 @@ function settingsTile(key) {
 }
 
 assert.equal(
+  settingsTile('capabilities').permission,
+  'household_settings.view',
+  'Mogelijkheden moet voor reguliere leden leesbaar zijn zonder beheermachtiging',
+)
+assert.equal(
   settingsTile('store-import').permission,
-  'household_settings.manage',
-  'Winkelimport moet household_settings.manage gebruiken',
+  'household_settings.view',
+  'Winkelimport gebruikt inzagerechten; wijzigen blijft afzonderlijk beschermd',
 )
 assert.notEqual(
   settingsTile('store-import').permission,
@@ -24,9 +29,24 @@ assert.notEqual(
   'Winkelimport mag niet catalog.manage gebruiken',
 )
 assert.equal(
+  settingsTile('article-groups').permission,
+  'household_settings.view',
+  'Artikelgroepen moet voor reguliere leden leesbaar zijn zonder beheerrechten',
+)
+assert.equal(
+  settingsTile('household').permission,
+  'household_settings.view',
+  'Huishouden en rollen zijn leesbaar zonder beheermachtiging',
+)
+assert.equal(
+  settingsTile('locations').permission,
+  'household_settings.view',
+  'Locaties moet voor reguliere leden leesbaar zijn zonder locaties te mogen wijzigen',
+)
+assert.equal(
   settingsTile('almost-out').permission,
-  'household_settings.manage',
-  'Bijna-op-instellingen moeten household_settings.manage gebruiken',
+  'household_settings.view',
+  'Bijna-op-instellingen gebruiken inzagerechten; server bepaalt afzonderlijke schrijfrechten',
 )
 assert.notEqual(
   settingsTile('almost-out').permission,

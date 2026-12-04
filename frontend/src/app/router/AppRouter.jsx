@@ -132,7 +132,7 @@ function OnboardingStoresRoute() {
     let cancelled = false
     fetchStoreOnboardingProgress().then(progress => {
       if (cancelled) return
-      if (progress?.available === true) setAuthorized(true)
+      if (progress?.available === true && (progress.personal !== true || progress.pending === true)) setAuthorized(true)
       else navigate('/home', { replace: true })
     }).catch(() => { if (!cancelled) navigate('/home', { replace: true }) })
     return () => { cancelled = true }

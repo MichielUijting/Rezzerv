@@ -110,7 +110,7 @@ jobs:
           elapsed=$(( $(date +%s) - started ))
           echo "- Shared build/pull/npm: ${elapsed}s" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Start shared PostgreSQL backend frontend stack once
+      - name: Start shared PostgreSQL backend frontend stack (reuse images and database)
         shell: bash
         run: |
           set -euo pipefail
@@ -193,6 +193,8 @@ jobs:
         run: |
           set -euo pipefail
           started=$(date +%s)
+          # Quiesce the disposable CI backend so its workers cannot race TRUNCATE.
+          docker compose stop backend
           docker compose exec -T postgres sh -lc 'psql --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" --set=ON_ERROR_STOP=1' <<'SQL'
           DO $$
           DECLARE
@@ -223,6 +225,13 @@ jobs:
           SQL
           remaining=$(docker compose exec -T postgres sh -lc 'psql --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" -Atqc "SELECT COUNT(*) FROM purchase_import_batches"')
           [[ "$remaining" == 0 ]]
+          docker compose start backend
+          healthy=0
+          for attempt in $(seq 1 180); do
+            if curl --fail --silent http://localhost:8011/api/health >/dev/null; then healthy=1; break; fi
+            sleep 2
+          done
+          [[ "$healthy" == 1 ]]
           elapsed=$(( $(date +%s) - started ))
           echo "- In-place reset Receipt→Kassa: ${elapsed}s" >> "$GITHUB_STEP_SUMMARY"
           echo 'F6_02_RECEIPT_KASSA_IN_PLACE_RESET_GREEN'
@@ -295,6 +304,8 @@ jobs:
         run: |
           set -euo pipefail
           started=$(date +%s)
+          # Quiesce the disposable CI backend so its workers cannot race TRUNCATE.
+          docker compose stop backend
           docker compose exec -T postgres sh -lc 'psql --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" --set=ON_ERROR_STOP=1' <<'SQL'
           DO $$
           DECLARE
@@ -325,6 +336,13 @@ jobs:
           SQL
           remaining=$(docker compose exec -T postgres sh -lc 'psql --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" -Atqc "SELECT COUNT(*) FROM purchase_import_batches"')
           [[ "$remaining" == 0 ]]
+          docker compose start backend
+          healthy=0
+          for attempt in $(seq 1 180); do
+            if curl --fail --silent http://localhost:8011/api/health >/dev/null; then healthy=1; break; fi
+            sleep 2
+          done
+          [[ "$healthy" == 1 ]]
           elapsed=$(( $(date +%s) - started ))
           echo "- In-place reset Kassa→Unpacking: ${elapsed}s" >> "$GITHUB_STEP_SUMMARY"
           echo 'F6_02_KASSA_UNPACKING_IN_PLACE_RESET_GREEN'

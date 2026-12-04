@@ -28,8 +28,8 @@ test.describe('Instellingen Artikelgroepen frontend-regressie', () => {
           role: 'admin',
           display_role: 'admin',
           household_role: 'household.admin',
-          permissions: { 'article_groups.manage': true },
-          supported_permissions: ['article_groups.manage'],
+          permissions: { 'household_settings.view': true, 'article_groups.view': true, 'articles.view': true, 'article_groups.manage': true },
+          supported_permissions: ['household_settings.view', 'article_groups.view', 'articles.view', 'article_groups.manage'],
           is_viewer: false,
           is_platform_superuser: false,
           is_frontteam: false,
@@ -74,7 +74,7 @@ test.describe('Instellingen Artikelgroepen frontend-regressie', () => {
       });
     });
 
-    await page.route('**/api/households/*/articles/inventory-handling/batch', async (route) => {
+    await page.route('**/api/households/*/articles/inventory-handling/read-batch', async (route) => {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -109,6 +109,7 @@ test.describe('Instellingen Artikelgroepen frontend-regressie', () => {
     await expect(page).toHaveURL(/\/instellingen\/artikelgroepen$/);
     const pageRoot = page.getByTestId('settings-article-groups-page');
     await expect(pageRoot).toBeVisible();
+    await expect(page.getByTestId('article-groups-read-only')).toHaveCount(0);
     await expect(page.getByText(universalArticleName, { exact: true })).toBeVisible();
 
     const filterFields = pageRoot.locator('input[placeholder="Filter"]');

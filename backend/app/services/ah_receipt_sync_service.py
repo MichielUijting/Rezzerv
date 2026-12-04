@@ -40,7 +40,9 @@ def connect_ah_account(
     active_client = client or AHReceiptClient()
     try:
         session = active_client.exchange_code(code_or_redirect)
-        save_ah_session(engine, household_id, session, **({'user_id': user_id} if user_id is not None else {}))
+        save_ah_session(engine, household_id, session, **({
+            'user_id': user_id, 'new_connection': True,
+        } if user_id is not None else {}))
         return ah_session_status(engine, household_id, **({"user_id": user_id} if user_id is not None else {}))
     finally:
         if owns_client:
@@ -108,6 +110,38 @@ def _safe_ah_import_failure_reason(exc: Exception, stage: str) -> str:
     return "other_validation_failure"
 
 
+AH_INITIAL_HISTORY_MAX_RECEIPTS = 5000
+AH_INITIAL_HISTORY_PAGE_SIZE = 100
+
+
+def _list_complete_ah_history(client, session, *, on_page=None):
+    """Read every AH receipt page before declaring personal onboarding complete.
+
+    Never turn a truncated or unstable provider response into a success proof.
+    The extra terminal empty page establishes completeness on exact multiples.
+    """
+    summaries = []
+    seen_ids = set()
+    for offset in range(0, AH_INITIAL_HISTORY_MAX_RECEIPTS + 1, AH_INITIAL_HISTORY_PAGE_SIZE):
+        session, page = client.list_receipts(
+            session, limit=AH_INITIAL_HISTORY_PAGE_SIZE, offset=offset,
+        )
+        # Persist rotating OAuth refresh tokens between pages, not only after
+        # the last page. A temporary later-page error must remain retryable.
+        if on_page is not None:
+            on_page(session)
+        if len(page) > AH_INITIAL_HISTORY_PAGE_SIZE or (offset == AH_INITIAL_HISTORY_MAX_RECEIPTS and page):
+            raise ValueError("AH-historie is groter dan de veilige importgrens; de onboarding is niet afgerond")
+        for item in page:
+            if item.receipt_id in seen_ids:
+                raise ValueError("AH-bonnenpagina's overlappen; historie niet als volledig gemarkeerd")
+            seen_ids.add(item.receipt_id)
+        summaries.extend(page)
+        if len(page) < AH_INITIAL_HISTORY_PAGE_SIZE:
+            return session, summaries
+    raise ValueError("AH-historie kon niet volledig worden gelezen")
+
+
 def sync_ah_receipts(
     engine: Engine,
     receipt_storage_root: Path,
@@ -117,6 +151,7 @@ def sync_ah_receipts(
     client: AHReceiptClient | None = None,
     user_id: str | None = None,
     classify_preimport_failures: bool = False,
+    full_history: bool = False,
 ) -> dict[str, Any]:
     try:
         session = get_ah_session(engine, household_id, **({"user_id": user_id} if user_id is not None else {}))
@@ -131,7 +166,16 @@ def sync_ah_receipts(
     active_client = client or AHReceiptClient()
     try:
         try:
-            session, summaries = active_client.list_receipts(session, limit=limit)
+            if full_history:
+                session, summaries = _list_complete_ah_history(
+                    active_client, session,
+                    on_page=lambda active: save_ah_session(
+                        engine, household_id, active,
+                        **({'user_id': user_id} if user_id is not None else {}),
+                    ),
+                )
+            else:
+                session, summaries = active_client.list_receipts(session, limit=limit)
         except Exception as exc:
             if classify_preimport_failures:
                 raise AHPreImportFailure("AH-bonnenlijst niet beschikbaar; geen import begonnen") from exc
@@ -191,6 +235,11 @@ def sync_ah_receipts(
             mark_ah_receipts_synced(engine, household_id, completed_ids, **({'user_id': user_id} if user_id is not None else {}))
         else:
             touch_ah_sync(engine, household_id, **({"user_id": user_id} if user_id is not None else {}))
+
+        if user_id is not None and full_history and not errors and len(imported) == len(pending):
+            from app.services.store_onboarding_progress_service import confirm_personal_ah_sync
+            with engine.begin() as conn:
+                confirm_personal_ah_sync(conn, household_id, user_id)
 
         return {
             "provider": "ah",

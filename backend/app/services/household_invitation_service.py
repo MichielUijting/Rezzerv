@@ -10,6 +10,7 @@ from sqlalchemy import inspect, text
 from sqlalchemy.engine import Connection
 
 from app.services.authorization_foundation_service import write_authorization_audit
+from app.services.household_notification_service import publish_household_notification
 
 INVITATION_ROLE_KEY = "household.member"
 INVITATION_STATUS_PENDING = "pending"
@@ -188,7 +189,7 @@ def _membership_exists(conn: Connection, household_id: str, invitee_email: str) 
     return False
 
 
-def _expire_pending_invitations(
+def expire_pending_invitations(
     conn: Connection,
     *,
     household_id: str | None = None,
@@ -206,10 +207,19 @@ def _expire_pending_invitations(
             "SET status = 'expired', updated_at = :now "
             "WHERE status = 'pending' AND expires_at <= :now"
             + household_filter
+            + " RETURNING id, household_id, created_by_user_id"
         ),
         params,
-    )
-    return int(result.rowcount or 0)
+    ).mappings().all()
+    for row in result:
+        publish_household_notification(
+            conn, household_id=row['household_id'], recipient_user_id=row['created_by_user_id'],
+            category='household', severity='info', title='Uitnodiging verlopen',
+            message='Een door jou verstuurde uitnodiging is ongebruikt verlopen.',
+            source_type='household_invitation_expired', source_key=row['id'],
+            target_route='/instellingen/huishouden',
+        )
+    return len(result)
 
 
 def _public_invitation(row) -> dict[str, object]:
@@ -268,7 +278,7 @@ def create_household_invitation(
         raise ValueError("Uitnodigingsduur moet positief zijn")
 
     current = now or utc_now()
-    _expire_pending_invitations(
+    expire_pending_invitations(
         conn,
         household_id=normalized_household_id,
         now=current,
@@ -356,7 +366,7 @@ def list_household_invitations(
     normalized_household_id = str(household_id or "").strip()
     if not normalized_household_id:
         raise ValueError("Huishouden ontbreekt")
-    _expire_pending_invitations(
+    expire_pending_invitations(
         conn,
         household_id=normalized_household_id,
         now=now,
@@ -392,7 +402,7 @@ def revoke_household_invitation(
     if not normalized_actor:
         raise ValueError("Actor ontbreekt")
     current = now or utc_now()
-    _expire_pending_invitations(
+    expire_pending_invitations(
         conn,
         household_id=normalized_household_id,
         now=current,
@@ -463,7 +473,7 @@ def rotate_household_invitation_link(
         raise ValueError("Actor ontbreekt")
 
     current = now or utc_now()
-    _expire_pending_invitations(conn, household_id=normalized_household_id, now=current)
+    expire_pending_invitations(conn, household_id=normalized_household_id, now=current)
     row = _invitation_row(conn, normalized_invitation_id, normalized_household_id)
     if not row:
         raise InvitationNotFoundError("Uitnodiging niet gevonden")
@@ -540,7 +550,7 @@ def resolve_pending_invitation_token(
     ).mappings().first()
     if not row:
         raise InvitationNotFoundError("Uitnodiging niet gevonden")
-    _expire_pending_invitations(
+    expire_pending_invitations(
         conn,
         household_id=str(row.get("household_id") or ""),
         now=now,

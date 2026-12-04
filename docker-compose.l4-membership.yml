@@ -7,6 +7,7 @@ services:
       REZZERV_NOTIFICATION_FROM_EMAIL: "uitnodigingen@inhu.is"
       REZZERV_NOTIFICATION_FROM_NAME: "Inhuis"
       REZZERV_APP_BASE_URL: "http://inhouse.test"
+      REZZERV_INVITATION_BASE_URL: "https://inhuis.example.test"
     depends_on:
       resend-sink:
         condition: service_started

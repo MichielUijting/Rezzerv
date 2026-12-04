@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import AppShell from '../../app/AppShell.jsx'
 import Card from '../../ui/Card.jsx'
 import Button from '../../ui/Button.jsx'
@@ -58,6 +58,11 @@ export default function ShoppingPage() {
   const [selectedResultId, setSelectedResultId] = useState('')
   const [searchMode, setSearchMode] = useState(() => readShoppingSearchModePreference(readStoredAuthContext()))
   const [selectedItemIds, setSelectedItemIds] = useState([])
+  const [pageIds, setPageIds] = useState([])
+  const capturePageRows = useCallback(rows => {
+    const ids = rows.map(row => row.id)
+    setPageIds(current => current.length === ids.length && current.every((id, i) => id === ids[i]) ? current : ids)
+  }, [])
   const [filters, setFilters] = useState({ checked: 'all', article: '', productType: '', gpc: '' })
   const [sort, setSort] = useState({ key: 'article', direction: 'asc' })
   const [loading, setLoading] = useState(true)
@@ -169,8 +174,7 @@ export default function ShoppingPage() {
     [list.items, selectedItemIds],
   )
 
-  const allVisibleSelected = visibleItems.length > 0
-    && visibleItems.every((item) => selectedItemIds.includes(item.id))
+  const allVisibleSelected = pageIds.length > 0 && pageIds.every(id => selectedItemIds.includes(id))
 
   function toggleSelectedItem(itemId, selected) {
     setSelectedItemIds((current) => selected
@@ -179,7 +183,7 @@ export default function ShoppingPage() {
   }
 
   function toggleAllVisible(selected) {
-    const visibleIds = new Set(visibleItems.map((item) => item.id))
+    const visibleIds = new Set(pageIds)
     setSelectedItemIds((current) => selected
       ? [...new Set([...current, ...visibleIds])]
       : current.filter((id) => !visibleIds.has(id)))
@@ -540,7 +544,7 @@ export default function ShoppingPage() {
         </div>
       ),
     },
-  ], [allVisibleSelected, productTypeOptions, selectedItemIds])
+  ], [allVisibleSelected, pageIds, productTypeOptions, selectedItemIds])
 
   function handleDataTableFilterChange(key, value) {
     if (key === 'article') {
@@ -619,10 +623,14 @@ export default function ShoppingPage() {
             </div>
 
 
+            <div style={{ display: 'flex', justifyContent: 'flex-end' }}><label><input type="checkbox" checked={Boolean(list.items?.length) && list.items.every(item => selectedItemIds.includes(item.id))} disabled={saving || loading || !list.items?.length} onChange={event => setSelectedItemIds(event.target.checked ? list.items.map(item => item.id) : [])} /> Alle rijen in de tabel</label></div>
             <DataTable
               columns={shoppingColumns}
               data={list.items || []}
               dataTestId="shopping-list-table"
+              tableClassName="rz-stock-table"
+              wrapperClassName="rz-stock-table-wrapper"
+              onPageRowsChange={capturePageRows}
               getRowKey={(item) => item.id}
               emptyMessage={loading ? 'Boodschappen laden…' : 'Nog geen artikelen op de boodschappen.'}
               filterState={dataTableFilters}

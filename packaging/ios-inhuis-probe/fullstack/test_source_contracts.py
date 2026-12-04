@@ -81,6 +81,25 @@ class SourceArchitectureContractTests(unittest.TestCase):
         self.assertIn("receipt_lines", kassa)
         self.assertIn("receipt_lines", self.driver)
 
+    def test_almost_out_overlay_and_native_detail_navigation_contract(self):
+        overlay = (ROOT / "frontend/src/features/almostOut/AlmostOutDetailOverlay.jsx").read_text(encoding="utf-8")
+        mobile = (ROOT / "frontend/src/features/almostOut/MobileAlmostOut.jsx").read_text(encoding="utf-8")
+        article = (ROOT / "frontend/src/features/articles/MobileArticlePage.jsx").read_text(encoding="utf-8")
+        stage = self.driver.split("stage === 'almost-before'", 1)[1].split("stage ===", 1)[0]
+        self.assertIn('data-testid="almost-out-detail-overlay"', overlay)
+        self.assertIn('Volledige artikeldetails', overlay)
+        self.assertIn('onActivate={() => setDetailRow(row)}', mobile)
+        self.assertLess(stage.index("restoredLink.click()"), stage.index("element('almost-out-detail-overlay')"))
+        self.assertLess(stage.index("detailAction.click()"), stage.index("element('mobile-article-detail-page')"))
+        self.assertLess(stage.index("element('mobile-article-detail-page')"), stage.index("element('mobile-article-stock-value')"))
+        swift = (PROBE / "NativeInputUITests.swift").read_text(encoding="utf-8")
+        self.assertIn('title="Artikel in Voorraad"', article)
+        self.assertIn('article.coordinate(withNormalizedOffset:', swift)
+        self.assertLess(swift.index('detailHeader.waitForExistence'), swift.index('focusKeyboard(decimal'))
+        self.assertIn('detailHeader.tap()', swift)
+        self.assertIn('Native decimal keyboard did not close on commit', swift)
+        self.assertIn('Semantically unchanged quantity did not commit and normalize', swift)
+
     def test_simulator_lock_is_bound_to_candidate_not_stale_literal(self):
         workflow = (PROBE.parents[2] / ".github/workflows/ios-inhuis-feasibility.yml").read_text(encoding="utf-8")
         step = workflow.split("Verify the captured dependency lock and audit", 1)[1].split("- name:", 1)[0]
@@ -89,6 +108,26 @@ class SourceArchitectureContractTests(unittest.TestCase):
         self.assertIn("npm audit --audit-level=high", step)
         self.assertLess(step.index("shasum -a 256 -c -"), step.index("npm ci"))
         self.assertGreater(step.rindex("shasum -a 256 -c -"), step.index("npm audit"))
+
+    def test_native_keyboard_attaches_to_live_fixture_without_forced_termination(self):
+        swift = (PROBE / "NativeInputUITests.swift").read_text(encoding="utf-8")
+        driver = self.driver.split("stage === 'native-login'", 1)[1].split("stage === 'almost-login'", 1)[0]
+        self.assertIn("await authenticated(fixture.almost_out.email)", driver)
+        self.assertIn("await element('mobile-almost-out-page')", driver)
+        self.assertIn("await checkpoint('00-native-ready')", driver)
+        self.assertIn("let stateBeforeAttachment = app.state", swift)
+        self.assertIn("switch stateBeforeAttachment {", swift)
+        self.assertIn("case .runningForeground:\n            break", swift)
+        self.assertIn("case .runningBackground, .runningBackgroundSuspended:\n            app.activate()", swift)
+        self.assertIn("case .notRunning, .unknown:\n            app.launch()", swift)
+        self.assertIn("INHUIS_IOS_NATIVE_STATE_BEFORE_ATTACH=", swift)
+        self.assertLess(swift.index("case .runningForeground:"), swift.index("app.activate()"))
+        self.assertEqual(swift.count("app.launch()"), 1)
+        self.assertIn("password.exists || search.exists || near.exists || more.exists", swift)
+        self.assertIn("Inhuis startup did not expose a login or authenticated navigation", swift)
+        self.assertLess(swift.index("XCTWaiter.wait(for: [readyExpectation]"), swift.index("if password.exists"))
+        self.assertIn("XCUIDevice.shared.press(.home)\n        app.activate()", swift)
+        self.assertIn("Authenticated Inhuis navigation did not survive suspend/resume", swift)
 
     def test_native_password_targets_secure_field_and_preserves_login_proof(self):
         swift = (PROBE / "NativeInputUITests.swift").read_text(encoding="utf-8")

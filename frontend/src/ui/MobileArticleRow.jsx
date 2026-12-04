@@ -7,6 +7,7 @@ export default function MobileArticleRow({
   imageUrl = '',
   imageProductName = '',
   leading = null,
+  zoomEnabled = true,
   side = null,
   onActivate = null,
   activationRole = 'link',
@@ -16,21 +17,22 @@ export default function MobileArticleRow({
   const interactive = typeof onActivate === 'function'
   return (
     <div
-      className={`rz-mobile-inventory-card${interactive ? '' : ' rz-mobile-article-row--static'}${checked ? ' rz-mobile-article-row--checked' : ''}`}
+      className={`rz-mobile-inventory-card${interactive ? '' : ' rz-mobile-article-row--static'}${checked ? ' rz-mobile-article-row--checked' : ''}${leading ? ' rz-mobile-article-row--selectable' : ''}`}
       role={interactive ? activationRole : undefined}
       tabIndex={interactive ? 0 : undefined}
       onClick={interactive ? onActivate : undefined}
       onKeyDown={interactive ? (event) => {
-        if (event.key === 'Enter' || event.key === ' ') {
+        if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
           event.preventDefault()
           onActivate()
         }
       } : undefined}
       data-testid={testId}
     >
-      {leading ? <div className="rz-mobile-article-row-leading">{leading}</div> : null}
+      {leading ? <div className="rz-mobile-article-row-leading" onClick={(event) => event.stopPropagation()}>{leading}</div> : null}
       <CatalogArticleThumbnail
         imageUrl={imageUrl}
+        zoomEnabled={zoomEnabled}
         productName={imageProductName || title}
         className="rz-mobile-inventory-product-thumbnail"
       />

@@ -7262,7 +7262,7 @@ def update_household_name(conn, household_id: str, new_name: str) -> str:
     return normalized_name
 
 
-def build_household_members_payload(conn, household_id: str, current_email: str) -> dict:
+def build_household_members_payload(conn, household_id: str, current_email: str, *, include_audit: bool = True) -> dict:
     household_name = get_household_name_by_id(conn, household_id)
     members = list_household_members(conn, household_id)
     current_normalized = str(current_email or '').strip().lower()
@@ -7271,7 +7271,8 @@ def build_household_members_payload(conn, household_id: str, current_email: str)
         'household_id': str(household_id),
         'household_name': household_name,
         'member_count': len(members),
-        'role_change_audit': list_household_role_change_audit(conn, household_id),
+        # Admin audit includes actor email addresses, not household setting data.
+        'role_change_audit': list_household_role_change_audit(conn, household_id) if include_audit else [],
         'members': [
             {
                 **member,
@@ -11515,6 +11516,7 @@ register_article_recognition_worker(app, engine)
 
 @app.post("/api/admin/backfill-purchase-import-live-aliases")
 def run_purchase_import_live_alias_backfill(household_id: Optional[str] = None, limit: Optional[int] = None):
+    # Authorization is enforced by the canonical session-entrypoint route permission.
     with engine.begin() as conn:
         report = backfill_purchase_import_live_aliases(conn, household_id=household_id, limit=limit)
     return report
@@ -11522,6 +11524,7 @@ def run_purchase_import_live_alias_backfill(household_id: Optional[str] = None, 
 
 @app.post("/api/admin/recompute-receipt-statuses")
 def run_receipt_status_backfill(household_id: Optional[str] = None, limit: Optional[int] = None):
+    # Authorization is enforced by the canonical session-entrypoint route permission.
     with engine.begin() as conn:
         report = backfill_receipt_unpack_statuses(conn, household_id=household_id, limit=limit)
     return report
@@ -11529,6 +11532,7 @@ def run_receipt_status_backfill(household_id: Optional[str] = None, limit: Optio
 
 @app.post("/api/admin/validate-receipt-status-baseline")
 def run_receipt_status_baseline_validation(household_id: Optional[str] = None):
+    # Authorization is enforced by the canonical session-entrypoint route permission.
     with engine.begin() as conn:
         report = validate_receipt_status_baseline(conn, household_id=household_id)
     return report
@@ -11536,6 +11540,7 @@ def run_receipt_status_baseline_validation(household_id: Optional[str] = None):
 
 @app.post("/api/admin/diagnose-receipt-status-baseline")
 def run_receipt_status_baseline_diagnosis(household_id: Optional[str] = None):
+    # Authorization is enforced by the canonical session-entrypoint route permission.
     with engine.begin() as conn:
         report = diagnose_receipt_status_baseline(conn, household_id=household_id)
     return report
@@ -13393,7 +13398,10 @@ def get_household_members(authorization: Optional[str] = Header(None), household
     household_id = str(context['active_household_id'])
     current_email = str(context.get('email') or '').strip().lower()
     with engine.begin() as conn:
-        payload = build_household_members_payload(conn, household_id, current_email)
+        payload = build_household_members_payload(
+            conn, household_id, current_email,
+            include_audit=context['display_role'] == 'admin',
+        )
         capability_payload = build_capabilities_payload(conn, context)
     payload['is_household_admin'] = context['display_role'] == 'admin'
     payload['current_user_email'] = current_email
@@ -13407,7 +13415,7 @@ def get_household_members(authorization: Optional[str] = Header(None), household
 
 @app.get("/api/household/role-audit")
 def get_household_role_audit(authorization: Optional[str] = Header(None), householdId: Optional[str] = Query(None)):
-    context = require_household_context(authorization, householdId)
+    context = require_household_admin_context(authorization, householdId)
     household_id = str(context['active_household_id'])
     with engine.begin() as conn:
         return {
@@ -13754,7 +13762,38 @@ def get_household_almost_out_settings_endpoint(authorization: Optional[str] = He
         'shopping_days': int(settings.get('shopping_days') or 0),
         'policy_mode': normalize_almost_out_policy_mode(settings.get('policy_mode')),
         'is_household_admin': is_household_admin,
+        'can_edit_prediction_days': household_id != '0' and context['display_role'] in ('admin', 'member'),
     }
+
+
+class HouseholdPredictionTermUpdateRequest(BaseModel):
+    prediction_days: int
+
+    @field_validator("prediction_days", mode="before")
+    @classmethod
+    def validate_days(cls, value):
+        if type(value) is not int or value < 0:
+            raise ValueError("Voorspeltermijn moet een heel niet-negatief aantal dagen zijn")
+        return value
+
+
+@app.patch("/api/household/almost-out-settings/prediction-term")
+def update_household_prediction_term(payload: HouseholdPredictionTermUpdateRequest, authorization: Optional[str] = Header(None)):
+    context = require_household_context(authorization)
+    household_id = str(context['active_household_id'])
+    if household_id == "0" or context['display_role'] not in ('admin', 'member'):
+        raise HTTPException(status_code=403, detail="Regulier huishoudlid vereist")
+    with engine.begin() as conn:
+        conn.execute(text("""
+            INSERT INTO household_settings (id, household_id, setting_key, setting_value, updated_at)
+            VALUES (:id, :household_id, :setting_key, :setting_value, CURRENT_TIMESTAMP)
+            ON CONFLICT(household_id, setting_key)
+            DO UPDATE SET setting_value = excluded.setting_value, updated_at = CURRENT_TIMESTAMP
+        """), {"id": str(uuid.uuid4()), "household_id": household_id,
+               "setting_key": ALMOST_OUT_PREDICTION_DAYS_KEY, "setting_value": str(payload.prediction_days)})
+        settings = get_household_almost_out_settings(conn, household_id)
+    return {'household_id': household_id, **settings,
+            'is_household_admin': context['display_role'] == 'admin', 'can_edit_prediction_days': True}
 
 
 @app.put("/api/household/almost-out-settings")
@@ -14761,6 +14800,7 @@ def count_table(table_name: str) -> int:
 
 @app.get("/api/testing/status")
 def get_dev_status(authorization: Optional[str] = Header(None)):
+    # Authorization is enforced by the canonical session-entrypoint route permission.
     return {
         "spaces": count_table("spaces"),
         "sublocations": count_table("sublocations"),
@@ -14769,6 +14809,7 @@ def get_dev_status(authorization: Optional[str] = Header(None)):
 
 @app.post("/api/testing/fixtures/browser-regression/reset")
 def reset_browser_regression_fixture(authorization: Optional[str] = Header(None)):
+    # Authorization is enforced by the canonical session-entrypoint route permission.
     with engine.begin() as conn:
         fixture_names = [str(item['naam']).strip().lower() for item in BROWSER_REGRESSION_ARTICLES]
         conn.execute(
@@ -14907,8 +14948,13 @@ def reset_data():
 
 
 @app.post("/api/testing/diagnostics/store-location-options")
-def run_store_location_diagnostic(payload: DiagnosticRequest):
-    effective_household_id = str(payload.household_id or 'demo-household')
+def run_store_location_diagnostic(
+    payload: DiagnosticRequest, authorization: Optional[str] = Header(None),
+):
+    # This diagnostics endpoint inserts locations. Reject foreign households
+    # before the first database write.
+    context = require_household_admin_context(authorization, payload.household_id)
+    effective_household_id = str(context["active_household_id"])
     test_space_name = f"ZZ diagnose ruimte {uuid.uuid4().hex[:6]}"
     test_sublocation_name = f"ZZ diagnose sub {uuid.uuid4().hex[:6]}"
 
@@ -14969,7 +15015,11 @@ def run_store_location_diagnostic(payload: DiagnosticRequest):
 
 
 @app.get("/api/testing/diagnostics/store-process-validation")
-def run_store_process_validation_diagnostic(householdId: str = Query(...)):
+def run_store_process_validation_diagnostic(
+    householdId: str = Query(...), authorization: Optional[str] = Header(None),
+):
+    context = require_household_admin_context(authorization, householdId)
+    effective_household_id = str(context["active_household_id"])
     with engine.begin() as conn:
         batch = conn.execute(
             text(
@@ -16326,6 +16376,7 @@ def generate_demo_data(authorization: Optional[str] = Header(None)):
 
 @app.post("/api/testing/fixtures/receipt-layer1/generate")
 def generate_layer1_receipt_fixture(authorization: Optional[str] = Header(None)):
+    # Authorization is enforced by the canonical session-entrypoint route permission.
     household = ensure_household("admin@rezzerv.local")
     household_id = str(household.get("id") or "1")
     clear_regression_receipt_state(household_id)
@@ -16526,6 +16577,7 @@ def generate_layer1_receipt_fixture(authorization: Optional[str] = Header(None))
 
 @app.post("/api/testing/fixtures/receipt-export/generate")
 def generate_receipt_export_fixture(authorization: Optional[str] = Header(None), ):
+    # Authorization is enforced by the canonical session-entrypoint route permission.
     ensure_ui_test_seed_data()
 
     household = ensure_household("admin@rezzerv.local")
@@ -16702,6 +16754,7 @@ def generate_receipt_export_fixture(authorization: Optional[str] = Header(None),
 
 @app.get("/api/testing/fixtures/receipt-export/download")
 def export_receipt_export_fixture(batchId: Optional[str] = Query(default=None), lineId: Optional[str] = Query(default=None)):
+    # Authorization is enforced by the canonical session-entrypoint route permission.
     fixture = None
     if not batchId or not lineId:
         fixture = generate_receipt_export_fixture()
@@ -16854,7 +16907,10 @@ def create_store_connection(payload: StoreConnectionCreate, authorization: Optio
 
 @app.get("/api/store-connections")
 def get_store_connections(householdId: str = Query(...), authorization: Optional[str] = Header(None)):
-    effective_household_id = resolve_authorized_household_id(authorization, householdId, require_authorization=True)
+    # This route serves only legacy shared household store connections.
+    # A member's own personal retailer connections have separate account APIs.
+    context = require_household_admin_context(authorization, householdId)
+    effective_household_id = str(context['active_household_id'])
     with engine.begin() as conn:
         rows = conn.execute(
             text(
@@ -16991,7 +17047,7 @@ def pull_purchases(connection_id: str, payload: PullPurchasesRequest, authorizat
 
 
 @app.get("/api/purchase-import-batches/{batch_id}")
-def get_purchase_import_batch(batch_id: str):
+def get_purchase_import_batch(batch_id: str, authorization: Optional[str] = Header(None)):
     with engine.begin() as conn:
         batch = conn.execute(
             text(
@@ -17017,6 +17073,9 @@ def get_purchase_import_batch(batch_id: str):
 
         if not batch:
             raise HTTPException(status_code=404, detail="Onbekende purchase import batch")
+        # This shared batch is readable only within the authenticated household.
+        # The following receipt sync may update canonical unpacking data.
+        require_household_context(authorization, str(batch["household_id"]))
 
         batch = dict(batch)
         if batch["source_type"] == "receipt":
@@ -17511,7 +17570,7 @@ def get_store_location_options(householdId: Optional[str] = Query(None), authori
 
 
 @app.post("/api/purchase-import-batches/{batch_id}/prefill")
-def prefill_purchase_import_batch(batch_id: str):
+def prefill_purchase_import_batch(batch_id: str, authorization: Optional[str] = Header(None)):
     with engine.begin() as conn:
         batch = conn.execute(
             text(
@@ -17526,13 +17585,22 @@ def prefill_purchase_import_batch(batch_id: str):
         ).mappings().first()
         if not batch:
             raise HTTPException(status_code=404, detail="Onbekende purchase import batch")
+        context = require_household_context(authorization, str(batch["household_id"]))
+        if str(context.get("display_role") or "").strip().lower() == "viewer":
+            raise HTTPException(status_code=403, detail="Kijkers mogen importregels niet voorbereiden")
         summary = apply_prefill_to_batch(conn, batch_id, str(batch["household_id"]), batch["store_provider_code"])
         status = update_batch_status(conn, batch_id)
     return {"batch_id": batch_id, "import_status": status, **summary}
 
 
 @app.get("/api/store-connections/{connection_id}/latest-batch")
-def get_latest_purchase_import_batch_for_connection(connection_id: str):
+def get_latest_purchase_import_batch_for_connection(
+    connection_id: str, authorization: Optional[str] = Header(None),
+):
+    # Legacy import batches belong to a managed household connection; never
+    # reveal an import status by supplying a guessed connection UUID.
+    context = require_household_admin_context(authorization)
+    household_id = str(context['active_household_id'])
     with engine.begin() as conn:
         batch = conn.execute(
             text(
@@ -17540,11 +17608,12 @@ def get_latest_purchase_import_batch_for_connection(connection_id: str):
                 SELECT id AS batch_id, import_status, created_at
                 FROM purchase_import_batches
                 WHERE connection_id = :connection_id
+                  AND household_id = :household_id
                 ORDER BY created_at DESC, id DESC
                 LIMIT 1
                 """
             ),
-            {"connection_id": connection_id},
+            {"connection_id": connection_id, "household_id": household_id},
         ).mappings().first()
     if not batch:
         return {"batch_id": None, "import_status": None, "created_at": None}
@@ -17614,14 +17683,24 @@ def correct_purchase_import_line_quantity(
 
 
 @app.post("/api/purchase-import-lines/{line_id}/review")
-def review_purchase_import_line(line_id: str, payload: ReviewLineRequest):
+def review_purchase_import_line(
+    line_id: str, payload: ReviewLineRequest, authorization: Optional[str] = Header(None),
+):
     with engine.begin() as conn:
         line = conn.execute(
-            text("SELECT id, batch_id FROM purchase_import_lines WHERE id = :id"),
+            text("""
+                SELECT pil.id, pil.batch_id, pib.household_id
+                FROM purchase_import_lines pil
+                JOIN purchase_import_batches pib ON pib.id = pil.batch_id
+                WHERE pil.id = :id
+            """),
             {"id": line_id},
         ).mappings().first()
         if not line:
             raise HTTPException(status_code=404, detail="Onbekende importregel")
+        context = require_household_context(authorization, str(line["household_id"]))
+        if str(context.get("display_role") or "").strip().lower() == "viewer":
+            raise HTTPException(status_code=403, detail="Kijkers mogen importregels niet beoordelen")
 
         conn.execute(
             text(
@@ -18067,12 +18146,25 @@ def find_external_product_candidates_for_purchase_line(conn, line_id: str) -> li
 
 
 @app.post("/api/purchase-import-lines/{line_id}/external-product-candidates/search")
-def search_purchase_import_line_external_product_candidates(line_id: str):
+def search_purchase_import_line_external_product_candidates(
+    line_id: str, authorization: Optional[str] = Header(None),
+):
     normalized_line_id = str(line_id or '').strip()
     if not normalized_line_id:
         raise HTTPException(status_code=400, detail="line_id is verplicht")
 
     with engine.begin() as conn:
+        owner = conn.execute(text("""
+            SELECT pib.household_id
+            FROM purchase_import_lines pil
+            JOIN purchase_import_batches pib ON pib.id = pil.batch_id
+            WHERE pil.id = :line_id LIMIT 1
+        """), {"line_id": normalized_line_id}).mappings().first()
+        if not owner:
+            raise HTTPException(status_code=404, detail="Importregel niet gevonden")
+        context = require_household_context(authorization, str(owner["household_id"]))
+        if str(context.get("display_role") or "").strip().lower() == "viewer":
+            raise HTTPException(status_code=403, detail="Kijkers mogen geen externe productkandidaten ophalen")
         candidates = find_external_product_candidates_for_purchase_line(conn, normalized_line_id)
 
     return {
@@ -18083,7 +18175,9 @@ def search_purchase_import_line_external_product_candidates(line_id: str):
 
 
 @app.get("/api/purchase-import-lines/{line_id}/external-product-candidates")
-def get_purchase_import_line_external_product_candidates(line_id: str):
+def get_purchase_import_line_external_product_candidates(
+    line_id: str, authorization: Optional[str] = Header(None),
+):
     normalized_line_id = str(line_id or '').strip()
     if not normalized_line_id:
         raise HTTPException(status_code=400, detail="line_id is verplicht")
@@ -18098,8 +18192,10 @@ def get_purchase_import_line_external_product_candidates(line_id: str):
                     pil.article_name_raw,
                     pil.brand_raw,
                     pil.external_article_code,
-                    pil.matched_global_product_id
+                    pil.matched_global_product_id,
+                    pib.household_id
                 FROM purchase_import_lines pil
+                JOIN purchase_import_batches pib ON pib.id = pil.batch_id
                 WHERE pil.id = :line_id
                 LIMIT 1
                 """
@@ -18109,7 +18205,7 @@ def get_purchase_import_line_external_product_candidates(line_id: str):
 
         if not line:
             raise HTTPException(status_code=404, detail="Importregel niet gevonden")
-
+        require_household_context(authorization, str(line["household_id"]))
         candidates = get_external_product_candidates_for_purchase_line(conn, normalized_line_id)
 
     return {
@@ -18127,20 +18223,27 @@ def get_purchase_import_line_external_product_candidates(line_id: str):
 
 
 @app.post("/api/purchase-import-lines/{line_id}/map")
-def map_purchase_import_line(line_id: str, payload: MapLineRequest):
+def map_purchase_import_line(
+    line_id: str, payload: MapLineRequest, authorization: Optional[str] = Header(None),
+):
     with engine.begin() as conn:
         line = conn.execute(
-            text("SELECT id, batch_id, external_line_ref, target_location_id, location_override_mode FROM purchase_import_lines WHERE id = :id"),
+            text("""
+                SELECT pil.id, pil.batch_id, pil.external_line_ref, pil.target_location_id,
+                       pil.location_override_mode, pib.household_id
+                FROM purchase_import_lines pil
+                JOIN purchase_import_batches pib ON pib.id = pil.batch_id
+                WHERE pil.id = :id
+            """),
             {"id": line_id},
         ).mappings().first()
         if not line:
             raise HTTPException(status_code=404, detail="Onbekende importregel")
 
-        batch_row = conn.execute(
-            text("SELECT household_id FROM purchase_import_batches WHERE id = :id LIMIT 1"),
-            {"id": line["batch_id"]},
-        ).mappings().first()
-        household_id = str((batch_row or {}).get('household_id') or '')
+        context = require_household_context(authorization, str(line["household_id"]))
+        if str(context.get("display_role") or "").strip().lower() == "viewer":
+            raise HTTPException(status_code=403, detail="Kijkers mogen artikelkoppelingen niet wijzigen")
+        household_id = str(line["household_id"])
         article_id = resolve_household_article_selection_to_id(
             conn,
             household_id,
@@ -18383,14 +18486,24 @@ def set_purchase_import_line_article_group(
 
 
 @app.post("/api/purchase-import-lines/{line_id}/target-location")
-def set_purchase_import_line_target_location(line_id: str, payload: TargetLocationRequest):
+def set_purchase_import_line_target_location(
+    line_id: str, payload: TargetLocationRequest, authorization: Optional[str] = Header(None),
+):
     with engine.begin() as conn:
         line = conn.execute(
-            text("SELECT id, batch_id, matched_household_article_id FROM purchase_import_lines WHERE id = :id"),
+            text("""
+                SELECT pil.id, pil.batch_id, pil.matched_household_article_id, pib.household_id
+                FROM purchase_import_lines pil
+                JOIN purchase_import_batches pib ON pib.id = pil.batch_id
+                WHERE pil.id = :id
+            """),
             {"id": line_id},
         ).mappings().first()
         if not line:
             raise HTTPException(status_code=404, detail="Onbekende importregel")
+        context = require_household_context(authorization, str(line["household_id"]))
+        if str(context.get("display_role") or "").strip().lower() == "viewer":
+            raise HTTPException(status_code=403, detail="Kijkers mogen importlocaties niet wijzigen")
 
         resolved_location, line_ref = validate_purchase_import_storage_target_location(conn, line_id, payload.target_location_id)
         if payload.target_location_id and not resolved_location:
@@ -18459,14 +18572,19 @@ def set_purchase_import_line_target_location(line_id: str, payload: TargetLocati
 
 
 @app.post("/api/purchase-import-batches/{batch_id}/complete-review")
-def complete_purchase_import_batch_review(batch_id: str):
+def complete_purchase_import_batch_review(
+    batch_id: str, authorization: Optional[str] = Header(None),
+):
     with engine.begin() as conn:
         batch = conn.execute(
-            text("SELECT id FROM purchase_import_batches WHERE id = :id"),
+            text("SELECT id, household_id FROM purchase_import_batches WHERE id = :id"),
             {"id": batch_id},
-        ).first()
+        ).mappings().first()
         if not batch:
             raise HTTPException(status_code=404, detail="Onbekende purchase import batch")
+        context = require_household_context(authorization, str(batch["household_id"]))
+        if str(context.get("display_role") or "").strip().lower() == "viewer":
+            raise HTTPException(status_code=403, detail="Kijkers mogen de importbeoordeling niet afronden")
         status = update_batch_status(conn, batch_id)
         if status == "new":
             status = "in_review"
@@ -18666,6 +18784,7 @@ def build_purchase_import_batch_diagnostics(conn, batch_id: str):
 
 @app.get("/api/testing/diagnostics/purchase-import-batches/{batch_id}")
 def get_purchase_import_batch_diagnostics(batch_id: str, authorization: Optional[str] = Header(None)):
+    # Authorization is enforced by the canonical session-entrypoint route permission.
     with engine.begin() as conn:
         batch = conn.execute(text("SELECT id FROM purchase_import_batches WHERE id = :id"), {"id": batch_id}).mappings().first()
         if not batch:
@@ -19657,12 +19776,14 @@ def run_almost_out_prediction_regression_suite() -> dict[str, Any]:
 
 @app.post("/api/testing/regression/almost-out-prediction")
 def run_almost_out_prediction_regression_endpoint():
+    # Authorization is enforced by the canonical session-entrypoint route permission.
     report = run_almost_out_prediction_regression_suite()
     testing_service.complete_external_test('almost_out_prediction', report.get('results', []))
     return report
 
 @app.post("/api/testing/regression/almost-out-self-test")
 def run_almost_out_backend_self_test_endpoint():
+    # Authorization is enforced by the canonical session-entrypoint route permission.
     report = run_almost_out_backend_self_test(engine)
     testing_service.complete_external_test('almost_out_self_test', report.get('results', []))
     return report
@@ -19686,7 +19807,8 @@ def reset_regression_fixture_state():
 
 
 @app.post("/api/testing/fixtures/inventory/ensure")
-def ensure_regression_inventory_fixture_endpoint():
+def ensure_regression_inventory_fixture_endpoint(authorization: Optional[str] = Header(None)):
+    # Authorization is enforced by the canonical session-entrypoint route permission.
     household_id = str(ensure_household("admin@rezzerv.local").get("id") or "1")
     fixture = ensure_regression_inventory_fixture(household_id)
     return {
@@ -19698,6 +19820,7 @@ def ensure_regression_inventory_fixture_endpoint():
 
 @app.post("/api/testing/fixtures/cleanup")
 def cleanup_regression_fixture_state_endpoint(authorization: Optional[str] = Header(None)):
+    # Authorization is enforced by the canonical session-entrypoint route permission.
     household_id = str(ensure_household("admin@rezzerv.local").get("id") or "1")
     cleanup = cleanup_regression_fixture_state(household_id)
     log_regression_action('fixture.cleanup_endpoint', cleanup=cleanup)
@@ -19743,6 +19866,7 @@ def get_regression_receipt_fixture_file(kind: str = Query('manual')):
 
 @app.post("/api/testing/fixtures/receipts/seed-kassa")
 def seed_regression_kassa_receipts(authorization: Optional[str] = Header(None)):
+    # Authorization is enforced by the canonical session-entrypoint route permission.
     household = ensure_household("admin@rezzerv.local")
     household_id = str(household.get('id') or '1')
     ensure_default_receipt_sources(engine, RECEIPT_STORAGE_ROOT, household_id)

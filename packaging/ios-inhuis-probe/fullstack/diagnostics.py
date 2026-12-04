@@ -14,6 +14,7 @@ OPERATIONS = OPERATIONS | frozenset((
     "Almost-out thresholds persisted", "Almost-out correction saved",
     "Almost-out transfer selection", "Almost-out transfer action",
     "Almost-out transfer persisted", "Almost-out transfer removed row", "Almost-out restore action",
+    "almost-out-detail-overlay", "Almost-out full article detail action",
     "Understandable inventory failure on network outage",
 ))
 GEOMETRY_KEYS = frozenset(("innerHeight", "innerWidth", "visualHeight", "visualWidth",

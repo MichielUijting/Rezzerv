@@ -1,4 +1,5 @@
 import { jumboDateWindow } from './jumboReceiptBatch.js'
+import { formatLastSync } from './storeConnectionsModel.js'
 
 // Digital receipt availability is not the same thing as a loyalty card connection.
 // Never infer a retailer login, installed browser bookmarklet, or background sync
@@ -47,10 +48,7 @@ export function displayedImportDate(value, now = new Date()) {
 }
 
 export function deriveReceiptConnectionOverview(existingRows, ahConnection, importDates = {}, now = new Date()) {
-  const known = new Map((Array.isArray(existingRows) ? existingRows : [])
-    .map(row => [String(row.providerCode || '').toLowerCase(), row]))
   return DIGITAL_STORES.map(store => {
-    const legacy = known.get(store.code)
     const base = {
       providerCode: store.code,
       providerName: store.name,
@@ -71,7 +69,7 @@ export function deriveReceiptConnectionOverview(existingRows, ahConnection, impo
         statusLabel: connected ? 'Gekoppeld' : 'Niet gekoppeld',
         typeLabel: connected ? 'Automatisch' : 'Direct koppelen',
         actionLabel: connected ? 'Bekijken' : 'Koppelen',
-        lastSyncLabel: connected ? legacy?.lastSyncLabel || '—' : '—',
+        lastSyncLabel: connected ? formatLastSync(ahConnection?.last_sync_at) : '—',
       }
     }
     if (store.code === 'jumbo' || store.code === 'lidl') {
