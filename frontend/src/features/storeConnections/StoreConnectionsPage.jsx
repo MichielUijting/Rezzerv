@@ -309,6 +309,12 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
     setIsLoading(true)
     setError('')
     try {
+      if (onboardingMode) {
+        // Fetch the persisted personal selection first. An unrelated retailer
+        // status failure may not be presented as an inactive onboarding.
+        const progress = await fetchStoreOnboardingProgress()
+        setStoreOnboarding(previous => previous ?? progress)
+      }
       const householdData = await fetchJson('/api/household')
       const [providerData, connectionData] = await Promise.all([
         fetchJson('/api/store-providers'),
@@ -318,11 +324,6 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       setProviders(providerData)
       setConnections(connectionData)
       await loadAhStatus()
-      if (onboardingMode) {
-        const progress = await fetchStoreOnboardingProgress()
-        // Keep a newer OAuth/browser result when the initial fetch races it.
-        setStoreOnboarding(previous => previous ?? progress)
-      }
       const windowData = await fetchJson('/api/receipts/retailers/lidl/import-window')
       setLidlWindow(windowData)
       setLidlFrom(windowData.configured_from_date || windowData.from_date || '')
@@ -1802,12 +1803,17 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
               onRetry={startOnboardingStore}
               onLater={finishGuidance}
             />
+          ) : isLoading ? (
+            <Card><p data-testid="store-onboarding-loading">Winkelkeuze laden…</p></Card>
+          ) : storeOnboarding?.available === false ? (
+            <Card>
+              <p data-testid="store-onboarding-unavailable">De eerste winkelonboarding is niet actief voor dit huishouden. Winkels kun je via Instellingen koppelen.</p>
+              <Button type="button" variant="secondary" onClick={finishGuidance}>Naar dashboard</Button>
+            </Card>
           ) : (
             <Card>
-              <p data-testid="store-onboarding-unavailable">
-                {isLoading ? 'Winkelkeuze laden…' : 'De eerste winkelonboarding is niet actief voor dit huishouden. Winkels kun je via Instellingen koppelen.'}
-              </p>
-              <Button type="button" variant="secondary" onClick={finishGuidance}>Naar dashboard</Button>
+              <p data-testid="store-onboarding-load-error" role="alert">De winkelkeuze kon niet worden opgehaald. Probeer opnieuw.</p>
+              <Button type="button" onClick={() => void loadPageData()} data-testid="store-onboarding-retry">Opnieuw proberen</Button>
             </Card>
           )
         ) : null}

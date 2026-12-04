@@ -60,7 +60,14 @@ export default function InvitationAcceptancePage() {
   }, [encodedToken, token])
 
   async function finishAcceptance(data) {
-    await fetchAuthContext({ force: true })
+    // Registration/acceptance can only be followed by onboarding after the
+    // server has confirmed the new cookie, user and active household.
+    const session = await fetchAuthContext({ force: true })
+    if (session?.context_type !== 'regular' || !session?.user_id ||
+        String(session.user_id) !== String(data?.user_id || '') ||
+        String(session.active_household_id || '') !== String(data?.active_household_id || '')) {
+      throw new Error('Je nieuwe sessie kon niet worden bevestigd. Probeer opnieuw in te loggen.')
+    }
     navigate(data?.store_onboarding_required ? '/onboarding/winkels' : '/home', { replace: true })
   }
 

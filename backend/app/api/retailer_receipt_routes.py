@@ -53,6 +53,7 @@ from app.services.retailer_history_progress import (
 from app.services.lidl_import_window_service import get_window, save_window, complete_import
 from app.api.household_profile_routes import _context_and_membership
 from app.services.authorization_foundation_service import evaluate_household_permission
+from app.services.authorization_membership_service import resolve_effective_household_role
 
 router = APIRouter(prefix="/api/receipts/retailers", tags=["receipts-retailers"])
 
@@ -452,7 +453,6 @@ def _ah_account_scope(authorization: str | None) -> tuple[str, dict]:
 
     runtime = require_household_context(authorization)
     household_id = household_context_from_runtime_context(runtime).active_household_id
-    role = str(runtime.get("display_role") or "").strip().lower()
     with engine.connect() as conn:
         context, membership_id = _context_and_membership(conn)
         if str(context.active_household_id) != str(household_id):
@@ -460,11 +460,15 @@ def _ah_account_scope(authorization: str | None) -> tuple[str, dict]:
         user_id = str(context.user_id or "").strip()
         if not user_id or context.context_type != "regular":
             raise HTTPException(status_code=403, detail="Regulier gebruikersaccount vereist")
-        if role == "member":
-            # Never grant a household-wide retailer account through a custom
-            # household_settings.manage permission on a regular member.
+        # Authorize from the active canonical membership, never a presentation
+        # role in the runtime payload. Non-admin members own their connections,
+        # even when an unrelated settings permission has been granted.
+        role_key = resolve_effective_household_role(
+            conn, household_id=str(household_id), membership_id=membership_id,
+        )
+        if role_key in {"household.member", "household.advanced_member"}:
             return household_id, {"user_id": user_id}
-        if role != "admin":
+        if role_key != "household.admin":
             raise HTTPException(status_code=403, detail="Regulier huishoudlid vereist")
         decision = evaluate_household_permission(
             conn, household_id=str(household_id), membership_id=membership_id,
