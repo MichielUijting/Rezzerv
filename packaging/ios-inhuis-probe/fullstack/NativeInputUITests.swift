@@ -27,10 +27,20 @@ final class InhuisNativeUITests: XCTestCase {
         // launch() unconditionally terminates a running app; on the failed run
         // that destroyed the proven screen before any native input was tested.
         // A genuinely stopped app still needs a real launch and login if needed.
-        if app.state == .notRunning || app.state == .unknown {
-            app.launch()
-        } else {
+        let stateBeforeAttachment = app.state
+        print("INHUIS_IOS_NATIVE_STATE_BEFORE_ATTACH=\(stateBeforeAttachment.rawValue)")
+        // The driver has already opened the authenticated screen. Re-activating
+        // an app that is already foreground can block XCTest's launch service.
+        // Leave that live screen intact; only resume or launch if needed.
+        switch stateBeforeAttachment {
+        case .runningForeground:
+            break
+        case .runningBackground, .runningBackgroundSuspended:
             app.activate()
+        case .notRunning, .unknown:
+            app.launch()
+        @unknown default:
+            XCTFail("Unexpected native app state before keyboard test")
         }
         // Prove a real native sign-in if the previous webview session is not
         // present. No injected cookies.
