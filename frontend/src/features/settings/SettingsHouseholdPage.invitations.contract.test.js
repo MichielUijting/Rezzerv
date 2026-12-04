@@ -6,11 +6,12 @@ const settingsRoot = path.resolve(process.cwd(), 'src/features/settings')
 const pageSource = fs.readFileSync(path.join(settingsRoot, 'SettingsHouseholdPage.jsx'), 'utf8')
 const memberServiceSource = fs.readFileSync(path.join(settingsRoot, 'services/householdMembersService.js'), 'utf8')
 const invitationServiceSource = fs.readFileSync(path.join(settingsRoot, 'services/householdInvitationsService.js'), 'utf8')
+const invitationLinkSource = fs.readFileSync(path.join(settingsRoot, 'services/invitationLinkOrigin.js'), 'utf8')
 
 const checks = [
   ['users_roles_heading', pageSource.includes('Gebruikers &amp; rollen')],
   ['invitation_heading', pageSource.includes('Gebruiker uitnodigen')],
-  ['account_email_copy', !pageSource.includes('household-invitation-email-input') && pageSource.includes('Plak de link in bijv. Signal of WhatsApp of gebruik Link delen.')],
+  ['account_email_copy', !pageSource.includes('household-invitation-email-input') && pageSource.includes('Plak de link in bijv. Signal of WhatsApp.') && !pageSource.includes('Plak de link in bijv. Signal of WhatsApp of gebruik Link delen.')],
   ['invitation_submit', pageSource.includes('Link aanmaken')],
   ['pending_label', pageSource.includes("pending: 'In afwachting'")],
   ['accepted_label', pageSource.includes("accepted: 'Geaccepteerd'")],
@@ -18,7 +19,7 @@ const checks = [
   ['revoked_label', pageSource.includes("revoked: 'Ingetrokken'")],
   ['renew_link_action', pageSource.includes('Nieuwe link') && !pageSource.includes('Opnieuw versturen')],
   ['revoke_action', pageSource.includes('Intrekken')],
-  ['link_only_copy', pageSource.includes('navigator.clipboard.writeText(url)') && pageSource.includes('Uitnodigingslink gekopieerd.') && invitationServiceSource.includes('JSON.stringify({ link_only: true })')],
+  ['link_only_copy', pageSource.includes('copyInvitationUrl(newInvitationLink.url)') && pageSource.includes("from './services/invitationLinkOrigin.js'") && invitationLinkSource.includes('navigator.clipboard.writeText(url)') && invitationLinkSource.includes("'text/html'") && pageSource.includes('Uitnodigingslink gekopieerd.') && invitationServiceSource.includes('JSON.stringify({ link_only: true })')],
   ['configured_invitation_origin', pageSource.includes('invitationPayload?.invitation_base_url') && !pageSource.includes('window.location.origin')],
   ['missing_origin_blocks_token_not_retry', pageSource.includes('!canManageInvitations || isInvitationSaving') && pageSource.includes('if (!origin) throw new Error(INVITATION_ORIGIN_MISSING)') && pageSource.includes('isBusy || !invitationOrigin')],
   ['uses_invitation_service', pageSource.includes("from './services/householdInvitationsService'")],
