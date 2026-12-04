@@ -218,3 +218,19 @@ def test_confirmed_synonym_group_predicts_using_combined_stock_without_writes():
     assert signal["member_article_ids"] == ["rice-lidl", "rice-ah"]
     assert signal["predicted_quantity_at_horizon"] == pytest.approx(2 - 20/7)
     assert signal["amount_to_buy"] == 2
+
+
+@pytest.mark.parametrize("role,display_role,household_id,allowed", [
+    ("member", "lid", "household-1", True),
+    ("advanced_member", "lid", "household-1", True),
+    ("admin", "admin", "household-1", True),
+    ("viewer", "lid", "household-1", False),
+    ("owner", "admin", "0", False),
+    ("owner", "admin", "household-1", False),
+    ("member", "lid", "0", False),
+    ("member", "lid", "", False),
+    (None, "admin", "household-1", False),
+])
+def test_prediction_term_uses_session_role_not_display_label(role, display_role, household_id, allowed):
+    context = {"role": role, "display_role": display_role, "active_household_id": household_id}
+    assert api.can_edit_household_prediction_days(context) is allowed

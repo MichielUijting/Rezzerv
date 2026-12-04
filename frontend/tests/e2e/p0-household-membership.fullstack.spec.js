@@ -308,6 +308,40 @@ test('L4-02 admin invite -> accept -> permissions -> household switch -> isolati
       await expect(invitedPage).toHaveURL(/\/home$/)
       await invitedPage.goto('/onboarding/winkels')
       await expect(invitedPage).toHaveURL(/\/home$/)
+      // An invited regular member can change just the forecast horizon.
+      const settingsPath = '/api/household/almost-out-settings'
+      const beforeResponse = await invitedPage.request.get(settingsPath)
+      expect(beforeResponse.status()).toBe(200)
+      const before = await beforeResponse.json()
+      expect(before.can_edit_prediction_days).toBe(true)
+      expect(before.is_household_admin).toBe(false)
+      const nextDays = before.prediction_days === 13 ? 14 : 13
+      await invitedPage.goto('/bijna-op')
+      await invitedPage.getByTestId('almost-out-prediction-edit').click()
+      await invitedPage.getByTestId('almost-out-prediction-input').fill(String(nextDays))
+      const saveTerm = invitedPage.waitForResponse(response => (
+        new URL(response.url()).pathname === settingsPath + '/prediction-term'
+        && response.request().method() === 'PATCH'
+      ))
+      await invitedPage.getByTestId('almost-out-prediction-save').click()
+      expect((await saveTerm).status()).toBe(200)
+      await expect(invitedPage.getByTestId('almost-out-prediction-current')).toContainText(nextDays + ' dagen')
+      const after = await (await adminPage.request.get(settingsPath)).json()
+      expect(after).toMatchObject({
+        prediction_days: nextDays, prediction_enabled: before.prediction_enabled,
+        shopping_days: before.shopping_days, policy_mode: before.policy_mode,
+      })
+      // Full settings management remains administrator-only.
+      const forbidden = await invitedPage.request.put(settingsPath, { data: {
+        prediction_days: nextDays, prediction_enabled: before.prediction_enabled,
+        shopping_days: before.shopping_days, policy_mode: before.policy_mode,
+      } })
+      expect(forbidden.status()).toBe(403)
+      await invitedPage.reload()
+      await expect(invitedPage.getByTestId('almost-out-prediction-current')).toContainText(nextDays + ' dagen')
+      await invitedPage.setViewportSize({ width: 390, height: 844 })
+      await expect(invitedPage.getByTestId('almost-out-prediction-edit')).toBeVisible()
+
     } finally {
       await invitedContext.close()
     }
