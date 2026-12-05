@@ -23,6 +23,11 @@ on:
       - 'scripts/ci/draft_workflow_router.py'
       - '.github/workflows/android-inhuis-testapp.yml'
   workflow_dispatch:
+    inputs:
+      candidate_sha:
+        description: 'Optional exact candidate SHA for owner-command dispatch'
+        required: false
+        type: string
 permissions:
   contents: read
 jobs:
@@ -33,9 +38,28 @@ jobs:
       run:
         working-directory: packaging/mobile-inhuis-app
     steps:
+      - name: Reject stale owner-command candidate before checkout
+        working-directory: .
+        env:
+          REQUESTED_SHA: ${{ inputs.candidate_sha }}
+          EVENT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$REQUESTED_SHA" ]]; then
+            [[ "$REQUESTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+            test "$REQUESTED_SHA" = "$EVENT_SHA"
+          fi
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Prove exact Android checkout identity
+        working-directory: .
+        env:
+          EVENT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EVENT_SHA"
+          echo "ANDROID_CANDIDATE_SHA=$EVENT_SHA"
       - uses: actions/setup-node@v4
         with:
           node-version: '22'

@@ -192,3 +192,26 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python scripts/ci/f7_owner_comment_dispatch.py
+
+  apk-owner-dispatch:
+    name: Authorize exact Android candidate and request existing APK build
+    if: github.event_name == 'issue_comment' && github.event.issue.pull_request != null && startsWith(github.event.comment.body, '/inhuis-apk ')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: write
+    concurrency:
+      group: inhuis-apk-owner-command-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    steps:
+      - name: Checkout trusted default-branch event revision
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Validate owner, live PR and exact candidate before dispatch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/ci/apk_owner_comment_dispatch.py
