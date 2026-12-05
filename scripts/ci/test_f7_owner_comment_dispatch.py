@@ -27,7 +27,9 @@ class API:
     def __init__(self):
         self.pr = pr()
         self.runs = [{"name": name, "id": index, "head_sha": SHA, "head_branch": BRANCH,
-                      "status": "completed", "conclusion": "success"}
+                      "status": "completed", "conclusion": "success", "event": "pull_request",
+                      "pull_requests": [{"number": 742, "base": {"ref": "main", "sha": BASE},
+                                         "head": {"sha": SHA}}]}
                      for index, name in enumerate(sorted(PREFLIGHT), 1)]
         self.existing = []
         self.posts = []
@@ -99,6 +101,12 @@ class OwnerCommandTest(unittest.TestCase):
         api = API()
         api.runs.append({**api.runs[0], "id": 99, "conclusion": "failure"})
         self.assert_rejected(event(), api)
+
+    def test_preflight_from_other_base_or_pr_is_not_reused(self):
+        for field, value in (("number", 741), ("base", {"ref": "main", "sha": "c" * 40})):
+            api = API()
+            api.runs[0]["pull_requests"][0][field] = value
+            self.assert_rejected(event(), api)
 
     def test_no_duplicate_and_no_stale_dispatch(self):
         for status, conclusion, kind in (("in_progress", None, "pull_request"),

@@ -73,12 +73,20 @@ def candidate(pr, *, repo, number, sha, main_sha):
     return branch
 
 
-def require_preflight(runs, sha, branch):
+def require_preflight(runs, sha, branch, number, base_sha):
     latest = {}
     for run in runs:
         if run.get("head_sha") != sha or run.get("head_branch") != branch:
             continue
         name = run.get("name")
+        if run.get("event") != "pull_request" or not any(
+            pr.get("number") == number
+            and (pr.get("base") or {}).get("ref") == "main"
+            and (pr.get("base") or {}).get("sha") == base_sha
+            and (pr.get("head") or {}).get("sha") == sha
+            for pr in (run.get("pull_requests") or [])
+        ):
+            continue
         if name not in PREFLIGHT:
             continue
         old = latest.get(name)
@@ -120,7 +128,7 @@ def request(event, repo, api=gh_api):
     pr_endpoint = f"{prefix}/pulls/{number}"
     branch = candidate(api("GET", pr_endpoint), repo=repo, number=number, sha=sha, main_sha=main_sha)
     runs = api("GET", f"{prefix}/actions/runs?head_sha={sha}&event=pull_request&per_page=100")
-    require_preflight(runs["workflow_runs"], sha, branch)
+    require_preflight(runs["workflow_runs"], sha, branch, number, main_sha)
     endpoint = f"{prefix}/actions/workflows/{WORKFLOW}"
     existing = api("GET", f"{endpoint}/runs?head_sha={sha}&per_page=100")
     if already_requested(existing["workflow_runs"], sha, branch):
