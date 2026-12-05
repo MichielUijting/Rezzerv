@@ -4,7 +4,7 @@ import {
   shouldOfferStoreConnectionOnboarding,
   filterOnboardingReceiptStores,
   hasStoreOnboardingToResume,
-  nextStoreForOnboarding, skipStoreForOnboarding, awaitPersonalHistoryCompletion,
+  nextStoreForOnboarding, skipStoreForOnboarding, awaitPersonalHistoryCompletion, findResumablePersonalHistory,
 } from '../src/features/onboarding/onboardingStoreConnections.js'
 import { detectMobileRetailerEnvironment } from '../src/features/storeConnections/retailerMobileEnvironment.js'
 
@@ -377,3 +377,27 @@ await assert.rejects(
       run_id: 'another-run', scan_complete: true, processed: 1, total: 1, queue_completed: true,
     }),
   }), /niet meer actueel/)
+
+
+// A later store's completed scan must not be hidden by an earlier unfinished store.
+const resumeState = { personal: true, pending: true, selected: ['ah', 'jumbo', 'lidl'], results: { ah: 'success', lidl: 'failed' } }
+const resumeCalls = []
+const savedHistory = await findResumablePersonalHistory(resumeState, {
+  fetchProgress: async provider => {
+    resumeCalls.push(provider)
+    return provider === 'jumbo'
+      ? { scan_complete: false }
+      : { scan_complete: true, run_id: 'saved-lidl', total: 3, queue_id: null }
+  },
+})
+assert.deepEqual(resumeCalls, ['jumbo', 'lidl'])
+assert.equal(savedHistory.provider, 'lidl')
+assert.equal(savedHistory.progress.total, 3)
+assert.equal(await findResumablePersonalHistory(resumeState, {
+  skipped: new Set(['lidl:saved-lidl']),
+  fetchProgress: async provider => provider === 'jumbo' ? { scan_complete: false } : { scan_complete: true, run_id: 'saved-lidl', total: 3 },
+}), null)
+await assert.rejects(() => findResumablePersonalHistory(resumeState, {
+  fetchProgress: async () => { throw new Error('status niet beschikbaar') },
+}), /status niet beschikbaar/)
+assert.match(connections, /await findResumablePersonalHistory\(confirmed\)/)

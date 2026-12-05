@@ -35,7 +35,7 @@ import ImportProgress from './ImportProgress.jsx'
 import StoreOnboardingSelection from '../onboarding/StoreOnboardingSelection.jsx'
 import {
   fetchStoreOnboardingProgress, saveStoreOnboardingSelection,
-  saveStoreOnboardingResult, nextStoreForOnboarding, skipStoreForOnboarding, awaitPersonalHistoryCompletion,
+  saveStoreOnboardingResult, nextStoreForOnboarding, skipStoreForOnboarding, awaitPersonalHistoryCompletion, findResumablePersonalHistory,
 } from '../onboarding/onboardingStoreConnections.js'
 import HistoricalImportProgress from './HistoricalImportProgress.jsx'
 import { hasPendingHistoryWork } from './historicalImportStatusModel.js'
@@ -68,7 +68,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
   const [storeOnboardingBusy, setStoreOnboardingBusy] = useState(false)
   const [personalImportWaiting, setPersonalImportWaiting] = useState(false)
   const lidlOnboardingQueueIdRef = useRef(null)
-  const resumedPersonalRunRef = useRef('')
+  const resumedPersonalRunRef = useRef(new Set())
   const lastStoreAttemptRef = useRef('')
   const nativeAutoOpenedRef = useRef('')
   const [connectionHelpOpen, setConnectionHelpOpen] = useState(() => new URLSearchParams(window.location.search).has('ah'))
@@ -418,22 +418,19 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
   useEffect(() => {
     if (!onboardingMode || !storeOnboarding?.personal || !storeOnboarding.pending ||
         activeProvider || personalImportWaiting || storeOnboardingBusy) return undefined
-    const unfinished = (storeOnboarding.selected || []).find(code =>
-      ['jumbo', 'lidl'].includes(code) && !['success', 'empty'].includes(storeOnboarding.results?.[code]))
-    if (!unfinished) return undefined
     let cancelled = false
     async function resumeConfirmedHistory() {
       try {
-        const progress = await fetchJson('/api/receipts/retailers/personal-history/progress?provider=' +
-          encodeURIComponent(unfinished))
-        if (cancelled || progress?.scan_complete !== true || !progress?.run_id) return
-        const key = unfinished + ':' + progress.run_id
-        if (resumedPersonalRunRef.current === key) return
-        resumedPersonalRunRef.current = key
-        await markOnboardingStoreResult(unfinished, progress.total > 0 ? 'success' : 'empty',
+        const saved = await findResumablePersonalHistory(storeOnboarding, {
+          skipped: resumedPersonalRunRef.current,
+        })
+        if (cancelled || !saved) return
+        const { provider, progress, key } = saved
+        resumedPersonalRunRef.current.add(key)
+        await markOnboardingStoreResult(provider, progress.total > 0 ? 'success' : 'empty',
           progress.queue_id, progress.run_id)
       } catch {
-        // The user can retry using the saved import state after a read failure.
+        // Explicit retry checks the durable run again before opening a shop.
       }
     }
     void resumeConfirmedHistory()
@@ -542,7 +539,18 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       const confirmed = await saveStoreOnboardingSelection(selected)
       setStoreOnboarding(confirmed)
       setPendingStoreSelection(null)
-      launchConfirmedOnboardingStore(confirmed, preparedPromise)
+      // Explicit retry must check every unfinished personal store before
+      // launching a new retailer session. Never overwrite a completed scan
+      // whose Kassa processing or result acknowledgement was interrupted.
+      const saved = await findResumablePersonalHistory(confirmed)
+      if (saved) {
+        const { provider, progress, key } = saved
+        resumedPersonalRunRef.current.add(key)
+        await markOnboardingStoreResult(provider, progress.total > 0 ? 'success' : 'empty',
+          progress.queue_id, progress.run_id)
+      } else {
+        launchConfirmedOnboardingStore(confirmed, preparedPromise)
+      }
     } catch (err) {
       // Retain every local checkbox for an explicit retry of the same selection.
       showFeedback({
