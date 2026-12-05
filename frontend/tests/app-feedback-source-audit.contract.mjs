@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { acknowledgeFeedback, isTransientFeedback, requiresFeedbackAcknowledgement, selectNextFeedback, transientFeedbackDuration } from '../src/ui/feedbackPolicy.js'
+import { acknowledgeFeedback, feedbackDismissMode, isTransientFeedback, requiresFeedbackAcknowledgement, selectNextFeedback, transientFeedbackDuration } from '../src/ui/feedbackPolicy.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const root = path.resolve(here, '../src')
@@ -12,8 +12,12 @@ assert.equal(isTransientFeedback({ variant: 'error', dismissMode: 'outside-or-ok
 assert.equal(isTransientFeedback({ variant: 'error', autoDismissMs: 1000 }), false)
 assert.equal(transientFeedbackDuration({ variant: 'error', autoDismissMs: 1000 }), 0)
 assert.equal(isTransientFeedback({ variant: 'success' }), true)
-assert.ok(provider.includes("dismissMode: ['error', 'warning'].includes(variant) ? 'ok-only'"))
-assert.ok(provider.includes("!['error', 'warning'].includes(variant) && dismissMode === 'outside-or-ok'"))
+assert.ok(provider.includes("dismissMode: feedbackDismissMode({ ...input, variant })"))
+assert.equal(feedbackDismissMode({variant: 'warning', dismissMode: 'outside-or-ok'}), 'ok-only')
+assert.equal(feedbackDismissMode({variant: 'error', onPrimaryAction() {}}), 'ok-only')
+assert.equal(feedbackDismissMode({variant: 'warning', onPrimaryAction() {}, onSecondaryAction() {}}), 'outside-or-ok')
+assert.equal(feedbackDismissMode({variant: 'warning', onPrimaryAction() {}, dismissMode: 'blocked'}), 'blocked')
+assert.ok(provider.includes("variant !== 'error' && !requiresFeedbackAcknowledgement(feedback) && dismissMode === 'outside-or-ok'"))
 assert.equal(transientFeedbackDuration({ variant: 'warning', autoDismissMs: 1000 }), 0)
 const warning = {variant: 'warning', signature: 'ah', message: 'Deels gelukt'}
 const error = {variant: 'error', signature: 'lidl', message: 'Mislukt'}

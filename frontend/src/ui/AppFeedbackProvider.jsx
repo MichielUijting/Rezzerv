@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import Button from './Button'
-import { acknowledgeFeedback, isTransientFeedback, requiresFeedbackAcknowledgement, selectNextFeedback, transientFeedbackDuration } from './feedbackPolicy.js'
+import { acknowledgeFeedback, feedbackDismissMode, isTransientFeedback, requiresFeedbackAcknowledgement, selectNextFeedback, transientFeedbackDuration } from './feedbackPolicy.js'
 
 const AppFeedbackContext = createContext(null)
 const MOBILE_FEEDBACK_MEDIA_QUERY = '(max-width: 720px)'
@@ -69,7 +69,7 @@ function normalizeFeedback(input) {
     message,
     detail,
     technicalDetail,
-    dismissMode: ['error', 'warning'].includes(variant) ? 'ok-only' : (input.dismissMode || (variant === 'progress' ? 'blocked' : 'outside-or-ok')),
+    dismissMode: feedbackDismissMode({ ...input, variant }),
     testId: input.testId || `app-feedback-${variant}`,
     progress: Number.isFinite(Number(input.progress))
       ? Math.max(0, Math.min(100, Number(input.progress)))
@@ -300,7 +300,7 @@ function AppFeedbackDialog({
   // Passive notifications keep their existing compact bottom-bar treatment.
   const interactiveDialog = !mobileTransient || variant === 'error' || Boolean(hasPrimaryAction || feedback.onSecondaryAction || inputFields?.length)
   const canDismissWithOk = dismissMode !== 'blocked'
-  const canDismissOutside = !['error', 'warning'].includes(variant) && dismissMode === 'outside-or-ok'
+  const canDismissOutside = variant !== 'error' && !requiresFeedbackAcknowledgement(feedback) && dismissMode === 'outside-or-ok'
   const hasUnmatchedConfirmation = (inputFields || []).some(
     (field) => field.matchValue !== null
       && String(fieldValues[field.name] ?? '') !== field.matchValue,

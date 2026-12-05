@@ -6,6 +6,13 @@ export function requiresFeedbackAcknowledgement(feedback) {
     && !(Array.isArray(feedback.inputFields) && feedback.inputFields.length))
 }
 
+export function feedbackDismissMode(feedback) {
+  // A passive warning must be acknowledged. An interactive warning keeps its
+  // explicit cancel/approval contract, including an allowed outside cancel.
+  if (feedback.variant === 'error' || requiresFeedbackAcknowledgement(feedback)) return 'ok-only'
+  return feedback.dismissMode || (feedback.variant === 'progress' ? 'blocked' : 'outside-or-ok')
+}
+
 export function selectNextFeedback(current, incoming) {
   // A passive warning/error cannot disappear due to automatic progress or success.
   // Distinct subsequent warnings/errors are queued until explicit acknowledgement.
