@@ -169,3 +169,26 @@ jobs:
           path: po-test-artifact/*
           if-no-files-found: error
           retention-days: 30
+
+  f7-owner-dispatch:
+    name: Authorize exact F7 candidate and request existing manual gate
+    if: github.event_name == 'issue_comment' && github.event.issue.pull_request != null && startsWith(github.event.comment.body, '/inhuis-f7 ')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: write
+    concurrency:
+      group: inhuis-f7-owner-command-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    steps:
+      - name: Checkout trusted default-branch event revision
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Validate owner, live PR and exact candidate before dispatch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/ci/f7_owner_comment_dispatch.py
