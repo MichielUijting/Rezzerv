@@ -1,0 +1,77 @@
+"""Read/write AH outcome contracts without a real database."""
+from datetime import datetime, timezone
+from app.services.ah_import_outcomes import _reasons, save_ah_outcome, read_ah_outcome
+
+
+class FakeResult:
+    def __init__(self, value=None):
+        self.value = value
+
+    def mappings(self):
+        return self
+
+    def first(self):
+        return self.value
+
+
+class FakeDB:
+    def __init__(self, row=None):
+        self.row = row
+        self.calls = []
+
+    def execute(self, query, params):
+        sql = str(query)
+        assert params["household_id"] == "house-a"
+        assert params["user_id"] == "user-a"
+        self.calls.append((sql, params))
+        return FakeResult(self.row)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+
+class FakeEngine:
+    def __init__(self, db):
+        self.db = db
+
+    def begin(self):
+        return self.db
+
+
+def test_private_error_text_never_persisted():
+    db = FakeDB()
+    save_ah_outcome(FakeEngine(db), "house-a", "user-a", result={
+        "receipts_new": 2, "receipts_processed": 1, "receipts_failed": 1,
+        "errors": [{"reason_code": "missing_article_lines", "error": "secret receipt"}],
+    })
+    sql, values = db.calls[0]
+    assert "ON CONFLICT (household_id,user_id)" in sql
+    assert "secret receipt" not in repr(values)
+    assert '"missing_article_lines"' in values["reasons_json"]
+    assert values["status"] == "partial"
+
+
+def test_failed_preimport_and_unknown_reason_are_sanitized():
+    db = FakeDB()
+    save_ah_outcome(FakeEngine(db), "house-a", "user-a", failure="sync_unavailable")
+    assert db.calls[0][1]["status"] == "failed"
+    assert db.calls[0][1]["receipts_processed"] is None
+    assert _reasons({"errors": [{"reason_code": "private-token"}]}, None) == [
+        {"code": "other_import_failure", "count": 1},
+    ]
+
+
+def test_read_is_personally_scoped():
+    db = FakeDB({
+        "checked_at": datetime(2026, 12, 5, tzinfo=timezone.utc),
+        "status": "partial", "receipts_new": 2,
+        "receipts_processed": 1, "receipts_failed": 1,
+        "reasons_json": '[{"code":"private-token","count":1}]',
+    })
+    outcome = read_ah_outcome(db, "house-a", "user-a")
+    assert outcome["status"] == "partial"
+    assert outcome["reasons"] == [{"code": "other_import_failure", "count": 1}]
+    assert "WHERE household_id=:household_id AND user_id=:user_id" in db.calls[0][0]

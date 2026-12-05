@@ -21,6 +21,7 @@ from app.integrations.retailer_receipts import (
     SUPPORTED_RETAILER_PROVIDERS,
     RetailerReceiptEnvelope,
 )
+from app.services.ah_import_outcomes import save_ah_outcome, read_ah_outcome
 from app.services.ah_receipt_sync_service import (
     connect_ah_account,
     count_pending_ah_receipts,
@@ -725,6 +726,14 @@ def get_retailer_pending_receipt_summary(
     }
 
 
+@router.get("/ah/import-outcome")
+def get_ah_import_outcome(authorization: Optional[str] = Header(None)):
+    """Read only the caller's latest persisted AH result, not raw receipt data."""
+    household_id, scope = _ah_account_scope(authorization)
+    with engine.connect() as conn:
+        return {"result": read_ah_outcome(conn, household_id, scope.get("user_id"))}
+
+
 @router.post("/ah/sync")
 def sync_ah_account_receipts(
     payload: AHSyncRequest,
@@ -732,7 +741,7 @@ def sync_ah_account_receipts(
 ):
     household_id, scope = _ah_account_scope(authorization)
     try:
-        return sync_ah_receipts(
+        result = sync_ah_receipts(
             engine,
             RECEIPT_STORAGE_ROOT,
             household_id=household_id,
@@ -741,6 +750,11 @@ def sync_ah_account_receipts(
             **scope,
         )
     except httpx.HTTPError as exc:
+        save_ah_outcome(engine, household_id, scope.get("user_id"), failure="sync_unavailable")
         raise HTTPException(status_code=502, detail="Albert Heijn-bonnen konden niet worden opgehaald") from exc
     except ValueError as exc:
+        save_ah_outcome(engine, household_id, scope.get("user_id"), failure="sync_failed")
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    else:
+        save_ah_outcome(engine, household_id, scope.get("user_id"), result=result)
+        return result

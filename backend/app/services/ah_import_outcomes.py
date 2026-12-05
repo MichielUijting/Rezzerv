@@ -1,0 +1,86 @@
+"""Persist only allowlisted AH import failure categories, per active owner."""
+from __future__ import annotations
+
+import json
+from sqlalchemy import text
+
+_ALLOWED = frozenset({
+    "detail_request_failed", "missing_article_lines", "missing_total_amount",
+    "receipt_not_recognized", "inactive_source", "other_validation_failure",
+    "other_import_failure", "sync_unavailable", "sync_failed",
+})
+
+
+def _identity(household_id, user_id):
+    house = str(household_id or "").strip()
+    if not house:
+        raise ValueError("Huishouden ontbreekt")
+    return {"household_id": house, "user_id": str(user_id) if user_id is not None else "__household__"}
+
+
+def _reasons(result, failure):
+    codes = {}
+    if failure:
+        code = failure if failure in _ALLOWED else "sync_failed"
+        codes[code] = 1
+    errors = result.get("errors", []) if isinstance(result, dict) else []
+    for item in errors if isinstance(errors, list) else ():
+        code = item.get("reason_code") if isinstance(item, dict) else None
+        code = code if code in _ALLOWED else "other_import_failure"
+        codes[code] = codes.get(code, 0) + 1
+    return [{"code": code, "count": count} for code, count in sorted(codes.items())]
+
+
+def save_ah_outcome(engine, household_id, user_id=None, *, result=None, failure=None):
+    if result is None and not failure:
+        raise ValueError("Importresultaat ontbreekt")
+    values = result if isinstance(result, dict) else {}
+    counts = {}
+    for key in ("receipts_new", "receipts_processed", "receipts_failed"):
+        value = values.get(key)
+        counts[key] = value if type(value) is int and value >= 0 else None
+    status = "failed" if failure else ("partial" if counts["receipts_failed"] else "completed")
+    params = {**_identity(household_id, user_id), **counts, "status": status,
+              "reasons_json": json.dumps(_reasons(values, failure), separators=(",", ":"))}
+    with engine.begin() as conn:
+        conn.execute(text("""
+            INSERT INTO retailer_ah_import_outcomes
+              (household_id,user_id,checked_at,status,receipts_new,receipts_processed,receipts_failed,reasons_json)
+            VALUES (:household_id,:user_id,CURRENT_TIMESTAMP,:status,:receipts_new,:receipts_processed,:receipts_failed,:reasons_json)
+            ON CONFLICT (household_id,user_id) DO UPDATE SET
+              checked_at=CURRENT_TIMESTAMP,status=EXCLUDED.status,
+              receipts_new=EXCLUDED.receipts_new,receipts_processed=EXCLUDED.receipts_processed,
+              receipts_failed=EXCLUDED.receipts_failed,reasons_json=EXCLUDED.reasons_json
+        """), params)
+
+
+def read_ah_outcome(conn, household_id, user_id=None):
+    row = conn.execute(text("""
+        SELECT checked_at,status,receipts_new,receipts_processed,receipts_failed,reasons_json
+        FROM retailer_ah_import_outcomes
+        WHERE household_id=:household_id AND user_id=:user_id
+    """), _identity(household_id, user_id)).mappings().first()
+    if row is None:
+        return None
+    try:
+        stored = json.loads(row["reasons_json"])
+    except (ValueError, TypeError):
+        stored = []
+    reasons = []
+    for item in stored if isinstance(stored, list) else ():
+        if not isinstance(item, dict) or type(item.get("count")) is not int:
+            continue
+        if not 0 < item["count"] <= 1000000:
+            continue
+        code = item.get("code")
+        reasons.append({"code": code if code in _ALLOWED else "other_import_failure",
+                        "count": item["count"]})
+    when = row.get("checked_at")
+    return {
+        "checked_at": when.isoformat() if when is not None else None,
+        "status": row["status"] if row["status"] in {"completed", "partial", "failed"} else "failed",
+        "receipts_new": row.get("receipts_new"),
+        "receipts_processed": row.get("receipts_processed"),
+        "receipts_failed": row.get("receipts_failed"),
+        "reasons": reasons,
+    }
