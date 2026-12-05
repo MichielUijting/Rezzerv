@@ -72,6 +72,12 @@ jobs:
           python -m py_compile scripts/ci/f7_owner_comment_dispatch.py scripts/ci/test_f7_owner_comment_dispatch.py
           python scripts/ci/test_f7_owner_comment_dispatch.py
 
+      - name: Validate owner-only Android APK dispatch and exact build identity
+        run: |
+          set -euo pipefail
+          python -m py_compile scripts/ci/apk_owner_comment_dispatch.py scripts/ci/test_apk_owner_comment_dispatch.py
+          python scripts/ci/test_apk_owner_comment_dispatch.py
+
       - name: Validate exact-candidate Full Regression evidence reuse
         shell: bash
         run: |

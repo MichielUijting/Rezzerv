@@ -26,7 +26,7 @@ PREFLIGHT = {
 }
 
 
-def authorized_request(event, repo):
+def authorized_request(event, repo, command=COMMAND):
     """Treat the GitHub-authored event as data; never evaluate comment text."""
     if not REPOSITORY.fullmatch(repo):
         raise ValueError("invalid_repository")
@@ -49,7 +49,7 @@ def authorized_request(event, repo):
     number = issue.get("number")
     if type(number) is not int or number <= 0:
         raise ValueError("invalid_pr_number")
-    match = COMMAND.fullmatch(comment.get("body") or "")
+    match = command.fullmatch(comment.get("body") or "")
     if not match:
         raise ValueError("invalid_exact_sha_command")
     return number, match.group(1)
