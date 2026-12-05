@@ -9,7 +9,6 @@ The upstream AH API is undocumented and may change without notice.
 from __future__ import annotations
 
 import base64
-import binascii
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -63,25 +62,25 @@ _RECEIPT_DETAILS_QUERY = """query FetchReceipt($id: String!) {
 
 
 _RECEIPT_PDF_QUERY = """query FetchReceiptPdf($id: String!) {
-  posReceiptPdf(id: $id)
+  posReceiptPdf(id: $id) { url }
 }"""
 _MAX_RECEIPT_PDF_BYTES = 8 * 1024 * 1024
 
 
-def _validated_pdf_data_url(value: Any) -> str | None:
-    if not isinstance(value, str):
-        return None
-    prefix = "data:application/pdf;base64,"
-    encoded = value[len(prefix):] if value.startswith(prefix) else value
-    if len(encoded) > 4 * ((_MAX_RECEIPT_PDF_BYTES + 2) // 3):
+def _allowed_pdf_download_url(value: Any) -> httpx.URL | None:
+    if not isinstance(value, str) or len(value) > 8192:
         return None
     try:
-        pdf = base64.b64decode(encoded, validate=True)
-    except (ValueError, binascii.Error):
+        url = httpx.URL(value)
+        host = url.host.lower()
+        # Only the retailer's HTTPS domain is admitted. No guessed cloud
+        # storage host, IP literal, alternate port, credentials or redirect.
+        if (url.scheme != "https" or not (host == "ah.nl" or host.endswith(".ah.nl"))
+                or url.port not in (None, 443) or url.username or url.password or url.fragment):
+            return None
+        return url
+    except (httpx.InvalidURL, ValueError):
         return None
-    if not pdf.startswith(b"%PDF-") or not pdf.rstrip().endswith(b"%%EOF") or len(pdf) > _MAX_RECEIPT_PDF_BYTES:
-        return None
-    return prefix + encoded
 
 
 @dataclass(frozen=True)
@@ -173,6 +172,34 @@ class AHReceiptClient:
         if not isinstance(data, dict):
             raise ValueError("AH API gaf geen geldig object terug")
         return data
+
+    def _download_receipt_pdf(self, value: Any) -> str | None:
+        url = _allowed_pdf_download_url(value)
+        if url is None:
+            return None
+        # The provider returns a document URL, not a base64 scalar. Build the
+        # request without inherited cookies or bearer credentials; do not
+        # follow redirects or persist the URL. Bound the decoded response.
+        request = httpx.Request("GET", url, headers={"Accept": "application/pdf"})
+        response = self._client.send(request, stream=True, auth=None, follow_redirects=False)
+        try:
+            if response.status_code != 200:
+                return None
+            if response.headers.get("content-type", "").split(";")[0].strip().lower() not in {
+                "application/pdf", "application/octet-stream",
+            }:
+                return None
+            chunks = bytearray()
+            for chunk in response.iter_bytes(chunk_size=65536):
+                if len(chunks) + len(chunk) > _MAX_RECEIPT_PDF_BYTES:
+                    return None
+                chunks.extend(chunk)
+            pdf = bytes(chunks)
+            if not pdf.startswith(b"%PDF-") or not pdf.rstrip().endswith(b"%%EOF"):
+                return None
+            return "data:application/pdf;base64," + base64.b64encode(pdf).decode("ascii")
+        finally:
+            response.close()
 
     @staticmethod
     def _session_from_token_payload(payload: dict[str, Any]) -> AHAccountSession:
@@ -363,8 +390,9 @@ class AHReceiptClient:
                     access_token=active.access_token,
                 )
                 pdf_data = pdf_response.get("data")
-                pdf_url = _validated_pdf_data_url(pdf_data.get("posReceiptPdf")) if isinstance(pdf_data, dict) and not pdf_response.get("errors") else None
-            except (httpx.HTTPError, ValueError):
+                document = pdf_data.get("posReceiptPdf") if isinstance(pdf_data, dict) and not pdf_response.get("errors") else None
+                pdf_url = self._download_receipt_pdf(document.get("url")) if isinstance(document, dict) else None
+            except (httpx.HTTPError, httpx.InvalidURL, ValueError):
                 pdf_url = None
             if pdf_url is not None:
                 receipt_payload["_sourcePdfDataUrl"] = pdf_url

@@ -387,26 +387,47 @@ def test_ah_return_payment_is_retained_and_requires_review_without_stock_line():
 
 
 def test_ah_original_pdf_is_requested_for_same_receipt_and_kept_separate():
-    import base64
     import json
     pdf = b"%PDF-1.4\nsynthetic source\n%%EOF\n"
     requests = []
     def handler(request):
+        requests.append(request)
+        if request.method == "GET":
+            assert request.url.host == "documents.ah.nl"
+            assert "authorization" not in request.headers
+            assert "cookie" not in request.headers
+            return httpx.Response(200, headers={"Content-Type": "application/pdf"}, content=pdf)
         payload = json.loads(request.content)
-        requests.append(payload)
         assert request.headers["authorization"] == "Bearer synthetic-access"
         assert payload["variables"] == {"id": "synthetic-pdf"}
         if "posReceiptPdf" in payload["query"]:
-            return httpx.Response(200, json={"data": {"posReceiptPdf": base64.b64encode(pdf).decode("ascii")}})
+            assert "posReceiptPdf(id: $id) { url }" in payload["query"]
+            return httpx.Response(200, json={"data": {"posReceiptPdf": {"url": "https://documents.ah.nl/test.pdf"}}})
         return httpx.Response(200, json={"data": {"posReceiptDetails": {"id": "synthetic-pdf", "products": [{"name": "Synthetic item", "quantity": 1, "amount": {"amount": 2}}]}}})
     client = AHReceiptClient(http_client=httpx.Client(transport=httpx.MockTransport(handler)))
     _, envelope = client.get_receipt_envelope(AHAccountSession("synthetic-access", "synthetic-refresh"), AHReceiptSummary("synthetic-pdf", "2026-01-01T10:00:00", 2))
-    assert len(requests) == 2
+    assert len(requests) == 3
     from app.services.retailer_receipt_import_service import _sanitize_envelope_and_snapshot
     sanitized, document = _sanitize_envelope_and_snapshot(envelope)
     assert document == pdf
     assert "_sourcePdfDataUrl" not in sanitized.receipt
+    assert "documents.ah.nl" not in repr(sanitized.receipt)
     assert len(sanitized.receipt["products"]) == 1
+
+
+def test_ah_pdf_url_rejects_untrusted_hosts_and_redirects():
+    from app.integrations.retailer_accounts.ah import _allowed_pdf_download_url
+    for value in (None, "http://documents.ah.nl/a.pdf", "https://ah.nl.evil.test/a.pdf",
+                  "https://127.0.0.1/a.pdf", "https://user:pass@ah.nl/a.pdf",
+                  "https://documents.ah.nl:8443/a.pdf", "https://documents.ah.nl/a.pdf#x"):
+        assert _allowed_pdf_download_url(value) is None
+    seen = []
+    def handler(request):
+        seen.append(str(request.url))
+        return httpx.Response(302, headers={"Location": "https://127.0.0.1/private"})
+    client = AHReceiptClient(http_client=httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=True))
+    assert client._download_receipt_pdf("https://documents.ah.nl/a.pdf") is None
+    assert seen == ["https://documents.ah.nl/a.pdf"]
 
 
 def test_ah_pdf_failure_does_not_discard_usable_receipt():
