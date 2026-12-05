@@ -525,6 +525,19 @@ def normalize_retailer_receipt(
     # AH discounts may be exposed separately from the product amounts. Both
     # gross and already-discounted product totals are accepted; a discrepancy
     # is reviewable rather than silently changing financial or stock lines.
+    if envelope.provider == "ah":
+        # A refund is a settlement fact, not a purchased product or a discount.
+        # Its relationship to physical returns is not established by the AH
+        # amount alone. Retain the source payload and require review rather
+        # than treating a return receipt as an ordinary approved purchase.
+        refund = payload.get("returnPayment")
+        if refund is not None:
+            refund_amount = _decimal(_mapping(refund).get("amount"))
+            if refund_amount is None or refund_amount != 0:
+                warnings.append({
+                    "code": "AH_RETURN_PAYMENT_REVIEW_REQUIRED",
+                    "message": "AH-retourbetaling vereist controle van de oorspronkelijke aankoop.",
+                })
     if envelope.provider == "ah" and not missing_line_totals:
         detail_total = _decimal(payload.get("total"))
         if detail_total is not None and abs(detail_total - grand_total) > Decimal("0.01"):
