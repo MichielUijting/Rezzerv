@@ -307,3 +307,31 @@ def test_ah_receipt_list_supports_real_offset_pagination():
     session, page = client.list_receipts(session, offset=100, limit=100)
     assert requests == [100]
     assert [row.receipt_id for row in page] == ["receipt-100"]
+
+
+def test_ah_explicit_stamps_and_discount_reconcile_through_final_parser():
+    from app.integrations.receipt_scanners.normalizer import canonical_to_receipt_parse_result
+    from app.receipt_ingestion.service_parts.receipt_result_helpers import determine_final_parse_status
+    import json
+
+    def handler(request):
+        query = json.loads(request.content)["query"]
+        assert "stamps { quantity amount { amount } }" in query
+        assert "deposit { amount }" in query
+        return httpx.Response(200, json={"data": {"posReceiptDetails": {
+            "id": "synthetic", "products": [{"id": 123, "name": "Testartikel", "quantity": 2,
+                "price": {"amount": 10}, "amount": {"amount": 20}}],
+            "discounts": [{"name": "Bonus", "amount": {"amount": -5}}],
+            "discountTotal": {"amount": 5}, "stamps": {"quantity": 30, "amount": {"amount": 3}},
+            "payments": [{"method": "PIN", "amount": {"amount": 18}}],
+        }}})
+    client = AHReceiptClient(http_client=httpx.Client(transport=httpx.MockTransport(handler)))
+    _, envelope = client.get_receipt_envelope(AHAccountSession("test", "test"), AHReceiptSummary("synthetic", "2026-01-01T10:00:00", 18))
+    canonical = normalize_retailer_receipt(envelope, scan_id="synthetic", document_sha256="a"*64)
+    assert [line.line_type for line in canonical.receipt.lines] == ["product", "loyalty"]
+    assert canonical.quality.requires_review is False
+    assert determine_final_parse_status(canonical_to_receipt_parse_result(canonical)) == "approved"
+    # An unexplained balance must not be approved even with the new fields.
+    envelope.receipt["totalAmount"] = 19
+    canonical = normalize_retailer_receipt(envelope, scan_id="synthetic", document_sha256="a"*64)
+    assert determine_final_parse_status(canonical_to_receipt_parse_result(canonical)) == "review_needed"

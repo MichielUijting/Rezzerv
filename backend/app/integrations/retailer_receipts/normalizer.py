@@ -445,6 +445,13 @@ def normalize_retailer_receipt(
     for item in raw_lines:
         if parse_weight_detail(_first(item, 'raw_text', 'rawText', 'text', 'label', 'name', 'description', 'productName', 'title')):
             item['_inhuis_unresolved_weight_detail'] = True
+    if envelope.provider == "ah":
+        # Explicit source financial components, never inferred from a residual.
+        stamps = _mapping(payload.get("stamps"))
+        stamp_amount = _decimal(stamps.get("amount"))
+        if stamp_amount is not None and stamp_amount != 0:
+            raw_lines.append({"name": "Koopzegels", "lineType": "loyalty",
+                              "quantity": stamps.get("quantity"), "lineTotal": stamp_amount})
     lines = [_normalize_line(item, index, provider=envelope.provider) for index, item in enumerate(raw_lines, start=1)]
     grand_total = _total(payload, lines)
 
@@ -508,7 +515,7 @@ def normalize_retailer_receipt(
     if envelope.provider == "ah" and not missing_line_totals:
         product_total = sum(
             (line.line_total for line in lines
-             if line.line_type in {"product", "deposit"} and line.line_total is not None),
+             if line.line_type in {"product", "deposit", "loyalty"} and line.line_total is not None),
             Decimal("0"),
         )
         applied_discount = abs(discount_total) if discount_total is not None else Decimal("0")

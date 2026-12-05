@@ -118,6 +118,8 @@ def _receipt_result_line_discount_sum(lines: list[dict[str, Any]] | None) -> Dec
 
 
 def _receipt_result_net_sum(parse_result: ReceiptParseResult) -> Decimal:
+    if (parse_result.parser_diagnostics or {}).get("ah_financial_source") is True:
+        return _receipt_result_line_sum(parse_result.lines) - abs(_result_decimal(parse_result.discount_total))
     return (
         _receipt_result_line_sum(parse_result.lines)
         + _receipt_result_line_discount_sum(parse_result.lines)
@@ -224,6 +226,14 @@ def determine_final_parse_status(parse_result: ReceiptParseResult) -> str:
         return 'review_needed'
 
     total_diff = _receipt_result_total_diff(parse_result)
+    if (parse_result.parser_diagnostics or {}).get('ah_financial_source') is True:
+        if (parse_result.parser_diagnostics or {}).get('ah_financial_review') is not False:
+            return 'review_needed'
+        # The AH source may already contain net product amounts. The canonical
+        # reconciliation checks both conventions, but never invents amounts.
+        if total_diff is not None:
+            total_diff = min(total_diff, abs(_receipt_result_line_sum(lines) - _result_decimal(parse_result.total_amount)))
+        return 'approved' if total_diff is not None and total_diff <= Decimal('0.01') else 'review_needed'
 
     # Strong financial acceptance for ordinary receipt extraction.
     if total_diff is not None and total_diff <= Decimal('0.02') and len(lines) >= 1:

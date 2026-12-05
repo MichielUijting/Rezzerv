@@ -87,6 +87,12 @@ def canonical_to_receipt_parse_result(value: CanonicalReceiptV1) -> ReceiptParse
         lines.append(legacy_line)
 
     parser_diagnostics = getattr(value, "_legacy_parser_diagnostics", None)
+    if value.provider.code == "retailer-ah":
+        parser_diagnostics = dict(parser_diagnostics or summarize_lines_parser_diagnostics(lines))
+        parser_diagnostics["ah_financial_source"] = True
+        # Preserve source quality at the legacy boundary; no financial acceptance
+        # based on a contradictory canonical warning.
+        parser_diagnostics["ah_financial_review"] = bool(value.quality is None or value.quality.requires_review)
     canonical_parse_status = "review_needed"
     if value.quality is not None and value.quality.requires_review is False:
         canonical_parse_status = "approved"

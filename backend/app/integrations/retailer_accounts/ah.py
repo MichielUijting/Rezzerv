@@ -41,8 +41,20 @@ _RECEIPT_DETAILS_QUERY = """query FetchReceipt($id: String!) {
       name
       price { amount }
       amount { amount }
+      deposit { amount }
+      packageTax { name amount currency }
+      weight { amount unit }
     }
-    discounts { name amount { amount } }
+    discounts { type name amount { amount } }
+    discountTotal { amount }
+    discountPersonal { amount { amount } }
+    subtotalProducts { quantity amount { amount } }
+    subtotalDiscount { amount }
+    total { amount }
+    stamps { quantity amount { amount } }
+    returnPayment { method amount { amount } }
+    change { amount }
+    giftCards { activations { price { amount } status } }
     payments { method amount { amount } }
   }
 }"""
@@ -262,6 +274,7 @@ class AHReceiptClient:
                     "unitPrice": unit_price.get("amount") if isinstance(unit_price, dict) else None,
                     "lineTotal": amount.get("amount") if isinstance(amount, dict) else None,
                     "retailerSku": row.get("id"),
+                    **{key: row[key] for key in ("deposit", "packageTax", "weight") if key in row},
                 }
             )
 
@@ -299,7 +312,11 @@ class AHReceiptClient:
                 "payments_count": len(details.get("payments")) if isinstance(details.get("payments"), list) else 0,
             }
 
+        source_discount = details.get("discountTotal")
+        if isinstance(source_discount, dict) and source_discount.get("amount") is not None:
+            discount_total = source_discount["amount"]
         receipt_payload: dict[str, Any] = {
+            **{key: details[key] for key in ("stamps", "subtotalProducts", "subtotalDiscount", "discountPersonal", "total", "returnPayment", "change", "giftCards") if key in details},
             "id": str(details.get("id")),
             "dateTime": summary.date_time,
             "totalAmount": summary.total_amount,
