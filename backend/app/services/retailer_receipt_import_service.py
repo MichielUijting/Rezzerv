@@ -422,14 +422,27 @@ def import_retailer_receipt(
         )
         if refreshed is not None:
             result = refreshed
-    preview_stored = _store_source_preview(
-        engine,
-        receipt_storage_root,
-        raw_receipt_id=result.get("raw_receipt_id"),
-        snapshot_bytes=snapshot_bytes,
-        household_id=household_id,
-        source_id=source.get("id"),
-        filename=filename,
+    is_ah = sanitized_envelope.provider == "ah"
+    is_pdf = bool(snapshot_bytes and snapshot_bytes.startswith(b"%PDF-"))
+    try:
+        preview_stored = _store_source_preview(
+            engine,
+            receipt_storage_root,
+            raw_receipt_id=result.get("raw_receipt_id"),
+            snapshot_bytes=snapshot_bytes,
+            household_id=household_id,
+            source_id=source.get("id"),
+            filename=filename,
+        )
+    except OSError:
+        if not (is_ah and is_pdf):
+            raise
+        # The canonical receipt was already imported. Do not retry its
+        # ingestion merely because optional source-document storage failed.
+        preview_stored = False
+    pdf_status = (
+        "stored" if is_pdf and preview_stored else
+        "storage_failed" if is_pdf else "unavailable"
     )
     return {
         **result,
@@ -437,4 +450,5 @@ def import_retailer_receipt(
         "external_receipt_id": sanitized_envelope.external_receipt_id,
         "source_id": source.get("id"),
         "source_preview_stored": preview_stored,
+        **({"source_pdf_status": pdf_status} if is_ah else {}),
     }

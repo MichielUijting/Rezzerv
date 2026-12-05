@@ -75,3 +75,26 @@ def test_read_is_personally_scoped():
     assert outcome["status"] == "partial"
     assert outcome["reasons"] == [{"code": "other_import_failure", "count": 1}]
     assert "WHERE household_id=:household_id AND user_id=:user_id" in db.calls[0][0]
+
+
+def test_pdf_outcomes_are_separate_from_import_errors_and_empty_sync_preserves_evidence():
+    db = FakeDB()
+    save_ah_outcome(FakeEngine(db), "house-a", "user-a", result={
+        "receipts_new": 3, "receipts_processed": 3, "receipts_failed": 0,
+        "receipts": [
+            {"ingest": {"source_pdf_status": "stored"}},
+            {"ingest": {"source_pdf_status": "unavailable"}},
+            {"ingest": {"source_pdf_status": "storage_failed"}},
+        ],
+    })
+    sql, values = db.calls[0]
+    assert values["status"] == "completed"
+    assert '"pdf_storage_failed"' in values["reasons_json"]
+    assert '"pdf_unavailable"' in values["reasons_json"]
+    assert '"pdf_stored"' in values["reasons_json"]
+    assert "WHERE NOT (" in sql
+    assert "COALESCE(EXCLUDED.receipts_new, -1) = 0" in sql
+    db.row = {**values, "checked_at": datetime(2026, 12, 5, tzinfo=timezone.utc)}
+    outcome = read_ah_outcome(db, "house-a", "user-a")
+    assert outcome["reasons"] == []
+    assert outcome["source_pdf"] == {"stored": 1, "unavailable": 1, "storage_failed": 1}

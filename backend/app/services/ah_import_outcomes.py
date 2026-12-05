@@ -9,6 +9,7 @@ _ALLOWED = frozenset({
     "receipt_not_recognized", "inactive_source", "other_validation_failure",
     "other_import_failure", "sync_unavailable", "sync_failed",
 })
+_PDF_CODES = frozenset({"pdf_stored", "pdf_unavailable", "pdf_storage_failed"})
 
 
 def _identity(household_id, user_id):
@@ -26,8 +27,15 @@ def _reasons(result, failure):
     errors = result.get("errors", []) if isinstance(result, dict) else []
     for item in errors if isinstance(errors, list) else ():
         code = item.get("reason_code") if isinstance(item, dict) else None
-        code = code if code in _ALLOWED else "other_import_failure"
+        code = code if isinstance(code, str) and code in _ALLOWED else "other_import_failure"
         codes[code] = codes.get(code, 0) + 1
+    receipts = result.get("receipts", []) if isinstance(result, dict) else []
+    for item in receipts if isinstance(receipts, list) else ():
+        ingest = item.get("ingest") if isinstance(item, dict) else None
+        status = ingest.get("source_pdf_status") if isinstance(ingest, dict) else None
+        code = "pdf_" + status if isinstance(status, str) else None
+        if code in _PDF_CODES:
+            codes[code] = codes.get(code, 0) + 1
     return [{"code": code, "count": count} for code, count in sorted(codes.items())]
 
 
@@ -51,6 +59,12 @@ def save_ah_outcome(engine, household_id, user_id=None, *, result=None, failure=
               checked_at=CURRENT_TIMESTAMP,status=EXCLUDED.status,
               receipts_new=EXCLUDED.receipts_new,receipts_processed=EXCLUDED.receipts_processed,
               receipts_failed=EXCLUDED.receipts_failed,reasons_json=EXCLUDED.reasons_json
+            WHERE NOT (
+                EXCLUDED.status = 'completed'
+                AND COALESCE(EXCLUDED.receipts_new, -1) = 0
+                AND COALESCE(EXCLUDED.receipts_processed, -1) = 0
+                AND COALESCE(EXCLUDED.receipts_failed, -1) = 0
+            )
         """), params)
 
 
@@ -67,13 +81,17 @@ def read_ah_outcome(conn, household_id, user_id=None):
     except (ValueError, TypeError):
         stored = []
     reasons = []
+    pdf_counts = {}
     for item in stored if isinstance(stored, list) else ():
         if not isinstance(item, dict) or type(item.get("count")) is not int:
             continue
         if not 0 < item["count"] <= 1000000:
             continue
         code = item.get("code")
-        reasons.append({"code": code if code in _ALLOWED else "other_import_failure",
+        if isinstance(code, str) and code in _PDF_CODES:
+            pdf_counts[code.removeprefix("pdf_")] = item["count"]
+            continue
+        reasons.append({"code": code if isinstance(code, str) and code in _ALLOWED else "other_import_failure",
                         "count": item["count"]})
     when = row.get("checked_at")
     return {
@@ -83,4 +101,8 @@ def read_ah_outcome(conn, household_id, user_id=None):
         "receipts_processed": row.get("receipts_processed"),
         "receipts_failed": row.get("receipts_failed"),
         "reasons": reasons,
+        # No counts from older versions means not measured, not zero.
+        "source_pdf": ({key: pdf_counts.get(key, 0)
+                        for key in ("stored", "unavailable", "storage_failed")}
+                       if pdf_counts else None),
     }

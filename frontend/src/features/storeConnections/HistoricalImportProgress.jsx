@@ -34,7 +34,7 @@ export default function HistoricalImportProgress({ summary, loading, error, onRe
       setAhOutcome(previous => ({ ...previous, error: 'Het laatste AH-importresultaat kon niet worden opgehaald.' }))
     }
   }
-  useEffect(() => { void refreshAhOutcome() }, [])
+  useEffect(() => { void refreshAhOutcome() }, [summary])
   async function recalculateHistoricalStock() {
     setRecalculation({ busy: true, message: '', error: '' })
     try {
@@ -132,12 +132,20 @@ export default function HistoricalImportProgress({ summary, loading, error, onRe
               <strong>{row.name}</strong>
               {row.code === 'ah' && ahOutcome.result ? (
                 <div data-testid="historical-import-ah-outcome" style={{ display: 'grid', rowGap: '4px' }}>
-                  <span>Laatste AH-import: {ahOutcome.result.checked_at || 'tijdstip onbekend'};
+                  <span>Laatste AH-import met resultaat: {ahOutcome.result.checked_at || 'tijdstip onbekend'};
                     {' '}{ahOutcome.result.status === 'completed' ? 'afgerond'
                       : ahOutcome.result.status === 'partial' ? 'gedeeltelijk gelukt' : 'mislukt'}.
                     {' '}Nieuwe bonnen: {historyCount(ahOutcome.result.receipts_new)};
                     {' '}verwerkt: {historyCount(ahOutcome.result.receipts_processed)};
                     {' '}mislukt: {historyCount(ahOutcome.result.receipts_failed)}.</span>
+                  {ahOutcome.result.source_pdf ? (
+                    <span data-testid="historical-import-ah-pdf-outcome">
+                      Originele AH-PDF bij deze import: opgeslagen {historyCount(ahOutcome.result.source_pdf.stored)};
+                      {' '}niet ontvangen {historyCount(ahOutcome.result.source_pdf.unavailable)};
+                      {' '}opslag niet bevestigd {historyCount(ahOutcome.result.source_pdf.storage_failed)}.
+                      {' '}Een ontbrekende PDF betekent niet dat de aankoop ontbreekt.
+                    </span>
+                  ) : null}
                   {ahOutcome.result.reasons?.length > 0 ? (
                     <span>Blijvend vastgelegde foutcategorieën: {ahOutcome.result.reasons.map(item =>
                       (AH_REASON_LABELS[item.code] || AH_REASON_LABELS.other_import_failure) +
