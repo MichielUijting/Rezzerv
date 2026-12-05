@@ -20,6 +20,10 @@ from app.integrations.receipt_scanners.adapters.rezzerv_legacy import _canonical
 MAX_BYTES = 8 * 1024 * 1024
 MAX_RECEIPTS = 5000
 MAX_LINES = 2000
+_SOURCE_REASONS = frozenset({
+    "outside_storage", "missing_or_oversized_source", "oversized_source",
+    "source_hash_mismatch", "source_not_ah", "invalid_pdf", "pdf_text_unavailable",
+})
 
 
 def _number(value):
@@ -192,7 +196,8 @@ def audit(conn, *, household_id, roots, parse_pdf):
                     for line in lines))
         except (ValueError, OSError, TypeError, KeyError) as exc:
             # Do not disclose raw paths, credentials, PDF text or parser errors.
-            result = {"status": "not_comparable", "reasons": ["source_or_parse_unverified"]}
+            code = str(exc) if isinstance(exc, ValueError) and str(exc) in _SOURCE_REASONS else "source_or_parse_unverified"
+            result = {"status": "not_comparable", "reasons": [code]}
         counts[result["status"]] += 1
         if result["status"] != "conditional_match":
             exceptions.append({"receipt_id": str(row["id"]), "purchase_date": str(row["purchase_at"] or "")[:10], **result})
@@ -233,8 +238,10 @@ def main():
                 raise ValueError("invalid household choice")
             # Existing runtime's data directory and configured retailer root.
             roots = (Path("/app/data"), Path(os.getenv("RETAILER_RECEIPT_STORAGE_ROOT", "/app/data/retailer-receipts/raw")))
-            report = audit(conn, household_id=choices[index - 1]["id"], roots=roots,
-                           parse_pdf=parse_pdf)
+            selected = choices[index - 1]
+            report = audit(conn, household_id=selected["id"], roots=roots, parse_pdf=parse_pdf)
+            report["household_name"] = selected["name"]
+            report["runtime_receipt_count"] = selected["receipts"]
             conn.rollback()
         print(json.dumps(report, ensure_ascii=False, indent=2))
     except Exception:
