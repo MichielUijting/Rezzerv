@@ -87,7 +87,7 @@ def canonical_to_receipt_parse_result(value: CanonicalReceiptV1) -> ReceiptParse
         lines.append(legacy_line)
 
     parser_diagnostics = getattr(value, "_legacy_parser_diagnostics", None)
-    if value.provider.code == "retailer-ah":
+    if value.provider is not None and value.provider.code == "retailer-ah":
         parser_diagnostics = dict(parser_diagnostics or summarize_lines_parser_diagnostics(lines))
         parser_diagnostics["ah_financial_source"] = True
         # Preserve source quality at the legacy boundary; no financial acceptance
@@ -105,7 +105,12 @@ def canonical_to_receipt_parse_result(value: CanonicalReceiptV1) -> ReceiptParse
         store_branch=receipt.store.branch_name,
         purchase_at=_purchase_at_from_canonical(value),
         total_amount=_to_decimal(receipt.totals.grand_total),
-        discount_total=_to_decimal(receipt.totals.discount_total),
+        # Persist the legacy signed discount convention for AH as well; the
+        # receipt status authority and review recomputation consume this value.
+        discount_total=(-abs(_to_decimal(receipt.totals.discount_total))
+                        if value.provider is not None and value.provider.code == "retailer-ah"
+                        and receipt.totals.discount_total is not None
+                        else _to_decimal(receipt.totals.discount_total)),
         currency=receipt.transaction.currency or "EUR",
         lines=lines,
         parser_diagnostics=parser_diagnostics or summarize_lines_parser_diagnostics(lines),

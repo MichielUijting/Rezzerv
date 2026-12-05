@@ -335,3 +335,28 @@ def test_ah_explicit_stamps_and_discount_reconcile_through_final_parser():
     envelope.receipt["totalAmount"] = 19
     canonical = normalize_retailer_receipt(envelope, scan_id="synthetic", document_sha256="a"*64)
     assert determine_final_parse_status(canonical_to_receipt_parse_result(canonical)) == "review_needed"
+
+
+def test_ah_explicit_financial_components_keep_stock_and_discount_contracts():
+    from app.integrations.retailer_receipts import RetailerReceiptEnvelope
+    from app.integrations.receipt_scanners.normalizer import canonical_to_receipt_parse_result
+    from app.receipt_ingestion.receipt_line_semantics import derive_receipt_line_semantics
+    from app.receipt_ingestion.service_parts.receipt_result_helpers import determine_final_parse_status
+    from decimal import Decimal
+    envelope = RetailerReceiptEnvelope(provider="ah", external_receipt_id="synthetic-financial", receipt={
+        "dateTime": "2026-01-01T10:00:00", "totalAmount": 11.55,
+        "total": {"amount": 11.55}, "discountTotal": 1,
+        "products": [{"name": "Synthetic product", "quantity": 2, "lineTotal": 10,
+                      "deposit": {"amount": 0.5}, "packageTax": {"amount": 0.05}}],
+        "stamps": {"quantity": 20, "amount": {"amount": 2}},
+    })
+    canonical = normalize_retailer_receipt(envelope, scan_id="synthetic", document_sha256="b"*64)
+    result = canonical_to_receipt_parse_result(canonical)
+    assert result.discount_total == Decimal("-1")
+    assert [line["line_type"] for line in result.lines] == ["product", "deposit", "fee", "loyalty"]
+    assert [derive_receipt_line_semantics(line)["inventory_eligible"] for line in result.lines] == [True, False, False, False]
+    assert result.lines[-1]["unit_price"] == 0.1
+    assert determine_final_parse_status(result) == "approved"
+    envelope.receipt["total"] = {"amount": 12}
+    result = canonical_to_receipt_parse_result(normalize_retailer_receipt(envelope, scan_id="synthetic", document_sha256="b"*64))
+    assert determine_final_parse_status(result) == "review_needed"
