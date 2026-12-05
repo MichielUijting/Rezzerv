@@ -1,0 +1,127 @@
+"""Read/write AH outcome contracts without a real database."""
+from datetime import datetime, timezone
+from app.services.ah_import_outcomes import _reasons, save_ah_outcome, read_ah_outcome
+
+
+class FakeResult:
+    def __init__(self, value=None):
+        self.value = value
+
+    def mappings(self):
+        return self
+
+    def first(self):
+        return self.value
+
+
+class FakeDB:
+    def __init__(self, row=None):
+        self.row = row
+        self.calls = []
+
+    def execute(self, query, params):
+        sql = str(query)
+        assert params["household_id"] == "house-a"
+        assert params["user_id"] == "user-a"
+        self.calls.append((sql, params))
+        return FakeResult(self.row)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+
+class FakeEngine:
+    def __init__(self, db):
+        self.db = db
+
+    def begin(self):
+        return self.db
+
+
+def test_private_error_text_never_persisted():
+    db = FakeDB()
+    save_ah_outcome(FakeEngine(db), "house-a", "user-a", result={
+        "receipts_new": 2, "receipts_processed": 1, "receipts_failed": 1,
+        "errors": [{"reason_code": "missing_article_lines", "error": "secret receipt"}],
+    })
+    sql, values = db.calls[0]
+    assert "ON CONFLICT (household_id,user_id)" in sql
+    assert "secret receipt" not in repr(values)
+    assert '"missing_article_lines"' in values["reasons_json"]
+    assert values["status"] == "partial"
+
+
+def test_failed_preimport_and_unknown_reason_are_sanitized():
+    db = FakeDB()
+    save_ah_outcome(FakeEngine(db), "house-a", "user-a", failure="sync_unavailable")
+    assert db.calls[0][1]["status"] == "failed"
+    assert db.calls[0][1]["receipts_processed"] is None
+    assert _reasons({"errors": [{"reason_code": "private-token"}]}, None) == [
+        {"code": "other_import_failure", "count": 1},
+    ]
+
+
+def test_read_is_personally_scoped():
+    db = FakeDB({
+        "checked_at": datetime(2026, 12, 5, tzinfo=timezone.utc),
+        "status": "partial", "receipts_new": 2,
+        "receipts_processed": 1, "receipts_failed": 1,
+        "reasons_json": '[{"code":"private-token","count":1}]',
+    })
+    outcome = read_ah_outcome(db, "house-a", "user-a")
+    assert outcome["status"] == "partial"
+    assert outcome["reasons"] == [{"code": "other_import_failure", "count": 1}]
+    assert "WHERE household_id=:household_id AND user_id=:user_id" in db.calls[0][0]
+
+
+def test_pdf_outcomes_are_separate_from_import_errors_and_empty_sync_preserves_evidence():
+    db = FakeDB()
+    save_ah_outcome(FakeEngine(db), "house-a", "user-a", result={
+        "receipts_new": 3, "receipts_processed": 3, "receipts_failed": 0,
+        "receipts": [
+            {"ingest": {"source_pdf_status": "stored"}},
+            {"ingest": {"source_pdf_status": "unavailable"}},
+            {"ingest": {"source_pdf_status": "storage_failed"}},
+        ],
+    })
+    sql, values = db.calls[0]
+    assert values["status"] == "completed"
+    assert '"pdf_storage_failed"' in values["reasons_json"]
+    assert '"pdf_unavailable"' in values["reasons_json"]
+    assert '"pdf_stored"' in values["reasons_json"]
+    assert "WHERE NOT (" in sql
+    assert "COALESCE(EXCLUDED.receipts_new, -1) = 0" in sql
+    db.row = {**values, "checked_at": datetime(2026, 12, 5, tzinfo=timezone.utc)}
+    outcome = read_ah_outcome(db, "house-a", "user-a")
+    assert outcome["reasons"] == []
+    assert outcome["source_pdf"] == {"stored": 1, "unavailable": 1, "storage_failed": 1}
+
+
+def test_diagnostic_failure_does_not_escape_or_log_private_details(monkeypatch, caplog):
+    from app.services import ah_import_outcomes as service
+    def broken(*args, **kwargs):
+        raise RuntimeError("private account and receipt details")
+    monkeypatch.setattr(service, "save_ah_outcome", broken)
+    assert service.try_save_ah_outcome(object(), "house-a", "user-a", result={}) is False
+    assert "AH import outcome could not be persisted" in caplog.text
+    assert "private account" not in caplog.text
+
+
+def test_backfill_only_is_separate_and_retains_previous_import_evidence():
+    db = FakeDB()
+    save_ah_outcome(FakeEngine(db), "house-a", "user-a", result={
+        "receipts_new": 0, "receipts_processed": 0, "receipts_failed": 0,
+        "source_pdf_backfill": {"stored": 2, "unavailable": 1, "storage_failed": 0},
+    })
+    sql, values = db.calls[0]
+    assert values["backfill_only"] is True
+    assert values["has_backfill"] is True
+    assert "CASE WHEN :backfill_only THEN retailer_ah_import_outcomes.status" in sql
+    db.row = {**values, "checked_at": datetime(2026, 12, 5, tzinfo=timezone.utc)}
+    outcome = read_ah_outcome(db, "house-a", "user-a")
+    assert outcome["source_pdf_backfill"] == {"stored": 2, "unavailable": 1, "storage_failed": 0}
+    assert outcome["source_pdf"] is None
+    assert outcome["reasons"] == []

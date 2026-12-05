@@ -105,7 +105,8 @@ def _spaarzegels_transaction_rows(conn, receipt_table_id: str) -> list[dict[str,
                 TRIM(COALESCE(CAST(rtl.quantity AS TEXT), '') || ' ' || COALESCE(CAST(rtl.unit AS TEXT), '')) AS quantity_label,
                 rtl.quantity,
                 rtl.unit_price,
-                rtl.line_total
+                rtl.line_total,
+                rtl.line_role
             FROM receipt_table_lines rtl
             JOIN receipt_tables rt ON rt.id = rtl.receipt_table_id
             WHERE rtl.receipt_table_id = :receipt_table_id
@@ -120,7 +121,7 @@ def _spaarzegels_transaction_rows(conn, receipt_table_id: str) -> list[dict[str,
         row_data = dict(row)
         line_total_text = _amount_text(row_data.get("line_total"))
         unit_price_text = _amount_text(row_data.get("unit_price"))
-        if not is_spaarzegels_flow_excluded({
+        if row_data.get("line_role") != "loyalty" and not is_spaarzegels_flow_excluded({
             "receipt_line_text": row_data.get("raw_label") or row_data.get("normalized_label"),
             "raw_label": row_data.get("raw_label"),
             "normalized_label": row_data.get("normalized_label"),

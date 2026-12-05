@@ -109,6 +109,103 @@ test('new-account invitation UI posts only to invitation-specific registration',
 })
 
 
+test('invitation registration refuses onboarding when the new server session belongs to another user', async ({ page }) => {
+  const token = 'session-mismatch-invitation'
+  await page.route('**/api/household/invitations/accept/' + token, route => route.fulfill({
+    json: { household_name: 'Samen thuis', account_exists: false, authenticated: false, authenticated_email_matches: false },
+  }))
+  await page.route('**/api/household/invitations/accept/' + token + '/register', route => route.fulfill({
+    status: 201,
+    json: { store_onboarding_required: true, user_id: 'invited-user', active_household_id: 'invited-household' },
+  }))
+  await page.route('**/api/session', route => route.fulfill({
+    json: { user_id: 'other-user', context_type: 'regular', active_household_id: 'invited-household', role: 'member' },
+  }))
+  await page.goto('/uitnodiging/' + token)
+  await page.getByTestId('invitation-register-email').fill('new-invitee@example.com')
+  await page.getByTestId('invitation-register-password').fill('NewPersonPassword123')
+  await page.getByTestId('invitation-register-password-repeat').fill('NewPersonPassword123')
+  await page.getByTestId('invitation-register-submit').click()
+  await expect(page.getByTestId('invitation-error')).toContainText('sessie kon niet worden bevestigd')
+  await expect(page).toHaveURL(new RegExp('/uitnodiging/' + token + '$'))
+  await expect(page.getByTestId('store-onboarding-selection')).toHaveCount(0)
+})
+
+async function mockInvitedOnboardingApi(page, { failStoreReads = 0, failProfileReads = 0 } = {}) {
+  let storeReads = 0
+  let profileReads = 0
+  let storeRecovered = false
+  let profileRecovered = false
+  // Only test routing and rendering; the separate PostgreSQL P0 authority
+  // exercises actual registration, cookies, memberships and personal scope.
+  await page.route('**/api/**', route => route.fulfill({ json: {} }))
+  await page.route('**/api/session', route => route.fulfill({
+    json: { user_id: 'invited-user', email: 'invited@example.com', context_type: 'regular',
+      active_household_id: 'invited-house', role: 'member' },
+  }))
+  await page.route('**/api/onboarding', route => {
+    profileReads += 1
+    if (failProfileReads && !profileRecovered) return route.fulfill({
+      status: 503, json: { detail: 'Tijdelijke fout bij onboardingstatus' },
+    })
+    return route.fulfill({ json: { onboarding_status: 'completed', can_manage: false } })
+  })
+  await page.route('**/api/onboarding/stores', route => {
+    storeReads += 1
+    if (failStoreReads && !storeRecovered) return route.fulfill({
+      status: 503, json: { detail: 'Tijdelijke fout bij winkelkeuze' },
+    })
+    return route.fulfill({
+      json: { available: true, personal: true, pending: true, selected: [], results: {} },
+    })
+  })
+  await page.route('**/api/household', route => route.fulfill({
+    json: { id: 'invited-house', naam: 'Samen thuis' },
+  }))
+  await page.route('**/api/store-providers', route => route.fulfill({ json: [] }))
+  await page.route('**/api/receipts/retailers/ah/status', route => route.fulfill({
+    json: { connected: false, persistence: 'encrypted_database' },
+  }))
+  await page.route('**/api/receipts/retailers/lidl/import-window', route => route.fulfill({
+    json: { from_date: '2026-01-01' },
+  }))
+  await page.route('**/api/receipts/retailers/last-updated', route => route.fulfill({
+    json: { dates: {} },
+  }))
+  return {
+    counts: () => ({ storeReads, profileReads }),
+    restoreStore: () => { storeRecovered = true },
+    restoreProfile: () => { profileRecovered = true },
+  }
+}
+
+test('failed retailer progress read shows retry instead of falsely ending onboarding', async ({ page }) => {
+  const api = await mockInvitedOnboardingApi(page, { failStoreReads: 1 })
+  await page.goto('/onboarding/winkels')
+  await expect(page.getByTestId('store-onboarding-route-error')).toContainText('Tijdelijke fout bij winkelkeuze')
+  await expect(page).toHaveURL(/\/onboarding\/winkels$/)
+  await expect(page.getByTestId('store-onboarding-unavailable')).toHaveCount(0)
+  api.restoreStore()
+  await page.getByTestId('store-onboarding-route-retry').click()
+  await expect(page.getByTestId('store-onboarding-selection')).toBeVisible()
+  for (const retailer of ['ah', 'jumbo', 'lidl']) {
+    await expect(page.getByTestId('onboarding-select-' + retailer)).toBeVisible()
+  }
+  expect(api.counts().storeReads).toBeGreaterThanOrEqual(2)
+})
+
+test('temporary household onboarding lookup failure preserves the active member session', async ({ page }) => {
+  const api = await mockInvitedOnboardingApi(page, { failProfileReads: 1 })
+  await page.goto('/onboarding/winkels')
+  await expect(page.getByTestId('onboarding-status-load-error')).toContainText('Tijdelijke fout bij onboardingstatus')
+  await expect(page).toHaveURL(/\/onboarding\/winkels$/)
+  api.restoreProfile()
+  await page.getByTestId('onboarding-status-load-error').getByRole('button', { name: 'Opnieuw proberen' }).click()
+  await expect(page.getByTestId('store-onboarding-selection')).toBeVisible()
+  await expect(page.getByTestId('store-onboarding-unavailable')).toHaveCount(0)
+  expect(api.counts().profileReads).toBeGreaterThanOrEqual(2)
+})
+
 test('standalone startup resumes only a valid prepared invitation', async ({ page }) => {
   const token = 'a'.repeat(43)
   await page.addInitScript(() => {
@@ -125,4 +222,31 @@ test('standalone startup resumes only a valid prepared invitation', async ({ pag
   await expect(page.getByTestId('invitation-household-readonly')).toHaveValue('Samen thuis')
   await expect(page.getByTestId('invitation-register-form')).toBeVisible()
   await expect(page.getByTestId('invitation-already-installed')).toBeVisible()
+})
+
+
+test('compact invitation keeps browser registration available and reveals install steps only after consent', async ({ page }) => {
+  const token = 'compact-install-invitation'
+  let prepareCalls = 0
+  await page.addInitScript(() => {
+    Object.defineProperty(window, 'isSecureContext', { configurable: true, value: true })
+  })
+  await page.route('**/api/household/invitations/accept/' + token, route => route.fulfill({
+    json: { household_name: 'Samen thuis', account_exists: false, authenticated: false },
+  }))
+  await page.route('**/api/household/invitations/accept/' + token + '/prepare-install', route => {
+    prepareCalls += 1
+    expect(route.request().method()).toBe('POST')
+    expect(route.request().headers()['x-inhuis-install']).toBe('1')
+    return route.fulfill({ json: { ok: true } })
+  })
+  await page.goto('/uitnodiging/' + token)
+  await expect(page.getByTestId('invitation-register-form')).toBeVisible()
+  await expect(page.getByTestId('invitation-install-resume-hint')).toHaveCount(0)
+  await expect(page.getByTestId('invitation-install-manual')).toHaveCount(0)
+  expect(prepareCalls).toBe(0)
+  await page.getByTestId('invitation-prepare-install').click()
+  await expect(page.getByTestId('invitation-install-resume-hint')).toBeVisible()
+  await expect(page.getByTestId('invitation-register-form')).toBeVisible()
+  expect(prepareCalls).toBe(1)
 })

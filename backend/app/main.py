@@ -13748,6 +13748,15 @@ def save_household_consumable_review(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+def can_edit_household_prediction_days(context: dict) -> bool:
+    # The session's role is authoritative; display_role is a legacy UI label
+    # (a regular member is displayed as "lid", not "member").
+    return (
+        str(context.get("active_household_id") or "") not in {"", "0"}
+        and context.get("role") in {"admin", "member", "advanced_member"}
+    )
+
+
 @app.get("/api/household/almost-out-settings")
 def get_household_almost_out_settings_endpoint(authorization: Optional[str] = Header(None)):
     context = require_household_context(authorization)
@@ -13762,7 +13771,7 @@ def get_household_almost_out_settings_endpoint(authorization: Optional[str] = He
         'shopping_days': int(settings.get('shopping_days') or 0),
         'policy_mode': normalize_almost_out_policy_mode(settings.get('policy_mode')),
         'is_household_admin': is_household_admin,
-        'can_edit_prediction_days': household_id != '0' and context['display_role'] in ('admin', 'member'),
+        'can_edit_prediction_days': can_edit_household_prediction_days(context),
     }
 
 
@@ -13781,7 +13790,7 @@ class HouseholdPredictionTermUpdateRequest(BaseModel):
 def update_household_prediction_term(payload: HouseholdPredictionTermUpdateRequest, authorization: Optional[str] = Header(None)):
     context = require_household_context(authorization)
     household_id = str(context['active_household_id'])
-    if household_id == "0" or context['display_role'] not in ('admin', 'member'):
+    if not can_edit_household_prediction_days(context):
         raise HTTPException(status_code=403, detail="Regulier huishoudlid vereist")
     with engine.begin() as conn:
         conn.execute(text("""

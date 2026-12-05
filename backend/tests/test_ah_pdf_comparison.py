@@ -1,0 +1,110 @@
+from types import SimpleNamespace
+from app.maintenance.ah_pdf_comparison import compare_parsed_pdf
+
+
+def line(name="Melk", amount=2, **kw):
+    return {"line_type": "product", "raw_label": name, "quantity": 1,
+            "unit": "stuk", "unit_price": amount, "line_total": amount, **kw}
+
+
+def parsed(lines, total=2, discount=None):
+    return SimpleNamespace(is_receipt=True, lines=lines, store_name="Albert Heijn",
+                           total_amount=total, discount_total=discount, parse_status="parsed")
+
+
+def test_exact_observations_are_conditional_not_full_proof():
+    report = compare_parsed_pdf(parsed([line()]), [line()], stored_total=2, stored_discount=None)
+    assert report["status"] == "conditional_match"
+    assert report["differences"] == {}
+    assert "parser_comparison_not_full_source_proof" in report["reasons"]
+
+
+def test_repeated_lines_are_not_collapsed_and_financial_is_separate():
+    deposit = line("Statiegeld", .25, line_type="deposit")
+    report = compare_parsed_pdf(parsed([line(), line(), deposit], total=4.25),
+                                [line()], stored_total=2, stored_discount=None)
+    assert report["status"] == "review_difference"
+    assert report["differences"]["products"]["pdf_only"][0]["occurrences"] == 1
+    assert report["differences"]["financial_or_loyalty"]["pdf_only"][0]["facts"][0] == "financial"
+    assert report["differences"]["total"] == {"pdf": "4.25", "stored": "2"}
+
+
+def test_discounts_are_compared_across_header_and_line_representation():
+    report = compare_parsed_pdf(parsed([line(discount_amount=-1)], total=1),
+                                [line()], stored_total=1, stored_discount=-1)
+    assert "discount" not in report["differences"]
+
+
+def test_untyped_lines_and_return_payment_not_claimed_verified():
+    report = compare_parsed_pdf(parsed([line(line_type="unknown")]), [line()],
+                                stored_total=2, stored_discount=None, api_payload={"returnPayment": {"amount": 2}})
+    assert "untyped_or_incomplete_line" in report["reasons"]
+    assert "settlement_components_not_independently_verified" in report["reasons"]
+
+
+def test_other_store_never_compared():
+    value = parsed([line()])
+    value.store_name = "Jumbo"
+    assert compare_parsed_pdf(value, [line()], stored_total=2, stored_discount=None)["status"] == "not_comparable"
+
+
+def test_legacy_product_candidate_type_uses_existing_adapter_contract():
+    report = compare_parsed_pdf(parsed([line(line_type="")]), [line()], stored_total=2, stored_discount=None)
+    assert report["status"] == "conditional_match"
+
+
+def test_incomplete_matching_values_are_not_comparable():
+    incomplete = line(unit_price=None)
+    report = compare_parsed_pdf(parsed([incomplete]), [incomplete], stored_total=2, stored_discount=None)
+    assert report["status"] == "not_comparable"
+    assert "untyped_or_incomplete_line" in report["reasons"]
+
+
+def test_audit_checks_source_hash_and_counts_missing_and_different_pdfs(tmp_path):
+    import hashlib
+    import json
+    from app.maintenance.ah_pdf_comparison import audit
+
+    rows = []
+    for key in ("missing", "different", "corrupt", "same"):
+        path = tmp_path / (key + ".json")
+        raw = json.dumps({"provider": "ah", "receipt": {"products": []}}).encode()
+        path.write_bytes(raw if key != "corrupt" else raw + b" ")
+        if key in {"different", "same"}:
+            (tmp_path / (key + ".json.source-preview.pdf")).write_bytes(b"%PDF-1.4\n%%EOF\n")
+        rows.append({"id": key, "purchase_at": "2026-12-01",
+                     "storage_path": str(path), "sha256_hash": hashlib.sha256(raw).hexdigest(),
+                     "total_amount": 3 if key == "different" else 2,
+                     "discount_total": None, "approved_at": "2026-12-01"})
+
+    class Result:
+        def __init__(self, value):
+            self.value = value
+        def mappings(self):
+            return self
+        def all(self):
+            return self.value
+
+    class Conn:
+        def execute(self, query, params):
+            sql = str(query).strip()
+            assert sql.startswith("SELECT")
+            assert params["owner"] == "house-a"
+            if "FROM receipt_tables rt" in sql:
+                return Result(rows)
+            assert "FROM receipt_table_lines rtl" in sql
+            return Result([line(line_role="product", inventory_eligible=True, is_validated=True)])
+
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    report = audit(Conn(), household_id="house-a", roots=(tmp_path,),
+                   parse_pdf=lambda data: parsed([line()]))
+    assert report["receipt_count"] == 4
+    assert report["counts"] == {"pdf_missing": 1, "review_difference": 1,
+                                 "not_comparable": 1, "conditional_match": 1}
+    exceptions = {item["receipt_id"]: item for item in report["exceptions"]}
+    assert exceptions["different"]["has_protected_edits"] is True
+    assert exceptions["corrupt"]["reasons"] == ["source_hash_mismatch"]
+    assert "same" not in exceptions
+    assert report["writes_inventory"] is False
+    assert report["writes_receipts"] is False
+    assert before == {p.name: p.read_bytes() for p in tmp_path.iterdir()}

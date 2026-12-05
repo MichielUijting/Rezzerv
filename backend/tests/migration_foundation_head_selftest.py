@@ -44,6 +44,7 @@ _SQLITE_HEAD_EXTENSION_TABLES = {
     HOUSEHOLD_NOTIFICATIONS_TABLE,
     FRONTTEAM_MEMBERSHIP_TABLE,
     RETAILER_ACCOUNT_CREDENTIALS_TABLE,
+    "retailer_ah_import_outcomes",  # Current migration-owned AH outcome schema.
     HOUSEHOLD_PROFILE_TABLE,
     HOUSEHOLD_RESIDENT_TABLE,
     "household_lidl_import_windows",
@@ -1090,6 +1091,50 @@ def _assert_receipt_history_cutover_schema(connection) -> None:
     print("RECEIPT_HISTORY_CUTOVER_SCHEMA_AUTHORITY_GREEN")
 
 
+def _assert_ah_import_outcome_schema(connection) -> None:
+    table = "retailer_ah_import_outcomes"
+    inspector = inspect(connection)
+    columns = {col["name"]: col for col in inspector.get_columns(table)}
+    required = {"household_id", "user_id", "checked_at", "status", "reasons_json"}
+    counters = {"receipts_new", "receipts_processed", "receipts_failed"}
+    if set(columns) != required | counters:
+        raise AssertionError(f"AH outcome column drift: {set(columns)!r}")
+    if any(columns[name]["nullable"] for name in required) or any(
+        not columns[name]["nullable"] for name in counters
+    ):
+        raise AssertionError("AH outcome nullability drift")
+    if tuple(inspector.get_pk_constraint(table).get("constrained_columns") or ()) != ("household_id", "user_id"):
+        raise AssertionError("AH outcome requires exact household/user primary key")
+    if not all(isinstance(columns[name]["type"], sa.Text) for name in ("household_id", "user_id", "reasons_json")):
+        raise AssertionError("AH outcome identity/reasons type drift")
+    if not all(isinstance(columns[name]["type"], sa.Integer) for name in counters):
+        raise AssertionError("AH outcome counts must be integers")
+    status_type = columns["status"]["type"]
+    if not isinstance(status_type, sa.String) or status_type.length != 20:
+        raise AssertionError("AH outcome status type drift")
+    timestamp = columns["checked_at"]["type"]
+    if not isinstance(timestamp, sa.DateTime):
+        raise AssertionError("AH outcome timestamp type drift")
+    if columns["checked_at"]["default"] is None or columns["reasons_json"]["default"] is None:
+        raise AssertionError("AH outcome timestamp/reasons defaults missing")
+    if connection.dialect.name == "postgresql":
+        if not timestamp.timezone:
+            raise AssertionError("AH outcome timestamp must use TIMESTAMPTZ")
+        guard = connection.execute(text("""
+            SELECT pg_get_triggerdef(t.oid)
+            FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
+            JOIN pg_namespace n ON n.oid=c.relnamespace
+            WHERE n.nspname=current_schema() AND c.relname=:table
+              AND t.tgname='inhuis_maintenance_write_gate' AND NOT t.tgisinternal
+        """), {"table": table}).scalar_one_or_none()
+        if not guard or not all(word in guard.upper() for word in (
+            "BEFORE", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "FOR EACH STATEMENT",
+            "INHUIS_MAINTENANCE_WRITE_BARRIER",
+        )):
+            raise AssertionError("AH outcome maintenance write barrier missing or incomplete")
+    print("AH_IMPORT_OUTCOME_SCHEMA_AUTHORITY_GREEN")
+
+
 def main() -> None:
     foundation_test.HEAD_REVISION = HEAD_REVISION
     foundation_test.EXPECTED_POSTGRESQL_APPLICATION_TABLES = EXPECTED_POSTGRESQL_APPLICATION_TABLES
@@ -1121,6 +1166,7 @@ def main() -> None:
             _assert_article_classification_schema(connection)
             _assert_article_classification_sync_audit_schema(connection)
             _assert_maintenance_schema(connection)
+            _assert_ah_import_outcome_schema(connection)
     finally:
         engine.dispose()
 

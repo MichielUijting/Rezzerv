@@ -589,6 +589,13 @@ def refresh_automatic_historical_stock(conn, *, household_id: str) -> dict:
     if cutoff is None:
         return {"status": "legacy_untouched", "created": 0, "revised": 0, "skipped": 0}
 
+    # Prove a complete readable source before any repair, default-setting
+    # write, article bootstrap, baseline expiration or cadence deletion.
+    preflight = load_automatic_historical_stock(conn, household_id=owner)
+    if preflight.get("status") != "calculated":
+        return {"status": "not_ready", "created": 0, "revised": 0, "skipped": 0,
+                "source_status": preflight.get("status")}
+
     # The old new-household onboarding could omit prediction settings entirely.
     # Never overwrite even an explicit 'false' / 100-day user configuration.
     from app.services.household_onboarding_service import (
@@ -599,7 +606,9 @@ def refresh_automatic_historical_stock(conn, *, household_id: str) -> dict:
     from app.services.household_consumable_review import fill_unknown_catalog_consumables
     calculated = load_automatic_historical_stock(conn, household_id=owner)
     if calculated.get("status") != "calculated":
-        return {"status": "not_ready", "created": 0, "revised": 0, "skipped": 0}
+        # Repairs above may already have written within this transaction.
+        # A normal return would commit an incomplete repair.
+        raise ValueError("Historische broncontrole gewijzigd tijdens herstel; transactie afgebroken")
     # Historic duplicates with a confirmed *central* product identity may be
     # repaired only while original automatic baselines are untouched. The
     # service preserves all receipts and aborts each unsafe group separately.
@@ -635,6 +644,14 @@ def refresh_automatic_historical_stock(conn, *, household_id: str) -> dict:
     # historical receipt lines after identity repair or source invalidation.
     # Remove only our own provably untouched baseline, never unrelated stock.
     for article_id in sorted(set(baseline) - set(quantities)):
+        # Losing historical evidence for one member must never erase its
+        # opening stock after current activity in a confirmed synonym group.
+        members = tuple(sorted(set(confirmed_household_synonym_group(
+            conn, owner, article_id,
+        ) or (article_id,)) | {article_id}))
+        if _block_existing_business_history(conn, owner, members):
+            skipped += 1
+            continue
         if _expire_unreferenced_owned_baseline(
             conn, owner=owner, article_id=article_id,
             baseline=baseline[article_id], cutoff=cutoff,

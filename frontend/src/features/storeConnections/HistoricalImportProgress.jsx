@@ -1,9 +1,21 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import Button from '../../ui/Button'
 import { fetchJson } from '../stores/storeImportShared.jsx'
 import {
-  historyCount, historicalStoreRows,
+  historyCount, historicalStoreRows, retailerQueueFailureSummary,
 } from './historicalImportStatusModel.js'
+
+const AH_REASON_LABELS = Object.freeze({
+  detail_request_failed: 'Bongegevens ontbreken',
+  missing_article_lines: 'Geen herkenbare artikelregels',
+  missing_total_amount: 'Bontotaal ontbreekt',
+  receipt_not_recognized: 'Bon niet herkend',
+  inactive_source: 'Bonbron niet beschikbaar',
+  other_validation_failure: 'Bon voldoet niet aan controle',
+  other_import_failure: 'Overige importfout',
+  sync_unavailable: 'Winkelverbinding niet beschikbaar',
+  sync_failed: 'Synchronisatie niet afgerond',
+})
 
 /**
  * Durable, household-scoped progress: no provider total and no made-up percent.
@@ -13,6 +25,16 @@ export default function HistoricalImportProgress({ summary, loading, error, onRe
   const rows = historicalStoreRows(summary)
   const [evidence, setEvidence] = useState({ provider: '', loading: false, items: [], error: '' })
   const [recalculation, setRecalculation] = useState({ busy: false, message: '', error: '' })
+  const [ahOutcome, setAhOutcome] = useState({ result: null, error: '' })
+  async function refreshAhOutcome() {
+    try {
+      const value = await fetchJson('/api/receipts/retailers/ah/import-outcome')
+      setAhOutcome({ result: value?.result || null, error: '' })
+    } catch {
+      setAhOutcome(previous => ({ ...previous, error: 'Het laatste AH-importresultaat kon niet worden opgehaald.' }))
+    }
+  }
+  useEffect(() => { void refreshAhOutcome() }, [summary])
   async function recalculateHistoricalStock() {
     setRecalculation({ busy: true, message: '', error: '' })
     try {
@@ -55,7 +77,7 @@ export default function HistoricalImportProgress({ summary, loading, error, onRe
               {recalculation.busy ? 'Aanvragen…' : 'Bestaande bonnen opnieuw controleren'}
             </Button>
           ) : null}
-          <Button type="button" variant="secondary" onClick={onRefresh}
+          <Button type="button" variant="secondary" onClick={() => { onRefresh?.(); void refreshAhOutcome() }}
             disabled={loading} data-testid="historical-import-refresh">
             {loading ? 'Bijwerken…' : 'Vernieuwen'}
           </Button>
@@ -108,6 +130,37 @@ export default function HistoricalImportProgress({ summary, loading, error, onRe
             <div role="listitem" key={row.code} data-testid={'historical-import-' + row.code}
               style={{ display: 'grid', rowGap: '4px', paddingBottom: '12px', borderBottom: '1px solid var(--color-border, #d9dfe3)' }}>
               <strong>{row.name}</strong>
+              {row.code === 'ah' && ahOutcome.result ? (
+                <div data-testid="historical-import-ah-outcome" style={{ display: 'grid', rowGap: '4px' }}>
+                  <span>Laatste AH-import met resultaat: {ahOutcome.result.checked_at || 'tijdstip onbekend'};
+                    {' '}{ahOutcome.result.status === 'completed' ? 'afgerond'
+                      : ahOutcome.result.status === 'partial' ? 'gedeeltelijk gelukt' : 'mislukt'}.
+                    {' '}Nieuwe bonnen: {historyCount(ahOutcome.result.receipts_new)};
+                    {' '}verwerkt: {historyCount(ahOutcome.result.receipts_processed)};
+                    {' '}mislukt: {historyCount(ahOutcome.result.receipts_failed)}.</span>
+                  {ahOutcome.result.source_pdf ? (
+                    <span data-testid="historical-import-ah-pdf-outcome">
+                      Originele AH-PDF bij deze import: opgeslagen {historyCount(ahOutcome.result.source_pdf.stored)};
+                      {' '}niet ontvangen {historyCount(ahOutcome.result.source_pdf.unavailable)};
+                      {' '}opslag niet bevestigd {historyCount(ahOutcome.result.source_pdf.storage_failed)}.
+                      {' '}Een ontbrekende PDF betekent niet dat de aankoop ontbreekt.
+                    </span>
+                  ) : null}
+                  {ahOutcome.result.source_pdf_backfill ? (
+                    <span data-testid="historical-import-ah-pdf-backfill">
+                      Aanvulling bestaande AH-bonnen: opgeslagen {historyCount(ahOutcome.result.source_pdf_backfill.stored)};
+                      {' '}niet ontvangen {historyCount(ahOutcome.result.source_pdf_backfill.unavailable)};
+                      {' '}opslag niet bevestigd {historyCount(ahOutcome.result.source_pdf_backfill.storage_failed)}.
+                    </span>
+                  ) : null}
+                  {ahOutcome.result.reasons?.length > 0 ? (
+                    <span>Blijvend vastgelegde foutcategorieën: {ahOutcome.result.reasons.map(item =>
+                      (AH_REASON_LABELS[item.code] || AH_REASON_LABELS.other_import_failure) +
+                        ' (' + historyCount(item.count) + ')').join('; ')}.</span>
+                  ) : null}
+                </div>
+              ) : null}
+              {row.code === 'ah' && ahOutcome.error ? <span role="status">{ahOutcome.error}</span> : null}
               <span>Opgeslagen bonnen (niet noodzakelijk in Kassa): {receiptLabel(row.kassa_receipts)}</span>
               <span>Waarvan nog in Kassa te behandelen: {receiptLabel(row.kassa_inbox_receipts)}</span>
               <span>Historische bonnen bruikbaar voor analyse: {historyCount(row.historical_receipts)}</span>
@@ -121,6 +174,12 @@ export default function HistoricalImportProgress({ summary, loading, error, onRe
                 {' · '}Bezig met verwerken: {historyCount(row.queue_processing)}</span>
               <span>Controle nodig: {historyCount(row.queue_review_required)}
                 {' · '}Opgeslagen bonnen met onzekere datum of verwerking: {historyCount(row.review_receipts)}</span>
+              {row.queue_failure_reasons?.length > 0 ? (
+                <span data-testid={'historical-import-queue-reasons-' + row.code}>
+                  Blijvend vastgelegde importproblemen: {retailerQueueFailureSummary(row.queue_failure_reasons)}.
+                  Deze bonnen zijn niet als verwerkt bevestigd.
+                </span>
+              ) : null}
               <div>
                 <Button type="button" variant="secondary"
                   data-testid={'historical-import-evidence-' + row.code}

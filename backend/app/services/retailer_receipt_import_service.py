@@ -18,6 +18,7 @@ import binascii
 import hashlib
 import json
 import re
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -89,6 +90,29 @@ def ensure_retailer_receipt_source(
 
 _SOURCE_SNAPSHOT_KEY = "_sourceSnapshotDataUrl"
 _MAX_SOURCE_SNAPSHOT_BYTES = 8 * 1024 * 1024
+_SOURCE_PDF_KEY = "_sourcePdfDataUrl"
+
+
+def _decode_source_pdf_data_url(value: Any) -> bytes | None:
+    prefix = "data:application/pdf;base64,"
+    if not isinstance(value, str) or not value.startswith(prefix):
+        return None
+    encoded = value[len(prefix):]
+    if len(encoded) > 4 * ((_MAX_SOURCE_SNAPSHOT_BYTES + 2) // 3):
+        return None
+    try:
+        decoded = base64.b64decode(encoded, validate=True)
+    except (ValueError, binascii.Error):
+        return None
+    if not decoded.startswith(b"%PDF-") or len(decoded) > _MAX_SOURCE_SNAPSHOT_BYTES:
+        return None
+    if not decoded.rstrip().endswith(b"%%EOF"):
+        return None
+    return decoded
+
+
+def _source_pdf_path(storage_path: Path) -> Path:
+    return Path(str(storage_path) + ".source-preview.pdf")
 
 
 def _decode_source_snapshot_data_url(value: Any) -> bytes | None:
@@ -115,6 +139,9 @@ def _sanitize_envelope_and_snapshot(
 ) -> tuple[RetailerReceiptEnvelope, bytes | None]:
     receipt_payload = dict(envelope.receipt or {})
     snapshot_bytes = _decode_source_snapshot_data_url(receipt_payload.pop(_SOURCE_SNAPSHOT_KEY, None))
+    pdf_value = receipt_payload.pop(_SOURCE_PDF_KEY, None)
+    if envelope.provider == "ah":
+        snapshot_bytes = _decode_source_pdf_data_url(pdf_value) or snapshot_bytes
     sanitized = RetailerReceiptEnvelope(
         schema_version=envelope.schema_version,
         provider=envelope.provider,
@@ -134,6 +161,9 @@ def _store_source_preview(
     *,
     raw_receipt_id: str | None,
     snapshot_bytes: bytes | None,
+    household_id: str,
+    source_id: str | None,
+    filename: str,
 ) -> bool:
     if not raw_receipt_id or not snapshot_bytes:
         return False
@@ -144,11 +174,15 @@ def _store_source_preview(
                 SELECT storage_path
                 FROM raw_receipts
                 WHERE id = :raw_receipt_id
+                  AND household_id = :household_id
+                  AND source_id = :source_id
+                  AND original_filename = :filename
                   AND deleted_at IS NULL
                 LIMIT 1
                 """
             ),
-            {"raw_receipt_id": str(raw_receipt_id)},
+            {"raw_receipt_id": str(raw_receipt_id), "household_id": str(household_id),
+             "source_id": source_id, "filename": filename},
         ).mappings().first()
     if not row or not row.get("storage_path"):
         return False
@@ -157,12 +191,34 @@ def _store_source_preview(
         storage_path.resolve().relative_to(receipt_storage_root.resolve())
     except Exception:
         return False
-    preview_path = _source_preview_path(storage_path)
-    preview_path.parent.mkdir(parents=True, exist_ok=True)
-    temp_path = preview_path.with_suffix(preview_path.suffix + ".tmp")
-    temp_path.write_bytes(snapshot_bytes)
-    temp_path.replace(preview_path)
-    return True
+    is_pdf = snapshot_bytes.startswith(b"%PDF-")
+    preview_path = _source_pdf_path(storage_path) if is_pdf else _source_preview_path(storage_path)
+    if not storage_path.is_file() or preview_path.is_symlink():
+        return False
+    try:
+        preview_path.resolve().relative_to(receipt_storage_root.resolve())
+    except ValueError:
+        return False
+    # Never overwrite an original PDF with a later, potentially different source.
+    if is_pdf and preview_path.exists():
+        return preview_path.is_file() and preview_path.read_bytes() == snapshot_bytes
+    temp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=preview_path.parent, delete=False) as handle:
+            temp_path = Path(handle.name)
+            handle.write(snapshot_bytes)
+        if is_pdf:
+            # Atomic create-only publication; concurrent imports cannot overwrite.
+            try:
+                preview_path.hardlink_to(temp_path)
+            except FileExistsError:
+                return preview_path.is_file() and not preview_path.is_symlink() and preview_path.read_bytes() == snapshot_bytes
+        else:
+            temp_path.replace(preview_path)
+        return True
+    finally:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
 
 
 def _stable_envelope_bytes(envelope: RetailerReceiptEnvelope) -> bytes:
@@ -324,6 +380,69 @@ def _refresh_existing_retailer_receipt_if_safe(
         "line_count": reparsed.get("line_count"),
     }
 
+def find_existing_ah_pdf_target(engine, receipt_storage_root, *, household_id, external_receipt_id):
+    """Only attach evidence to one intact, exact original receipt.
+
+    The caller must have obtained the external ID from its authenticated AH
+    history. A sanitized filename alone is not proof of receipt identity.
+    No receipt, stock, approval or checkpoint changes are performed.
+    """
+    filename = f"ah-{_safe_external_id(external_receipt_id)}.inhuis-receipt.json"
+    source_id = f"{household_id}-retailer-ah"
+    with engine.connect() as conn:
+        rows = conn.execute(text("""
+            SELECT rr.id, rr.storage_path, rr.sha256_hash
+            FROM raw_receipts rr
+            JOIN receipt_tables rt ON rt.raw_receipt_id=rr.id AND rt.household_id=rr.household_id
+            JOIN receipt_sources rs ON rs.id=rr.source_id AND rs.household_id=rr.household_id
+            WHERE rr.household_id=:household_id AND rr.source_id=:source_id
+              AND rr.original_filename=:filename AND rs.type='retailer_api' AND rs.source_path='ah'
+              AND rr.deleted_at IS NULL AND rt.deleted_at IS NULL
+              AND rr.duplicate_of_raw_receipt_id IS NULL
+              AND COALESCE(rt.workflow_state, 'active')='active'
+            LIMIT 2
+        """), {"household_id": household_id, "source_id": source_id, "filename": filename}).mappings().all()
+    if len(rows) != 1:
+        return None
+    row = rows[0]
+    try:
+        path = Path(str(row["storage_path"]))
+        path.resolve().relative_to(receipt_storage_root.resolve())
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > _MAX_SOURCE_SNAPSHOT_BYTES:
+            return None
+        original = path.read_bytes()
+        if hashlib.sha256(original).hexdigest() != row["sha256_hash"]:
+            return None
+        payload = json.loads(original)
+        if not isinstance(payload, dict) or payload.get("provider") != "ah" or payload.get("external_receipt_id") != external_receipt_id:
+            return None
+        pdf_path = _source_pdf_path(path)
+        if pdf_path.exists() or pdf_path.is_symlink():
+            return None
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+    return {"raw_receipt_id": str(row["id"]), "source_id": source_id, "filename": filename}
+
+
+def attach_existing_ah_pdf(engine, receipt_storage_root, *, household_id, external_receipt_id, pdf_data_url):
+    pdf = _decode_source_pdf_data_url(pdf_data_url)
+    if pdf is None:
+        return "unavailable"
+    target = find_existing_ah_pdf_target(
+        engine, receipt_storage_root, household_id=household_id,
+        external_receipt_id=external_receipt_id,
+    )
+    if target is None:
+        return "storage_failed"
+    try:
+        return "stored" if _store_source_preview(
+            engine, receipt_storage_root, household_id=household_id,
+            snapshot_bytes=pdf, **target,
+        ) else "storage_failed"
+    except OSError:
+        return "storage_failed"
+
+
 def import_retailer_receipt(
     engine: Engine,
     receipt_storage_root: Path,
@@ -366,11 +485,27 @@ def import_retailer_receipt(
         )
         if refreshed is not None:
             result = refreshed
-    preview_stored = _store_source_preview(
-        engine,
-        receipt_storage_root,
-        raw_receipt_id=result.get("raw_receipt_id"),
-        snapshot_bytes=snapshot_bytes,
+    is_ah = sanitized_envelope.provider == "ah"
+    is_pdf = bool(snapshot_bytes and snapshot_bytes.startswith(b"%PDF-"))
+    try:
+        preview_stored = _store_source_preview(
+            engine,
+            receipt_storage_root,
+            raw_receipt_id=result.get("raw_receipt_id"),
+            snapshot_bytes=snapshot_bytes,
+            household_id=household_id,
+            source_id=source.get("id"),
+            filename=filename,
+        )
+    except OSError:
+        if not (is_ah and is_pdf):
+            raise
+        # The canonical receipt was already imported. Do not retry its
+        # ingestion merely because optional source-document storage failed.
+        preview_stored = False
+    pdf_status = (
+        "stored" if is_pdf and preview_stored else
+        "storage_failed" if is_pdf else "unavailable"
     )
     return {
         **result,
@@ -378,4 +513,5 @@ def import_retailer_receipt(
         "external_receipt_id": sanitized_envelope.external_receipt_id,
         "source_id": source.get("id"),
         "source_preview_stored": preview_stored,
+        **({"source_pdf_status": pdf_status} if is_ah else {}),
     }

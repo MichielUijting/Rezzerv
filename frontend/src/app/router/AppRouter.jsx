@@ -1,4 +1,6 @@
 import React from 'react'
+import Card from '../../ui/Card.jsx'
+import Button from '../../ui/Button.jsx'
 import { Navigate, RouterProvider, createBrowserRouter, useNavigate, useParams } from 'react-router-dom'
 import ArticlePageResponsive from '../../features/articles/ArticlePageResponsive.jsx'
 import ForgotPasswordPage from '../../features/auth/ForgotPasswordPage.jsx'
@@ -127,17 +129,38 @@ function OnboardingRoute() {
 
 function OnboardingStoresRoute() {
   const navigate = useNavigate()
-  const [authorized, setAuthorized] = React.useState(false)
+  const [status, setStatus] = React.useState('checking')
+  const [error, setError] = React.useState('')
+  const [retryAttempt, setRetryAttempt] = React.useState(0)
   React.useEffect(() => {
     let cancelled = false
+    setStatus('checking')
+    setError('')
     fetchStoreOnboardingProgress().then(progress => {
       if (cancelled) return
-      if (progress?.available === true && (progress.personal !== true || progress.pending === true)) setAuthorized(true)
-      else navigate('/home', { replace: true })
-    }).catch(() => { if (!cancelled) navigate('/home', { replace: true }) })
+      if (progress?.available === true && (progress.personal !== true || progress.pending === true)) {
+        setStatus('ready')
+      } else {
+        // Only a successful server response can declare onboarding completed
+        // or unavailable; a failed request is never equivalent to that state.
+        navigate('/home', { replace: true })
+      }
+    }).catch(err => {
+      if (!cancelled) {
+        setError(err?.message || 'De winkelonboarding kon niet worden opgehaald.')
+        setStatus('error')
+      }
+    })
     return () => { cancelled = true }
-  }, [navigate])
-  return authorized ? <StoreConnectionsPage onboardingMode onFinish={() => navigate('/home', { replace: true })} /> : null
+  }, [navigate, retryAttempt])
+  if (status === 'error') return (
+    <div className="rz-screen"><div className="rz-content"><div className="rz-content-inner">
+      <Card><p data-testid="store-onboarding-route-error" role="alert">{error}</p>
+        <Button type="button" onClick={() => setRetryAttempt(value => value + 1)} data-testid="store-onboarding-route-retry">Opnieuw proberen</Button>
+      </Card>
+    </div></div></div>
+  )
+  return status === 'ready' ? <StoreConnectionsPage onboardingMode onFinish={() => navigate('/home', { replace: true })} /> : null
 }
 
 // Recover a misplaced AH callback only when the authenticated household has

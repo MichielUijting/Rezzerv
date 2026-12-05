@@ -10,6 +10,22 @@ export function hasPendingHistoryWork(summary) {
   return rows.some(row => Number(row?.queue_pending) > 0 || Number(row?.queue_processing) > 0)
 }
 
+const QUEUE_FAILURE_LABELS = Object.freeze({
+  decrypt_failed: 'Versleutelde bon niet leesbaar',
+  digest_mismatch: 'Integriteitscontrole van bon mislukt',
+  payload_invalid: 'Bronbonformaat ongeldig',
+  identity_mismatch: 'Bonidentiteit komt niet overeen',
+  other_review: 'Overige technische controle nodig',
+})
+
+// Only render safe server-authored category codes; never print raw error text.
+export function retailerQueueFailureSummary(reasons) {
+  if (!Array.isArray(reasons)) return ''
+  return reasons.filter(item => Number.isSafeInteger(item?.count) && item.count > 0)
+    .map(item => (QUEUE_FAILURE_LABELS[item.code] || QUEUE_FAILURE_LABELS.other_review)
+      + ' (' + historyCount(item.count) + ')').join('; ')
+}
+
 export function historicalStoreRows(summary) {
   if (!summary || !Array.isArray(summary.providers)) return []
   const names = { ah: 'Albert Heijn', lidl: 'Lidl', jumbo: 'Jumbo' }

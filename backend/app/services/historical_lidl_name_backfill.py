@@ -29,7 +29,9 @@ def normalize_stored_lidl_purchase_names(conn, *, household_id: str, rows) -> in
             continue
         # A stored correction might be the user's deliberate choice. Even
         # when it equals the raw text, we cannot infer its provenance.
-        if row.get("corrected_raw_label") is not None:
+        if (row.get("corrected_raw_label") is not None
+                or row.get("receipt_approved_at") is not None
+                or row.get("line_is_validated")):
             continue
         original = str(row.get("raw_label") or "")
         normalized, _, _, _ = clean_lidl_transaction_label(original)
@@ -46,6 +48,7 @@ def normalize_stored_lidl_purchase_names(conn, *, household_id: str, rows) -> in
               AND rtl.raw_label = :raw_label
               AND rtl.corrected_raw_label IS NULL
               AND COALESCE(rtl.is_deleted, FALSE) = FALSE
+              AND COALESCE(rtl.is_validated, FALSE) = FALSE
               AND EXISTS (
                   SELECT 1
                   FROM receipt_tables rt
@@ -58,6 +61,7 @@ def normalize_stored_lidl_purchase_names(conn, *, household_id: str, rows) -> in
                   WHERE rt.id = :receipt_id AND rt.household_id = :household_id
                     AND rs.type = 'retailer_api' AND rs.source_path = 'lidl'
                     AND rt.deleted_at IS NULL AND rr.deleted_at IS NULL
+                    AND rt.approved_at IS NULL
                     AND rr.duplicate_of_raw_receipt_id IS NULL
                     AND COALESCE(rt.workflow_state, 'active') = 'active'
                     AND rt.purchase_at IS NOT NULL

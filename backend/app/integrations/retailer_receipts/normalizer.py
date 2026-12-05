@@ -298,6 +298,8 @@ def _line_type(item: dict[str, Any]) -> str:
         return "loyalty"
     if raw in {"payment", "betaling"}:
         return "payment"
+    if raw == "fee":
+        return "fee"
     if raw in {"tax", "vat", "btw"}:
         return "tax"
     if raw in {"total", "totaal", "subtotal", "subtotaal"}:
@@ -445,6 +447,24 @@ def normalize_retailer_receipt(
     for item in raw_lines:
         if parse_weight_detail(_first(item, 'raw_text', 'rawText', 'text', 'label', 'name', 'description', 'productName', 'title')):
             item['_inhuis_unresolved_weight_detail'] = True
+    if envelope.provider == "ah":
+        # Explicit source financial components, never inferred from a residual.
+        # Preserve provider amounts as reported; never multiply a line deposit
+        # by quantity without verified source semantics.
+        for item in list(raw_lines):
+            for key, label, kind in (("deposit", "Statiegeld", "deposit"),
+                                     ("packageTax", "Verpakkingsheffing", "fee")):
+                amount = _decimal(item.get(key))
+                if amount is not None and amount != 0:
+                    raw_lines.append({"name": label, "lineType": kind,
+                                      "quantity": 1, "lineTotal": amount})
+        stamps = _mapping(payload.get("stamps"))
+        stamp_amount = _decimal(stamps.get("amount"))
+        if stamp_amount is not None and stamp_amount != 0:
+            count = _decimal(stamps.get("quantity"))
+            raw_lines.append({"name": "Koopzegels", "lineType": "loyalty",
+                              "quantity": count, "lineTotal": stamp_amount,
+                              "unitPrice": stamp_amount / count if count and count > 0 else None})
     lines = [_normalize_line(item, index, provider=envelope.provider) for index, item in enumerate(raw_lines, start=1)]
     grand_total = _total(payload, lines)
 
@@ -505,10 +525,26 @@ def normalize_retailer_receipt(
     # AH discounts may be exposed separately from the product amounts. Both
     # gross and already-discounted product totals are accepted; a discrepancy
     # is reviewable rather than silently changing financial or stock lines.
+    if envelope.provider == "ah":
+        # A refund is a settlement fact, not a purchased product or a discount.
+        # Its relationship to physical returns is not established by the AH
+        # amount alone. Retain the source payload and require review rather
+        # than treating a return receipt as an ordinary approved purchase.
+        refund = payload.get("returnPayment")
+        if refund is not None:
+            refund_amount = _decimal(_mapping(refund).get("amount"))
+            if refund_amount is None or refund_amount != 0:
+                warnings.append({
+                    "code": "AH_RETURN_PAYMENT_REVIEW_REQUIRED",
+                    "message": "AH-retourbetaling vereist controle van de oorspronkelijke aankoop.",
+                })
     if envelope.provider == "ah" and not missing_line_totals:
+        detail_total = _decimal(payload.get("total"))
+        if detail_total is not None and abs(detail_total - grand_total) > Decimal("0.01"):
+            warnings.append({"code": "AH_TOTAL_SOURCE_CONFLICT", "message": "AH-bondetails en bonoverzicht verschillen."})
         product_total = sum(
             (line.line_total for line in lines
-             if line.line_type in {"product", "deposit"} and line.line_total is not None),
+             if line.line_type in {"product", "deposit", "loyalty", "fee"} and line.line_total is not None),
             Decimal("0"),
         )
         applied_discount = abs(discount_total) if discount_total is not None else Decimal("0")

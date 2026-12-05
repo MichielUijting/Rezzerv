@@ -104,3 +104,27 @@ def test_full_history_persists_rotating_session_after_each_page():
     assert session == "session"
     assert len(receipts) == 205
     assert len(saved) == 3
+
+
+def test_full_history_backfills_only_known_original_documents_without_reimport(monkeypatch, tmp_path):
+    from app.services import ah_receipt_sync_service as sync
+    from types import SimpleNamespace
+    class Client:
+        def list_receipts(self, session, *, limit, offset=0):
+            return session, [SimpleNamespace(receipt_id="known")]
+        def get_original_receipt_pdf(self, session, receipt_id):
+            assert receipt_id == "known"
+            return "document"
+    monkeypatch.setattr(sync, "get_ah_session", lambda *a, **k: "session")
+    monkeypatch.setattr(sync, "save_ah_session", lambda *a, **k: None)
+    monkeypatch.setattr(sync, "get_known_ah_receipt_ids", lambda *a, **k: {"known"})
+    monkeypatch.setattr(sync, "touch_ah_sync", lambda *a, **k: None)
+    monkeypatch.setattr(sync, "ah_session_status", lambda *a, **k: {})
+    monkeypatch.setattr(sync, "find_existing_ah_pdf_target", lambda *a, **k: {"raw_receipt_id": "raw"})
+    calls = []
+    monkeypatch.setattr(sync, "attach_existing_ah_pdf", lambda *a, **k: calls.append(k) or "stored")
+    monkeypatch.setattr(sync, "import_retailer_receipt", lambda *a, **k: pytest.fail("known receipt must not be reimported"))
+    result = sync.sync_ah_receipts(object(), tmp_path, household_id="home", client=Client(), full_history=True)
+    assert result["source_pdf_backfill"] == {"stored": 1, "unavailable": 0, "storage_failed": 0}
+    assert result["receipts_processed"] == 0
+    assert calls == [{"household_id": "home", "external_receipt_id": "known", "pdf_data_url": "document"}]

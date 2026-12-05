@@ -86,3 +86,18 @@ def test_unknown_or_system_household_is_rejected(owner):
             _RecordingConn(), household_id=owner,
             rows=[_line("Verse halfvolle melk 0,88 B")],
         )
+
+
+def test_approved_or_validated_source_lines_are_not_corrected():
+    conn = _RecordingConn()
+    approved = {**_line("Melk 0,88 B"), "receipt_approved_at": "2026-11-01"}
+    validated = {**_line("Melk 0,88 B"), "line_is_validated": True}
+    assert normalize_stored_lidl_purchase_names(
+        conn, household_id="home-1", rows=[approved, validated],
+    ) == 0
+    assert not conn.calls
+    assert normalize_stored_lidl_purchase_names(
+        conn, household_id="home-1", rows=[_line("Melk 0,88 B")],
+    ) == 1
+    assert "rt.approved_at IS NULL" in conn.calls[0][0]
+    assert "COALESCE(rtl.is_validated, FALSE) = FALSE" in conn.calls[0][0]

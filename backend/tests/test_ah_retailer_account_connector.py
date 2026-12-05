@@ -307,3 +307,136 @@ def test_ah_receipt_list_supports_real_offset_pagination():
     session, page = client.list_receipts(session, offset=100, limit=100)
     assert requests == [100]
     assert [row.receipt_id for row in page] == ["receipt-100"]
+
+
+def test_ah_explicit_stamps_and_discount_reconcile_through_final_parser():
+    from app.integrations.receipt_scanners.normalizer import canonical_to_receipt_parse_result
+    from app.receipt_ingestion.service_parts.receipt_result_helpers import determine_final_parse_status
+    import json
+
+    def handler(request):
+        query = json.loads(request.content)["query"]
+        assert "stamps { quantity amount { amount } }" in query
+        assert "deposit { amount }" in query
+        return httpx.Response(200, json={"data": {"posReceiptDetails": {
+            "id": "synthetic", "products": [{"id": 123, "name": "Testartikel", "quantity": 2,
+                "price": {"amount": 10}, "amount": {"amount": 20}}],
+            "discounts": [{"name": "Bonus", "amount": {"amount": -5}}],
+            "discountTotal": {"amount": 5}, "stamps": {"quantity": 30, "amount": {"amount": 3}},
+            "payments": [{"method": "PIN", "amount": {"amount": 18}}],
+        }}})
+    client = AHReceiptClient(http_client=httpx.Client(transport=httpx.MockTransport(handler)))
+    _, envelope = client.get_receipt_envelope(AHAccountSession("test", "test"), AHReceiptSummary("synthetic", "2026-01-01T10:00:00", 18))
+    canonical = normalize_retailer_receipt(envelope, scan_id="synthetic", document_sha256="a"*64)
+    assert [line.line_type for line in canonical.receipt.lines] == ["product", "loyalty"]
+    assert canonical.quality.requires_review is False
+    assert determine_final_parse_status(canonical_to_receipt_parse_result(canonical)) == "approved"
+    # An unexplained balance must not be approved even with the new fields.
+    envelope.receipt["totalAmount"] = 19
+    canonical = normalize_retailer_receipt(envelope, scan_id="synthetic", document_sha256="a"*64)
+    assert determine_final_parse_status(canonical_to_receipt_parse_result(canonical)) == "review_needed"
+
+
+def test_ah_explicit_financial_components_keep_stock_and_discount_contracts():
+    from app.integrations.retailer_receipts import RetailerReceiptEnvelope
+    from app.integrations.receipt_scanners.normalizer import canonical_to_receipt_parse_result
+    from app.receipt_ingestion.receipt_line_semantics import derive_receipt_line_semantics
+    from app.receipt_ingestion.service_parts.receipt_result_helpers import determine_final_parse_status
+    from decimal import Decimal
+    envelope = RetailerReceiptEnvelope(provider="ah", external_receipt_id="synthetic-financial", receipt={
+        "dateTime": "2026-01-01T10:00:00", "totalAmount": 11.55,
+        "total": {"amount": 11.55}, "discountTotal": 1,
+        "products": [{"name": "Synthetic product", "quantity": 2, "lineTotal": 10,
+                      "deposit": {"amount": 0.5}, "packageTax": {"amount": 0.05}}],
+        "stamps": {"quantity": 20, "amount": {"amount": 2}},
+    })
+    canonical = normalize_retailer_receipt(envelope, scan_id="synthetic", document_sha256="b"*64)
+    result = canonical_to_receipt_parse_result(canonical)
+    assert result.discount_total == Decimal("-1")
+    assert [line["line_type"] for line in result.lines] == ["product", "deposit", "fee", "loyalty"]
+    assert [derive_receipt_line_semantics(line)["inventory_eligible"] for line in result.lines] == [True, False, False, False]
+    assert result.lines[-1]["unit_price"] == 0.1
+    assert determine_final_parse_status(result) == "approved"
+    envelope.receipt["total"] = {"amount": 12}
+    result = canonical_to_receipt_parse_result(normalize_retailer_receipt(envelope, scan_id="synthetic", document_sha256="b"*64))
+    assert determine_final_parse_status(result) == "review_needed"
+
+
+def test_ah_return_payment_is_retained_and_requires_review_without_stock_line():
+    from app.integrations.retailer_receipts import RetailerReceiptEnvelope
+    from app.integrations.receipt_scanners.normalizer import canonical_to_receipt_parse_result
+    from app.receipt_ingestion.service_parts.receipt_result_helpers import determine_final_parse_status
+    from decimal import Decimal
+
+    payload = {
+        "dateTime": "2026-01-01T10:00:00", "totalAmount": 10,
+        "products": [{"name": "Synthetic product", "quantity": 1, "lineTotal": 10}],
+        "returnPayment": {"method": "PIN", "amount": {"amount": 2}},
+    }
+    envelope = RetailerReceiptEnvelope(provider="ah", external_receipt_id="synthetic-return", receipt=payload)
+    canonical = normalize_retailer_receipt(envelope, scan_id="synthetic", document_sha256="c"*64)
+    assert [line.line_type for line in canonical.receipt.lines] == ["product"]
+    assert canonical.receipt.totals.grand_total == Decimal("10")
+    assert envelope.receipt["returnPayment"]["amount"]["amount"] == 2
+    assert any(w["code"] == "AH_RETURN_PAYMENT_REVIEW_REQUIRED" for w in canonical.receipt.warnings)
+    assert determine_final_parse_status(canonical_to_receipt_parse_result(canonical)) == "review_needed"
+    for value in (None, {"method": "PIN", "amount": {"amount": 0}}):
+        envelope.receipt["returnPayment"] = value
+        canonical = normalize_retailer_receipt(envelope, scan_id="synthetic", document_sha256="c"*64)
+        assert determine_final_parse_status(canonical_to_receipt_parse_result(canonical)) == "approved"
+
+
+def test_ah_original_pdf_is_requested_for_same_receipt_and_kept_separate():
+    import json
+    pdf = b"%PDF-1.4\nsynthetic source\n%%EOF\n"
+    requests = []
+    def handler(request):
+        requests.append(request)
+        if request.method == "GET":
+            assert request.url.host == "documents.ah.nl"
+            assert "authorization" not in request.headers
+            assert "cookie" not in request.headers
+            return httpx.Response(200, headers={"Content-Type": "application/pdf"}, content=pdf)
+        payload = json.loads(request.content)
+        assert request.headers["authorization"] == "Bearer synthetic-access"
+        assert payload["variables"] == {"id": "synthetic-pdf"}
+        if "posReceiptPdf" in payload["query"]:
+            assert "posReceiptPdf(id: $id) { url }" in payload["query"]
+            return httpx.Response(200, json={"data": {"posReceiptPdf": {"url": "https://documents.ah.nl/test.pdf"}}})
+        return httpx.Response(200, json={"data": {"posReceiptDetails": {"id": "synthetic-pdf", "products": [{"name": "Synthetic item", "quantity": 1, "amount": {"amount": 2}}]}}})
+    client = AHReceiptClient(http_client=httpx.Client(transport=httpx.MockTransport(handler)))
+    _, envelope = client.get_receipt_envelope(AHAccountSession("synthetic-access", "synthetic-refresh"), AHReceiptSummary("synthetic-pdf", "2026-01-01T10:00:00", 2))
+    assert len(requests) == 3
+    from app.services.retailer_receipt_import_service import _sanitize_envelope_and_snapshot
+    sanitized, document = _sanitize_envelope_and_snapshot(envelope)
+    assert document == pdf
+    assert "_sourcePdfDataUrl" not in sanitized.receipt
+    assert "documents.ah.nl" not in repr(sanitized.receipt)
+    assert len(sanitized.receipt["products"]) == 1
+
+
+def test_ah_pdf_url_rejects_untrusted_hosts_and_redirects():
+    from app.integrations.retailer_accounts.ah import _allowed_pdf_download_url
+    for value in (None, "http://documents.ah.nl/a.pdf", "https://ah.nl.evil.test/a.pdf",
+                  "https://127.0.0.1/a.pdf", "https://user:pass@ah.nl/a.pdf",
+                  "https://documents.ah.nl:8443/a.pdf", "https://documents.ah.nl/a.pdf#x"):
+        assert _allowed_pdf_download_url(value) is None
+    seen = []
+    def handler(request):
+        seen.append(str(request.url))
+        return httpx.Response(302, headers={"Location": "https://127.0.0.1/private"})
+    client = AHReceiptClient(http_client=httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=True))
+    assert client._download_receipt_pdf("https://documents.ah.nl/a.pdf") is None
+    assert seen == ["https://documents.ah.nl/a.pdf"]
+
+
+def test_ah_pdf_failure_does_not_discard_usable_receipt():
+    import json
+    def handler(request):
+        if "posReceiptPdf" in json.loads(request.content)["query"]:
+            return httpx.Response(503)
+        return httpx.Response(200, json={"data": {"posReceiptDetails": {"id": "synthetic-pdf", "products": [{"name": "Synthetic item", "quantity": 1, "amount": {"amount": 2}}]}}})
+    client = AHReceiptClient(http_client=httpx.Client(transport=httpx.MockTransport(handler)))
+    _, envelope = client.get_receipt_envelope(AHAccountSession("synthetic-access", "synthetic-refresh"), AHReceiptSummary("synthetic-pdf", "2026-01-01T10:00:00", 2))
+    assert "_sourcePdfDataUrl" not in envelope.receipt
+    assert len(envelope.receipt["products"]) == 1

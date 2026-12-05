@@ -35,7 +35,7 @@ import ImportProgress from './ImportProgress.jsx'
 import StoreOnboardingSelection from '../onboarding/StoreOnboardingSelection.jsx'
 import {
   fetchStoreOnboardingProgress, saveStoreOnboardingSelection,
-  saveStoreOnboardingResult, nextStoreForOnboarding, skipStoreForOnboarding, awaitPersonalHistoryCompletion,
+  saveStoreOnboardingResult, nextStoreForOnboarding, skipStoreForOnboarding, awaitPersonalHistoryCompletion, findResumablePersonalHistory,
 } from '../onboarding/onboardingStoreConnections.js'
 import HistoricalImportProgress from './HistoricalImportProgress.jsx'
 import { hasPendingHistoryWork } from './historicalImportStatusModel.js'
@@ -68,7 +68,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
   const [storeOnboardingBusy, setStoreOnboardingBusy] = useState(false)
   const [personalImportWaiting, setPersonalImportWaiting] = useState(false)
   const lidlOnboardingQueueIdRef = useRef(null)
-  const resumedPersonalRunRef = useRef('')
+  const resumedPersonalRunRef = useRef(new Set())
   const lastStoreAttemptRef = useRef('')
   const nativeAutoOpenedRef = useRef('')
   const [connectionHelpOpen, setConnectionHelpOpen] = useState(() => new URLSearchParams(window.location.search).has('ah'))
@@ -309,6 +309,12 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
     setIsLoading(true)
     setError('')
     try {
+      if (onboardingMode) {
+        // Fetch the persisted personal selection first. An unrelated retailer
+        // status failure may not be presented as an inactive onboarding.
+        const progress = await fetchStoreOnboardingProgress()
+        setStoreOnboarding(previous => previous ?? progress)
+      }
       const householdData = await fetchJson('/api/household')
       const [providerData, connectionData] = await Promise.all([
         fetchJson('/api/store-providers'),
@@ -318,11 +324,6 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       setProviders(providerData)
       setConnections(connectionData)
       await loadAhStatus()
-      if (onboardingMode) {
-        const progress = await fetchStoreOnboardingProgress()
-        // Keep a newer OAuth/browser result when the initial fetch races it.
-        setStoreOnboarding(previous => previous ?? progress)
-      }
       const windowData = await fetchJson('/api/receipts/retailers/lidl/import-window')
       setLidlWindow(windowData)
       setLidlFrom(windowData.configured_from_date || windowData.from_date || '')
@@ -417,22 +418,19 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
   useEffect(() => {
     if (!onboardingMode || !storeOnboarding?.personal || !storeOnboarding.pending ||
         activeProvider || personalImportWaiting || storeOnboardingBusy) return undefined
-    const unfinished = (storeOnboarding.selected || []).find(code =>
-      ['jumbo', 'lidl'].includes(code) && !['success', 'empty'].includes(storeOnboarding.results?.[code]))
-    if (!unfinished) return undefined
     let cancelled = false
     async function resumeConfirmedHistory() {
       try {
-        const progress = await fetchJson('/api/receipts/retailers/personal-history/progress?provider=' +
-          encodeURIComponent(unfinished))
-        if (cancelled || progress?.scan_complete !== true || !progress?.run_id) return
-        const key = unfinished + ':' + progress.run_id
-        if (resumedPersonalRunRef.current === key) return
-        resumedPersonalRunRef.current = key
-        await markOnboardingStoreResult(unfinished, progress.total > 0 ? 'success' : 'empty',
+        const saved = await findResumablePersonalHistory(storeOnboarding, {
+          skipped: resumedPersonalRunRef.current,
+        })
+        if (cancelled || !saved) return
+        const { provider, progress, key } = saved
+        resumedPersonalRunRef.current.add(key)
+        await markOnboardingStoreResult(provider, progress.total > 0 ? 'success' : 'empty',
           progress.queue_id, progress.run_id)
       } catch {
-        // The user can retry using the saved import state after a read failure.
+        // Explicit retry checks the durable run again before opening a shop.
       }
     }
     void resumeConfirmedHistory()
@@ -541,7 +539,18 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       const confirmed = await saveStoreOnboardingSelection(selected)
       setStoreOnboarding(confirmed)
       setPendingStoreSelection(null)
-      launchConfirmedOnboardingStore(confirmed, preparedPromise)
+      // Explicit retry must check every unfinished personal store before
+      // launching a new retailer session. Never overwrite a completed scan
+      // whose Kassa processing or result acknowledgement was interrupted.
+      const saved = await findResumablePersonalHistory(confirmed)
+      if (saved) {
+        const { provider, progress, key } = saved
+        resumedPersonalRunRef.current.add(key)
+        await markOnboardingStoreResult(provider, progress.total > 0 ? 'success' : 'empty',
+          progress.queue_id, progress.run_id)
+      } else {
+        launchConfirmedOnboardingStore(confirmed, preparedPromise)
+      }
     } catch (err) {
       // Retain every local checkbox for an explicit retry of the same selection.
       showFeedback({
@@ -1532,7 +1541,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
     }
   }
 
-  async function syncAhReceipts() {
+  async function syncAhReceipts({ fullHistory = false } = {}) {
     setAhBusy(true)
     setAhPhase('fetching')
     setAhCounts(null)
@@ -1541,13 +1550,18 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
     try {
       const result = await fetchJson('/api/receipts/retailers/ah/sync', {
         method: 'POST',
-        body: JSON.stringify({ limit: 100, full_history: Boolean(onboardingMode) }),
+        body: JSON.stringify({ limit: 100, full_history: Boolean(onboardingMode || fullHistory) }),
       })
       const found = Number(result?.receipts_found || 0)
       const processed = Number(result?.receipts_processed || 0)
       const skipped = Number(result?.receipts_skipped_known || 0)
       const failed = Number(result?.receipts_failed || 0)
-      const summary = found + ' gevonden · ' + processed + ' nieuw verwerkt · ' + skipped + ' al bekend · ' + failed + ' mislukt.'
+      const backfill = result?.source_pdf_backfill
+      const pdfSummary = backfill && (backfill.stored || backfill.unavailable || backfill.storage_failed)
+        ? ' Originele PDF bij bestaande bonnen: ' + Number(backfill.stored || 0) + ' toegevoegd, '
+          + Number(backfill.unavailable || 0) + ' niet ontvangen, ' + Number(backfill.storage_failed || 0) + ' niet opgeslagen.'
+        : ''
+      const summary = found + ' gevonden · ' + processed + ' nieuw verwerkt · ' + skipped + ' al bekend · ' + failed + ' mislukt.' + pdfSummary
       const failedStages = new Set((Array.isArray(result?.errors) ? result.errors : [])
         .map((entry) => entry?.stage === 'details' ? 'ophalen van bondetails' : entry?.stage === 'import' ? 'verwerken in Kassa' : 'onbekende stap'))
       const failedTypes = new Set((Array.isArray(result?.errors) ? result.errors : [])
@@ -1802,12 +1816,16 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
               onRetry={startOnboardingStore}
               onLater={finishGuidance}
             />
+          ) : isLoading ? (
+            <Card><p data-testid="store-onboarding-loading">Winkelkeuze laden…</p></Card>
+          ) : storeOnboarding?.available === false ? (
+            <Card>
+              <p data-testid="store-onboarding-unavailable">De eerste winkelonboarding is niet actief voor dit huishouden. Winkels kun je via Instellingen koppelen.</p>
+              <Button type="button" variant="secondary" onClick={finishGuidance}>Naar dashboard</Button>
+            </Card>
           ) : (
             <Card>
-              <p data-testid="store-onboarding-unavailable">
-                {isLoading ? 'Winkelkeuze laden…' : 'De eerste winkelonboarding is niet actief voor dit huishouden. Winkels kun je via Instellingen koppelen.'}
-              </p>
-              <Button type="button" variant="secondary" onClick={finishGuidance}>Naar dashboard</Button>
+              <Button type="button" onClick={() => void loadPageData()} data-testid="store-onboarding-retry">Opnieuw proberen</Button>
             </Card>
           )
         ) : null}
@@ -1887,8 +1905,11 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
               </div>
             ) : (
               <div style={{ display: 'flex', columnGap: '12px', rowGap: '12px', flexWrap: 'wrap' }}>
-                <Button type="button" onClick={syncAhReceipts} disabled={ahBusy} data-testid="ah-sync-receipts">
+                <Button type="button" onClick={() => void syncAhReceipts()} disabled={ahBusy} data-testid="ah-sync-receipts">
                   {ahBusy ? 'AH-bonnen ophalen…' : 'Nu synchroniseren'}
+                </Button>
+                <Button type="button" variant="secondary" onClick={() => void syncAhReceipts({ fullHistory: true })} disabled={ahBusy} data-testid="ah-sync-full-history">
+                  Volledige historie controleren
                 </Button>
                 <Button type="button" variant="secondary" onClick={disconnectAh} disabled={ahBusy} data-testid="ah-disconnect">
                   Ontkoppelen

@@ -8,6 +8,7 @@ The upstream AH API is undocumented and may change without notice.
 
 from __future__ import annotations
 
+import base64
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -41,11 +42,45 @@ _RECEIPT_DETAILS_QUERY = """query FetchReceipt($id: String!) {
       name
       price { amount }
       amount { amount }
+      deposit { amount }
+      packageTax { name amount currency }
+      weight { amount unit }
     }
-    discounts { name amount { amount } }
+    discounts { type name amount { amount } }
+    discountTotal { amount }
+    discountPersonal { amount { amount } }
+    subtotalProducts { quantity amount { amount } }
+    subtotalDiscount { amount }
+    total { amount }
+    stamps { quantity amount { amount } }
+    returnPayment { method amount { amount } }
+    change { amount }
+    giftCards { activations { price { amount } status } }
     payments { method amount { amount } }
   }
 }"""
+
+
+_RECEIPT_PDF_QUERY = """query FetchReceiptPdf($id: String!) {
+  posReceiptPdf(id: $id) { url }
+}"""
+_MAX_RECEIPT_PDF_BYTES = 8 * 1024 * 1024
+
+
+def _allowed_pdf_download_url(value: Any) -> httpx.URL | None:
+    if not isinstance(value, str) or len(value) > 8192:
+        return None
+    try:
+        url = httpx.URL(value)
+        host = url.host.lower()
+        # Only the retailer's HTTPS domain is admitted. No guessed cloud
+        # storage host, IP literal, alternate port, credentials or redirect.
+        if (url.scheme != "https" or not (host == "ah.nl" or host.endswith(".ah.nl"))
+                or url.port not in (None, 443) or url.username or url.password or url.fragment):
+            return None
+        return url
+    except (httpx.InvalidURL, ValueError):
+        return None
 
 
 @dataclass(frozen=True)
@@ -137,6 +172,34 @@ class AHReceiptClient:
         if not isinstance(data, dict):
             raise ValueError("AH API gaf geen geldig object terug")
         return data
+
+    def _download_receipt_pdf(self, value: Any) -> str | None:
+        url = _allowed_pdf_download_url(value)
+        if url is None:
+            return None
+        # The provider returns a document URL, not a base64 scalar. Build the
+        # request without inherited cookies or bearer credentials; do not
+        # follow redirects or persist the URL. Bound the decoded response.
+        request = httpx.Request("GET", url, headers={"Accept": "application/pdf"})
+        response = self._client.send(request, stream=True, auth=None, follow_redirects=False)
+        try:
+            if response.status_code != 200:
+                return None
+            if response.headers.get("content-type", "").split(";")[0].strip().lower() not in {
+                "application/pdf", "application/octet-stream",
+            }:
+                return None
+            chunks = bytearray()
+            for chunk in response.iter_bytes(chunk_size=65536):
+                if len(chunks) + len(chunk) > _MAX_RECEIPT_PDF_BYTES:
+                    return None
+                chunks.extend(chunk)
+            pdf = bytes(chunks)
+            if not pdf.startswith(b"%PDF-") or not pdf.rstrip().endswith(b"%%EOF"):
+                return None
+            return "data:application/pdf;base64," + base64.b64encode(pdf).decode("ascii")
+        finally:
+            response.close()
 
     @staticmethod
     def _session_from_token_payload(payload: dict[str, Any]) -> AHAccountSession:
@@ -235,6 +298,19 @@ class AHReceiptClient:
             )
         return active, result
 
+    def get_original_receipt_pdf(self, session: AHAccountSession, receipt_id: str) -> str | None:
+        """Retrieve optional evidence without rotating the caller's session."""
+        try:
+            response = self._post_json(
+                "/graphql", {"query": _RECEIPT_PDF_QUERY, "variables": {"id": receipt_id}},
+                access_token=session.access_token,
+            )
+            data = response.get("data")
+            document = data.get("posReceiptPdf") if isinstance(data, dict) and not response.get("errors") else None
+            return self._download_receipt_pdf(document.get("url")) if isinstance(document, dict) else None
+        except (httpx.HTTPError, httpx.InvalidURL, ValueError):
+            return None
+
     def get_receipt_envelope(
         self,
         session: AHAccountSession,
@@ -248,6 +324,8 @@ class AHReceiptClient:
         details = data.get("posReceiptDetails")
         if not isinstance(details, dict) or not details.get("id"):
             raise ValueError(f"AH kassabon {summary.receipt_id} bevat geen details")
+        if str(details["id"]) != summary.receipt_id:
+            raise ValueError("AH bonidentiteit wijkt af van de aangevraagde bon")
 
         products: list[dict[str, Any]] = []
         for row in details.get("products") or []:
@@ -262,6 +340,7 @@ class AHReceiptClient:
                     "unitPrice": unit_price.get("amount") if isinstance(unit_price, dict) else None,
                     "lineTotal": amount.get("amount") if isinstance(amount, dict) else None,
                     "retailerSku": row.get("id"),
+                    **{key: row[key] for key in ("deposit", "packageTax", "weight") if key in row},
                 }
             )
 
@@ -299,7 +378,11 @@ class AHReceiptClient:
                 "payments_count": len(details.get("payments")) if isinstance(details.get("payments"), list) else 0,
             }
 
+        source_discount = details.get("discountTotal")
+        if isinstance(source_discount, dict) and source_discount.get("amount") is not None:
+            discount_total = source_discount["amount"]
         receipt_payload: dict[str, Any] = {
+            **{key: details[key] for key in ("stamps", "subtotalProducts", "subtotalDiscount", "discountPersonal", "total", "returnPayment", "change", "giftCards") if key in details},
             "id": str(details.get("id")),
             "dateTime": summary.date_time,
             "totalAmount": summary.total_amount,
@@ -310,6 +393,13 @@ class AHReceiptClient:
         }
         if empty_products_diagnostic is not None:
             receipt_payload["_ah_structure_diagnostic"] = empty_products_diagnostic
+        if products:
+            # The original document is optional source evidence. Do not refresh
+            # credentials here: the caller persists the active detail session.
+            # A PDF failure must not discard an otherwise usable receipt.
+            pdf_url = self.get_original_receipt_pdf(active, summary.receipt_id)
+            if pdf_url is not None:
+                receipt_payload["_sourcePdfDataUrl"] = pdf_url
         return active, RetailerReceiptEnvelope(
             provider="ah",
             external_receipt_id=summary.receipt_id,

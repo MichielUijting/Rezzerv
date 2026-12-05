@@ -30,7 +30,7 @@ class _Result:
 
 class _ReadOnlyConnection:
     def __init__(self, *, household, cutoff, receipts, queue, enabled=True, state="normal",
-                 line_counts=None, outcome=None):
+                 line_counts=None, outcome=None, queue_errors=None):
         self.household = household
         self.cutoff = cutoff
         self.receipts = receipts
@@ -38,6 +38,7 @@ class _ReadOnlyConnection:
         self.outcome = outcome or {"baseline_article_count": 0, "baseline_unit_count": 0,
                                    "repurchase_cadence_article_count": 0}
         self.queue = queue
+        self.queue_errors = queue_errors or []
         self.enabled = enabled
         self.state = state
         self.queries = []
@@ -90,6 +91,11 @@ class _ReadOnlyConnection:
             )
             return _Result(rows=self.receipts)
 
+        if "FROM retailer_import_queue" in sql and "last_error_code" in sql:
+            assert arguments["household_id"] == self.household
+            assert "status = 'review_required'" in sql
+            return _Result(rows=self.queue_errors)
+
         if "FROM retailer_import_queue" in sql:
             assert arguments["household_id"] == self.household
             assert "provider IN ('lidl', 'jumbo')" in sql
@@ -122,11 +128,11 @@ class _ReadOnlyEngine:
 
 def _read(*, household="home-a", cutoff=date(2026, 11, 21),
           receipts=None, queue=None, enabled=True, state="normal",
-          line_counts=None, outcome=None):
+          line_counts=None, outcome=None, queue_errors=None):
     db = _ReadOnlyConnection(
         household=household, cutoff=cutoff, receipts=receipts or [],
         queue=queue or [], enabled=enabled, state=state,
-        line_counts=line_counts, outcome=outcome,
+        line_counts=line_counts, outcome=outcome, queue_errors=queue_errors,
     )
     return load_retailer_history_progress(
         _ReadOnlyEngine(db), household_id=household,
@@ -150,6 +156,10 @@ def test_uses_server_household_original_date_and_durable_queue_only():
                       "unlinked_physical_line_count": 35, "uncertain_line_count": 12}],
         outcome={"baseline_article_count": 22, "baseline_unit_count": 25,
                  "repurchase_cadence_article_count": 8},
+        queue_errors=[
+            {"provider": "jumbo", "last_error_code": "decrypt_failed", "item_count": 1},
+            {"provider": "lidl", "last_error_code": "unexpected_sensitive_data", "item_count": 2},
+        ],
         queue=[
             {"provider": "lidl", "status": "pending", "item_count": 2},
             {"provider": "lidl", "status": "processing", "item_count": 1},
@@ -180,7 +190,10 @@ def test_uses_server_household_original_date_and_durable_queue_only():
     assert _store(result, "lidl")["queue_completed"] == 3
     assert _store(result, "lidl")["kassa_receipts"] == 0
     assert _store(result, "jumbo")["queue_review_required"] == 1
-    assert len(db.queries) == 7
+    assert _store(result, "jumbo")["queue_failure_reasons"] == [{"code": "decrypt_failed", "count": 1}]
+    assert _store(result, "lidl")["queue_failure_reasons"] == [{"code": "other_review", "count": 2}]
+    assert "unexpected_sensitive_data" not in repr(result)
+    assert len(db.queries) == 8
 
 
 def test_legacy_household_never_gets_a_fabricated_historical_zero():

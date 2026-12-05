@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections import defaultdict
 
 from app.integrations.retailer_receipts.normalizer import clean_lidl_transaction_label
+from app.receipt_ingestion.receipt_line_semantics import derive_receipt_line_semantics
 from app.services.product_taxonomy_store import infer_food_consumable_from_seed
 
 
@@ -30,6 +31,11 @@ def summarize_historical_repair_evidence(rows, articles: dict) -> dict:
             continue
         store = str(row.get("source_provider") or "").lower()
         if store not in {"ah", "jumbo", "lidl"}:
+            continue
+        # Financial/loyalty lines are not missing article links or purchase
+        # occasions. Respect the same persisted semantics as the stock replay.
+        semantics = derive_receipt_line_semantics(row)
+        if semantics.get("line_role") != "product" or not semantics.get("inventory_eligible"):
             continue
         article_id = str(row.get("matched_article_id") or "").strip()
         if article_id and article_id in articles:

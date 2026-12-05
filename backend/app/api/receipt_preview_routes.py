@@ -145,6 +145,15 @@ def get_receipt_preview(receipt_table_id: str, variant: str = Query("original"),
     filename = str(record["original_filename"] or storage_path.name)
     headers = {"Content-Disposition": f"inline; filename=\"{Path(filename).name}\""}
 
+    source_pdf_path = Path(str(storage_path) + ".source-preview.pdf")
+    if variant_value == "original" and source_pdf_path.is_file():
+        if source_pdf_path.is_symlink() or not _is_allowed_receipt_storage_path(source_pdf_path, receipt_storage_root):
+            raise HTTPException(status_code=403, detail="Bronbon ligt buiten de toegestane opslag")
+        return FileResponse(path=source_pdf_path, media_type="application/pdf",
+                            filename="originele-kassabon.pdf",
+                            headers={"Content-Disposition": "inline; filename=\"originele-kassabon.pdf\"",
+                                     "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+
     source_preview_path = Path(str(storage_path) + ".source-preview.png")
     if variant_value == "original" and source_preview_path.exists() and source_preview_path.is_file():
         if not _is_allowed_receipt_storage_path(source_preview_path, receipt_storage_root):

@@ -36,3 +36,7 @@ assert.match(source, /'AH-synchronisatie deels gelukt'/)
 assert.match(source, /'AH-synchronisatie mislukt/)
 
 console.log('AH_MANUAL_SYNC_FEEDBACK_CONTRACT_GREEN')
+
+assert.match(source, /data-testid="ah-sync-full-history"/)
+assert.match(source, /syncAhReceipts\(\{ fullHistory: true \}\)/)
+assert.match(source, /source_pdf_backfill/)

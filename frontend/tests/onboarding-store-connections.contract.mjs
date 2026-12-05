@@ -4,7 +4,7 @@ import {
   shouldOfferStoreConnectionOnboarding,
   filterOnboardingReceiptStores,
   hasStoreOnboardingToResume,
-  nextStoreForOnboarding, skipStoreForOnboarding, awaitPersonalHistoryCompletion,
+  nextStoreForOnboarding, skipStoreForOnboarding, awaitPersonalHistoryCompletion, findResumablePersonalHistory,
 } from '../src/features/onboarding/onboardingStoreConnections.js'
 import { detectMobileRetailerEnvironment } from '../src/features/storeConnections/retailerMobileEnvironment.js'
 
@@ -351,7 +351,9 @@ assert.match(personalClient, /progress\.queue_completed === true/)
 // A completed personal run resumes after reload; browser acknowledgement alone does not.
 assert.match(connections, /resumedPersonalRunRef/)
 assert.match(connections, /async function resumeConfirmedHistory\(\)/)
-assert.match(connections, /await markOnboardingStoreResult\(unfinished, progress\.total > 0 \? 'success' : 'empty'/)
+assert.match(connections, /await findResumablePersonalHistory\(storeOnboarding,/)
+assert.match(connections, /const \{ provider, progress, key \} = saved/)
+assert.match(connections, /await markOnboardingStoreResult\(provider, progress\.total > 0 \? 'success' : 'empty',\s*progress\.queue_id, progress\.run_id\)/)
 const reportSteps = [
   { run_id: 'run-1', scan_complete: true, processed: 1, total: 2, review_required: 0, queue_completed: false },
   { run_id: 'run-1', scan_complete: true, processed: 2, total: 2, review_required: 0, queue_completed: true, queue_id: 'queue-1' },
@@ -377,3 +379,27 @@ await assert.rejects(
       run_id: 'another-run', scan_complete: true, processed: 1, total: 1, queue_completed: true,
     }),
   }), /niet meer actueel/)
+
+
+// A later store's completed scan must not be hidden by an earlier unfinished store.
+const resumeState = { personal: true, pending: true, selected: ['ah', 'jumbo', 'lidl'], results: { ah: 'success', lidl: 'failed' } }
+const resumeCalls = []
+const savedHistory = await findResumablePersonalHistory(resumeState, {
+  fetchProgress: async provider => {
+    resumeCalls.push(provider)
+    return provider === 'jumbo'
+      ? { scan_complete: false }
+      : { scan_complete: true, run_id: 'saved-lidl', total: 3, queue_id: null }
+  },
+})
+assert.deepEqual(resumeCalls, ['jumbo', 'lidl'])
+assert.equal(savedHistory.provider, 'lidl')
+assert.equal(savedHistory.progress.total, 3)
+assert.equal(await findResumablePersonalHistory(resumeState, {
+  skipped: new Set(['lidl:saved-lidl']),
+  fetchProgress: async provider => provider === 'jumbo' ? { scan_complete: false } : { scan_complete: true, run_id: 'saved-lidl', total: 3 },
+}), null)
+await assert.rejects(() => findResumablePersonalHistory(resumeState, {
+  fetchProgress: async () => { throw new Error('status niet beschikbaar') },
+}), /status niet beschikbaar/)
+assert.match(connections, /await findResumablePersonalHistory\(confirmed\)/)
