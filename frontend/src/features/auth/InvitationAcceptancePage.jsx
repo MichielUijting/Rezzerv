@@ -164,10 +164,9 @@ export default function InvitationAcceptancePage() {
             {!loading && preview ? (
               <>
                 <h2 style={{ marginTop: 0 }}>Je bent uitgenodigd</h2>
-                <p>
-                  Je bent uitgenodigd voor <strong>{preview.household_name}</strong> als Gebruiker.
-                  {preview.invitee_email_masked ? <>De uitnodiging is gericht aan <strong>{preview.invitee_email_masked}</strong>.</> : null}
-                </p>
+                {preview.invitee_email_masked ? (
+                  <p>Uitnodiging voor <strong>{preview.invitee_email_masked}</strong> als Gebruiker.</p>
+                ) : null}
                 <Input
                   label="Huishouden"
                   value={preview.household_name}
@@ -175,7 +174,6 @@ export default function InvitationAcceptancePage() {
                   aria-readonly="true"
                   data-testid="invitation-household-readonly"
                 />
-                <p>De naam van het huishouden is door de uitnodigende beheerder ingesteld en kan hier niet worden gewijzigd.</p>
                 <InvitationInstallOptions key={encodedToken} encodedToken={encodedToken} />
 
                 {authenticatedCorrectAccount ? (

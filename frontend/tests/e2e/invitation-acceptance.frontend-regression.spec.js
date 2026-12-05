@@ -223,3 +223,30 @@ test('standalone startup resumes only a valid prepared invitation', async ({ pag
   await expect(page.getByTestId('invitation-register-form')).toBeVisible()
   await expect(page.getByTestId('invitation-already-installed')).toBeVisible()
 })
+
+
+test('compact invitation keeps browser registration available and reveals install steps only after consent', async ({ page }) => {
+  const token = 'compact-install-invitation'
+  let prepareCalls = 0
+  await page.addInitScript(() => {
+    Object.defineProperty(window, 'isSecureContext', { configurable: true, value: true })
+  })
+  await page.route('**/api/household/invitations/accept/' + token, route => route.fulfill({
+    json: { household_name: 'Samen thuis', account_exists: false, authenticated: false },
+  }))
+  await page.route('**/api/household/invitations/accept/' + token + '/prepare-install', route => {
+    prepareCalls += 1
+    expect(route.request().method()).toBe('POST')
+    expect(route.request().headers()['x-inhuis-install']).toBe('1')
+    return route.fulfill({ json: { ok: true } })
+  })
+  await page.goto('/uitnodiging/' + token)
+  await expect(page.getByTestId('invitation-register-form')).toBeVisible()
+  await expect(page.getByTestId('invitation-install-resume-hint')).toHaveCount(0)
+  await expect(page.getByTestId('invitation-install-manual')).toHaveCount(0)
+  expect(prepareCalls).toBe(0)
+  await page.getByTestId('invitation-prepare-install').click()
+  await expect(page.getByTestId('invitation-install-resume-hint')).toBeVisible()
+  await expect(page.getByTestId('invitation-register-form')).toBeVisible()
+  expect(prepareCalls).toBe(1)
+})
