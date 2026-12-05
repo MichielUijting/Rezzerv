@@ -63,3 +63,37 @@ def test_ah_pdf_source_is_separate_from_structured_receipt():
     sanitized, snapshot = _sanitize_envelope_and_snapshot(other)
     assert snapshot is None
     assert "_sourcePdfDataUrl" not in sanitized.receipt
+
+
+def test_existing_ah_pdf_target_requires_exact_raw_identity_and_hash(tmp_path):
+    import hashlib
+    import json
+    from contextlib import contextmanager
+    from app.services.retailer_receipt_import_service import find_existing_ah_pdf_target
+    path = tmp_path / "source.json"
+    raw = json.dumps({"provider": "ah", "external_receipt_id": "original-id"}).encode()
+    path.write_bytes(raw)
+
+    class Engine:
+        @contextmanager
+        def connect(self):
+            yield self
+        def execute(self, query, params):
+            assert params["household_id"] == "home"
+            assert params["source_id"] == "home-retailer-ah"
+            assert "rr.household_id=:household_id" in str(query)
+            return self
+        def mappings(self):
+            return self
+        def all(self):
+            return [{"id": "raw", "storage_path": str(path), "sha256_hash": hashlib.sha256(raw).hexdigest()}]
+
+    engine = Engine()
+    target = find_existing_ah_pdf_target(engine, tmp_path, household_id="home", external_receipt_id="original-id")
+    assert target["raw_receipt_id"] == "raw"
+    assert find_existing_ah_pdf_target(engine, tmp_path, household_id="home", external_receipt_id="other-id") is None
+    path.write_bytes(raw + b" ")
+    assert find_existing_ah_pdf_target(engine, tmp_path, household_id="home", external_receipt_id="original-id") is None
+    path.write_bytes(raw)
+    Path(str(path) + ".source-preview.pdf").write_bytes(b"existing")
+    assert find_existing_ah_pdf_target(engine, tmp_path, household_id="home", external_receipt_id="original-id") is None

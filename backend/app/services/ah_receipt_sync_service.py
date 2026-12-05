@@ -17,7 +17,9 @@ from app.services.retailer_account_secure_store import (
     save_ah_session,
     touch_ah_sync,
 )
-from app.services.retailer_receipt_import_service import import_retailer_receipt
+from app.services.retailer_receipt_import_service import (
+    import_retailer_receipt, find_existing_ah_pdf_target, attach_existing_ah_pdf,
+)
 
 
 class AHPreImportFailure(Exception):
@@ -231,6 +233,29 @@ def sync_ah_receipts(
                     }
                 )
 
+        # Backfill only original documents, never re-import a known receipt.
+        # Bound optional requests to keep regular synchronization usable.
+        pdf_backfill = {"stored": 0, "unavailable": 0, "storage_failed": 0}
+        if full_history:
+            for summary in [item for item in summaries if item.receipt_id in known_ids]:
+                if sum(pdf_backfill.values()) >= 20:
+                    break
+                try:
+                    target = find_existing_ah_pdf_target(
+                        engine, receipt_storage_root, household_id=household_id,
+                        external_receipt_id=summary.receipt_id,
+                    )
+                    if target is None:
+                        continue
+                    document = active_client.get_original_receipt_pdf(session, summary.receipt_id)
+                    status = attach_existing_ah_pdf(
+                        engine, receipt_storage_root, household_id=household_id,
+                        external_receipt_id=summary.receipt_id, pdf_data_url=document,
+                    )
+                except Exception:
+                    status = "storage_failed"
+                pdf_backfill[status] += 1
+
         if completed_ids:
             mark_ah_receipts_synced(engine, household_id, completed_ids, **({'user_id': user_id} if user_id is not None else {}))
         else:
@@ -249,6 +274,7 @@ def sync_ah_receipts(
             "receipts_processed": len(imported),
             "receipts_failed": len(errors),
             "receipts": imported,
+            "source_pdf_backfill": pdf_backfill,
             "errors": errors,
             "persistence": "encrypted_database",
             "last_sync_at": ah_session_status(engine, household_id, **({"user_id": user_id} if user_id is not None else {})).get("last_sync_at"),

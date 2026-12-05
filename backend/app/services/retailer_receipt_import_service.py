@@ -380,6 +380,69 @@ def _refresh_existing_retailer_receipt_if_safe(
         "line_count": reparsed.get("line_count"),
     }
 
+def find_existing_ah_pdf_target(engine, receipt_storage_root, *, household_id, external_receipt_id):
+    """Only attach evidence to one intact, exact original receipt.
+
+    The caller must have obtained the external ID from its authenticated AH
+    history. A sanitized filename alone is not proof of receipt identity.
+    No receipt, stock, approval or checkpoint changes are performed.
+    """
+    filename = f"ah-{_safe_external_id(external_receipt_id)}.inhuis-receipt.json"
+    source_id = f"{household_id}-retailer-ah"
+    with engine.connect() as conn:
+        rows = conn.execute(text("""
+            SELECT rr.id, rr.storage_path, rr.sha256_hash
+            FROM raw_receipts rr
+            JOIN receipt_tables rt ON rt.raw_receipt_id=rr.id AND rt.household_id=rr.household_id
+            JOIN receipt_sources rs ON rs.id=rr.source_id AND rs.household_id=rr.household_id
+            WHERE rr.household_id=:household_id AND rr.source_id=:source_id
+              AND rr.original_filename=:filename AND rs.type='retailer_api' AND rs.source_path='ah'
+              AND rr.deleted_at IS NULL AND rt.deleted_at IS NULL
+              AND rr.duplicate_of_raw_receipt_id IS NULL
+              AND COALESCE(rt.workflow_state, 'active')='active'
+            LIMIT 2
+        """), {"household_id": household_id, "source_id": source_id, "filename": filename}).mappings().all()
+    if len(rows) != 1:
+        return None
+    row = rows[0]
+    try:
+        path = Path(str(row["storage_path"]))
+        path.resolve().relative_to(receipt_storage_root.resolve())
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > _MAX_SOURCE_SNAPSHOT_BYTES:
+            return None
+        original = path.read_bytes()
+        if hashlib.sha256(original).hexdigest() != row["sha256_hash"]:
+            return None
+        payload = json.loads(original)
+        if not isinstance(payload, dict) or payload.get("provider") != "ah" or payload.get("external_receipt_id") != external_receipt_id:
+            return None
+        pdf_path = _source_pdf_path(path)
+        if pdf_path.exists() or pdf_path.is_symlink():
+            return None
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+    return {"raw_receipt_id": str(row["id"]), "source_id": source_id, "filename": filename}
+
+
+def attach_existing_ah_pdf(engine, receipt_storage_root, *, household_id, external_receipt_id, pdf_data_url):
+    pdf = _decode_source_pdf_data_url(pdf_data_url)
+    if pdf is None:
+        return "unavailable"
+    target = find_existing_ah_pdf_target(
+        engine, receipt_storage_root, household_id=household_id,
+        external_receipt_id=external_receipt_id,
+    )
+    if target is None:
+        return "storage_failed"
+    try:
+        return "stored" if _store_source_preview(
+            engine, receipt_storage_root, household_id=household_id,
+            snapshot_bytes=pdf, **target,
+        ) else "storage_failed"
+    except OSError:
+        return "storage_failed"
+
+
 def import_retailer_receipt(
     engine: Engine,
     receipt_storage_root: Path,

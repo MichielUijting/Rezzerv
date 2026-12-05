@@ -298,6 +298,19 @@ class AHReceiptClient:
             )
         return active, result
 
+    def get_original_receipt_pdf(self, session: AHAccountSession, receipt_id: str) -> str | None:
+        """Retrieve optional evidence without rotating the caller's session."""
+        try:
+            response = self._post_json(
+                "/graphql", {"query": _RECEIPT_PDF_QUERY, "variables": {"id": receipt_id}},
+                access_token=session.access_token,
+            )
+            data = response.get("data")
+            document = data.get("posReceiptPdf") if isinstance(data, dict) and not response.get("errors") else None
+            return self._download_receipt_pdf(document.get("url")) if isinstance(document, dict) else None
+        except (httpx.HTTPError, httpx.InvalidURL, ValueError):
+            return None
+
     def get_receipt_envelope(
         self,
         session: AHAccountSession,
@@ -384,16 +397,7 @@ class AHReceiptClient:
             # The original document is optional source evidence. Do not refresh
             # credentials here: the caller persists the active detail session.
             # A PDF failure must not discard an otherwise usable receipt.
-            try:
-                pdf_response = self._post_json(
-                    "/graphql", {"query": _RECEIPT_PDF_QUERY, "variables": {"id": summary.receipt_id}},
-                    access_token=active.access_token,
-                )
-                pdf_data = pdf_response.get("data")
-                document = pdf_data.get("posReceiptPdf") if isinstance(pdf_data, dict) and not pdf_response.get("errors") else None
-                pdf_url = self._download_receipt_pdf(document.get("url")) if isinstance(document, dict) else None
-            except (httpx.HTTPError, httpx.InvalidURL, ValueError):
-                pdf_url = None
+            pdf_url = self.get_original_receipt_pdf(active, summary.receipt_id)
             if pdf_url is not None:
                 receipt_payload["_sourcePdfDataUrl"] = pdf_url
         return active, RetailerReceiptEnvelope(
