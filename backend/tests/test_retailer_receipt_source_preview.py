@@ -45,3 +45,21 @@ def test_source_preview_path_is_companion_file() -> None:
     assert _source_preview_path(raw) == Path(
         "/tmp/household/raw-receipt.inhuis-receipt.json.source-preview.png"
     )
+
+
+def test_ah_pdf_source_is_separate_from_structured_receipt():
+    from app.services.retailer_receipt_import_service import _source_pdf_path, _decode_source_pdf_data_url
+    pdf = b"%PDF-1.4\nsynthetic test\n%%EOF\n"
+    url = "data:application/pdf;base64," + base64.b64encode(pdf).decode("ascii")
+    envelope = RetailerReceiptEnvelope(provider="ah", external_receipt_id="synthetic", receipt={"_sourcePdfDataUrl": url, "totalAmount": 2})
+    sanitized, snapshot = _sanitize_envelope_and_snapshot(envelope)
+    assert snapshot == pdf
+    assert "_sourcePdfDataUrl" not in sanitized.receipt
+    assert sanitized.receipt["totalAmount"] == 2
+    assert _source_pdf_path(Path("receipt.json")) == Path("receipt.json.source-preview.pdf")
+    assert _decode_source_pdf_data_url("data:application/pdf;base64,SGVsbG8=") is None
+    assert _decode_source_pdf_data_url("data:application/pdf;base64,invalid!") is None
+    other = RetailerReceiptEnvelope(provider="lidl", external_receipt_id="synthetic", receipt={"_sourcePdfDataUrl": url})
+    sanitized, snapshot = _sanitize_envelope_and_snapshot(other)
+    assert snapshot is None
+    assert "_sourcePdfDataUrl" not in sanitized.receipt
