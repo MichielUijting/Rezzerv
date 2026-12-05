@@ -15,6 +15,7 @@ import sys
 
 from sqlalchemy import text
 from app.receipt_ingestion.receipt_line_semantics import derive_receipt_line_semantics
+from app.integrations.receipt_scanners.adapters.rezzerv_legacy import _canonical_line_type_from_legacy
 
 MAX_BYTES = 8 * 1024 * 1024
 MAX_RECEIPTS = 5000
@@ -50,7 +51,7 @@ def _line_facts(lines):
             unit = _label(line.get("unit"))
             if unit in {"st", "stuk", "stuks", "pcs", "piece", "pieces"}:
                 unit = "stuk"
-            if not label or amount is None or quantity is None:
+            if not label or amount is None or quantity is None or price is None:
                 incomplete = True
             products[(label, quantity, unit, price, amount)] += 1
         elif role in {"financial", "loyalty"}:
@@ -80,8 +81,9 @@ def compare_parsed_pdf(parsed, stored_lines, *, stored_total, stored_discount, a
     pdf_lines = []
     for line in parsed.lines:
         item = dict(line)
-        # Legacy parser supplies product candidates without explicit type.
-        # Do not silently classify untyped financial or product observations.
+        # Reuse the scanner adapter's existing structured legacy DTO contract.
+        # Do not classify by article name or create a new financial authority.
+        item["line_type"] = _canonical_line_type_from_legacy(item)
         pdf_lines.append(item)
     pdf_products, pdf_financial, pdf_incomplete = _line_facts(pdf_lines)
     stored_products, stored_financial, stored_incomplete = _line_facts(stored_lines)
@@ -116,9 +118,9 @@ def compare_parsed_pdf(parsed, stored_lines, *, stored_total, stored_discount, a
     # the persisted receipt DTO; never present them as verified.
     if api_payload and any(api_payload.get(k) for k in ("returnPayment", "change", "giftCards")):
         reasons.append("settlement_components_not_independently_verified")
+    status = "review_difference" if differences else ("not_comparable" if reasons else "conditional_match")
     reasons.append("parser_comparison_not_full_source_proof")
-    return {"status": "review_difference" if differences else "conditional_match",
-            "reasons": reasons, "differences": differences}
+    return {"status": status, "reasons": reasons, "differences": differences}
 
 
 def _read_bounded(path, root):
@@ -192,7 +194,7 @@ def audit(conn, *, household_id, roots, parse_pdf):
             # Do not disclose raw paths, credentials, PDF text or parser errors.
             result = {"status": "not_comparable", "reasons": ["source_or_parse_unverified"]}
         counts[result["status"]] += 1
-        if result["status"] != "conditional_match" or result.get("has_protected_edits"):
+        if result["status"] != "conditional_match":
             exceptions.append({"receipt_id": str(row["id"]), "purchase_date": str(row["purchase_at"] or "")[:10], **result})
     return {"status": "read_only", "receipt_count": len(rows), "counts": dict(counts),
             "exceptions": exceptions, "writes_inventory": False, "writes_receipts": False,
@@ -205,6 +207,14 @@ def main():
     import os
     from app.db import DATASTORE_KIND, engine, get_runtime_datastore_info
     from app.services.receipt_service import parse_receipt_content
+    from app.receipt_ingestion.service_parts.text_extraction import _extract_pdf_text
+
+    def parse_pdf(data):
+        # Original digital AH PDFs should have a text layer. No OCR fallback
+        # on documents lacking one during this read-only diagnostic.
+        if not _extract_pdf_text(data).strip():
+            raise ValueError("pdf_text_unavailable")
+        return parse_receipt_content(data, "source.pdf", "application/pdf")
     from app.maintenance.pr732_independent_stock_audit import list_audit_households
     if DATASTORE_KIND != "postgresql" or get_runtime_datastore_info().get("policy") != "postgresql-only":
         raise SystemExit("STOP: PostgreSQL runtime vereist")
@@ -224,7 +234,7 @@ def main():
             # Existing runtime's data directory and configured retailer root.
             roots = (Path("/app/data"), Path(os.getenv("RETAILER_RECEIPT_STORAGE_ROOT", "/app/data/retailer-receipts/raw")))
             report = audit(conn, household_id=choices[index - 1]["id"], roots=roots,
-                           parse_pdf=lambda data: parse_receipt_content(data, "source.pdf", "application/pdf"))
+                           parse_pdf=parse_pdf)
             conn.rollback()
         print(json.dumps(report, ensure_ascii=False, indent=2))
     except Exception:

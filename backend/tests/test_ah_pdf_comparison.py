@@ -36,7 +36,7 @@ def test_discounts_are_compared_across_header_and_line_representation():
 
 
 def test_untyped_lines_and_return_payment_not_claimed_verified():
-    report = compare_parsed_pdf(parsed([line(line_type="")]), [line()],
+    report = compare_parsed_pdf(parsed([line(line_type="unknown")]), [line()],
                                 stored_total=2, stored_discount=None, api_payload={"returnPayment": {"amount": 2}})
     assert "untyped_or_incomplete_line" in report["reasons"]
     assert "settlement_components_not_independently_verified" in report["reasons"]
@@ -46,3 +46,15 @@ def test_other_store_never_compared():
     value = parsed([line()])
     value.store_name = "Jumbo"
     assert compare_parsed_pdf(value, [line()], stored_total=2, stored_discount=None)["status"] == "not_comparable"
+
+
+def test_legacy_product_candidate_type_uses_existing_adapter_contract():
+    report = compare_parsed_pdf(parsed([line(line_type="")]), [line()], stored_total=2, stored_discount=None)
+    assert report["status"] == "conditional_match"
+
+
+def test_incomplete_matching_values_are_not_comparable():
+    incomplete = line(unit_price=None)
+    report = compare_parsed_pdf(parsed([incomplete]), [incomplete], stored_total=2, stored_discount=None)
+    assert report["status"] == "not_comparable"
+    assert "untyped_or_incomplete_line" in report["reasons"]
