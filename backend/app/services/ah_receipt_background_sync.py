@@ -17,6 +17,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from app.services.maintenance_runtime import writer_operation
+from app.services.ah_import_outcomes import try_save_ah_outcome
 from app.services.platform_feature_flag_service import (
     FEATURE_FLAG_RETAILER_AUTO_IMPORT, is_platform_feature_enabled,
 )
@@ -61,7 +62,7 @@ def _admitted_ah_sync(engine: Engine, receipt_root: Path, household_id: str, *, 
     # or isolated contract tests; failures remain behind maintenance admission.
     from app.services.ah_receipt_sync_service import AHPreImportFailure, sync_ah_receipts
     try:
-        sync_ah_receipts(
+        outcome = sync_ah_receipts(
             engine,
             receipt_root,
             household_id=household_id,
@@ -70,10 +71,13 @@ def _admitted_ah_sync(engine: Engine, receipt_root: Path, household_id: str, *, 
             **({'user_id': user_id} if user_id is not None else {}),
         )
     except AHPreImportFailure:
-        # No receipt import or persisted sync mutation was attempted. The
-        # wrapper can complete the durable admission without hiding an
-        # interrupted import. Never log account or provider error details.
+        # No receipt import was attempted. Record only the safe failure
+        # category within this writer admission, then finish the admission.
+        try_save_ah_outcome(engine, household_id, user_id, failure="sync_unavailable")
         return False
+    # Unknown/interrupted imports deliberately escape the handler above and
+    # leave their existing maintenance admission unresolved.
+    try_save_ah_outcome(engine, household_id, user_id, result=outcome)
     return True
 
 

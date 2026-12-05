@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import json
+import logging
 from sqlalchemy import text
+
+LOGGER = logging.getLogger(__name__)
 
 _ALLOWED = frozenset({
     "detail_request_failed", "missing_article_lines", "missing_total_amount",
@@ -66,6 +69,21 @@ def save_ah_outcome(engine, household_id, user_id=None, *, result=None, failure=
                 AND COALESCE(EXCLUDED.receipts_failed, -1) = 0
             )
         """), params)
+
+
+def try_save_ah_outcome(engine, household_id, user_id=None, *, result=None, failure=None):
+    """Optional diagnostics must never turn a committed import into a retry.
+
+    The caller remains inside its existing writer admission. The diagnostic
+    transaction is independent of receipt ingestion and owns no receipt data.
+    Do not log account identifiers, provider payloads or exception text.
+    """
+    try:
+        save_ah_outcome(engine, household_id, user_id, result=result, failure=failure)
+    except Exception:
+        LOGGER.warning("AH import outcome could not be persisted")
+        return False
+    return True
 
 
 def read_ah_outcome(conn, household_id, user_id=None):

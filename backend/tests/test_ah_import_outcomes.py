@@ -98,3 +98,13 @@ def test_pdf_outcomes_are_separate_from_import_errors_and_empty_sync_preserves_e
     outcome = read_ah_outcome(db, "house-a", "user-a")
     assert outcome["reasons"] == []
     assert outcome["source_pdf"] == {"stored": 1, "unavailable": 1, "storage_failed": 1}
+
+
+def test_diagnostic_failure_does_not_escape_or_log_private_details(monkeypatch, caplog):
+    from app.services import ah_import_outcomes as service
+    def broken(*args, **kwargs):
+        raise RuntimeError("private account and receipt details")
+    monkeypatch.setattr(service, "save_ah_outcome", broken)
+    assert service.try_save_ah_outcome(object(), "house-a", "user-a", result={}) is False
+    assert "AH import outcome could not be persisted" in caplog.text
+    assert "private account" not in caplog.text

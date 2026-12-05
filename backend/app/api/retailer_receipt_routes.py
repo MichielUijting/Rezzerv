@@ -21,7 +21,7 @@ from app.integrations.retailer_receipts import (
     SUPPORTED_RETAILER_PROVIDERS,
     RetailerReceiptEnvelope,
 )
-from app.services.ah_import_outcomes import save_ah_outcome, read_ah_outcome
+from app.services.ah_import_outcomes import try_save_ah_outcome, read_ah_outcome
 from app.services.ah_receipt_sync_service import (
     connect_ah_account,
     count_pending_ah_receipts,
@@ -750,11 +750,11 @@ def sync_ah_account_receipts(
             **scope,
         )
     except httpx.HTTPError as exc:
-        save_ah_outcome(engine, household_id, scope.get("user_id"), failure="sync_unavailable")
+        try_save_ah_outcome(engine, household_id, scope.get("user_id"), failure="sync_unavailable")
         raise HTTPException(status_code=502, detail="Albert Heijn-bonnen konden niet worden opgehaald") from exc
     except ValueError as exc:
-        save_ah_outcome(engine, household_id, scope.get("user_id"), failure="sync_failed")
+        try_save_ah_outcome(engine, household_id, scope.get("user_id"), failure="sync_failed")
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     else:
-        save_ah_outcome(engine, household_id, scope.get("user_id"), result=result)
-        return result
+        saved = try_save_ah_outcome(engine, household_id, scope.get("user_id"), result=result)
+        return {**result, "import_outcome_saved": saved}
