@@ -182,6 +182,32 @@ _PERSONAL_QUEUE_COUNTS_SQL = text("""
 """)
 
 
+# Only internal, non-identifying worker categories may be shown. An unrecognized
+# database value is never returned verbatim to a household member.
+_SAFE_QUEUE_FAILURE_CODES = {
+    "decrypt_failed", "digest_mismatch", "payload_invalid", "identity_mismatch",
+}
+
+_QUEUE_FAILURE_CODES_SQL = text("""
+    SELECT provider, last_error_code, COUNT(*) AS item_count
+    FROM retailer_import_queue
+    WHERE household_id = :household_id
+      AND provider IN ('lidl', 'jumbo') AND status = 'review_required'
+    GROUP BY provider, last_error_code
+""")
+
+_PERSONAL_QUEUE_FAILURE_CODES_SQL = text("""
+    SELECT q.provider, q.last_error_code, COUNT(DISTINCT q.id) AS item_count
+    FROM retailer_import_queue q
+    JOIN personal_retailer_history_queue owner
+      ON owner.household_id = q.household_id
+     AND owner.queue_id = q.id AND owner.provider = q.provider
+    WHERE q.household_id = :household_id AND owner.user_id = :user_id
+      AND q.provider IN ('lidl', 'jumbo') AND q.status = 'review_required'
+    GROUP BY q.provider, q.last_error_code
+""")
+
+
 def load_retailer_history_progress(engine: Engine, *, household_id: str, user_id: str | None = None) -> dict:
     """Read counts only, never receipt data or credentials.
 
@@ -222,6 +248,18 @@ def load_retailer_history_progress(engine: Engine, *, household_id: str, user_id
                 {"household_id": owner, **({"user_id": str(user_id)} if user_id is not None else {})},
             ).mappings().all()
         }
+        # Reasons come from committed queue rows. They survive dismissing a UI
+        # warning and reopening the app, without revealing receipt contents.
+        queue_failures = {}
+        for row in conn.execute(
+            _PERSONAL_QUEUE_FAILURE_CODES_SQL if user_id is not None else _QUEUE_FAILURE_CODES_SQL,
+            {"household_id": owner, **({"user_id": str(user_id)} if user_id is not None else {})},
+        ).mappings().all():
+            provider = str(row["provider"])
+            raw_code = str(row.get("last_error_code") or "")
+            code = raw_code if raw_code in _SAFE_QUEUE_FAILURE_CODES else "other_review"
+            provider_reasons = queue_failures.setdefault(provider, {})
+            provider_reasons[code] = provider_reasons.get(code, 0) + int(row["item_count"])
         maintenance_state = conn.execute(text(
             "SELECT state FROM maintenance_control WHERE id = 1"
         )).scalar_one_or_none()
@@ -251,6 +289,10 @@ def load_retailer_history_progress(engine: Engine, *, household_id: str, user_id
             "queue_pending": queue.get((code, "pending"), 0),
             "queue_processing": queue.get((code, "processing"), 0),
             "queue_review_required": queue.get((code, "review_required"), 0),
+            "queue_failure_reasons": [
+                {"code": reason, "count": count}
+                for reason, count in sorted(queue_failures.get(code, {}).items())
+            ],
             "queue_completed": queue.get((code, "completed"), 0),
         })
     return {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import {
-  hasPendingHistoryWork, historyCount, historicalStoreRows,
+  hasPendingHistoryWork, historyCount, historicalStoreRows, retailerQueueFailureSummary,
 } from '../src/features/storeConnections/historicalImportStatusModel.js'
 
 const summary = {
@@ -22,6 +22,11 @@ assert.equal(historyCount(1000), (1000).toLocaleString('nl-NL'))
 assert.deepEqual(historicalStoreRows(summary).map(row => row.code), ['ah', 'lidl', 'jumbo'])
 assert.equal(historicalStoreRows(summary)[0].historical_receipts, 3)
 assert.deepEqual(historicalStoreRows(null), [])
+assert.equal(retailerQueueFailureSummary([{ code: 'decrypt_failed', count: 2 }]),
+  'Versleutelde bon niet leesbaar (2)')
+assert.equal(retailerQueueFailureSummary([{ code: 'provider_raw_secret', count: 1 }]),
+  'Overige technische controle nodig (1)')
+assert.equal(retailerQueueFailureSummary([{ code: 'other_review', count: 0 }]), '')
 
 const page = readFileSync(new URL('../src/features/storeConnections/StoreConnectionsPage.jsx', import.meta.url), 'utf8')
 const panel = readFileSync(new URL('../src/features/storeConnections/HistoricalImportProgress.jsx', import.meta.url), 'utf8')
@@ -35,6 +40,10 @@ assert.match(panel, /historical-import-no-cutover/)
 assert.match(panel, /historical-import-paused/)
 assert.match(panel, /historical-import-refresh/)
 assert.match(panel, /historical-import-evidence-/)
+assert.match(panel, /historical-import-queue-reasons-/)
+assert.match(service, /_PERSONAL_QUEUE_FAILURE_CODES_SQL/)
+assert.match(service, /owner.user_id = :user_id/)
+assert.match(service, /queue_failure_reasons/)
 assert.match(panel, /\/api\/receipts\/retailers\/history-evidence/)
 assert.match(panel, /Opgeslagen bonnen \(niet noodzakelijk in Kassa\)/)
 assert.match(panel, /Waarvan nog in Kassa te behandelen/)

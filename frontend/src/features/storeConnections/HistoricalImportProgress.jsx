@@ -2,7 +2,7 @@ import { useState } from 'react'
 import Button from '../../ui/Button'
 import { fetchJson } from '../stores/storeImportShared.jsx'
 import {
-  historyCount, historicalStoreRows,
+  historyCount, historicalStoreRows, retailerQueueFailureSummary,
 } from './historicalImportStatusModel.js'
 
 /**
@@ -121,6 +121,12 @@ export default function HistoricalImportProgress({ summary, loading, error, onRe
                 {' · '}Bezig met verwerken: {historyCount(row.queue_processing)}</span>
               <span>Controle nodig: {historyCount(row.queue_review_required)}
                 {' · '}Opgeslagen bonnen met onzekere datum of verwerking: {historyCount(row.review_receipts)}</span>
+              {row.queue_failure_reasons?.length > 0 ? (
+                <span data-testid={'historical-import-queue-reasons-' + row.code}>
+                  Blijvend vastgelegde importproblemen: {retailerQueueFailureSummary(row.queue_failure_reasons)}.
+                  Deze bonnen zijn niet als verwerkt bevestigd.
+                </span>
+              ) : null}
               <div>
                 <Button type="button" variant="secondary"
                   data-testid={'historical-import-evidence-' + row.code}
