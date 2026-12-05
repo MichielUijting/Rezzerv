@@ -384,3 +384,38 @@ def test_ah_return_payment_is_retained_and_requires_review_without_stock_line():
         envelope.receipt["returnPayment"] = value
         canonical = normalize_retailer_receipt(envelope, scan_id="synthetic", document_sha256="c"*64)
         assert determine_final_parse_status(canonical_to_receipt_parse_result(canonical)) == "approved"
+
+
+def test_ah_original_pdf_is_requested_for_same_receipt_and_kept_separate():
+    import base64
+    import json
+    pdf = b"%PDF-1.4\nsynthetic source\n%%EOF\n"
+    requests = []
+    def handler(request):
+        payload = json.loads(request.content)
+        requests.append(payload)
+        assert request.headers["authorization"] == "Bearer synthetic-access"
+        assert payload["variables"] == {"id": "synthetic-pdf"}
+        if "posReceiptPdf" in payload["query"]:
+            return httpx.Response(200, json={"data": {"posReceiptPdf": base64.b64encode(pdf).decode("ascii")}})
+        return httpx.Response(200, json={"data": {"posReceiptDetails": {"id": "synthetic-pdf", "products": [{"name": "Synthetic item", "quantity": 1, "amount": {"amount": 2}}]}}})
+    client = AHReceiptClient(http_client=httpx.Client(transport=httpx.MockTransport(handler)))
+    _, envelope = client.get_receipt_envelope(AHAccountSession("synthetic-access", "synthetic-refresh"), AHReceiptSummary("synthetic-pdf", "2026-01-01T10:00:00", 2))
+    assert len(requests) == 2
+    from app.services.retailer_receipt_import_service import _sanitize_envelope_and_snapshot
+    sanitized, document = _sanitize_envelope_and_snapshot(envelope)
+    assert document == pdf
+    assert "_sourcePdfDataUrl" not in sanitized.receipt
+    assert len(sanitized.receipt["products"]) == 1
+
+
+def test_ah_pdf_failure_does_not_discard_usable_receipt():
+    import json
+    def handler(request):
+        if "posReceiptPdf" in json.loads(request.content)["query"]:
+            return httpx.Response(503)
+        return httpx.Response(200, json={"data": {"posReceiptDetails": {"id": "synthetic-pdf", "products": [{"name": "Synthetic item", "quantity": 1, "amount": {"amount": 2}}]}}})
+    client = AHReceiptClient(http_client=httpx.Client(transport=httpx.MockTransport(handler)))
+    _, envelope = client.get_receipt_envelope(AHAccountSession("synthetic-access", "synthetic-refresh"), AHReceiptSummary("synthetic-pdf", "2026-01-01T10:00:00", 2))
+    assert "_sourcePdfDataUrl" not in envelope.receipt
+    assert len(envelope.receipt["products"]) == 1

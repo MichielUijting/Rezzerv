@@ -8,6 +8,8 @@ The upstream AH API is undocumented and may change without notice.
 
 from __future__ import annotations
 
+import base64
+import binascii
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -58,6 +60,28 @@ _RECEIPT_DETAILS_QUERY = """query FetchReceipt($id: String!) {
     payments { method amount { amount } }
   }
 }"""
+
+
+_RECEIPT_PDF_QUERY = """query FetchReceiptPdf($id: String!) {
+  posReceiptPdf(id: $id)
+}"""
+_MAX_RECEIPT_PDF_BYTES = 8 * 1024 * 1024
+
+
+def _validated_pdf_data_url(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    prefix = "data:application/pdf;base64,"
+    encoded = value[len(prefix):] if value.startswith(prefix) else value
+    if len(encoded) > 4 * ((_MAX_RECEIPT_PDF_BYTES + 2) // 3):
+        return None
+    try:
+        pdf = base64.b64decode(encoded, validate=True)
+    except (ValueError, binascii.Error):
+        return None
+    if not pdf.startswith(b"%PDF-") or not pdf.rstrip().endswith(b"%%EOF") or len(pdf) > _MAX_RECEIPT_PDF_BYTES:
+        return None
+    return prefix + encoded
 
 
 @dataclass(frozen=True)
@@ -260,6 +284,8 @@ class AHReceiptClient:
         details = data.get("posReceiptDetails")
         if not isinstance(details, dict) or not details.get("id"):
             raise ValueError(f"AH kassabon {summary.receipt_id} bevat geen details")
+        if str(details["id"]) != summary.receipt_id:
+            raise ValueError("AH bonidentiteit wijkt af van de aangevraagde bon")
 
         products: list[dict[str, Any]] = []
         for row in details.get("products") or []:
@@ -327,6 +353,21 @@ class AHReceiptClient:
         }
         if empty_products_diagnostic is not None:
             receipt_payload["_ah_structure_diagnostic"] = empty_products_diagnostic
+        if products:
+            # The original document is optional source evidence. Do not refresh
+            # credentials here: the caller persists the active detail session.
+            # A PDF failure must not discard an otherwise usable receipt.
+            try:
+                pdf_response = self._post_json(
+                    "/graphql", {"query": _RECEIPT_PDF_QUERY, "variables": {"id": summary.receipt_id}},
+                    access_token=active.access_token,
+                )
+                pdf_data = pdf_response.get("data")
+                pdf_url = _validated_pdf_data_url(pdf_data.get("posReceiptPdf")) if isinstance(pdf_data, dict) and not pdf_response.get("errors") else None
+            except (httpx.HTTPError, ValueError):
+                pdf_url = None
+            if pdf_url is not None:
+                receipt_payload["_sourcePdfDataUrl"] = pdf_url
         return active, RetailerReceiptEnvelope(
             provider="ah",
             external_receipt_id=summary.receipt_id,
