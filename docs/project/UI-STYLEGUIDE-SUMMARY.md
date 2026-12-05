@@ -365,7 +365,7 @@ Voor de mobiele Voorraadpilot geldt:
 
 ## Passieve meldingen op mobiel
 
-Passieve succes-, info-, waarschuwing- en foutmeldingen gebruiken uitsluitend de centrale `AppFeedbackProvider/useAppFeedback` en worden op mobiele schermen als **overlay** gerenderd:
+Passieve succes- en informatiemeldingen gebruiken uitsluitend de centrale `AppFeedbackProvider/useAppFeedback` en worden op mobiele schermen als **overlay** gerenderd:
 - de melding neemt geen ruimte in de documentflow in en schuift onderliggende inhoud nooit op;
 - de mobiele overlay gebruikt `--color-mobile-ui-primary` (standaard `#005F6A`);
 - één klik/tap **op de melding** sluit de melding;
@@ -485,6 +485,8 @@ De centrale authority voor feedback is `AppFeedbackProvider/useAppFeedback`. Sch
 
 **Bindend PO-besluit 6 november 2026 — applicatiebreed:** status-, succes-, waarschuwing- en foutmeldingen staan nooit als dynamische melding tussen de inhoud van een scherm. Alleen een centrale overlay of de centrale vaste balk onderin is toegestaan. Een **foutmelding** is altijd een centrale, blokkerende melding met expliciete **OK**-knop, ook op mobiel: zij verdwijnt **niet** na een timer, niet bij klikken op de melding en niet bij klikken buiten de overlay. Onderliggende functionele leegstand-, veldlabel- en voortgangsmetadata zijn geen tijdelijke meldingen. Schermen implementeren geen eigen `rz-inline-feedback`-meldingsblokken of fout-dismisstimers.
 
+**Bindend PO-besluit 5 december 2026 — applicatiebreed:** ook passieve waarschuwingen blijven net als fouten zichtbaar tot expliciet OK, op desktop en mobiel. Geen timer, buitenklik, navigatiecleanup of automatische voortgang-/succesmelding mag een onbevestigde waarschuwing of fout verwijderen. Afzonderlijke vervolgwaarschuwingen en fouten worden in volgorde aangeboden. Interactieve bevestigingen behouden hun bestaande expliciete acties; tijdelijke succes- en informatiemeldingen behouden het bestaande patroon.
+
 ### Desktop: ondoorzichtige resultaatmeldingen bij Uitpakken (8 november 2026)
 
 - Een bulkactie **Naar voorraad** toont slechts **één** centrale melding via `AppFeedbackProvider/useAppFeedback`. Dezelfde actie mag niet daarnaast een eigen `rz-modal-backdrop` of tweede passieve melding openen.
@@ -495,7 +497,7 @@ De centrale authority voor feedback is `AppFeedbackProvider/useAppFeedback`. Sch
 
 ### Mobiele passieve feedback
 
-Op mobiele schermen is **niet-foutieve, passieve** feedback altijd een **overlay**:
+Op mobiele schermen is **passieve succes- en informatiefeedback** altijd een **overlay**:
 - de melding staat buiten de documentflow en schuift inhoud nooit omlaag of omhoog;
 - er wordt op mobiel geen permanente lege feedbackbalk of extra feedback-clearance gereserveerd;
 - de overlay gebruikt `--color-mobile-ui-primary` (standaard `#005F6A`) met witte tekst;

@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import Button from './Button'
-import { isTransientFeedback, transientFeedbackDuration } from './feedbackPolicy.js'
+import { acknowledgeFeedback, isTransientFeedback, requiresFeedbackAcknowledgement, selectNextFeedback, transientFeedbackDuration } from './feedbackPolicy.js'
 
 const AppFeedbackContext = createContext(null)
 const MOBILE_FEEDBACK_MEDIA_QUERY = '(max-width: 720px)'
@@ -69,7 +69,7 @@ function normalizeFeedback(input) {
     message,
     detail,
     technicalDetail,
-    dismissMode: variant === 'error' ? 'ok-only' : (input.dismissMode || (variant === 'progress' ? 'blocked' : 'outside-or-ok')),
+    dismissMode: ['error', 'warning'].includes(variant) ? 'ok-only' : (input.dismissMode || (variant === 'progress' ? 'blocked' : 'outside-or-ok')),
     testId: input.testId || `app-feedback-${variant}`,
     progress: Number.isFinite(Number(input.progress))
       ? Math.max(0, Math.min(100, Number(input.progress)))
@@ -119,7 +119,15 @@ export function AppFeedbackProvider({ children }) {
   const mobileFeedbackViewport = useMobileFeedbackViewport()
 
   const dismissFeedback = useCallback(() => {
-    setFeedback(null)
+    setFeedback((current) => requiresFeedbackAcknowledgement(current) ? current : null)
+    setIsTechnicalOpen(false)
+    setFieldValues({})
+    setActionError('')
+    setIsActionPending(false)
+  }, [])
+
+  const acknowledgeCurrentFeedback = useCallback(() => {
+    setFeedback(acknowledgeFeedback)
     setIsTechnicalOpen(false)
     setFieldValues({})
     setActionError('')
@@ -128,7 +136,7 @@ export function AppFeedbackProvider({ children }) {
 
   const dismissFeedbackIfKey = useCallback((key) => {
     // A page may only dismiss the feedback it owns, not another page's alert.
-    setFeedback((current) => current?.key === key ? null : current)
+    setFeedback((current) => current?.key === key && !requiresFeedbackAcknowledgement(current) ? null : current)
   }, [])
 
   const showFeedback = useCallback((nextFeedback) => {
@@ -155,16 +163,15 @@ export function AppFeedbackProvider({ children }) {
     if (last.signature === signature && now - Number(last.at || 0) < dedupeMs) return
 
     lastFeedbackRef.current = { signature, at: now }
+    setFeedback((current) => selectNextFeedback(current, { ...normalized, signature }))
+  }, [])
+
+  useEffect(() => {
     setIsTechnicalOpen(false)
     setActionError('')
     setIsActionPending(false)
-    setFieldValues(
-      Object.fromEntries(
-        (normalized.inputFields || []).map((field) => [field.name, field.value]),
-      ),
-    )
-    setFeedback({ ...normalized, signature })
-  }, [])
+    setFieldValues(Object.fromEntries((feedback?.inputFields || []).map((field) => [field.name, field.value])))
+  }, [feedback?.id])
 
   useEffect(() => {
     const duration = transientFeedbackDuration(feedback)
@@ -194,7 +201,7 @@ export function AppFeedbackProvider({ children }) {
           setActionError('')
         }}
         onToggleTechnical={() => setIsTechnicalOpen((current) => !current)}
-        onDismiss={dismissFeedback}
+        onDismiss={acknowledgeCurrentFeedback}
         onPrimaryAction={async () => {
           if (!feedback) return
 
@@ -293,7 +300,7 @@ function AppFeedbackDialog({
   // Passive notifications keep their existing compact bottom-bar treatment.
   const interactiveDialog = !mobileTransient || variant === 'error' || Boolean(hasPrimaryAction || feedback.onSecondaryAction || inputFields?.length)
   const canDismissWithOk = dismissMode !== 'blocked'
-  const canDismissOutside = variant !== 'error' && dismissMode === 'outside-or-ok'
+  const canDismissOutside = !['error', 'warning'].includes(variant) && dismissMode === 'outside-or-ok'
   const hasUnmatchedConfirmation = (inputFields || []).some(
     (field) => field.matchValue !== null
       && String(fieldValues[field.name] ?? '') !== field.matchValue,
