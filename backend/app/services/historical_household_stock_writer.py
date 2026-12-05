@@ -644,6 +644,14 @@ def refresh_automatic_historical_stock(conn, *, household_id: str) -> dict:
     # historical receipt lines after identity repair or source invalidation.
     # Remove only our own provably untouched baseline, never unrelated stock.
     for article_id in sorted(set(baseline) - set(quantities)):
+        # Losing historical evidence for one member must never erase its
+        # opening stock after current activity in a confirmed synonym group.
+        members = tuple(sorted(set(confirmed_household_synonym_group(
+            conn, owner, article_id,
+        ) or (article_id,)) | {article_id}))
+        if _block_existing_business_history(conn, owner, members):
+            skipped += 1
+            continue
         if _expire_unreferenced_owned_baseline(
             conn, owner=owner, article_id=article_id,
             baseline=baseline[article_id], cutoff=cutoff,
