@@ -1541,7 +1541,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
     }
   }
 
-  async function syncAhReceipts() {
+  async function syncAhReceipts({ fullHistory = false } = {}) {
     setAhBusy(true)
     setAhPhase('fetching')
     setAhCounts(null)
@@ -1550,13 +1550,18 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
     try {
       const result = await fetchJson('/api/receipts/retailers/ah/sync', {
         method: 'POST',
-        body: JSON.stringify({ limit: 100, full_history: Boolean(onboardingMode) }),
+        body: JSON.stringify({ limit: 100, full_history: Boolean(onboardingMode || fullHistory) }),
       })
       const found = Number(result?.receipts_found || 0)
       const processed = Number(result?.receipts_processed || 0)
       const skipped = Number(result?.receipts_skipped_known || 0)
       const failed = Number(result?.receipts_failed || 0)
-      const summary = found + ' gevonden · ' + processed + ' nieuw verwerkt · ' + skipped + ' al bekend · ' + failed + ' mislukt.'
+      const backfill = result?.source_pdf_backfill
+      const pdfSummary = backfill && (backfill.stored || backfill.unavailable || backfill.storage_failed)
+        ? ' Originele PDF bij bestaande bonnen: ' + Number(backfill.stored || 0) + ' toegevoegd, '
+          + Number(backfill.unavailable || 0) + ' niet ontvangen, ' + Number(backfill.storage_failed || 0) + ' niet opgeslagen.'
+        : ''
+      const summary = found + ' gevonden · ' + processed + ' nieuw verwerkt · ' + skipped + ' al bekend · ' + failed + ' mislukt.' + pdfSummary
       const failedStages = new Set((Array.isArray(result?.errors) ? result.errors : [])
         .map((entry) => entry?.stage === 'details' ? 'ophalen van bondetails' : entry?.stage === 'import' ? 'verwerken in Kassa' : 'onbekende stap'))
       const failedTypes = new Set((Array.isArray(result?.errors) ? result.errors : [])
@@ -1900,8 +1905,11 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
               </div>
             ) : (
               <div style={{ display: 'flex', columnGap: '12px', rowGap: '12px', flexWrap: 'wrap' }}>
-                <Button type="button" onClick={syncAhReceipts} disabled={ahBusy} data-testid="ah-sync-receipts">
+                <Button type="button" onClick={() => void syncAhReceipts()} disabled={ahBusy} data-testid="ah-sync-receipts">
                   {ahBusy ? 'AH-bonnen ophalen…' : 'Nu synchroniseren'}
+                </Button>
+                <Button type="button" variant="secondary" onClick={() => void syncAhReceipts({ fullHistory: true })} disabled={ahBusy} data-testid="ah-sync-full-history">
+                  Volledige historie controleren
                 </Button>
                 <Button type="button" variant="secondary" onClick={disconnectAh} disabled={ahBusy} data-testid="ah-disconnect">
                   Ontkoppelen

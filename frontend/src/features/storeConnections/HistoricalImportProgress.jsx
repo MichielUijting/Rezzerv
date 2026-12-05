@@ -146,6 +146,13 @@ export default function HistoricalImportProgress({ summary, loading, error, onRe
                       {' '}Een ontbrekende PDF betekent niet dat de aankoop ontbreekt.
                     </span>
                   ) : null}
+                  {ahOutcome.result.source_pdf_backfill ? (
+                    <span data-testid="historical-import-ah-pdf-backfill">
+                      Aanvulling bestaande AH-bonnen: opgeslagen {historyCount(ahOutcome.result.source_pdf_backfill.stored)};
+                      {' '}niet ontvangen {historyCount(ahOutcome.result.source_pdf_backfill.unavailable)};
+                      {' '}opslag niet bevestigd {historyCount(ahOutcome.result.source_pdf_backfill.storage_failed)}.
+                    </span>
+                  ) : null}
                   {ahOutcome.result.reasons?.length > 0 ? (
                     <span>Blijvend vastgelegde foutcategorieën: {ahOutcome.result.reasons.map(item =>
                       (AH_REASON_LABELS[item.code] || AH_REASON_LABELS.other_import_failure) +

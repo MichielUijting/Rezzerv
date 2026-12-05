@@ -13,6 +13,7 @@ _ALLOWED = frozenset({
     "other_import_failure", "sync_unavailable", "sync_failed",
 })
 _PDF_CODES = frozenset({"pdf_stored", "pdf_unavailable", "pdf_storage_failed"})
+_BACKFILL_CODES = frozenset("backfill_" + code for code in _PDF_CODES)
 
 
 def _identity(household_id, user_id):
@@ -39,6 +40,12 @@ def _reasons(result, failure):
         code = "pdf_" + status if isinstance(status, str) else None
         if code in _PDF_CODES:
             codes[code] = codes.get(code, 0) + 1
+    backfill = result.get("source_pdf_backfill") if isinstance(result, dict) else None
+    if isinstance(backfill, dict):
+        for status in ("stored", "unavailable", "storage_failed"):
+            count = backfill.get(status)
+            if type(count) is int and 0 < count <= 20:
+                codes["backfill_pdf_" + status] = count
     return [{"code": code, "count": count} for code, count in sorted(codes.items())]
 
 
@@ -51,18 +58,32 @@ def save_ah_outcome(engine, household_id, user_id=None, *, result=None, failure=
         value = values.get(key)
         counts[key] = value if type(value) is int and value >= 0 else None
     status = "failed" if failure else ("partial" if counts["receipts_failed"] else "completed")
+    reasons = _reasons(values, failure)
+    backfill_only = not failure and all(value == 0 for value in counts.values())
+    backfill = [item for item in reasons if item["code"] in _BACKFILL_CODES]
     params = {**_identity(household_id, user_id), **counts, "status": status,
-              "reasons_json": json.dumps(_reasons(values, failure), separators=(",", ":"))}
+              "reasons_json": json.dumps(reasons, separators=(",", ":")),
+              "backfill_only": backfill_only,
+              "has_backfill": bool(backfill),
+              "backfill_json": json.dumps(backfill, separators=(",", ":"))}
     with engine.begin() as conn:
         conn.execute(text("""
             INSERT INTO retailer_ah_import_outcomes
               (household_id,user_id,checked_at,status,receipts_new,receipts_processed,receipts_failed,reasons_json)
             VALUES (:household_id,:user_id,CURRENT_TIMESTAMP,:status,:receipts_new,:receipts_processed,:receipts_failed,:reasons_json)
             ON CONFLICT (household_id,user_id) DO UPDATE SET
-              checked_at=CURRENT_TIMESTAMP,status=EXCLUDED.status,
-              receipts_new=EXCLUDED.receipts_new,receipts_processed=EXCLUDED.receipts_processed,
-              receipts_failed=EXCLUDED.receipts_failed,reasons_json=EXCLUDED.reasons_json
-            WHERE NOT (
+              checked_at=CASE WHEN :backfill_only THEN retailer_ah_import_outcomes.checked_at ELSE CURRENT_TIMESTAMP END,
+              status=CASE WHEN :backfill_only THEN retailer_ah_import_outcomes.status ELSE EXCLUDED.status END,
+              receipts_new=CASE WHEN :backfill_only THEN retailer_ah_import_outcomes.receipts_new ELSE EXCLUDED.receipts_new END,
+              receipts_processed=CASE WHEN :backfill_only THEN retailer_ah_import_outcomes.receipts_processed ELSE EXCLUDED.receipts_processed END,
+              receipts_failed=CASE WHEN :backfill_only THEN retailer_ah_import_outcomes.receipts_failed ELSE EXCLUDED.receipts_failed END,
+              reasons_json=CASE WHEN :backfill_only THEN CAST(
+                  COALESCE((SELECT jsonb_agg(item)
+                    FROM jsonb_array_elements(CAST(retailer_ah_import_outcomes.reasons_json AS jsonb)) AS entries(item)
+                    WHERE LEFT(item->>'code', 13) <> 'backfill_pdf_'), CAST('[]' AS jsonb))
+                  || CAST(:backfill_json AS jsonb) AS text)
+                ELSE EXCLUDED.reasons_json END
+            WHERE :has_backfill OR NOT (
                 EXCLUDED.status = 'completed'
                 AND COALESCE(EXCLUDED.receipts_new, -1) = 0
                 AND COALESCE(EXCLUDED.receipts_processed, -1) = 0
@@ -100,12 +121,16 @@ def read_ah_outcome(conn, household_id, user_id=None):
         stored = []
     reasons = []
     pdf_counts = {}
+    backfill_counts = {}
     for item in stored if isinstance(stored, list) else ():
         if not isinstance(item, dict) or type(item.get("count")) is not int:
             continue
         if not 0 < item["count"] <= 1000000:
             continue
         code = item.get("code")
+        if isinstance(code, str) and code in _BACKFILL_CODES:
+            backfill_counts[code.removeprefix("backfill_pdf_")] = item["count"]
+            continue
         if isinstance(code, str) and code in _PDF_CODES:
             pdf_counts[code.removeprefix("pdf_")] = item["count"]
             continue
@@ -123,4 +148,7 @@ def read_ah_outcome(conn, household_id, user_id=None):
         "source_pdf": ({key: pdf_counts.get(key, 0)
                         for key in ("stored", "unavailable", "storage_failed")}
                        if pdf_counts else None),
+        "source_pdf_backfill": ({key: backfill_counts.get(key, 0)
+                                for key in ("stored", "unavailable", "storage_failed")}
+                               if backfill_counts else None),
     }

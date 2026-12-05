@@ -108,3 +108,20 @@ def test_diagnostic_failure_does_not_escape_or_log_private_details(monkeypatch, 
     assert service.try_save_ah_outcome(object(), "house-a", "user-a", result={}) is False
     assert "AH import outcome could not be persisted" in caplog.text
     assert "private account" not in caplog.text
+
+
+def test_backfill_only_is_separate_and_retains_previous_import_evidence():
+    db = FakeDB()
+    save_ah_outcome(FakeEngine(db), "house-a", "user-a", result={
+        "receipts_new": 0, "receipts_processed": 0, "receipts_failed": 0,
+        "source_pdf_backfill": {"stored": 2, "unavailable": 1, "storage_failed": 0},
+    })
+    sql, values = db.calls[0]
+    assert values["backfill_only"] is True
+    assert values["has_backfill"] is True
+    assert "CASE WHEN :backfill_only THEN retailer_ah_import_outcomes.status" in sql
+    db.row = {**values, "checked_at": datetime(2026, 12, 5, tzinfo=timezone.utc)}
+    outcome = read_ah_outcome(db, "house-a", "user-a")
+    assert outcome["source_pdf_backfill"] == {"stored": 2, "unavailable": 1, "storage_failed": 0}
+    assert outcome["source_pdf"] is None
+    assert outcome["reasons"] == []

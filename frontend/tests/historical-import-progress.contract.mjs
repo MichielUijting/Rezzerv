@@ -83,3 +83,5 @@ assert.match(service, /retailer_import_queue/)
 assert.match(service, /purchase_at_source/)
 assert.match(service, /auto_import_paused/)
 console.log('HISTORICAL_IMPORT_PROGRESS_CONTRACT_GREEN')
+
+assert.match(panel, /historical-import-ah-pdf-backfill/)
