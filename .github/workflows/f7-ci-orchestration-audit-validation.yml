@@ -66,6 +66,12 @@ jobs:
           python scripts/ci/test_version_only_carry_forward.py | tee f7-version-only-carry-forward-selftest.log
           grep -Fx 'VERSION_ONLY_CARRY_FORWARD_SELFTEST_GREEN' f7-version-only-carry-forward-selftest.log
 
+      - name: Validate owner-only F7 comment dispatch and duplicate protection
+        run: |
+          set -euo pipefail
+          python -m py_compile scripts/ci/f7_owner_comment_dispatch.py scripts/ci/test_f7_owner_comment_dispatch.py
+          python scripts/ci/test_f7_owner_comment_dispatch.py
+
       - name: Validate exact-candidate Full Regression evidence reuse
         shell: bash
         run: |
