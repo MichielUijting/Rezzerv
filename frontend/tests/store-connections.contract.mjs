@@ -103,6 +103,10 @@ assert.match(page, /!onboardingMode && !lidlOnboardingRun && event\.source/)
 assert.match(page, /if \(onboardingMode \|\| lidlOnboardingRun \|\| event\.source/)
 
 
-// Only the new account's one-time onboarding may claim complete historical AH
-// coverage. Normal later account sync remains incremental and paged.
-assert.match(page, /limit: 100, full_history: Boolean\(onboardingMode\)/)
+// Initial onboarding and the explicit history check request full history.
+// Regular synchronization remains incremental; a click event must not
+// accidentally become a full-history request.
+assert.match(page, /async function syncAhReceipts\(\{ fullHistory = false \} = \{\}\)/)
+assert.match(page, /limit: 100, full_history: Boolean\(onboardingMode \|\| fullHistory\)/)
+assert.match(page, /onClick=\{\(\) => void syncAhReceipts\(\)\}[^>]*data-testid="ah-sync-receipts"/)
+assert.match(page, /onClick=\{\(\) => void syncAhReceipts\(\{ fullHistory: true \}\)\}[^>]*data-testid="ah-sync-full-history"/)

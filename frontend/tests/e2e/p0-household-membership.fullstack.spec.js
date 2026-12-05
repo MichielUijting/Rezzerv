@@ -164,7 +164,11 @@ test('L4-02 admin invite -> accept -> permissions -> household switch -> isolati
     await memberPage.goto(new URL(expectedLink).pathname)
     await expect(memberPage.getByTestId('invitation-acceptance-page')).toBeVisible()
     await expect(memberPage.getByTestId('invitation-authenticated-actions')).toBeVisible()
-    await expect(memberPage.getByText(expectedAdminHousehold, { exact: false })).toBeVisible()
+    const invitedHousehold = memberPage.getByTestId('invitation-household-readonly')
+    await expect(invitedHousehold).toBeVisible()
+    await expect(invitedHousehold).toHaveValue(expectedAdminHousehold)
+    await expect(invitedHousehold).not.toBeEditable()
+    await expect(invitedHousehold).toHaveAttribute('aria-readonly', 'true')
 
     const acceptResponsePromise = memberPage.waitForResponse((response) => (
       response.url().includes('/api/household/invitations/accept/')

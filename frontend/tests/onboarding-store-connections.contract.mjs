@@ -351,7 +351,9 @@ assert.match(personalClient, /progress\.queue_completed === true/)
 // A completed personal run resumes after reload; browser acknowledgement alone does not.
 assert.match(connections, /resumedPersonalRunRef/)
 assert.match(connections, /async function resumeConfirmedHistory\(\)/)
-assert.match(connections, /await markOnboardingStoreResult\(unfinished, progress\.total > 0 \? 'success' : 'empty'/)
+assert.match(connections, /await findResumablePersonalHistory\(storeOnboarding,/)
+assert.match(connections, /const \{ provider, progress, key \} = saved/)
+assert.match(connections, /await markOnboardingStoreResult\(provider, progress\.total > 0 \? 'success' : 'empty',\s*progress\.queue_id, progress\.run_id\)/)
 const reportSteps = [
   { run_id: 'run-1', scan_complete: true, processed: 1, total: 2, review_required: 0, queue_completed: false },
   { run_id: 'run-1', scan_complete: true, processed: 2, total: 2, review_required: 0, queue_completed: true, queue_id: 'queue-1' },

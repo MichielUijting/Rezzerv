@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { feedbackDismissMode, requiresFeedbackAcknowledgement } from '../src/ui/feedbackPolicy.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const frontendRoot = path.resolve(here, '..')
@@ -31,8 +32,12 @@ assert.match(detail, /catalog-product-image-action/)
 assert.match(detail, /catalog-image-source-choice/)
 assert.match(feedbackProvider, /const interactiveDialog = !mobileTransient \|\| variant === 'error'/)
 assert.match(feedbackProvider, /background: '#FFFFFF'/)
-assert.match(feedbackProvider, /dismissMode: variant === 'error' \? 'ok-only'/)
-assert.match(feedbackProvider, /const canDismissOutside = variant !== 'error'/)
+assert.match(feedbackProvider, /dismissMode: feedbackDismissMode\(\{ \.\.\.input, variant \}\)/)
+assert.match(feedbackProvider, /const canDismissOutside = variant !== 'error' && !requiresFeedbackAcknowledgement\(feedback\) && dismissMode === 'outside-or-ok'/)
+assert.equal(feedbackDismissMode({ variant: 'error', dismissMode: 'outside-or-ok' }), 'ok-only')
+assert.equal(feedbackDismissMode({ variant: 'warning' }), 'ok-only')
+assert.equal(requiresFeedbackAcknowledgement({ variant: 'warning' }), true)
+assert.equal(feedbackDismissMode({ variant: 'warning', onPrimaryAction() {} }), 'outside-or-ok')
 assert.match(feedbackProvider, /interactiveDialog \? \{/)
 assert.match(feedbackProvider, /background: '#FFFFFF'/)
 assert.match(feedbackProvider, /padding: '20px 24px'/)
