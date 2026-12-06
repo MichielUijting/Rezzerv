@@ -54,8 +54,8 @@ for (const code of ['jumbo', 'lidl']) {
   assert.equal(row.isAutomatic, false)
   assert.equal(row.statusLabel, 'Browserstap nodig')
   assert.equal(row.actionLabel, 'Bonnen ophalen')
-  assert.equal(row.lastSyncLabel, displayedImportDate(undefined).label)
-  assert.equal(row.lastUpdatedDate, firstImportDate())
+  assert.equal(row.lastSyncLabel, '—')
+  assert.equal(row.lastUpdatedDate, null)
   assert.equal(row.isDefaultImportDate, true)
   assert.equal(row.cardNumber, undefined)
 }
@@ -226,3 +226,5 @@ const account = readFileSync(new URL('../src/features/settings/SettingsMyAccount
 assert.match(account, /actieve Inhuis-sessie/)
 
 console.log('RECEIPT_CONNECTION_OVERVIEW_GREEN')
+
+assert.match(page, /<AhImportOutcome refreshKey=\{ahConnection\} showEmpty/)

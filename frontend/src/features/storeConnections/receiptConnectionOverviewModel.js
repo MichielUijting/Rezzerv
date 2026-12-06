@@ -77,8 +77,8 @@ export function deriveReceiptConnectionOverview(existingRows, ahConnection, impo
       return {
         ...base,
         actionLabel: 'Bonnen ophalen',
-        lastSyncLabel: latest.label,
-        lastUpdatedDate: latest.day,
+        lastSyncLabel: latest.isDefault ? '—' : latest.label,
+        lastUpdatedDate: latest.isDefault ? null : latest.day,
         isDefaultImportDate: latest.isDefault,
       }
     }

@@ -38,6 +38,7 @@ import {
   saveStoreOnboardingResult, nextStoreForOnboarding, skipStoreForOnboarding, awaitPersonalHistoryCompletion, findResumablePersonalHistory,
 } from '../onboarding/onboardingStoreConnections.js'
 import HistoricalImportProgress from './HistoricalImportProgress.jsx'
+import AhImportOutcome from './AhImportOutcome.jsx'
 import { hasPendingHistoryWork } from './historicalImportStatusModel.js'
 import RetailerBookmarkletHelp from './RetailerBookmarkletHelp.jsx'
 import { detectMobileRetailerEnvironment } from './retailerMobileEnvironment.js'
@@ -215,7 +216,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       renderCell: row => (
         <span
           data-testid={`receipt-connection-updated-${row.providerCode}`}
-          title={row.isDefaultImportDate ? 'Nog geen bonnen verwerkt. Startdatum voor de eerste keer ophalen.' : undefined}
+          title={row.isDefaultImportDate ? 'Nog geen bevestigde importdatum. De historische startdatum staat bij de importperiode.' : undefined}
         >
           {row.lastSyncLabel}
         </span>
@@ -1930,6 +1931,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
               </p>
             </div>
 
+            {ahConnection?.connected ? <AhImportOutcome refreshKey={ahConnection} showEmpty /> : null}
             {!ahConnection?.connected ? (
               <div style={{ display: 'grid', rowGap: '10px' }}>
                 <div style={{ color: '#667085' }}>
