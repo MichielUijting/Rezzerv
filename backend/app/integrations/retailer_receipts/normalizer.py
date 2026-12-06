@@ -131,7 +131,8 @@ def _decimal(value: Any) -> Decimal | None:
             cleaned = cleaned.replace(",", ".")
         value = cleaned
     try:
-        return Decimal(str(value))
+        number = Decimal(str(value))
+        return number if number.is_finite() else None
     except (InvalidOperation, ValueError, TypeError):
         return None
 
@@ -336,7 +337,7 @@ def _normalize_line(item: dict[str, Any], index: int, *, provider: str = "") -> 
                 line_total = embedded_total
     if quantity is None:
         quantity = Decimal("1")
-    if line_total is None and unit_price is not None:
+    if line_total is None and unit_price is not None and provider != "ah":
         line_total = unit_price * quantity
 
     discount = _decimal(_first(item, "discount_amount", "discountAmount", "discount", "priceDiscount"))
@@ -447,7 +448,15 @@ def normalize_retailer_receipt(
     for item in raw_lines:
         if parse_weight_detail(_first(item, 'raw_text', 'rawText', 'text', 'label', 'name', 'description', 'productName', 'title')):
             item['_inhuis_unresolved_weight_detail'] = True
+    ah_missing_product_fields = 0
     if envelope.provider == "ah":
+        for item in raw_lines:
+            if _line_type(item) == "product" and (
+                not str(_first(item, "description", "name", "productName", "title", "label", "text")
+                        or _first(_mapping(_first(item, "product", "article", "item")), "description", "name", "title", "label") or "").strip()
+                or _decimal(_first(item, "quantity", "count", "qty", "units")) is None
+            ):
+                ah_missing_product_fields += 1
         # Explicit source financial components, never inferred from a residual.
         # Preserve provider amounts as reported; never multiply a line deposit
         # by quantity without verified source semantics.
@@ -504,6 +513,9 @@ def normalize_retailer_receipt(
 
     missing_line_totals = sum(1 for line in lines if line.line_total is None)
     warnings: list[dict[str, Any]] = []
+    if ah_missing_product_fields:
+        warnings.append({"code": "AH_PRODUCT_FIELDS_MISSING", "count": ah_missing_product_fields,
+                         "message": "AH-artikelnaam of hoeveelheid ontbreekt in de bron."})
     if any(item.get('_inhuis_unresolved_weight_detail') for item in raw_lines):
         warnings.append({'code': 'UNRESOLVED_WEIGHT_DETAIL', 'message': 'Een gewichtsregel kon niet veilig aan het artikel worden gekoppeld.'})
     if missing_line_totals:

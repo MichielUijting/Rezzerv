@@ -440,3 +440,20 @@ def test_ah_pdf_failure_does_not_discard_usable_receipt():
     _, envelope = client.get_receipt_envelope(AHAccountSession("synthetic-access", "synthetic-refresh"), AHReceiptSummary("synthetic-pdf", "2026-01-01T10:00:00", 2))
     assert "_sourcePdfDataUrl" not in envelope.receipt
     assert len(envelope.receipt["products"]) == 1
+
+
+def test_ah_missing_source_fields_are_not_approved_by_arithmetic():
+    from app.integrations.receipt_scanners.normalizer import canonical_to_receipt_parse_result
+    from app.receipt_ingestion.service_parts.receipt_result_helpers import determine_final_parse_status
+    from app.integrations.retailer_receipts import RetailerReceiptEnvelope
+    for line, reason in [
+        ({"name": "Synthetic", "quantity": 2, "unitPrice": 5}, "MISSING_LINE_TOTAL"),
+        ({"name": "Synthetic", "lineTotal": 10}, "AH_PRODUCT_FIELDS_MISSING"),
+        ({"quantity": 1, "lineTotal": 10}, "AH_PRODUCT_FIELDS_MISSING"),
+    ]:
+        envelope = RetailerReceiptEnvelope(provider="ah", external_receipt_id="synthetic-fields",
+            receipt={"totalAmount": 10, "products": [line]})
+        result = canonical_to_receipt_parse_result(normalize_retailer_receipt(
+            envelope, scan_id="synthetic", document_sha256="a"*64))
+        assert determine_final_parse_status(result) == "review_needed"
+        assert reason in result.parser_diagnostics["ah_review_reasons"]
