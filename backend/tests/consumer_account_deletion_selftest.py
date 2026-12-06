@@ -391,12 +391,24 @@ def run() -> int:
                             (household_id, user_id, provider, run_id, queue_id)
                         VALUES (:hid, :uid, :provider, :run, :queue)
                     """), params)
+                conn.execute(text("""
+                    INSERT INTO retailer_ah_import_outcomes(household_id,user_id,status)
+                    VALUES (:hid,:uid,'completed')
+                """), {"hid": shared, "uid": owner})
                 for key in (_personal_key(owner), _personal_ah_sync_key(owner)):
                     conn.execute(text("""
                         INSERT INTO household_settings(id, household_id, setting_key, setting_value, updated_at)
                         VALUES (:id, :hid, :key, 'true', CURRENT_TIMESTAMP)
                         ON CONFLICT (household_id, setting_key) DO UPDATE SET setting_value='true'
                     """), {"id": _id("setting"), "hid": shared, "key": key})
+            conn.execute(text("""
+                INSERT INTO retailer_ah_import_outcomes(household_id,user_id,status)
+                VALUES (:hid,'__household__','completed')
+            """), {"hid": shared})
+            before_outcomes = [dict(row) for row in conn.execute(text("""
+                SELECT * FROM retailer_ah_import_outcomes
+                WHERE household_id=:hid AND user_id<>:uid ORDER BY user_id
+            """), {"hid": shared, "uid": personal_member}).mappings()]
             before = {table: [dict(row) for row in conn.execute(text(
                 f"SELECT * FROM {table} WHERE user_id=:uid ORDER BY provider"
             ), {"uid": users[2]}).mappings()] for table in personal_tables}
@@ -419,6 +431,7 @@ def run() -> int:
         with engine.begin() as conn:
             for table in personal_tables:
                 assert _count(conn, table, "user_id=:uid", {"uid": personal_member}) == 3
+            assert _count(conn, "retailer_ah_import_outcomes", "user_id=:uid", {"uid": personal_member}) == 1
             assert _count(conn, "app_users", "id=:uid", {"uid": personal_member}) == 1
             assert _count(conn, "household_settings", "setting_key IN (:a,:b)",
                           {"a": _personal_key(personal_member), "b": _personal_ah_sync_key(personal_member)}) == 2
@@ -430,6 +443,11 @@ def run() -> int:
             assert outcome == {"deleted": True, "households_deleted": 0,
                                "households_preserved": 1, "admins_transferred": 0}
         with engine.connect() as conn:
+            assert _count(conn, "retailer_ah_import_outcomes", "user_id=:uid", {"uid": personal_member}) == 0
+            assert [dict(row) for row in conn.execute(text("""
+                SELECT * FROM retailer_ah_import_outcomes
+                WHERE household_id=:hid ORDER BY user_id
+            """), {"hid": shared}).mappings()] == before_outcomes
             assert _count(conn, "app_users", "id=:uid", {"uid": personal_member}) == 0
             assert _count(conn, "household_memberships", "user_email=:email", {"email": personal_email}) == 0
             for table in personal_tables:

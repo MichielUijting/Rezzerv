@@ -7,6 +7,9 @@ class FakeResult:
     def __init__(self, value=None):
         self.value = value
 
+    def scalar_one_or_none(self):
+        return self.value
+
     def mappings(self):
         return self
 
@@ -18,9 +21,13 @@ class FakeDB:
     def __init__(self, row=None):
         self.row = row
         self.calls = []
+        self.owner_exists = True
 
     def execute(self, query, params):
         sql = str(query)
+        if "SELECT id FROM app_users" in sql:
+            assert "FOR UPDATE" in sql
+            return FakeResult("user-a" if self.owner_exists else None)
         assert params["household_id"] == "house-a"
         assert params["user_id"] == "user-a"
         self.calls.append((sql, params))
@@ -92,7 +99,7 @@ def test_pdf_outcomes_are_separate_from_import_errors_and_empty_sync_preserves_e
     assert '"pdf_storage_failed"' in values["reasons_json"]
     assert '"pdf_unavailable"' in values["reasons_json"]
     assert '"pdf_stored"' in values["reasons_json"]
-    assert "WHERE NOT (" in sql
+    assert "WHERE :has_backfill OR NOT (" in sql
     assert "COALESCE(EXCLUDED.receipts_new, -1) = 0" in sql
     db.row = {**values, "checked_at": datetime(2026, 12, 5, tzinfo=timezone.utc)}
     outcome = read_ah_outcome(db, "house-a", "user-a")
@@ -125,3 +132,12 @@ def test_backfill_only_is_separate_and_retains_previous_import_evidence():
     assert outcome["source_pdf_backfill"] == {"stored": 2, "unavailable": 1, "storage_failed": 0}
     assert outcome["source_pdf"] is None
     assert outcome["reasons"] == []
+
+
+def test_late_import_outcome_does_not_recreate_deleted_account():
+    import pytest
+    db = FakeDB()
+    db.owner_exists = False
+    with pytest.raises(ValueError, match="eigenaar"):
+        save_ah_outcome(FakeEngine(db), "house-a", "user-a", failure="sync_failed")
+    assert db.calls == []

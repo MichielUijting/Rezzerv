@@ -67,6 +67,15 @@ def save_ah_outcome(engine, household_id, user_id=None, *, result=None, failure=
               "has_backfill": bool(backfill),
               "backfill_json": json.dumps(backfill, separators=(",", ":"))}
     with engine.begin() as conn:
+        if user_id is not None:
+            # Serialize against account deletion, which locks this same user
+            # row before deleting personal state. A late worker cannot recreate
+            # a diagnostic for an account that has already been removed.
+            owner = conn.execute(text("""
+                SELECT id FROM app_users WHERE id=:user_id FOR UPDATE
+            """), {"user_id": str(user_id)}).scalar_one_or_none()
+            if owner is None:
+                raise ValueError("Persoonlijke eigenaar bestaat niet meer")
         conn.execute(text("""
             INSERT INTO retailer_ah_import_outcomes
               (household_id,user_id,checked_at,status,receipts_new,receipts_processed,receipts_failed,reasons_json)
