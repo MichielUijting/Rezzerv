@@ -21,6 +21,7 @@ from app.integrations.retailer_receipts import (
     SUPPORTED_RETAILER_PROVIDERS,
     RetailerReceiptEnvelope,
 )
+from app.services.ah_receipt_background_sync import ah_household_sync_lock
 from app.services.ah_import_outcomes import try_save_ah_outcome, read_ah_outcome
 from app.services.ah_receipt_sync_service import (
     connect_ah_account,
@@ -547,6 +548,10 @@ def get_ah_account_status(
 ):
     household_id, scope = _ah_account_scope(authorization)
     status = ah_session_status(engine, household_id, **scope)
+    if scope.get("user_id"):
+        from app.services.store_onboarding_progress_service import personal_ah_sync_confirmed
+        with engine.connect() as conn:
+            status["full_history_confirmed"] = personal_ah_sync_confirmed(conn, household_id, scope["user_id"])
     if isinstance(attempt_id, str):
         status["attempt_status"] = ah_oauth_attempt_status(household_id, attempt_id, **scope)
     return status
@@ -740,21 +745,24 @@ def sync_ah_account_receipts(
     authorization: Optional[str] = Header(None),
 ):
     household_id, scope = _ah_account_scope(authorization)
-    try:
-        result = sync_ah_receipts(
-            engine,
-            RECEIPT_STORAGE_ROOT,
-            household_id=household_id,
-            limit=payload.limit,
-            **({"full_history": True} if payload.full_history else {}),
-            **scope,
-        )
-    except httpx.HTTPError as exc:
-        try_save_ah_outcome(engine, household_id, scope.get("user_id"), failure="sync_unavailable")
-        raise HTTPException(status_code=502, detail="Albert Heijn-bonnen konden niet worden opgehaald") from exc
-    except ValueError as exc:
-        try_save_ah_outcome(engine, household_id, scope.get("user_id"), failure="sync_failed")
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    else:
-        saved = try_save_ah_outcome(engine, household_id, scope.get("user_id"), result=result)
-        return {**result, "import_outcome_saved": saved}
+    with ah_household_sync_lock(engine, household_id) as acquired:
+        if not acquired:
+            return {"provider": "ah", "sync_in_progress": True}
+        try:
+            result = sync_ah_receipts(
+                engine,
+                RECEIPT_STORAGE_ROOT,
+                household_id=household_id,
+                limit=payload.limit,
+                **({"full_history": True} if payload.full_history else {}),
+                **scope,
+            )
+        except httpx.HTTPError as exc:
+            try_save_ah_outcome(engine, household_id, scope.get("user_id"), failure="sync_unavailable")
+            raise HTTPException(status_code=502, detail="Albert Heijn-bonnen konden niet worden opgehaald") from exc
+        except ValueError as exc:
+            try_save_ah_outcome(engine, household_id, scope.get("user_id"), failure="sync_failed")
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        else:
+            saved = try_save_ah_outcome(engine, household_id, scope.get("user_id"), result=result)
+            return {**result, "import_outcome_saved": saved}

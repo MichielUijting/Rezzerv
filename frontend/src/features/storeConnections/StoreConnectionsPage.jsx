@@ -352,6 +352,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         // A confirmed AH account is not proof that its historical receipts
         // were successfully synchronized. Attempt the initial sync now.
         const synced = await syncAhReceipts()
+        if (synced === null || synced === undefined) return false
         if (!synced) result = 'failed'
       }
       if (storeOnboarding?.personal && ['jumbo', 'lidl'].includes(provider) &&
@@ -1541,6 +1542,27 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
     }
   }
 
+  async function recoverAhOnboardingProof() {
+    // Read-only recovery: a lost response must never manufacture success or
+    // cause a second import. Only the server's personal full-history proof counts.
+    if (onboardingMode) {
+      for (let attempt = 0; attempt < 12 && ahSyncPageMountedRef.current; attempt += 1) {
+        try {
+          const status = await loadAhStatus()
+          if (status?.full_history_confirmed === true) {
+            setAhPhase('completed')
+            setAhSyncProgress('Volledige AH-historie door Inhuis bevestigd.')
+            return true
+          }
+        } catch { /* transient read failure is not an import failure */ }
+        if (attempt < 11) await new Promise(resolve => window.setTimeout(resolve, 5000))
+      }
+    }
+    setAhPhase('idle')
+    setAhSyncProgress('AH-import nog niet bevestigd. Controleer de status of probeer opnieuw.')
+    return null
+  }
+
   async function syncAhReceipts({ fullHistory = false } = {}) {
     setAhBusy(true)
     setAhPhase('fetching')
@@ -1548,10 +1570,22 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
     setAhProgress(null)
     setAhSyncProgress('AH-bonnen worden opgehaald en gecontroleerd…')
     try {
+      if (onboardingMode) {
+        const status = await loadAhStatus()
+        if (status?.full_history_confirmed === true) {
+          setAhPhase('completed')
+          setAhSyncProgress('Volledige AH-historie door Inhuis bevestigd.')
+          return true
+        }
+      }
       const result = await fetchJson('/api/receipts/retailers/ah/sync', {
         method: 'POST',
         body: JSON.stringify({ limit: 100, full_history: Boolean(onboardingMode || fullHistory) }),
       })
+      if (result?.sync_in_progress === true) {
+        setAhSyncProgress('Een AH-import loopt al. Het resultaat wordt nog gecontroleerd.')
+        return await recoverAhOnboardingProof()
+      }
       const found = Number(result?.receipts_found || 0)
       const processed = Number(result?.receipts_processed || 0)
       const skipped = Number(result?.receipts_skipped_known || 0)
@@ -1632,6 +1666,10 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       return failed === 0
     } catch (err) {
       const message = normalizeErrorMessage(err?.message) || 'De AH-bonnen konden niet worden opgehaald.'
+      if (onboardingMode) {
+        setAhSyncProgress('Verbinding onderbroken. Inhuis controleert het bestaande importresultaat.')
+        return await recoverAhOnboardingProof()
+      }
       setAhPhase('failed')
       setAhSyncProgress('AH-synchronisatie mislukt. ' + message)
       if (!ahSyncPageMountedRef.current) return

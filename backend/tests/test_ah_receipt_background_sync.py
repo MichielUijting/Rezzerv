@@ -50,6 +50,9 @@ class FakeConnection:
     def __exit__(self, *_args):
         return None
 
+    def commit(self):
+        pass
+
     def execute(self, stmt, values=None):
         sql = str(stmt)
         if "SELECT state FROM maintenance_control" in sql:
@@ -332,3 +335,12 @@ def test_background_import_outcome_uses_exact_owner_and_never_retries_on_diagnos
         ("sync", "household-a", "member-a"),
         ("outcome", "household-a", "member-a", {"result": result}),
     ]
+
+
+def test_shared_manual_lock_is_nonblocking_and_released(tmp_path):
+    engine = FakeEngine([], lock_enabled=False)
+    with worker.ah_household_sync_lock(engine, "household-a") as acquired:
+        assert acquired is False
+    engine.lock_enabled = True
+    with worker.ah_household_sync_lock(engine, "household-a") as acquired:
+        assert acquired is True

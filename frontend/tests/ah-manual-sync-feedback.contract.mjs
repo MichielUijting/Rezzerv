@@ -40,3 +40,7 @@ console.log('AH_MANUAL_SYNC_FEEDBACK_CONTRACT_GREEN')
 assert.match(source, /data-testid="ah-sync-full-history"/)
 assert.match(source, /syncAhReceipts\(\{ fullHistory: true \}\)/)
 assert.match(source, /source_pdf_backfill/)
+
+assert.match(source, /result\?\.sync_in_progress === true/)
+assert.match(source, /status\?\.full_history_confirmed === true/)
+assert.match(source, /if \(synced === null \|\| synced === undefined\) return false/)
