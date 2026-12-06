@@ -20,6 +20,7 @@ import json
 import re
 import tempfile
 from pathlib import Path
+from contextlib import contextmanager, nullcontext
 from typing import Any
 
 from sqlalchemy import text
@@ -443,6 +444,84 @@ def attach_existing_ah_pdf(engine, receipt_storage_root, *, household_id, extern
         return "storage_failed"
 
 
+@contextmanager
+def _ah_receipt_identity_lock(engine, household_id, external_id):
+    if engine.dialect.name != "postgresql":
+        yield
+        return
+    key = int.from_bytes(hashlib.sha256(
+        json.dumps(["inhuis:ah:receipt", household_id, external_id],
+                   separators=(",", ":")).encode()
+    ).digest()[:8], "big", signed=True)
+    with engine.connect() as conn:
+        acquired = bool(conn.execute(text("SELECT pg_try_advisory_lock(:key)"),
+                                     {"key": key}).scalar())
+        if not acquired:
+            raise ValueError("AH-bon wordt al verwerkt; probeer later opnieuw")
+        try:
+            conn.commit()
+            yield
+        finally:
+            try:
+                conn.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": key})
+                conn.commit()
+            except BaseException:
+                conn.invalidate()
+                raise
+
+
+def find_existing_ah_receipt(engine, receipt_storage_root, *, household_id, external_receipt_id):
+    """Match exact, intact source identity within the household, not file hash alone.
+
+    Archived receipts also block reimport. Ambiguous or damaged candidates
+    fail closed; never select a survivor or overwrite user corrections here.
+    """
+    filename = f"ah-{_safe_external_id(external_receipt_id)}.inhuis-receipt.json"
+    with engine.connect() as conn:
+        rows = conn.execute(text("""
+            SELECT rr.id AS raw_receipt_id, rr.storage_path, rr.sha256_hash,
+                   rt.id AS receipt_table_id, rt.parse_status, rt.workflow_state
+            FROM raw_receipts rr
+            LEFT JOIN receipt_tables rt ON rt.raw_receipt_id=rr.id AND rt.household_id=rr.household_id
+            JOIN receipt_sources rs ON rs.id=rr.source_id AND rs.household_id=rr.household_id
+            WHERE rr.household_id=:household_id AND rr.source_id=:source_id
+              AND rr.original_filename=:filename AND rs.type='retailer_api' AND rs.source_path='ah'
+              AND rr.deleted_at IS NULL AND (rt.id IS NULL OR rt.deleted_at IS NULL)
+              AND rr.duplicate_of_raw_receipt_id IS NULL
+            LIMIT 3
+        """), {"household_id": household_id, "source_id": f"{household_id}-retailer-ah",
+                "filename": filename}).mappings().all()
+    matches = []
+    for row in rows:
+        try:
+            path = Path(str(row["storage_path"]))
+            path.resolve().relative_to(receipt_storage_root.resolve())
+            if path.is_symlink() or not path.is_file() or path.stat().st_size > _MAX_SOURCE_SNAPSHOT_BYTES:
+                raise ValueError("invalid source")
+            with path.open("rb") as stream:
+                raw = stream.read(_MAX_SOURCE_SNAPSHOT_BYTES + 1)
+            if len(raw) > _MAX_SOURCE_SNAPSHOT_BYTES or hashlib.sha256(raw).hexdigest() != row["sha256_hash"]:
+                raise ValueError("invalid source")
+            payload = RetailerReceiptEnvelope.model_validate_json(raw)
+            if payload.provider != "ah":
+                raise ValueError("invalid source")
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            raise ValueError("AH-bonidentiteit niet veilig vast te stellen") from exc
+        if payload.external_receipt_id == external_receipt_id:
+            matches.append(row)
+    if len(rows) >= 3 or len(matches) > 1:
+        raise ValueError("Meerdere bestaande AH-bonnen vereisen identiteitscontrole")
+    if not matches:
+        return None
+    row = matches[0]
+    if not row.get("receipt_table_id"):
+        raise ValueError("Bestaande AH-bron heeft geen bevestigd bonrecord")
+    return {"raw_receipt_id": str(row["raw_receipt_id"]),
+            "receipt_table_id": str(row["receipt_table_id"]),
+            "duplicate": True, "duplicate_reason": "exact_ah_external_identity",
+            "parse_status": row.get("parse_status"), "workflow_state": row.get("workflow_state")}
+
+
 def import_retailer_receipt(
     engine: Engine,
     receipt_storage_root: Path,
@@ -456,14 +535,26 @@ def import_retailer_receipt(
         raise ValueError("Picnic-import naar Kassa wacht op definitieve factuurvalidatie")
     validate_jumbo_receipt_for_import(envelope)
     sanitized_envelope, snapshot_bytes = _sanitize_envelope_and_snapshot(envelope)
-    source = ensure_retailer_receipt_source(
-        engine,
-        household_id=household_id,
-        provider=envelope.provider,
-    )
+    lock = (_ah_receipt_identity_lock(engine, household_id, envelope.external_receipt_id)
+            if envelope.provider == "ah" else nullcontext())
+    with lock:
+        return _import_retailer_receipt_locked(engine, receipt_storage_root,
+            household_id=household_id, sanitized_envelope=sanitized_envelope,
+            snapshot_bytes=snapshot_bytes)
+
+
+def _import_retailer_receipt_locked(engine, receipt_storage_root, *, household_id,
+                                    sanitized_envelope, snapshot_bytes):
+    is_ah = sanitized_envelope.provider == "ah"
+    existing = (find_existing_ah_receipt(engine, receipt_storage_root,
+                    household_id=household_id, external_receipt_id=sanitized_envelope.external_receipt_id)
+                if is_ah else None)
+    source = ({"id": f"{household_id}-retailer-ah"} if existing else
+              ensure_retailer_receipt_source(engine, household_id=household_id,
+                                             provider=sanitized_envelope.provider))
     file_bytes = _stable_envelope_bytes(sanitized_envelope)
     filename = f"{sanitized_envelope.provider}-{_safe_external_id(sanitized_envelope.external_receipt_id)}.inhuis-receipt.json"
-    result = ingest_receipt(
+    result = existing or ingest_receipt(
         engine,
         receipt_storage_root,
         household_id,
@@ -473,7 +564,7 @@ def import_retailer_receipt(
         mime_type=RETAILER_RECEIPT_MIME,
         reject_non_receipt=True,
     )
-    if result.get("duplicate"):
+    if result.get("duplicate") and not is_ah:
         refreshed = _refresh_existing_retailer_receipt_if_safe(
             engine,
             receipt_storage_root,
@@ -485,7 +576,6 @@ def import_retailer_receipt(
         )
         if refreshed is not None:
             result = refreshed
-    is_ah = sanitized_envelope.provider == "ah"
     is_pdf = bool(snapshot_bytes and snapshot_bytes.startswith(b"%PDF-"))
     try:
         preview_stored = _store_source_preview(
