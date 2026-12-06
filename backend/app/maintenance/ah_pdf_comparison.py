@@ -139,11 +139,29 @@ def _read_bounded(path, root):
     return data
 
 
-def audit(conn, *, household_id, roots, parse_pdf):
+def classify_current_ah_source(raw):
+    """Replay only the pure structured parser, never ingestion or persistence."""
+    from app.integrations.retailer_receipts import RetailerReceiptEnvelope, normalize_retailer_receipt
+    from app.integrations.receipt_scanners.normalizer import canonical_to_receipt_parse_result
+    from app.receipt_ingestion.service_parts.receipt_result_helpers import determine_final_parse_status
+
+    envelope = RetailerReceiptEnvelope.model_validate_json(raw)
+    if envelope.provider != "ah":
+        raise ValueError("source_not_ah")
+    canonical = normalize_retailer_receipt(
+        envelope, scan_id="read-only-audit", document_sha256=hashlib.sha256(raw).hexdigest(),
+    )
+    parsed = canonical_to_receipt_parse_result(canonical)
+    status = determine_final_parse_status(parsed)
+    reasons = (parsed.parser_diagnostics or {}).get("ah_review_reasons", [])
+    return status, reasons or (["UNEXPLAINED_REVIEW"] if status == "review_needed" else [])
+
+
+def audit(conn, *, household_id, roots, parse_pdf, review_only=False):
     if not household_id or household_id == "0":
         raise ValueError("regular household required")
     rows = conn.execute(text("""
-        SELECT rt.id, rt.purchase_at, rt.total_amount, rt.discount_total, rt.approved_at,
+        SELECT rt.id, rt.purchase_at, rt.total_amount, rt.discount_total, rt.approved_at, rt.parse_status,
                rr.storage_path, rr.sha256_hash
         FROM receipt_tables rt
         JOIN raw_receipts rr ON rr.id=rt.raw_receipt_id AND rr.household_id=rt.household_id
@@ -151,13 +169,19 @@ def audit(conn, *, household_id, roots, parse_pdf):
         WHERE rt.household_id=:owner AND rs.type='retailer_api' AND rs.source_path='ah'
           AND rt.deleted_at IS NULL AND rr.deleted_at IS NULL
           AND rr.duplicate_of_raw_receipt_id IS NULL
+          AND (:review_only = FALSE OR rt.parse_status = 'review_needed')
         ORDER BY rt.purchase_at, rt.id LIMIT :limit
-    """), {"owner": household_id, "limit": MAX_RECEIPTS + 1}).mappings().all()
+    """), {"owner": household_id, "limit": MAX_RECEIPTS + 1, "review_only": review_only}).mappings().all()
     if len(rows) > MAX_RECEIPTS:
         raise ValueError("receipt_limit_reached")
     counts = Counter()
     exceptions = []
+    replay_statuses = Counter()
+    replay_reasons = Counter()
+    transitions = Counter()
+    pdf_reasons = Counter()
     for row in rows:
+        replay_status, reasons = "source_unverified", []
         try:
             path = Path(str(row["storage_path"] or ""))
             root = next((r for r in roots if path.resolve().is_relative_to(r.resolve())), None)
@@ -169,6 +193,15 @@ def audit(conn, *, household_id, roots, parse_pdf):
             envelope = json.loads(raw)
             if not isinstance(envelope, dict) or envelope.get("provider") != "ah" or not isinstance(envelope.get("receipt"), dict):
                 raise ValueError("source_not_ah")
+            if review_only:
+                try:
+                    replay_status, reasons = classify_current_ah_source(raw)
+                except ValueError as exc:
+                    replay_status = "source_rejected"
+                    reasons = ["MISSING_ARTICLE_LINES" if "geen artikelregels" in str(exc).lower()
+                               else "SOURCE_VALIDATION_FAILED"]
+                except Exception:
+                    replay_status, reasons = "source_unverified", ["PARSER_EXECUTION_FAILED"]
             pdf_path = Path(str(path) + ".source-preview.pdf")
             if not pdf_path.exists() and not pdf_path.is_symlink():
                 result = {"status": "pdf_missing"}
@@ -199,8 +232,25 @@ def audit(conn, *, household_id, roots, parse_pdf):
             code = str(exc) if isinstance(exc, ValueError) and str(exc) in _SOURCE_REASONS else "source_or_parse_unverified"
             result = {"status": "not_comparable", "reasons": [code]}
         counts[result["status"]] += 1
+        if review_only:
+            replay_statuses[replay_status] += 1
+            replay_reasons.update(set(reasons) or ({"SOURCE_UNVERIFIED"} if replay_status == "source_unverified" else set()))
+            transitions[str(row.get("parse_status") or "unknown") + " -> " + replay_status] += 1
+            pdf_reasons.update(set(result.get("reasons", [])))
+            # Aggregate-only PO report; do not export product names, receipt IDs,
+            # exact dates, amounts, PDF text, or private source payloads.
+            continue
         if result["status"] != "conditional_match":
             exceptions.append({"receipt_id": str(row["id"]), "purchase_date": str(row["purchase_at"] or "")[:10], **result})
+    if review_only:
+        return {"status": "read_only", "receipt_count": len(rows),
+                "scope": "stored_ah_review_needed", "current_parser_statuses": dict(replay_statuses),
+                "current_parser_reasons": dict(replay_reasons), "status_transitions": dict(transitions),
+                "pdf_comparison_counts": dict(counts), "pdf_comparison_reasons": dict(pdf_reasons),
+                "writes_inventory": False, "writes_receipts": False,
+                "limitations": ["Reason counts may overlap; parser approval is not authorization to reprocess.",
+                                "PDF comparison describes stored facts, not a fully verified source.",
+                                "No network requests to AH; missing documents remain missing."]}
     return {"status": "read_only", "receipt_count": len(rows), "counts": dict(counts),
             "exceptions": exceptions, "writes_inventory": False, "writes_receipts": False,
             "limitations": ["Comparison uses existing PDF parser, exact normalized labels and original stored line facts.",
@@ -231,16 +281,21 @@ def main():
                 for index, option in enumerate(choices, 1):
                     print(f"{index}. {option['name']} ({option['receipts']} bonnen)")
                 return
-            if len(sys.argv) != 2 or not sys.argv[1].startswith("--household-index="):
+            args = sys.argv[1:]
+            review_only = "--review-only" in args
+            if review_only:
+                args.remove("--review-only")
+            if len(args) != 1 or not args[0].startswith("--household-index="):
                 raise ValueError("explicit household choice required")
-            index = int(sys.argv[1].split("=", 1)[1])
+            index = int(args[0].split("=", 1)[1])
             if not 1 <= index <= len(choices):
                 raise ValueError("invalid household choice")
             # Existing runtime's data directory and configured retailer root.
             roots = (Path("/app/data"), Path(os.getenv("RETAILER_RECEIPT_STORAGE_ROOT", "/app/data/retailer-receipts/raw")))
             selected = choices[index - 1]
-            report = audit(conn, household_id=selected["id"], roots=roots, parse_pdf=parse_pdf)
-            report["household_name"] = selected["name"]
+            report = audit(conn, household_id=selected["id"], roots=roots, parse_pdf=parse_pdf, review_only=review_only)
+            if not review_only:
+                report["household_name"] = selected["name"]
             report["runtime_receipt_count"] = selected["receipts"]
             conn.rollback()
         print(json.dumps(report, ensure_ascii=False, indent=2))

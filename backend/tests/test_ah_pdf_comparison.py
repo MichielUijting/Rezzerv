@@ -108,3 +108,48 @@ def test_audit_checks_source_hash_and_counts_missing_and_different_pdfs(tmp_path
     assert report["writes_inventory"] is False
     assert report["writes_receipts"] is False
     assert before == {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+
+
+def test_review_replay_is_aggregate_only_and_independent_of_pdf(tmp_path):
+    import hashlib
+    import json
+    from app.maintenance.ah_pdf_comparison import audit
+
+    rows = []
+    for index, total in enumerate((2, 9)):
+        raw = json.dumps({"schema_version": 1, "provider": "ah",
+            "external_receipt_id": "private-" + str(index),
+            "receipt": {"dateTime": "2026-01-01T10:00:00", "totalAmount": total,
+                        "products": [{"name": "Private article", "quantity": 1, "lineTotal": 2}]}}).encode()
+        # Use the actual envelope default schema instead of assuming its version.
+        from app.integrations.retailer_receipts import RetailerReceiptEnvelope
+        payload = json.loads(raw)
+        del payload["schema_version"]
+        raw = RetailerReceiptEnvelope.model_validate(payload).model_dump_json().encode()
+        path = tmp_path / (str(index) + ".json")
+        path.write_bytes(raw)
+        rows.append({"id": "private-" + str(index), "parse_status": "review_needed",
+                     "storage_path": str(path), "sha256_hash": hashlib.sha256(raw).hexdigest()})
+
+    class Result:
+        def mappings(self):
+            return self
+        def all(self):
+            return rows
+
+    class Conn:
+        def execute(self, query, params):
+            assert str(query).strip().startswith("SELECT")
+            assert params["review_only"] is True
+            return Result()
+
+    report = audit(Conn(), household_id="house-a", roots=(tmp_path,),
+                   parse_pdf=lambda _: (_ for _ in ()).throw(AssertionError("no PDF")),
+                   review_only=True)
+    assert report["receipt_count"] == 2
+    assert report["current_parser_statuses"] == {"approved": 1, "review_needed": 1}
+    assert report["current_parser_reasons"] == {"AH_TOTAL_RECONCILIATION_REQUIRED": 1}
+    assert report["pdf_comparison_counts"] == {"pdf_missing": 2}
+    assert "private" not in repr(report).lower()
+    assert report["writes_receipts"] is False
+    assert report["writes_inventory"] is False
