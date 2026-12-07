@@ -146,7 +146,10 @@ def main(argv=None):
     from app.db import DATASTORE_KIND, engine, get_runtime_datastore_info
 
     parser = argparse.ArgumentParser(description="Inhuis AH-herimport: read-only nulmeting")
-    parser.add_argument("--household-id", required=True)
+    selection = parser.add_mutually_exclusive_group(required=True)
+    selection.add_argument("--household-id")
+    selection.add_argument("--household-index", type=int)
+    selection.add_argument("--list-households", action="store_true")
     args = parser.parse_args(argv)
     if DATASTORE_KIND != "postgresql" or get_runtime_datastore_info().get("policy") != "postgresql-only":
         raise SystemExit("STOP: PostgreSQL runtime vereist")
@@ -156,7 +159,21 @@ def main(argv=None):
     try:
         with engine.connect() as conn:
             conn.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            report = build_readonly_snapshot(conn, household_id=args.household_id, roots=roots)
+            if args.list_households or args.household_index is not None:
+                from app.maintenance.pr732_independent_stock_audit import list_audit_households
+                choices = list_audit_households(conn)
+                if args.list_households:
+                    report = {"status": "choose_household", "writes_receipts": False,
+                              "households": [{"index": n, "name": h["name"], "receipts": h["receipts"]}
+                                             for n, h in enumerate(choices, 1)]}
+                else:
+                    if args.household_index < 1 or args.household_index > len(choices):
+                        raise ValueError("Ongeldige huishoudkeuze")
+                    report = build_readonly_snapshot(
+                        conn, household_id=choices[args.household_index - 1]["id"], roots=roots)
+                    report["household_name"] = choices[args.household_index - 1]["name"]
+            else:
+                report = build_readonly_snapshot(conn, household_id=args.household_id, roots=roots)
             conn.rollback()
         print(json.dumps(report, ensure_ascii=False, indent=2))
     except Exception as exc:
