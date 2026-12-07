@@ -201,3 +201,18 @@ def test_repair_plan_changed_blocks_before_archive(monkeypatch):
     monkeypatch.setattr(repair, "archive_verified_duplicate_pair", lambda *a, **k: pytest.fail("stale plan wrote"))
     with pytest.raises(ValueError, match="gewijzigd"):
         repair.apply_repair_plan(Engine(), household_id="home", roots=(), expected_plan_sha256="a"*64)
+
+
+def test_historical_repair_does_not_admit_direct_inventory_events():
+    from app.maintenance.ah_duplicate_repair import _eligible_group
+    records = [{"raw_receipt_id": rid, "receipt_table_id": rid+"-table",
+                "archived_or_deleted": False, "workflow_state": "active",
+                "source_pdf": "missing", "parse_status": "parsed"} for rid in ("a","b")]
+    group = {"records": records, "conflicting_source_payloads": False,
+             "conflicting_totals": False, "conflicting_purchase_dates": False,
+             "protected_user_data": False, "article_matches_exist": True,
+             "linked_inventory_event_count": 0}
+    assert _eligible_group(group) is None
+    assert _eligible_group(group, historical=True) is not None
+    group["linked_inventory_event_count"] = 1
+    assert _eligible_group(group, historical=True) is None
