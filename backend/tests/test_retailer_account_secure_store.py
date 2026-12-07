@@ -124,7 +124,7 @@ def test_explicit_personal_relink_clears_old_receipt_checkpoint_and_sync_proof(m
     assert len(engine.conn.calls) == 1
 
 
-def test_explicit_ah_connection_marks_personal_relink_only(monkeypatch):
+def test_explicit_ah_connection_resets_pdf_recovery_for_exact_owner(monkeypatch):
     from app.services import ah_receipt_sync_service as sync
 
     session = AHAccountSession(
@@ -140,4 +140,38 @@ def test_explicit_ah_connection_marks_personal_relink_only(monkeypatch):
     sync.connect_ah_account(None, household_id="home", code_or_redirect="oauth-code", client=Client(), user_id="member-a")
     assert saved.pop() == {"user_id": "member-a", "new_connection": True}
     sync.connect_ah_account(None, household_id="home", code_or_redirect="oauth-code", client=Client())
-    assert saved.pop() == {}
+    assert saved.pop() == {"new_connection": True}
+
+
+def test_pdf_checkpoint_compare_and_set_is_owner_and_session_bound(monkeypatch):
+    from contextlib import contextmanager
+    import pytest
+    calls = []
+    class Result:
+        rowcount = 1
+    class Conn:
+        def execute(self, query, params):
+            calls.append((str(query), params))
+            return result
+    class Engine:
+        @contextmanager
+        def begin(self):
+            yield Conn()
+    result = Result()
+    monkeypatch.setattr(store, "_credential_scope", lambda conn, house, user: (
+        "personal_retailer_account_credentials", " AND user_id = :user_id",
+        {"household_id": house, "provider": "ah", "user_id": user},
+    ))
+    kwargs = dict(previous_json="{}", next_json='{"offset":100,"attempts":[]}',
+                  ciphertext="opaque", user_id="member-a")
+    store.save_ah_pdf_backfill_checkpoint(Engine(), "home", **kwargs)
+    sql, params = calls[0]
+    assert "UPDATE personal_retailer_account_credentials" in sql
+    assert "user_id = :user_id" in sql
+    assert "credential_ciphertext=:ciphertext" in sql
+    assert "pdf_backfill_state_json=:previous_json" in sql
+    assert "INSERT" not in sql
+    assert params["user_id"] == "member-a"
+    result.rowcount = 0
+    with pytest.raises(ValueError, match="gewijzigd"):
+        store.save_ah_pdf_backfill_checkpoint(Engine(), "home", **kwargs)

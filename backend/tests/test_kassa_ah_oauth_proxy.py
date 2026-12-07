@@ -684,6 +684,7 @@ def test_personal_onboarding_callback_resets_checkpoint_without_parallel_import(
     oauth.reset_ah_oauth_flows_for_tests()
     flow = oauth.create_ah_oauth_flow(
         _request(host="localhost"), household_id="household-bound",
+        return_to="http://localhost:5174/onboarding/winkels",
         user_id="new-member", onboarding=True,
     )
     calls = []

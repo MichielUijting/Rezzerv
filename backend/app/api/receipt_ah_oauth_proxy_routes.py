@@ -514,7 +514,8 @@ async def ah_oauth_callback(request: Request, code: str | None = None):
     client = AHReceiptClient()
     try:
         session = client.exchange_code(str(code))
-        save_ah_session(engine, flow.household_id, session, **({"user_id": flow.user_id, "new_connection": True} if flow.user_id is not None else {}))
+        save_ah_session(engine, flow.household_id, session, new_connection=True,
+                        **({"user_id": flow.user_id} if flow.user_id is not None else {}))
         _record_ah_attempt(flow, "connected")
         consume_ah_oauth_flow(flow.flow_id)
         response = RedirectResponse(url=_return_with_status(flow, "connected"), status_code=302)

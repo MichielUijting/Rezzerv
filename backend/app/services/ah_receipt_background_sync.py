@@ -92,6 +92,7 @@ def _admitted_ah_sync(engine: Engine, receipt_root: Path, household_id: str, *, 
             household_id=household_id,
             limit=AH_AUTO_SYNC_LIMIT,
             classify_preimport_failures=True,
+            repair_history_pdf=True,
             **({'user_id': user_id} if user_id is not None else {}),
         )
     except AHPreImportFailure:

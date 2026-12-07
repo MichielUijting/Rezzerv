@@ -143,13 +143,16 @@ def save_ah_session(
                 ON CONFLICT(household_id, provider{owner_column}) DO UPDATE SET
                     credential_ciphertext = excluded.credential_ciphertext,
                     expires_at = excluded.expires_at,
-                    updated_at = CURRENT_TIMESTAMP
+                    updated_at = CURRENT_TIMESTAMP,
+                    pdf_backfill_state_json = CASE WHEN :new_connection THEN :empty_pdf_state ELSE {table}.pdf_backfill_state_json END
                 """
             ),
             {
                 **params,
                 "credential_ciphertext": ciphertext,
                 "expires_at": session.expires_at,
+                "new_connection": bool(new_connection),
+                "empty_pdf_state": "{}",
             },
         )
         if new_connection and user_id is not None:
@@ -246,6 +249,36 @@ def mark_ah_receipts_synced(engine: Engine, household_id: str, receipt_ids: set[
                 "known_receipt_ids_json": json.dumps(merged, separators=(",", ":")),
             },
         )
+
+
+def load_ah_pdf_backfill_checkpoint(engine: Engine, household_id: str, session: AHAccountSession, *,
+                                    user_id: str | None = None) -> tuple[str, str]:
+    """Read only the exact active credential; never create or fall back."""
+    with engine.begin() as conn:
+        table, owner_predicate, params = _credential_scope(conn, household_id, user_id)
+        row = conn.execute(text(f"""
+            SELECT credential_ciphertext, pdf_backfill_state_json FROM {table}
+            WHERE household_id=:household_id AND provider=:provider{owner_predicate}
+        """), params).mappings().first()
+    if row is None or _decode_session(str(row["credential_ciphertext"])) != session:
+        raise ValueError("AH-herstelkoppeling is gewijzigd")
+    return str(row["pdf_backfill_state_json"]), str(row["credential_ciphertext"])
+
+
+def save_ah_pdf_backfill_checkpoint(engine: Engine, household_id: str, *,
+                                    previous_json: str, next_json: str, ciphertext: str,
+                                    user_id: str | None = None) -> None:
+    """Compare-and-set existing scope. Relink/disconnect stops stale progress."""
+    with engine.begin() as conn:
+        table, owner_predicate, params = _credential_scope(conn, household_id, user_id)
+        result = conn.execute(text(f"""
+            UPDATE {table} SET pdf_backfill_state_json=:next_json
+            WHERE household_id=:household_id AND provider=:provider{owner_predicate}
+              AND credential_ciphertext=:ciphertext AND pdf_backfill_state_json=:previous_json
+        """), {**params, "previous_json": previous_json, "next_json": next_json,
+               "ciphertext": ciphertext})
+        if result.rowcount != 1:
+            raise ValueError("AH-herstelvoortgang is inmiddels gewijzigd")
 
 
 def touch_ah_sync(engine: Engine, household_id: str, *, user_id: str | None = None) -> None:

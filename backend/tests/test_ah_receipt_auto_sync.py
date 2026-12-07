@@ -231,6 +231,7 @@ def test_personal_history_reuses_only_exact_household_receipt_before_details(tmp
     monkeypatch.setattr(sync_service, "get_known_ah_receipt_ids", lambda *a, **k: set())
     monkeypatch.setattr(sync_service, "ah_session_status", lambda *a, **k: {})
     monkeypatch.setattr(sync_service, "find_existing_ah_pdf_target", lambda *a, **k: None)
+    monkeypatch.setattr(sync_service, "load_ah_pdf_backfill_checkpoint", lambda *a, **k: ("{}", "opaque"))
     monkeypatch.setattr(sync_service, "mark_ah_receipts_synced",
                         lambda e, h, ids, **k: checkpoint.append((h, set(ids), k["user_id"])))
     monkeypatch.setattr(onboarding, "confirm_personal_ah_sync", lambda *a: proof.append(a[1:]))
