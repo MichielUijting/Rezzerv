@@ -8,6 +8,7 @@ from typing import Any
 from sqlalchemy.engine import Engine
 
 from app.integrations.retailer_accounts import AHReceiptClient
+from app.services.ah_pdf_fallback import prepare_authenticated_ah_pdf_fallback
 from app.services.retailer_account_secure_store import (
     ah_session_status,
     delete_ah_session,
@@ -222,11 +223,18 @@ def sync_ah_receipts(
                 session, envelope = active_client.get_receipt_envelope(session, summary)
                 save_ah_session(engine, household_id, session, **({'user_id': user_id} if user_id is not None else {}))
                 stage = "import"
+                needs_pdf = not (
+                    isinstance(envelope.receipt.get("products"), list)
+                    and any(isinstance(item, dict) for item in envelope.receipt["products"])
+                )
+                if needs_pdf:
+                    envelope = prepare_authenticated_ah_pdf_fallback(envelope, summary)
                 result = import_retailer_receipt(
                     engine,
                     receipt_storage_root,
                     household_id=household_id,
                     envelope=envelope,
+                    **({"trusted_ah_pdf_fallback": True} if needs_pdf else {}),
                 )
                 completed_ids.add(envelope.external_receipt_id)
                 if result.get("duplicate_reason") == "exact_ah_external_identity":

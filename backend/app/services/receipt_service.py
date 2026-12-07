@@ -1963,6 +1963,10 @@ def ingest_receipt(engine, receipt_storage_root: Path, household_id: str, filena
             if parse_result.is_receipt:
                 for index, line in enumerate(parse_result.lines):
                     semantics = derive_receipt_line_semantics(line, store_name=parse_result.store_name)
+                if (parse_result.parser_diagnostics or {}).get("ah_pdf_fallback_review"):
+                    # Historical stock includes review-needed digital receipts:
+                    # recovered PDF lines are never automatic inventory inputs.
+                    semantics = {**semantics, "inventory_eligible": False}
                     logical_line_key = resolve_reimport_logical_line_key(reimport_lineage, index, line) or uuid.uuid4().hex
                     prior_validated = was_prior_line_validated(reimport_lineage, index, line)
                     prior_processed = get_prior_processed_line_fact(
@@ -2196,6 +2200,10 @@ def reparse_receipt(engine, receipt_storage_root: Path, receipt_table_id: str) -
             )
             for index, line in enumerate(parse_result.lines):
                 semantics = derive_receipt_line_semantics(line, store_name=parse_result.store_name)
+                if (parse_result.parser_diagnostics or {}).get("ah_pdf_fallback_review"):
+                    # Historical stock includes review-needed digital receipts:
+                    # recovered PDF lines are never automatic inventory inputs.
+                    semantics = {**semantics, "inventory_eligible": False}
                 conn.execute(
                     text(
                         '''

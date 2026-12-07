@@ -439,6 +439,12 @@ def normalize_retailer_receipt(
 ) -> CanonicalReceiptV1:
     payload = envelope.receipt
     raw_lines = _line_candidates(payload)
+    pdf_fallback = envelope.provider == "ah" and payload.get("_ah_pdf_fallback_source") == "authenticated_original_pdf_v1"
+    if pdf_fallback:
+        # Another observation of the SAME authenticated external receipt.
+        if raw_lines or not isinstance(payload.get("_ah_pdf_fallback_lines"), list):
+            raise ValueError("AH-PDF-terugval heeft conflicterende bronregels")
+        raw_lines = payload["_ah_pdf_fallback_lines"]
     if not raw_lines:
         raise ValueError("Digitale kassabon bevat geen artikelregels")
     if envelope.provider == "lidl":
@@ -469,7 +475,9 @@ def normalize_retailer_receipt(
                                       "quantity": 1, "lineTotal": amount})
         stamps = _mapping(payload.get("stamps"))
         stamp_amount = _decimal(stamps.get("amount"))
-        if stamp_amount is not None and stamp_amount != 0:
+        if stamp_amount is not None and stamp_amount != 0 and not (
+            pdf_fallback and any(_line_type(item) == "loyalty" for item in raw_lines)
+        ):
             count = _decimal(stamps.get("quantity"))
             raw_lines.append({"name": "Koopzegels", "lineType": "loyalty",
                               "quantity": count, "lineTotal": stamp_amount,
@@ -537,6 +545,11 @@ def normalize_retailer_receipt(
     # AH discounts may be exposed separately from the product amounts. Both
     # gross and already-discounted product totals are accepted; a discrepancy
     # is reviewable rather than silently changing financial or stock lines.
+    if pdf_fallback:
+        warnings.append({
+            "code": "AH_PDF_FALLBACK_REVIEW_REQUIRED",
+            "message": "Artikelregels uit de originele AH-PDF vereisen controle.",
+        })
     if envelope.provider == "ah":
         # A refund is a settlement fact, not a purchased product or a discount.
         # Its relationship to physical returns is not established by the AH

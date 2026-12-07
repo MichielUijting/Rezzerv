@@ -90,12 +90,17 @@ def canonical_to_receipt_parse_result(value: CanonicalReceiptV1) -> ReceiptParse
     if value.provider is not None and value.provider.code == "retailer-ah":
         parser_diagnostics = dict(parser_diagnostics or summarize_lines_parser_diagnostics(lines))
         parser_diagnostics["ah_financial_source"] = True
+        parser_diagnostics["ah_pdf_fallback_review"] = any(
+            isinstance(item, dict) and item.get("code") == "AH_PDF_FALLBACK_REVIEW_REQUIRED"
+            for item in receipt.warnings
+        )
         # Preserve source quality at the legacy boundary; no financial acceptance
         # based on a contradictory canonical warning.
         parser_diagnostics["ah_financial_review"] = bool(value.quality is None or value.quality.requires_review)
         allowed = {"AH_PRODUCT_FIELDS_MISSING", "MISSING_LINE_TOTAL", "UNRESOLVED_WEIGHT_DETAIL",
                    "AH_RETURN_PAYMENT_REVIEW_REQUIRED", "AH_TOTAL_SOURCE_CONFLICT",
-                   "AH_TOTAL_RECONCILIATION_REQUIRED"}
+                   "AH_TOTAL_RECONCILIATION_REQUIRED",
+                   "AH_PDF_FALLBACK_REVIEW_REQUIRED"}
         parser_diagnostics["ah_review_reasons"] = sorted({
             item.get("code") if isinstance(item.get("code"), str) and item["code"] in allowed
             else "OTHER_REVIEW"

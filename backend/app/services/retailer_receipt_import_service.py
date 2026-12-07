@@ -137,8 +137,14 @@ def _decode_source_snapshot_data_url(value: Any) -> bytes | None:
 
 def _sanitize_envelope_and_snapshot(
     envelope: RetailerReceiptEnvelope,
+    *,
+    trusted_ah_pdf_fallback: bool = False,
 ) -> tuple[RetailerReceiptEnvelope, bytes | None]:
     receipt_payload = dict(envelope.receipt or {})
+    # External JSON cannot impersonate authenticated PDF recovery.
+    if not trusted_ah_pdf_fallback or envelope.provider != "ah":
+        receipt_payload.pop("_ah_pdf_fallback_source", None)
+        receipt_payload.pop("_ah_pdf_fallback_lines", None)
     snapshot_bytes = _decode_source_snapshot_data_url(receipt_payload.pop(_SOURCE_SNAPSHOT_KEY, None))
     pdf_value = receipt_payload.pop(_SOURCE_PDF_KEY, None)
     if envelope.provider == "ah":
@@ -505,6 +511,11 @@ def find_existing_ah_receipt(engine, receipt_storage_root, *, household_id, exte
             payload = RetailerReceiptEnvelope.model_validate_json(raw)
             if payload.provider != "ah":
                 raise ValueError("invalid source")
+            if payload.receipt.get("_ah_pdf_fallback_source"):
+                companion = _source_pdf_path(path)
+                if (companion.is_symlink() or not companion.is_file()
+                        or companion.stat().st_size > _MAX_SOURCE_SNAPSHOT_BYTES):
+                    raise ValueError("missing original PDF")
         except (OSError, ValueError, TypeError, KeyError) as exc:
             raise ValueError("AH-bonidentiteit niet veilig vast te stellen") from exc
         if payload.external_receipt_id == external_receipt_id:
@@ -528,13 +539,23 @@ def import_retailer_receipt(
     *,
     household_id: str,
     envelope: RetailerReceiptEnvelope,
+    trusted_ah_pdf_fallback: bool = False,
 ) -> dict[str, Any]:
+    if trusted_ah_pdf_fallback and envelope.provider != "ah":
+        raise ValueError("PDF-terugval is uitsluitend toegestaan voor AH")
     if envelope.provider == "picnic":
         # Contract/normalization is testable, but live account orders are not
         # certified against final Picnic invoices. Do not write Kassa data.
         raise ValueError("Picnic-import naar Kassa wacht op definitieve factuurvalidatie")
     validate_jumbo_receipt_for_import(envelope)
-    sanitized_envelope, snapshot_bytes = _sanitize_envelope_and_snapshot(envelope)
+    sanitized_envelope, snapshot_bytes = _sanitize_envelope_and_snapshot(
+        envelope, trusted_ah_pdf_fallback=trusted_ah_pdf_fallback,
+    )
+    if trusted_ah_pdf_fallback and (
+        not snapshot_bytes or not snapshot_bytes.startswith(b"%PDF-")
+        or sanitized_envelope.receipt.get("_ah_pdf_fallback_source") != "authenticated_original_pdf_v1"
+    ):
+        raise ValueError("Gecontroleerde AH-PDF ontbreekt voor terugvalverwerking")
     lock = (_ah_receipt_identity_lock(engine, household_id, envelope.external_receipt_id)
             if envelope.provider == "ah" else nullcontext())
     with lock:
@@ -597,6 +618,9 @@ def _import_retailer_receipt_locked(engine, receipt_storage_root, *, household_i
         "stored" if is_pdf and preview_stored else
         "storage_failed" if is_pdf else "unavailable"
     )
+    if sanitized_envelope.receipt.get("_ah_pdf_fallback_source") and pdf_status != "stored":
+        # A PDF-derived import cannot complete without its original evidence.
+        raise ValueError("Originele AH-PDF kon niet duurzaam worden opgeslagen")
     return {
         **result,
         "provider": sanitized_envelope.provider,

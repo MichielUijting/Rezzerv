@@ -1,0 +1,93 @@
+"""Regression gates for authenticated AH original-PDF recovery."""
+import base64
+from types import SimpleNamespace
+
+import pytest
+
+from app.integrations.retailer_receipts import RetailerReceiptEnvelope, normalize_retailer_receipt
+from app.integrations.receipt_scanners.normalizer import canonical_to_receipt_parse_result
+from app.services import ah_pdf_fallback as recovery
+from app.services.retailer_receipt_import_service import _sanitize_envelope_and_snapshot
+
+
+PDF = b"%PDF-1.4\nsynthetic test document\n%%EOF\n"
+
+
+def envelope(*, date="2026-01-02T10:00:00", total=2, pdf=True):
+    data = {"id": "test-id", "products": [], "dateTime": date,
+            "totalAmount": total, "total": {"amount": total}}
+    if pdf:
+        data["_sourcePdfDataUrl"] = "data:application/pdf;base64," + base64.b64encode(PDF).decode()
+    return RetailerReceiptEnvelope(provider="ah", external_receipt_id="test-id", receipt=data)
+
+
+def parsed(**changes):
+    values = dict(is_receipt=True, store_name="Albert Heijn",
+                  purchase_at="2026-01-02T10:15:00", total_amount=2,
+                  parser_diagnostics={}, lines=[
+                      {"raw_label": "Testproduct", "normalized_label": "Testproduct",
+                       "line_type": "product", "quantity": 1,
+                       "unit_price": 2, "line_total": 2},
+                      {"raw_label": "Statiegeld", "normalized_label": "Statiegeld",
+                       "line_type": "deposit", "line_total": 0},
+                  ])
+    values.update(changes)
+    return SimpleNamespace(**values)
+
+
+@pytest.fixture
+def recovered(monkeypatch):
+    monkeypatch.setattr(recovery, "_extract_pdf_text", lambda *_: "Albert Heijn\n2026-01-02")
+    monkeypatch.setattr(recovery, "parse_receipt_content", lambda *_: parsed())
+    return recovery.prepare_authenticated_ah_pdf_fallback(
+        envelope(), SimpleNamespace(receipt_id="test-id", date_time="2026-01-02T10:00:00", total_amount=2)
+    )
+
+
+def test_success_keeps_external_identity_and_original_api_and_finance(recovered):
+    assert recovered.external_receipt_id == "test-id"
+    assert recovered.receipt["products"] == []
+    assert len(recovered.receipt["_ah_pdf_fallback_lines"]) == 2
+    assert recovered.receipt["_ah_pdf_fallback_lines"][1]["lineType"] == "deposit"
+    stripped, doc = _sanitize_envelope_and_snapshot(recovered, trusted_ah_pdf_fallback=True)
+    assert doc == PDF
+    canonical = normalize_retailer_receipt(stripped, scan_id="test", document_sha256="hash")
+    parsed_receipt = canonical_to_receipt_parse_result(canonical)
+    assert parsed_receipt.parse_status == "review_needed"
+    assert parsed_receipt.parser_diagnostics["ah_pdf_fallback_review"] is True
+    assert [l["line_type"] for l in parsed_receipt.lines] == ["product", "deposit"]
+
+
+def test_untrusted_input_cannot_inject_recovered_rows(recovered):
+    stripped, _ = _sanitize_envelope_and_snapshot(recovered)
+    assert "_ah_pdf_fallback_lines" not in stripped.receipt
+    assert "_ah_pdf_fallback_source" not in stripped.receipt
+    with pytest.raises(ValueError, match="geen artikelregels"):
+        normalize_retailer_receipt(stripped, scan_id="test", document_sha256="hash")
+
+
+@pytest.mark.parametrize("changes,problem", [
+    ({"is_receipt": False}, "geen bruikbare"),
+    ({"store_name": "Andere winkel"}, "Winkelidentiteit"),
+    ({"purchase_at": "2026-01-03T10:00:00"}, "Aankoopdatum"),
+    ({"total_amount": 3}, "Bontotaal"),
+    ({"parser_diagnostics": {"blocking_error": True}}, "onzekere parserregels"),
+    ({"lines": [{"raw_label": "Onbekend", "line_type": "unknown", "line_total": 2}]}, "typering"),
+    ({"lines": [{"raw_label": "Artikel", "line_type": "product", "line_total": 2}]}, "onvolledige fysieke"),
+])
+def test_invalid_pdf_fails_closed(monkeypatch, changes, problem):
+    monkeypatch.setattr(recovery, "_extract_pdf_text", lambda *_: "AH text")
+    monkeypatch.setattr(recovery, "parse_receipt_content", lambda *_: parsed(**changes))
+    with pytest.raises(ValueError, match=problem):
+        recovery.prepare_authenticated_ah_pdf_fallback(
+            envelope(), SimpleNamespace(receipt_id="test-id", date_time="2026-01-02T10:00:00", total_amount=2),
+        )
+
+
+def test_missing_pdf_and_conflicting_api_identity_rejected():
+    with pytest.raises(ValueError, match="ontbreekt"):
+        recovery.prepare_authenticated_ah_pdf_fallback(
+            envelope(pdf=False), SimpleNamespace(receipt_id="test-id", date_time="2026-01-02T10:00:00", total_amount=2))
+    with pytest.raises(ValueError, match="identiteit"):
+        recovery.prepare_authenticated_ah_pdf_fallback(
+            envelope(), SimpleNamespace(receipt_id="other", date_time="2026-01-02T10:00:00", total_amount=2))
