@@ -1,0 +1,62 @@
+"""Pure read-only duplicate classification; no deletion or mutation."""
+import hashlib
+import json
+
+from app.maintenance.ah_duplicate_audit import audit
+
+
+class FakeConn:
+    def __init__(self, rows):
+        self.rows = rows
+    def execute(self, query, params):
+        assert str(query).lstrip().startswith("SELECT")
+        assert params["owner"] == "household"
+        return self
+    def mappings(self):
+        return self
+    def all(self):
+        return self.rows
+
+
+def row(tmp_path, name, external, *, approved=False, total="2.00"):
+    path = tmp_path / (name + ".json")
+    raw = json.dumps({"provider": "ah", "external_receipt_id": external,
+                      "receipt": {"products": [], "totalAmount": 2}}).encode()
+    path.write_bytes(raw)
+    return {
+        "raw_id": name, "storage_path": str(path), "sha256_hash": hashlib.sha256(raw).hexdigest(),
+        "original_filename": "ah-collision.inhuis-receipt.json",
+        "receipt_id": "table-" + name, "parse_status": "review_needed",
+        "workflow_state": "active", "approved_at": "2026-01-03" if approved else None,
+        "purchase_at": "2026-01-02T10:00", "total_amount": total, "discount_total": 0,
+        "protected_lines": 1 if approved else 0,
+        "matched_lines": 1 if approved else 0, "inventory_candidates": 1,
+    }
+
+
+def test_only_same_verified_external_identity_counts_as_exact_duplicate(tmp_path):
+    a = row(tmp_path, "one", "AH-100", approved=True)
+    b = row(tmp_path, "two", "AH-100", total="3.00")
+    different = row(tmp_path, "three", "AH-200")
+    result = audit(FakeConn([a, b, different]), household_id="household", roots=(tmp_path,))
+    assert result["exact_duplicate_groups"] == 1
+    assert result["extra_records_in_exact_groups"] == 1
+    assert result["filename_collisions_with_different_identities"] == 1
+    group = result["exact_duplicates"][0]
+    assert group["external_receipt_id"] == "AH-100"
+    assert group["conflicting_totals"] is True
+    assert group["protected_user_data"] is True
+    assert group["safe_survivor"] is None
+    assert result["safe_to_auto_merge"] is False
+    assert result["writes_receipts"] is False and result["writes_inventory"] is False
+
+
+def test_corrupt_source_does_not_block_report_on_other_exact_duplicates(tmp_path):
+    corrupt = row(tmp_path, "corrupt", "AH-100")
+    (tmp_path / "corrupt.json").write_text("damaged")
+    a = row(tmp_path, "one", "AH-100")
+    b = row(tmp_path, "two", "AH-100")
+    result = audit(FakeConn([corrupt, a, b]), household_id="household", roots=(tmp_path,))
+    assert result["unverified_source_counts"]["source_hash_mismatch"] == 1
+    assert result["exact_duplicate_groups"] == 1
+    assert result["sources_with_verified_identity"] == 2
