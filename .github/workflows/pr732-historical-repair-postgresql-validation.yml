@@ -31,6 +31,8 @@ on:
       - 'backend/app/services/household_consumable_review.py'
       - 'backend/tests/receipt_historical_postgresql_selftest.py'
       - 'backend/tests/ah_duplicate_repair_postgresql_proof.py'
+      - 'backend/app/maintenance/ah_reimport_readiness.py'
+      - 'backend/tests/test_ah_reimport_readiness.py'
       - 'backend/app/maintenance/ah_duplicate_repair.py'
       - 'backend/app/maintenance/ah_duplicate_audit.py'
       - 'backend/app/services/receipt_duplicate_guard.py'
@@ -132,6 +134,7 @@ jobs:
           grep -F 'PR732_POSTGRESQL_100_DAY_BIJNA_OP_GREEN' pr732-postgresql-evidence.log
           grep -F 'PR732_POSTGRESQL_CONSUMABLE_REVIEW_GREEN' pr732-postgresql-evidence.log
           grep -F 'PR732_POSTGRESQL_REPEAT_NO_NEW_STOCK_EVENTS_GREEN' pr732-postgresql-evidence.log
+          grep -F 'PR742_AH_POSTGRESQL_READONLY_REIMPORT_BASELINE_GREEN' pr732-postgresql-evidence.log
           grep -F 'PR742_AH_POSTGRESQL_HISTORICAL_REPAIR_GREEN' pr732-postgresql-evidence.log
           grep -F 'PR742_AH_POSTGRESQL_CURRENT_REPAIR_GREEN' pr732-postgresql-evidence.log
           grep -F 'RECEIPT_HISTORY_POSTGRESQL_TRANSACTION_ROLLBACK_GREEN' pr732-postgresql-evidence.log
