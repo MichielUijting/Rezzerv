@@ -228,3 +228,34 @@ def test_current_repair_pure_purchase_ledger_and_later_purchase():
     assert _pure_purchase_projection(events, {"1"}, 6) is None
     events[2]["event_type"]="manual_adjustment"
     assert _pure_purchase_projection(events, {"1"}, 6) is None
+
+
+def test_automatic_day_projection_preserves_proven_surviving_deduction():
+    from app.maintenance.ah_duplicate_repair import _automatic_day_projection
+    def event(id, day, kind, qty, old, ref):
+        return {"id":id,"purchase_date":day,"event_type":kind,"quantity":qty,
+                "stored_old":old,"stored_new":old+qty,"location_id":None,
+                "source":"store_import" if kind=="purchase" else "auto_repurchase",
+                "source_reference":ref,"source_line_id":ref}
+    events = [
+        event("initial","2026-01-01","purchase",2,0,"initial"),
+        event("keep","2026-01-02","purchase",3,2,"keep"),
+        event("deduct","2026-01-02","auto_repurchase",-2,5,"keep"),
+        event("duplicate","2026-01-02","purchase",3,3,"duplicate"),
+    ]
+    assert _automatic_day_projection(events, {"duplicate"}, 6) == {"before":"6","after":"3"}
+    # A later deduction may depend on the duplicated quantity. No speculative fix.
+    events.extend([event("later","2026-01-03","purchase",6,6,"later"),
+                   event("later-deduction","2026-01-03","auto_repurchase",-6,12,"later")])
+    assert _automatic_day_projection(events, {"duplicate"}, 6) is None
+
+
+def test_automatic_day_projection_blocks_unlinked_deduction():
+    from app.maintenance.ah_duplicate_repair import _automatic_day_projection
+    events = [{"id":"a","event_type":"purchase","quantity":2,"purchase_date":"2026-01-01",
+               "source":"store_import","source_reference":"a","source_line_id":"a",
+               "stored_old":0,"stored_new":2,"location_id":None},
+              {"id":"b","event_type":"auto_repurchase","quantity":-1,"purchase_date":"2026-01-01",
+               "source":"auto_repurchase","source_reference":"b","source_line_id":"b",
+               "stored_old":2,"stored_new":1,"location_id":None}]
+    assert _automatic_day_projection(events, {"a"}, 1) is None

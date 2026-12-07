@@ -3,7 +3,8 @@
 Preview and apply use the same evidence. Apply is restricted to identical,
 unapproved observations; all files and receipt lines remain.
 Only untouched, proven historical baselines may additionally be revised;
-current purchase or manual event histories remain excluded.
+current purchase histories are admitted only with complete ledger proof.
+Ambiguous manual events and policy-dependent surviving deductions remain excluded.
 """
 from __future__ import annotations
 
@@ -226,6 +227,76 @@ def _pure_purchase_projection(events, excluded, current):
     return {"before": str(before[-1]["new_quantity"]), "after": str(after[-1]["new_quantity"])}
 
 
+def _automatic_day_projection(events, excluded, current):
+    """Prove surviving automatic consumption needs no change under either mode.
+
+    Historical policy settings are not versioned in this ledger. Require both
+    supported active modes to yield the same recorded day deduction, before
+    and after exclusion. Otherwise leave the entire repair blocked.
+    """
+    from decimal import Decimal
+    from collections import defaultdict
+    from app.services.product_day_auto_consume_service import (
+        AUTO_CONSUME_PURCHASED_QUANTITY, AUTO_CONSUME_ALL_EXISTING,
+        desired_product_day_deduction, _canonical_purchase_day,
+    )
+    from app.services.temporal_inventory_service import replay_running_balances
+    ids = {str(e["id"]) for e in events}
+    if not excluded or not excluded <= ids or len(ids) != len(events):
+        return None
+    if not any(e.get("event_type") == "auto_repurchase" for e in events):
+        return None
+    for e in events:
+        kind = e.get("event_type")
+        if (e.get("location_id") is not None or not e.get("source_reference")
+                or not e.get("source_line_id") or not _canonical_purchase_day(e.get("purchase_date"))
+                or e.get("quantity") is None):
+            return None
+        q = Decimal(str(e["quantity"]))
+        if not q.is_finite() or q != q.to_integral_value():
+            return None
+        if kind == "purchase" and e.get("source") == "store_import" and q > 0:
+            continue
+        if kind == "auto_repurchase" and e.get("source") == "auto_repurchase" and q < 0:
+            continue
+        return None
+    def validate(rows):
+        replay = replay_running_balances(rows)
+        if not replay or any(e["new_quantity"] < 0 for e in replay):
+            return None
+        days = defaultdict(list)
+        previous = ""
+        for e in replay:
+            day = _canonical_purchase_day(e["purchase_date"])
+            if day < previous:
+                return None
+            previous = day
+            days[day].append(e)
+        for group in days.values():
+            start = group[0]["old_quantity"]
+            purchased = sum((Decimal(str(e["quantity"])) for e in group if e["event_type"] == "purchase"), Decimal(0))
+            consumed = -sum((Decimal(str(e["quantity"])) for e in group if e["event_type"] == "auto_repurchase"), Decimal(0))
+            purchases = {(e["source_reference"], e["source_line_id"]) for e in group if e["event_type"] == "purchase"}
+            if any((e["source_reference"], e["source_line_id"]) not in purchases
+                   for e in group if e["event_type"] == "auto_repurchase"):
+                return None
+            if purchased <= 0 or any(desired_product_day_deduction(mode, start, purchased) != consumed
+                for mode in (AUTO_CONSUME_PURCHASED_QUANTITY, AUTO_CONSUME_ALL_EXISTING)):
+                return None
+        return replay
+    before = validate(events)
+    if before is None or any(e.get("stored_old") is None or e.get("stored_new") is None
+            or Decimal(str(e["stored_old"])) != e["old_quantity"]
+            or Decimal(str(e["stored_new"])) != e["new_quantity"] for e in before):
+        return None
+    if before[-1]["new_quantity"] != Decimal(str(current)):
+        return None
+    after = validate([e for e in events if str(e["id"]) not in excluded])
+    if after is None:
+        return None
+    return {"before": str(before[-1]["new_quantity"]), "after": str(after[-1]["new_quantity"])}
+
+
 def _current_pair(conn, owner, group):
     # Approved receipts are preserved as approved facts, even after archival.
     if (group["conflicting_source_payloads"] or group["conflicting_totals"]
@@ -272,17 +343,19 @@ def _current_pair(conn, owner, group):
             return None
         events = conn.execute(text("""
             SELECT e.id, e.event_type, e.quantity, e.household_article_id, e.source_reference,
-                   e.source_line_id, e.location_id, rtl.line_index
+                   e.source_line_id, e.location_id, e.source, rtl.line_index
             FROM inventory_events e LEFT JOIN receipt_table_lines rtl
               ON rtl.id=e.source_line_id AND rtl.receipt_table_id=:rid
             WHERE e.household_id=:owner AND (e.source_reference=:ref OR e.source_line_id IN
                   (SELECT id FROM receipt_table_lines WHERE receipt_table_id=:rid))
             ORDER BY rtl.line_index,e.id LIMIT 5001
         """), params).mappings().all()
-        if len(events)!=len(lines) or len({e["source_line_id"] for e in events})!=len(lines):
+        purchases = [e for e in events if e["event_type"] == "purchase"]
+        if len(events)>5000 or len(purchases)!=len(lines) or len({e["source_line_id"] for e in purchases})!=len(lines):
             return None
         by_line = {str(r["id"]):r["facts"] for r in lines}
-        if any(e["source_reference"]!=params["ref"] or e["event_type"]!="purchase"
+        if any(e["source_reference"]!=params["ref"] or e["event_type"] not in {"purchase","auto_repurchase"}
+               or (e["event_type"] == "auto_repurchase" and e["source"] != "auto_repurchase")
                or e["location_id"] is not None or str(e["source_line_id"]) not in by_line
                or str(e["household_article_id"])!=str(by_line[str(e["source_line_id"])]["matched_article_id"])
                for e in events):
@@ -290,7 +363,7 @@ def _current_pair(conn, owner, group):
         observations.append((facts, events, str(batches[0]["id"])))
     first, second = observations
     def signature(events):
-        return [(e["line_index"],str(e["household_article_id"]),str(e["quantity"])) for e in events]
+        return [(e["line_index"],str(e["household_article_id"]),str(e["quantity"])) for e in events if e["event_type"] == "purchase"]
     if first[0]!=second[0] or signature(first[1])!=signature(second[1]):
         return None
     changes = []
@@ -306,7 +379,8 @@ def _current_pair(conn, owner, group):
         if len(stock)!=1 or stock[0]["space_id"] is not None or stock[0]["sublocation_id"] is not None or stock[0]["status"]!="active":
             return None
         ledger = conn.execute(text("""
-            SELECT id,event_type,quantity,location_id,old_quantity AS stored_old,new_quantity AS stored_new
+            SELECT id,event_type,quantity,location_id,source,source_reference,source_line_id,purchase_date,
+                   old_quantity AS stored_old,new_quantity AS stored_new
             FROM inventory_events WHERE household_id=:owner AND COALESCE(household_article_id,article_id)=:aid
             ORDER BY effective_at,event_priority,COALESCE(source_reference,''),COALESCE(source_line_id,''),id LIMIT 20001
         """),params).mappings().all()
@@ -314,6 +388,8 @@ def _current_pair(conn, owner, group):
             return None
         local_excluded = excluded & {str(e["id"]) for e in ledger}
         result = _pure_purchase_projection(ledger, local_excluded, stock[0]["aantal"])
+        if result is None:
+            result = _automatic_day_projection(ledger, local_excluded, stock[0]["aantal"])
         if result is None:
             return None
         changes.append({"article_id":aid, **result, "inventory_id":str(stock[0]["id"]),
