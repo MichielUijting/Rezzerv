@@ -97,11 +97,20 @@ def count_pending_ah_receipts(
 
 def _safe_ah_import_failure_reason(exc: Exception, stage: str) -> str:
     """Public diagnostic category; never return raw provider/receipt error messages."""
+    message = str(exc).lower() if isinstance(exc, ValueError) else ""
+    if "actieve winkelidentiteit" in message:
+        return "ah_member_identity_conflict"
+    if "bonidentiteit wijkt af" in message:
+        return "ah_receipt_identity_conflict"
+    if any(fragment in message for fragment in (
+        "vereisen identiteitscontrole", "bonidentiteit niet veilig vast te stellen",
+        "geen bevestigd bonrecord",
+    )):
+        return "ah_existing_identity_review"
     if stage != "import":
         return "detail_request_failed"
     if not isinstance(exc, ValueError):
         return "other_import_failure"
-    message = str(exc).lower()
     if "geen artikelregels" in message:
         return "missing_article_lines"
     if "geen bruikbaar totaalbedrag" in message:

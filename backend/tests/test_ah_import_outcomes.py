@@ -141,3 +141,27 @@ def test_late_import_outcome_does_not_recreate_deleted_account():
     with pytest.raises(ValueError, match="eigenaar"):
         save_ah_outcome(FakeEngine(db), "house-a", "user-a", failure="sync_failed")
     assert db.calls == []
+
+
+def test_source_diagnostics_are_allowlisted_and_not_double_counted_as_failures():
+    db = FakeDB()
+    save_ah_outcome(FakeEngine(db), "house-a", "user-a", result={
+        "receipts_new": 3, "receipts_processed": 0, "receipts_failed": 3,
+        "errors": [
+            {"reason_code": "missing_article_lines", "structure_diagnostic": {
+                "basic_query_status": "basic_query_has_products", "original_pdf_available": True,
+                "private": "do-not-export"}},
+            {"reason_code": "missing_article_lines", "structure_diagnostic": {
+                "basic_query_status": "private-token", "original_pdf_available": False}},
+            {"reason_code": "ah_existing_identity_review"},
+        ],
+    })
+    values = db.calls[0][1]
+    assert "private" not in repr(values)
+    db.row = {**values, "checked_at": datetime(2026, 12, 5, tzinfo=timezone.utc)}
+    outcome = read_ah_outcome(db, "house-a", "user-a")
+    assert sum(item["count"] for item in outcome["reasons"]) == 3
+    assert {item["code"]: item["count"] for item in outcome["source_diagnostics"]} == {
+        "basic_query_has_products": 1, "missing_products_pdf_available": 1,
+        "missing_products_pdf_unavailable": 1,
+    }

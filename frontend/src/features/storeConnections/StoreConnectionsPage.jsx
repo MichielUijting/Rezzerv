@@ -38,7 +38,7 @@ import {
   saveStoreOnboardingResult, nextStoreForOnboarding, skipStoreForOnboarding, awaitPersonalHistoryCompletion, findResumablePersonalHistory,
 } from '../onboarding/onboardingStoreConnections.js'
 import HistoricalImportProgress from './HistoricalImportProgress.jsx'
-import AhImportOutcome from './AhImportOutcome.jsx'
+import AhImportOutcome, { AH_REASON_LABELS, AH_SOURCE_DIAGNOSTIC_LABELS } from './AhImportOutcome.jsx'
 import { hasPendingHistoryWork } from './historicalImportStatusModel.js'
 import RetailerBookmarkletHelp from './RetailerBookmarkletHelp.jsx'
 import { detectMobileRetailerEnvironment } from './retailerMobileEnvironment.js'
@@ -1597,61 +1597,31 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
           + Number(backfill.unavailable || 0) + ' niet ontvangen, ' + Number(backfill.storage_failed || 0) + ' niet opgeslagen.'
         : ''
       const summary = found + ' gevonden · ' + processed + ' nieuw verwerkt · ' + skipped + ' al bekend · ' + failed + ' mislukt.' + pdfSummary
-      const failedStages = new Set((Array.isArray(result?.errors) ? result.errors : [])
-        .map((entry) => entry?.stage === 'details' ? 'ophalen van bondetails' : entry?.stage === 'import' ? 'verwerken in Kassa' : 'onbekende stap'))
-      const failedTypes = new Set((Array.isArray(result?.errors) ? result.errors : [])
-        .map((entry) => ['ValueError', 'HTTPStatusError', 'TimeoutException', 'ConnectError', 'IntegrityError'].includes(entry?.error_type) ? entry.error_type : 'overige fout'))
-      const reasonLabels = {
-        missing_article_lines: 'Geen artikelregels beschikbaar',
-        missing_total_amount: 'Geen bruikbaar totaalbedrag',
-        receipt_not_recognized: 'Bon niet als bruikbare kassabon herkend',
-        inactive_source: 'Importbron niet actief',
-        other_validation_failure: 'Andere validatiefout',
-        detail_request_failed: 'Fout bij het ophalen van AH-details',
-        other_import_failure: 'Andere importfout',
+      const failureCounts = new Map()
+      const diagnosticCounts = new Map()
+      const increment = (map, code) => map.set(code, (map.get(code) || 0) + 1)
+      for (const entry of Array.isArray(result?.errors) ? result.errors : []) {
+        const code = Object.hasOwn(AH_REASON_LABELS, entry?.reason_code) ? entry.reason_code : 'other_import_failure'
+        increment(failureCounts, code)
+        const diagnostic = entry?.structure_diagnostic
+        if (code !== 'missing_article_lines' || !diagnostic) continue
+        const probe = diagnostic.basic_query_status === 'unavailable' ? 'basic_query_unavailable'
+          : diagnostic.basic_query_status === 'identity_conflict' ? 'basic_query_identity_conflict'
+          : diagnostic.basic_query_status
+        if (Object.hasOwn(AH_SOURCE_DIAGNOSTIC_LABELS, probe) && String(probe).startsWith('basic_query_')) increment(diagnosticCounts, probe)
+        if (typeof diagnostic.original_pdf_available === 'boolean') increment(diagnosticCounts,
+          diagnostic.original_pdf_available ? 'missing_products_pdf_available' : 'missing_products_pdf_unavailable')
       }
-      const reasons = new Set((Array.isArray(result?.errors) ? result.errors : [])
-        .map((entry) => reasonLabels[entry?.reason_code] || 'Reden nog onbekend'))
-      const failureDiagnosis = failed
-        ? 'Fout bij: ' + [...failedStages].join(', ') + '. Type: ' + [...failedTypes].join(', ') + '. Reden: ' + [...reasons].join(', ') + '.'
-        : ''
-      const emptyLineDiagnostics = (Array.isArray(result?.errors) ? result.errors : [])
-        .filter((entry) => entry?.reason_code === 'missing_article_lines' && entry?.structure_diagnostic)
-        .map((entry) => entry.structure_diagnostic)
-      const lineDiagnostic = emptyLineDiagnostics.map((item) => {
-        const rawCount = Number.isInteger(item?.raw_products_count) ? item.raw_products_count : 0
-        const mappedCount = Number.isInteger(item?.mapped_products_count) ? item.mapped_products_count : 0
-        const discountsCount = Number.isInteger(item?.discounts_count) ? item.discounts_count : 0
-        const paymentsCount = Number.isInteger(item?.payments_count) ? item.payments_count : 0
-        const safeFields = new Set(['items', 'lines', 'receiptLines', 'basketItems', 'entries'])
-        const alternatives = Array.isArray(item?.alternate_fields)
-          ? item.alternate_fields.filter((key) => safeFields.has(key))
-          : []
-        const rawType = ['missing', 'list', 'null', 'other'].includes(item?.products_type) ? item.products_type : 'onbekend'
-        return 'AH-structuur: products=' + rawType + ' (' + rawCount + ' ruwe regels, '
-          + mappedCount + ' herkend), andere artikelvelden=' + (alternatives.join(', ') || 'geen')
-          + ', kortingen=' + discountsCount + ', betalingen=' + paymentsCount + '.'
-      }).join(' ')
-      const failedReceiptDates = (Array.isArray(result?.errors) ? result.errors : []).map((entry) => {
-        // Only accept calendar-like AH timestamps; never echo arbitrary provider data.
-        const value = typeof entry?.date_time === 'string' ? entry.date_time.trim() : ''
-        const match = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/.exec(value)
-        if (!match) return 'Datum niet beschikbaar; tijd niet beschikbaar; transactietype niet beschikbaar.'
-        const [, year, month, day, hour, minute] = match
-        const validDate = Number(month) >= 1 && Number(month) <= 12
-          && Number(day) >= 1 && Number(day) <= new Date(Date.UTC(Number(year), Number(month), 0)).getUTCDate()
-        const validTime = hour === undefined || (Number(hour) <= 23 && Number(minute) <= 59)
-        if (!validDate || !validTime) return 'Datum niet beschikbaar; tijd niet beschikbaar; transactietype niet beschikbaar.'
-        return 'Mislukte bon van ' + day + '-' + month + '-' + year
-          + (hour === undefined ? ', tijd niet beschikbaar' : ' om ' + hour + ':' + minute)
-          + '; transactietype niet beschikbaar.'
-      }).join(' ')
+      const formatCounts = (counts, labels) => [...counts].map(([code, count]) => labels[code] + ' (' + count + ')').join('; ')
+      const failureDiagnosis = failed ? 'Redenen: ' + (formatCounts(failureCounts, AH_REASON_LABELS) || 'Nog onbekend') + '.' : ''
+      const lineDiagnostic = diagnosticCounts.size ? ' Aanvullende broncontrole (aantallen kunnen overlappen): ' +
+        formatCounts(diagnosticCounts, AH_SOURCE_DIAGNOSTIC_LABELS) + '.' : ''
       setAhCounts({ new: processed, known: skipped, refreshed: 0, failed })
       if (Number.isSafeInteger(found) && found >= 0 && Number.isSafeInteger(processed + skipped) && processed + skipped >= 0 && processed + skipped <= found) {
         setAhProgress({ processed: processed + skipped, total: found })
       }
       setAhPhase(failed ? 'failed' : 'completed')
-      setAhSyncProgress(summary + (failureDiagnosis ? ' ' + failureDiagnosis : '') + (lineDiagnostic ? ' ' + lineDiagnostic : '') + (failedReceiptDates ? ' ' + failedReceiptDates : ''))
+      setAhSyncProgress(summary + (failureDiagnosis ? ' ' + failureDiagnosis : '') + (lineDiagnostic ? ' ' + lineDiagnostic : ''))
       if (!ahSyncPageMountedRef.current) return
       showFeedback({
         key: 'ah-receipt-sync',
@@ -1659,7 +1629,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         title: failed ? 'AH-synchronisatie deels gelukt' : 'AH-synchronisatie afgerond',
         message: summary,
         detail: failed
-          ? failureDiagnosis + (lineDiagnostic ? ' ' + lineDiagnostic : '') + (failedReceiptDates ? ' ' + failedReceiptDates : '') + ' Mislukte bonnen worden bij een volgende synchronisatie opnieuw geprobeerd.'
+          ? failureDiagnosis + (lineDiagnostic ? ' ' + lineDiagnostic : '') + ' Mislukte bonnen worden bij een volgende synchronisatie opnieuw geprobeerd.'
           : processed ? 'De nieuwe bonnen staan nu in Kassa.' : 'Er waren geen nieuwe bonnen om te verwerken.',
       })
       await loadAhStatus()

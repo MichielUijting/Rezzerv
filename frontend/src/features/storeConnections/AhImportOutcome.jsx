@@ -4,7 +4,7 @@ import { fetchJson } from '../stores/storeImportShared.jsx'
 import { historyCount } from './historicalImportStatusModel.js'
 import { formatLastSync } from './storeConnectionsModel.js'
 
-const AH_REASON_LABELS = Object.freeze({
+export const AH_REASON_LABELS = Object.freeze({
   detail_request_failed: 'Bongegevens ontbreken',
   missing_article_lines: 'Geen herkenbare artikelregels',
   missing_total_amount: 'Bontotaal ontbreekt',
@@ -14,6 +14,17 @@ const AH_REASON_LABELS = Object.freeze({
   other_import_failure: 'Overige importfout',
   sync_unavailable: 'Winkelverbinding niet beschikbaar',
   sync_failed: 'Synchronisatie niet afgerond',
+  ah_member_identity_conflict: 'Afwijkende persoonlijke AH-identiteit',
+  ah_receipt_identity_conflict: 'Afwijkend AH-bonnummer',
+  ah_existing_identity_review: 'Bestaande bonidentiteit vereist controle',
+})
+export const AH_SOURCE_DIAGNOSTIC_LABELS = Object.freeze({
+  basic_query_has_products: 'Beperkte AH-aanvraag bevat artikelen',
+  basic_query_no_products: 'Ook beperkte AH-aanvraag bevat geen artikelen',
+  basic_query_unavailable: 'Beperkte AH-aanvraag niet beschikbaar',
+  basic_query_identity_conflict: 'Beperkte aanvraag heeft afwijkende identiteit',
+  missing_products_pdf_available: 'Originele PDF ontvangen bij ontbrekende artikelen (niet verwerkt)',
+  missing_products_pdf_unavailable: 'Originele PDF niet ontvangen bij ontbrekende artikelen',
 })
 
 export default function AhImportOutcome({ refreshKey, testId = 'ah-import-outcome', showEmpty = false }) {
@@ -58,6 +69,11 @@ export default function AhImportOutcome({ refreshKey, testId = 'ah-import-outcom
                       {' '}niet ontvangen {historyCount(result.source_pdf_backfill.unavailable)};
                       {' '}opslag niet bevestigd {historyCount(result.source_pdf_backfill.storage_failed)}.
                     </span>
+                  ) : null}
+                  {result.source_diagnostics?.length > 0 ? (
+                    <span>Aanvullende broncontrole (aantallen kunnen overlappen): {result.source_diagnostics.map(item =>
+                      (AH_SOURCE_DIAGNOSTIC_LABELS[item.code] || 'Overige broncontrole') +
+                        ' (' + historyCount(item.count) + ')').join('; ')}.</span>
                   ) : null}
                   {result.reasons?.length > 0 ? (
                     <span>Blijvend vastgelegde foutcategorieën: {result.reasons.map(item =>

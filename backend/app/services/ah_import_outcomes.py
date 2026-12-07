@@ -11,6 +11,14 @@ _ALLOWED = frozenset({
     "detail_request_failed", "missing_article_lines", "missing_total_amount",
     "receipt_not_recognized", "inactive_source", "other_validation_failure",
     "other_import_failure", "sync_unavailable", "sync_failed",
+    "ah_member_identity_conflict", "ah_receipt_identity_conflict",
+    "ah_existing_identity_review",
+})
+# Supplemental evidence overlaps the primary failure counts; never count it as
+# a second failed receipt or persist a raw provider payload.
+_SOURCE_DIAGNOSTIC_CODES = frozenset({
+    "basic_query_has_products", "basic_query_no_products", "basic_query_unavailable",
+    "basic_query_identity_conflict", "missing_products_pdf_available", "missing_products_pdf_unavailable",
 })
 _PDF_CODES = frozenset({"pdf_stored", "pdf_unavailable", "pdf_storage_failed"})
 _BACKFILL_CODES = frozenset("backfill_" + code for code in _PDF_CODES)
@@ -33,6 +41,19 @@ def _reasons(result, failure):
         code = item.get("reason_code") if isinstance(item, dict) else None
         code = code if isinstance(code, str) and code in _ALLOWED else "other_import_failure"
         codes[code] = codes.get(code, 0) + 1
+        diagnostic = item.get("structure_diagnostic") if isinstance(item, dict) else None
+        if code == "missing_article_lines" and isinstance(diagnostic, dict):
+            probe = diagnostic.get("basic_query_status")
+            probe_code = {"basic_query_has_products": "basic_query_has_products",
+                          "basic_query_no_products": "basic_query_no_products",
+                          "unavailable": "basic_query_unavailable",
+                          "identity_conflict": "basic_query_identity_conflict"}.get(probe) if isinstance(probe, str) else None
+            if probe_code:
+                codes[probe_code] = codes.get(probe_code, 0) + 1
+            available = diagnostic.get("original_pdf_available")
+            if type(available) is bool:
+                pdf_code = "missing_products_pdf_available" if available else "missing_products_pdf_unavailable"
+                codes[pdf_code] = codes.get(pdf_code, 0) + 1
     receipts = result.get("receipts", []) if isinstance(result, dict) else []
     for item in receipts if isinstance(receipts, list) else ():
         ingest = item.get("ingest") if isinstance(item, dict) else None
@@ -131,6 +152,7 @@ def read_ah_outcome(conn, household_id, user_id=None):
     reasons = []
     pdf_counts = {}
     backfill_counts = {}
+    source_diagnostics = []
     for item in stored if isinstance(stored, list) else ():
         if not isinstance(item, dict) or type(item.get("count")) is not int:
             continue
@@ -143,6 +165,9 @@ def read_ah_outcome(conn, household_id, user_id=None):
         if isinstance(code, str) and code in _PDF_CODES:
             pdf_counts[code.removeprefix("pdf_")] = item["count"]
             continue
+        if isinstance(code, str) and code in _SOURCE_DIAGNOSTIC_CODES:
+            source_diagnostics.append({"code": code, "count": item["count"]})
+            continue
         reasons.append({"code": code if isinstance(code, str) and code in _ALLOWED else "other_import_failure",
                         "count": item["count"]})
     when = row.get("checked_at")
@@ -153,6 +178,7 @@ def read_ah_outcome(conn, household_id, user_id=None):
         "receipts_processed": row.get("receipts_processed"),
         "receipts_failed": row.get("receipts_failed"),
         "reasons": reasons,
+        "source_diagnostics": source_diagnostics,
         # No counts from older versions means not measured, not zero.
         "source_pdf": ({key: pdf_counts.get(key, 0)
                         for key in ("stored", "unavailable", "storage_failed")}
