@@ -165,7 +165,16 @@ assert.match(connections, /De AH-login is niet voltooid of verlopen/)
 assert.doesNotMatch(connections, /if \(ahResult === 'connected'\) \{\s*setActiveProvider\('ah'\)/)
 assert.match(connections, /nextStoreForOnboarding\(confirmed\.selected, confirmed\.results, provider\)/)
 assert.match(connections, /launchConfirmedOnboardingStore\(confirmed\)/)
-assert.match(oauth, /only_household_id=flow\.household_id/)
+// The retired only_household_id keyword is not the personal credential gate.
+// OAuth completion binds the currently authorized member to the exact flow
+// household; credential persistence also verifies an active membership.
+const secureAhStore = read('../../backend/app/services/retailer_account_secure_store.py')
+assert.match(oauth, /save_ah_session\(engine, flow\.household_id, session/)
+assert.match(oauth, /"user_id": flow\.user_id, "new_connection": True/)
+assert.match(secureAhStore, /def _credential_scope\(conn, household_id: str, user_id: str \| None\):/)
+assert.match(secureAhStore, /membership_active_condition\(conn\)/)
+assert.match(secureAhStore, /WHERE u\.id = :user_id AND hm\.household_id = :household_id AND \{active\}/)
+assert.match(secureAhStore, /return "personal_retailer_account_credentials", " AND user_id = :user_id", params/)
 assert.match(connections, /onboarding=true/)
 assert.match(router, /function SettingsStoreConnectionsRoute/)
 assert.match(router, /progress\.results\?\.ah !== 'success'/)
