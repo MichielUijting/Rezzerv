@@ -293,3 +293,24 @@ def test_operator_preview_is_read_only_and_never_admits_writer(monkeypatch):
     monkeypatch.setattr(repair, "apply_repair_plan", lambda *a, **k: pytest.fail("preview mutated data"))
     args = repair._parse_operator_args(["--household-id","home","--mode","historical"])
     assert repair._operator_run(Engine(), args, ())["status"] == "preview_only"
+
+
+def test_full_json_equality_ignores_only_serialization(tmp_path):
+    a = row(tmp_path, "one", "AH-100")
+    b = row(tmp_path, "two", "AH-100")
+    path = tmp_path / "two.json"
+    def replace_bytes(raw):
+        path.write_bytes(raw)
+        b["sha256_hash"] = hashlib.sha256(raw).hexdigest()
+    replace_bytes(json.dumps(json.loads(path.read_bytes()), indent=2, sort_keys=True).encode())
+    group = audit(FakeConn([a,b]), household_id="household", roots=(tmp_path,))["exact_duplicates"][0]
+    assert a["sha256_hash"] != b["sha256_hash"]
+    assert group["conflicting_source_payloads"] is False
+    payload = json.loads(path.read_bytes())
+    payload["receipt"]["totalAmount"] = 3
+    replace_bytes(json.dumps(payload).encode())
+    group = audit(FakeConn([a,b]), household_id="household", roots=(tmp_path,))["exact_duplicates"][0]
+    assert group["conflicting_source_payloads"] is True
+    replace_bytes(b'{"provider":"ah","provider":"ah","external_receipt_id":"AH-100","receipt":{}}')
+    report = audit(FakeConn([a,b]), household_id="household", roots=(tmp_path,))
+    assert report["unverified_source_counts"]["invalid_source_json"] == 1

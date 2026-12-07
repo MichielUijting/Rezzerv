@@ -67,6 +67,7 @@ def prove_ah_duplicate_repair(conn, *, seed_household, seed_provider, seed_recei
                               "receipt": {"products": [{"name": "CI product", "quantity": 1}],
                                           "totalAmount": 2}}, sort_keys=True).encode()
         path = root / (raw + ".json")
+        payload += b" " * (1 + len(list(root.glob("*.json"))))
         path.write_bytes(payload)
         conn.execute(text("""
             UPDATE raw_receipts SET storage_path=:path,sha256_hash=:digest WHERE id=:raw
@@ -154,8 +155,8 @@ def prove_ah_duplicate_repair(conn, *, seed_household, seed_provider, seed_recei
         assert snapshot(owner) == before, "preview wrote data"
         assert len(plan["actions"]) == 1, plan
         assert plan["actions"][0]["historical_effect"] is not None, plan
-        # Identical raw SHA already deduplicates historical replay: don't subtract twice.
-        assert original_stock == 2, original_stock
+        # Different source bytes, identical full JSON: historical replay counts both.
+        assert original_stock == 3, original_stock
         assert original_cadence["purchase_day_count"] == 2, original_cadence
         try:
             repair.apply_repair_plan(engine, household_id=owner, roots=(root,),
@@ -183,7 +184,7 @@ def prove_ah_duplicate_repair(conn, *, seed_household, seed_provider, seed_recei
                                           expected_plan_sha256=plan["plan_sha256"])
         assert result["archived_count"] == 1
         archived(pair, owner)
-        assert stock(owner, aid) == original_stock
+        assert stock(owner, aid) == 2
         assert cadence(owner, aid)["purchase_day_count"] == 2
         after = snapshot(owner)
         again = repair.build_repair_plan(conn, household_id=owner, roots=(root,))
@@ -222,7 +223,8 @@ def prove_ah_duplicate_repair(conn, *, seed_household, seed_provider, seed_recei
         plan = repair.build_current_repair_plan(conn, household_id=owner, roots=(root,))
         assert snapshot(owner) == before
         assert plan["action"] is not None, plan
-        assert plan["action"]["changes"][0]["after"] == "2", plan
+        from decimal import Decimal
+        assert Decimal(plan["action"]["changes"][0]["after"]) == 2, plan
         real_remove = __import__("app.services.receipt_inventory_lifecycle_service",
                                  fromlist=["remove_receipt_inventory_events"])
         original = real_remove.remove_receipt_inventory_events

@@ -44,6 +44,19 @@ ORDER BY rr.id, rt.id LIMIT :limit
 """
 
 
+def _unique_json_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("invalid_source_json")
+        result[key] = value
+    return result
+
+
+def _reject_json_constant(value):
+    raise ValueError("invalid_source_json")
+
+
 def _identity_evidence(row, roots):
     path = Path(str(row["storage_path"] or ""))
     root = next((root for root in roots if path.resolve().is_relative_to(root.resolve())), None)
@@ -53,7 +66,8 @@ def _identity_evidence(row, roots):
     if hashlib.sha256(raw).hexdigest() != str(row["sha256_hash"]):
         raise ValueError("source_hash_mismatch")
     try:
-        envelope = json.loads(raw)
+        envelope = json.loads(raw, object_pairs_hook=_unique_json_object,
+                              parse_constant=_reject_json_constant)
     except (ValueError, UnicodeDecodeError) as exc:
         raise ValueError("invalid_source_json") from exc
     if not isinstance(envelope, dict) or envelope.get("provider") != "ah":
@@ -79,7 +93,10 @@ def _identity_evidence(row, roots):
             pdf_state = "unverified"
     else:
         pdf_state = "missing"
-    return external_id, receipt, pdf_state
+    # Full envelope equality ignores only JSON serialization whitespace/key order.
+    # Never discard provider fields, amounts, metadata or array ordering.
+    canonical = json.dumps(envelope, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return external_id, receipt, pdf_state, hashlib.sha256(canonical.encode()).hexdigest()
 
 
 _STOCK_EVIDENCE = """
@@ -318,7 +335,7 @@ def audit(conn, *, household_id, roots, compare_history=False, compare_current=F
     collisions = defaultdict(set)
     for row in rows:
         try:
-            external_id, payload, pdf_state = _identity_evidence(row, roots)
+            external_id, payload, pdf_state, payload_sha = _identity_evidence(row, roots)
         except (ValueError, OSError, TypeError, KeyError) as exc:
             code = str(exc) if isinstance(exc, ValueError) and str(exc) in {
                 "outside_storage", "missing_or_oversized_source", "oversized_source",
@@ -337,6 +354,7 @@ def audit(conn, *, household_id, roots, compare_history=False, compare_current=F
             "receipt_table_id": str(row.get("receipt_id") or ""),
             "source_sha256": str(row.get("sha256_hash") or ""),
             "source_pdf": pdf_state,
+            "canonical_payload_sha256": payload_sha,
             "parse_status": row.get("parse_status"),
             "workflow_state": row.get("workflow_state"),
             "archived_or_deleted": bool(row.get("raw_deleted_at") or row.get("receipt_deleted_at")
@@ -365,7 +383,7 @@ def audit(conn, *, household_id, roots, compare_history=False, compare_current=F
         duplicates.append({
             "external_receipt_id": external_id,
             "source_count": len(entries),
-            "conflicting_source_payloads": len({x["source_sha256"] for x in entries}) > 1,
+            "conflicting_source_payloads": len({x["canonical_payload_sha256"] for x in entries}) > 1,
             "conflicting_totals": len({x["total_amount"] for x in entries}) > 1,
             "conflicting_purchase_dates": len({x["purchase_date"] for x in entries}) > 1,
             "protected_user_data": any(x["approved"] or x["protected_lines"] for x in entries),

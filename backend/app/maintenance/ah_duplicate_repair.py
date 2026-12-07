@@ -135,6 +135,7 @@ def build_repair_plan(conn, *, household_id, roots):
                             "duplicate_raw_id": duplicate["raw_receipt_id"],
                             "duplicate_table_id": duplicate["receipt_table_id"],
                             "source_sha256": duplicate["source_sha256"],
+                            "keeper_source_sha256": keeper["source_sha256"],
                             "line_facts_sha256": hashlib.sha256(json.dumps(first, sort_keys=True,
                                 separators=(",", ":"), default=str).encode()).hexdigest()})
     # Independent scenarios cannot be safely combined: process one historical
@@ -402,7 +403,8 @@ def _current_pair(conn, owner, group):
     return {"keeper_raw_id":pair[0]["raw_receipt_id"],"duplicate_raw_id":pair[1]["raw_receipt_id"],
             "duplicate_table_id":pair[1]["receipt_table_id"],"batch_id":second[2],
             "event_ids":sorted(excluded),"changes":changes,"cadence_fingerprint":fingerprint,
-            "source_sha256":pair[1]["source_sha256"]}
+            "source_sha256":pair[1]["source_sha256"],
+            "keeper_source_sha256":pair[0]["source_sha256"]}
 
 
 def build_current_repair_plan(conn, *, household_id, roots):
