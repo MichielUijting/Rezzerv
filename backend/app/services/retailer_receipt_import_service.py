@@ -141,6 +141,8 @@ def _sanitize_envelope_and_snapshot(
     trusted_ah_pdf_fallback: bool = False,
 ) -> tuple[RetailerReceiptEnvelope, bytes | None]:
     receipt_payload = dict(envelope.receipt or {})
+    # The PDF hash is derived only from actual authenticated document bytes.
+    receipt_payload.pop("_ah_pdf_sha256", None)
     # External JSON cannot impersonate authenticated PDF recovery.
     if not trusted_ah_pdf_fallback or envelope.provider != "ah":
         receipt_payload.pop("_ah_pdf_fallback_source", None)
@@ -149,6 +151,8 @@ def _sanitize_envelope_and_snapshot(
     pdf_value = receipt_payload.pop(_SOURCE_PDF_KEY, None)
     if envelope.provider == "ah":
         snapshot_bytes = _decode_source_pdf_data_url(pdf_value) or snapshot_bytes
+        if trusted_ah_pdf_fallback and receipt_payload.get("_ah_pdf_fallback_source") == "authenticated_original_pdf_v1" and snapshot_bytes:
+            receipt_payload["_ah_pdf_sha256"] = hashlib.sha256(snapshot_bytes).hexdigest()
     sanitized = RetailerReceiptEnvelope(
         schema_version=envelope.schema_version,
         provider=envelope.provider,
@@ -516,6 +520,10 @@ def find_existing_ah_receipt(engine, receipt_storage_root, *, household_id, exte
                 if (companion.is_symlink() or not companion.is_file()
                         or companion.stat().st_size > _MAX_SOURCE_SNAPSHOT_BYTES):
                     raise ValueError("missing original PDF")
+                pdf = companion.read_bytes()
+                if (not pdf.startswith(b"%PDF-") or not pdf.rstrip().endswith(b"%%EOF")
+                        or hashlib.sha256(pdf).hexdigest() != payload.receipt.get("_ah_pdf_sha256")):
+                    raise ValueError("original PDF integrity mismatch")
         except (OSError, ValueError, TypeError, KeyError) as exc:
             raise ValueError("AH-bonidentiteit niet veilig vast te stellen") from exc
         if payload.external_receipt_id == external_receipt_id:
@@ -585,6 +593,10 @@ def _import_retailer_receipt_locked(engine, receipt_storage_root, *, household_i
         mime_type=RETAILER_RECEIPT_MIME,
         reject_non_receipt=True,
     )
+    if is_ah and result.get("duplicate") and result.get("duplicate_reason") != "exact_ah_external_identity":
+        # The generic content duplicate guard is not proof of AH source identity.
+        # Do not mark a different external receipt as successfully imported.
+        raise ValueError("AH-bon lijkt op een bestaande bon, maar externe identiteit is niet bevestigd")
     if result.get("duplicate") and not is_ah:
         refreshed = _refresh_existing_retailer_receipt_if_safe(
             engine,

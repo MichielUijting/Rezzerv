@@ -269,3 +269,43 @@ def test_ambiguous_household_identity_is_not_success_or_detail_request(tmp_path,
     assert result["receipts_failed"] == 1
     assert result["receipts_processed"] == 0
     assert result["receipts_skipped_household_known"] == 0
+
+
+
+def test_missing_original_pdf_can_be_reattached_only_to_exact_authenticated_ah_source(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    state = {"attached": False, "marked": set(), "fetches": []}
+    session = AHAccountSession("personal-access", "personal-refresh")
+
+    class Client:
+        def list_receipts(self, session, *, limit=100):
+            return session, [AHReceiptSummary("exact", "2026-01-02T10:00:00", 2)]
+        def get_original_receipt_pdf(self, session, receipt_id):
+            assert session.access_token == "personal-access"
+            state["fetches"].append(receipt_id)
+            return "authenticated-document"
+        def get_receipt_envelope(self, *_):
+            raise AssertionError("Reattachment must not reimport existing receipt")
+
+    def existing(*args, **kwargs):
+        assert kwargs["household_id"] == "home"
+        assert kwargs["external_receipt_id"] == "exact"
+        if not state["attached"]:
+            raise ValueError("AH-bonidentiteit niet veilig vast te stellen")
+        return {"duplicate": True, "duplicate_reason": "exact_ah_external_identity"}
+
+    monkeypatch.setattr(sync_service, "get_ah_session", lambda *a, **k: session)
+    monkeypatch.setattr(sync_service, "save_ah_session", lambda *a, **k: None)
+    monkeypatch.setattr(sync_service, "get_known_ah_receipt_ids", lambda *a, **k: set())
+    monkeypatch.setattr(sync_service, "find_existing_ah_receipt", existing)
+    monkeypatch.setattr(sync_service, "find_existing_ah_pdf_target", lambda *a, **k: {"raw_receipt_id": "original"})
+    monkeypatch.setattr(sync_service, "attach_existing_ah_pdf", lambda *a, **k: state.update(attached=True) or "stored")
+    monkeypatch.setattr(sync_service, "mark_ah_receipts_synced", lambda engine, household, ids: state["marked"].update(ids))
+    monkeypatch.setattr(sync_service, "ah_session_status", lambda *a, **k: {})
+    monkeypatch.setattr(sync_service, "import_retailer_receipt", lambda *a, **k: (_ for _ in ()).throw(AssertionError("Duplicate import")))
+    result = sync_service.sync_ah_receipts(object(), tmp_path, household_id="home", client=Client())
+    assert result["receipts_failed"] == 0
+    assert result["receipts_processed"] == 0
+    assert result["receipts_skipped_household_known"] == 1
+    assert state["fetches"] == ["exact"]
+    assert state["marked"] == {"exact"}

@@ -64,3 +64,20 @@ def test_damaged_source_blocks_new_import(tmp_path):
     (tmp_path / "original").write_text("damaged")
     with pytest.raises(ValueError, match="niet veilig"):
         service.find_existing_ah_receipt(Engine([row]), tmp_path, household_id="home", external_receipt_id="exact")
+
+
+
+def test_content_duplicate_without_matching_external_ah_id_is_never_accepted(tmp_path, monkeypatch):
+    monkeypatch.setattr(service, "ensure_retailer_receipt_source", lambda *a, **k: {"id": "home-retailer-ah"})
+    monkeypatch.setattr(service, "ingest_receipt", lambda *a, **k: {
+        "raw_receipt_id": "other", "receipt_table_id": "other-table",
+        "duplicate": True, "duplicate_reason": "content_fingerprint",
+    })
+    monkeypatch.setattr(service, "_store_source_preview", lambda *a, **k: pytest.fail("No source may attach to another AH identity"))
+    envelope = RetailerReceiptEnvelope(
+        provider="ah", external_receipt_id="different-id",
+        receipt={"dateTime": "2026-01-02", "totalAmount": 2,
+                 "products": [{"name": "Synthetic", "quantity": 1, "lineTotal": 2}]},
+    )
+    with pytest.raises(ValueError, match="externe identiteit"):
+        service.import_retailer_receipt(Engine([]), tmp_path, household_id="home", envelope=envelope)

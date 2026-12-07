@@ -51,6 +51,8 @@ def test_success_keeps_external_identity_and_original_api_and_finance(recovered)
     assert recovered.receipt["_ah_pdf_fallback_lines"][1]["lineType"] == "deposit"
     stripped, doc = _sanitize_envelope_and_snapshot(recovered, trusted_ah_pdf_fallback=True)
     assert doc == PDF
+    import hashlib
+    assert stripped.receipt["_ah_pdf_sha256"] == hashlib.sha256(PDF).hexdigest()
     canonical = normalize_retailer_receipt(stripped, scan_id="test", document_sha256="hash")
     parsed_receipt = canonical_to_receipt_parse_result(canonical)
     assert parsed_receipt.parse_status == "review_needed"
@@ -91,3 +93,54 @@ def test_missing_pdf_and_conflicting_api_identity_rejected():
     with pytest.raises(ValueError, match="identiteit"):
         recovery.prepare_authenticated_ah_pdf_fallback(
             envelope(), SimpleNamespace(receipt_id="other", date_time="2026-01-02T10:00:00", total_amount=2))
+
+
+
+def test_fallback_reparse_rejects_missing_or_tampered_pdf_and_manual_edits(recovered, tmp_path):
+    import hashlib
+    from contextlib import contextmanager
+    from pathlib import Path
+    from app.services.receipt_service import _assert_safe_original_ah_pdf_reparse
+
+    class Engine:
+        protected = False
+
+        @contextmanager
+        def begin(self):
+            yield self
+
+        def execute(self, query, params):
+            assert params == {"receipt_table_id": "table", "household_id": "home"}
+            assert "rtl.matched_article_id" in str(query)
+            return self
+
+        def mappings(self):
+            return self
+
+        def first(self):
+            return {"approved_at": None, "has_user_or_identity_changes": self.protected}
+
+    sanitized, _ = _sanitize_envelope_and_snapshot(recovered, trusted_ah_pdf_fallback=True)
+    source = sanitized.model_dump_json().encode()
+    file_path = tmp_path / "source.json"
+    file_path.write_bytes(source)
+    record = {
+        "mime_type": "application/vnd.inhuis.retailer-receipt+json",
+        "original_filename": "ah-test-id.inhuis-receipt.json",
+        "sha256_hash": hashlib.sha256(source).hexdigest(),
+        "storage_path": str(file_path), "receipt_table_id": "table",
+        "household_id": "home",
+    }
+    engine = Engine()
+    with pytest.raises(ValueError, match="veilig beschikbaar"):
+        _assert_safe_original_ah_pdf_reparse(engine, tmp_path, record, source)
+    doc = Path(str(file_path) + ".source-preview.pdf")
+    doc.write_bytes(PDF)
+    _assert_safe_original_ah_pdf_reparse(engine, tmp_path, record, source)
+    engine.protected = True
+    with pytest.raises(ValueError, match="handmatige controle"):
+        _assert_safe_original_ah_pdf_reparse(engine, tmp_path, record, source)
+    engine.protected = False
+    doc.write_bytes(PDF + b"\nmodified")
+    with pytest.raises(ValueError, match="bronbewijs is gewijzigd"):
+        _assert_safe_original_ah_pdf_reparse(engine, tmp_path, record, source)

@@ -2036,6 +2036,60 @@ def _resolve_reparse_source_payload(record: dict[str, Any], file_bytes: bytes) -
     return file_bytes, filename, mime_type
 
 
+def _assert_safe_original_ah_pdf_reparse(engine, receipt_storage_root: Path, record: dict[str, Any], source_bytes: bytes) -> None:
+    """Preserve manually corrected AH-PDF receipt lines and verify source integrity.
+
+    A derived PDF recovery is replayed through its stored, exact AH envelope,
+    not through a second receipt or an unrelated OCR/source file.
+    """
+    from app.integrations.retailer_receipts import RetailerReceiptEnvelope, RETAILER_RECEIPT_MIME
+
+    if (str(record.get('mime_type') or '') != RETAILER_RECEIPT_MIME
+            or not str(record.get('original_filename') or '').startswith('ah-')):
+        return
+    try:
+        envelope = RetailerReceiptEnvelope.model_validate_json(source_bytes)
+    except ValueError as exc:
+        raise ValueError('Originele digitale AH-bron is beschadigd; herverwerking gestopt') from exc
+    if envelope.provider != 'ah' or envelope.receipt.get('_ah_pdf_fallback_source') != 'authenticated_original_pdf_v1':
+        return
+    source_path = Path(str(record['storage_path']))
+    pdf_path = Path(str(source_path) + '.source-preview.pdf')
+    try:
+        source_path.resolve().relative_to(receipt_storage_root.resolve())
+        pdf_path.resolve().relative_to(receipt_storage_root.resolve())
+        if (source_path.is_symlink() or pdf_path.is_symlink()
+                or not pdf_path.is_file() or pdf_path.stat().st_size > 8 * 1024 * 1024):
+            raise ValueError('Originele AH-PDF is niet meer veilig beschikbaar')
+        document = pdf_path.read_bytes()
+        if (not document.startswith(b'%PDF-') or not document.rstrip().endswith(b'%%EOF')
+                or hashlib.sha256(document).hexdigest() != envelope.receipt.get('_ah_pdf_sha256')
+                or hashlib.sha256(source_bytes).hexdigest() != record.get('sha256_hash')):
+            raise ValueError('Origineel AH-bronbewijs is gewijzigd; herverwerking gestopt')
+    except OSError as exc:
+        raise ValueError('Originele AH-PDF is niet meer veilig beschikbaar') from exc
+    with engine.begin() as conn:
+        protected = conn.execute(text("""
+            SELECT rt.approved_at,
+                EXISTS (
+                    SELECT 1 FROM receipt_table_lines rtl
+                    WHERE rtl.receipt_table_id = rt.id
+                      AND (COALESCE(rtl.is_validated, FALSE)
+                           OR rtl.corrected_raw_label IS NOT NULL
+                           OR rtl.corrected_line_total IS NOT NULL
+                           OR rtl.matched_article_id IS NOT NULL)
+                ) AS has_user_or_identity_changes
+            FROM receipt_tables rt
+            WHERE rt.id = :receipt_table_id AND rt.household_id = :household_id
+            LIMIT 1
+        """), {'receipt_table_id': record['receipt_table_id'],
+                'household_id': record['household_id']}).mappings().first()
+    if protected is None:
+        raise ValueError('AH-bon ontbreekt in het eigen huishouden')
+    if protected.get('approved_at') is not None or protected.get('has_user_or_identity_changes'):
+        raise ValueError('AH-bon heeft bestaande handmatige controle of artikelkoppelingen; herverwerking gestopt')
+
+
 def repair_receipts_for_household(engine, receipt_storage_root: Path, household_id: str, limit: int = 25) -> dict[str, Any]:
     repaired_ids: list[str] = []
     with engine.begin() as conn:
@@ -2100,6 +2154,7 @@ def reparse_receipt(engine, receipt_storage_root: Path, receipt_table_id: str) -
                     rr.original_filename,
                     rr.mime_type,
                     rr.storage_path,
+                    rr.sha256_hash,
                     rem.body_html,
                     rem.body_text,
                     rem.selected_part_type
@@ -2146,6 +2201,7 @@ def reparse_receipt(engine, receipt_storage_root: Path, receipt_table_id: str) -
             },
         }
 
+    _assert_safe_original_ah_pdf_reparse(engine, receipt_storage_root, dict(record), file_bytes)
     parse_bytes, parse_filename, parse_mime_type = _resolve_reparse_source_payload(dict(record), file_bytes)
     parse_result = scan_receipt_content_via_gateway(parse_bytes, parse_filename, parse_mime_type)
     existing_header = dict(record)

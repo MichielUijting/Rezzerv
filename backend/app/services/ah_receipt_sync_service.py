@@ -211,10 +211,32 @@ def sync_ah_receipts(
                 # A household receipt may already exist even when this owner's
                 # checkpoint is empty. Reuse the exact same identity authority
                 # as ingestion; ambiguous evidence remains a retryable failure.
-                existing = find_existing_ah_receipt(
-                    engine, receipt_storage_root, household_id=household_id,
-                    external_receipt_id=summary.receipt_id,
-                )
+                try:
+                    existing = find_existing_ah_receipt(
+                        engine, receipt_storage_root, household_id=household_id,
+                        external_receipt_id=summary.receipt_id,
+                    )
+                except ValueError:
+                    # An earlier PDF import can have committed its source JSON
+                    # just before an interrupted companion-PDF write. Repair
+                    # only an exact intact source from this authenticated list,
+                    # never a damaged or ambiguous receipt.
+                    target = find_existing_ah_pdf_target(
+                        engine, receipt_storage_root, household_id=household_id,
+                        external_receipt_id=summary.receipt_id,
+                    )
+                    if target is None:
+                        raise
+                    document = active_client.get_original_receipt_pdf(session, summary.receipt_id)
+                    if attach_existing_ah_pdf(
+                        engine, receipt_storage_root, household_id=household_id,
+                        external_receipt_id=summary.receipt_id, pdf_data_url=document,
+                    ) != "stored":
+                        raise
+                    existing = find_existing_ah_receipt(
+                        engine, receipt_storage_root, household_id=household_id,
+                        external_receipt_id=summary.receipt_id,
+                    )
                 if existing is not None:
                     household_known_ids.add(summary.receipt_id)
                     completed_ids.add(summary.receipt_id)
