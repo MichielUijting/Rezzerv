@@ -170,7 +170,7 @@ assert.match(connections, /launchConfirmedOnboardingStore\(confirmed\)/)
 // household; credential persistence also verifies an active membership.
 const secureAhStore = read('../../backend/app/services/retailer_account_secure_store.py')
 assert.match(oauth, /save_ah_session\(engine, flow\.household_id, session/)
-assert.match(oauth, /"user_id": flow\.user_id, "new_connection": True/)
+assert.match(oauth, /save_ah_session\(engine, flow\.household_id, session, new_connection=True,\s*\*\*\(\{"user_id": flow\.user_id\} if flow\.user_id is not None else \{\}\)\)/)
 assert.match(secureAhStore, /def _credential_scope\(conn, household_id: str, user_id: str \| None\):/)
 assert.match(secureAhStore, /membership_active_condition\(conn\)/)
 assert.match(secureAhStore, /WHERE u\.id = :user_id AND hm\.household_id = :household_id AND \{active\}/)
