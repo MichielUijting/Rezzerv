@@ -138,3 +138,31 @@ def test_historical_comparison_blocks_incomplete_identity_evidence():
     result = _compare_historical_scenarios(None, "household", [group], {"source_hash_mismatch": 1})
     assert result["status"] == "blocked_incomplete_identity_evidence"
     assert result["writes_inventory"] is False
+
+
+def test_current_ledger_preserves_later_purchases_and_consumption():
+    from app.maintenance.ah_duplicate_audit import _compare_current_ledger
+    events = [
+        {"id":"base","event_type":"baseline","source":"historical_auto_stock","quantity":4,"stored_old":0,"stored_new":4},
+        {"id":"duplicate","event_type":"purchase","quantity":2,"stored_old":4,"stored_new":6},
+        {"id":"later","event_type":"purchase","quantity":3,"stored_old":6,"stored_new":9},
+        {"id":"used","event_type":"consume","quantity":1,"stored_old":9,"stored_new":8},
+        {"id":"correction","event_type":"adjustment","quantity":-1,"stored_old":8,"stored_new":7},
+    ]
+    result = _compare_current_ledger(events, baseline_before=4, baseline_after=3,
+                                     excluded_ids={"duplicate"})
+    assert result["status"] == "conditional_signed_replay"
+    assert result["before"] == "7"
+    assert result["after"] == "4"
+    assert result["preserved_event_count"] == 3
+    assert result["safe_to_apply"] is False
+    events[-1]["stored_old"] = 99
+    assert _compare_current_ledger(events, baseline_before=4, baseline_after=3,
+                                   excluded_ids={"duplicate"})["status"] == "blocked_incomplete_ledger"
+
+
+def test_current_ledger_does_not_assume_manual_absolute_correction_is_delta():
+    from app.maintenance.ah_duplicate_audit import _compare_current_ledger
+    result = _compare_current_ledger([{"id":"manual","event_type":"manual_adjustment","quantity":2}],
+                                    baseline_before=4, baseline_after=3, excluded_ids=set())
+    assert result["status"] == "blocked_unknown_or_manual_event"

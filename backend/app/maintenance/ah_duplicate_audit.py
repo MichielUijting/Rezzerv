@@ -164,7 +164,91 @@ def _group_stock_evidence(entries, evidence):
     }
 
 
-def _compare_historical_scenarios(conn, owner, groups, rejected):
+def _compare_current_ledger(events, *, baseline_before, baseline_after, excluded_ids):
+    """Conditional signed-ledger replay, not an instruction to mutate stock."""
+    from decimal import Decimal
+    from app.services.temporal_inventory_service import replay_running_balances, EVENT_PRIORITY
+    if not events:
+        return {"status": "blocked_no_ledger"}
+    if any(row.get("event_type") not in EVENT_PRIORITY
+           or row.get("quantity") is None for row in events):
+        return {"status": "blocked_unknown_or_manual_event"}
+    baseline = [row for row in events if row["event_type"] == "baseline"]
+    if len(baseline) != 1 or baseline[0].get("source") != "historical_auto_stock":
+        return {"status": "blocked_baseline_identity"}
+    if Decimal(str(baseline[0]["quantity"])) != Decimal(str(baseline_before)):
+        return {"status": "blocked_baseline_mismatch"}
+    if any(str(row["id"]) in excluded_ids and row["event_type"] not in {"purchase", "auto_repurchase"}
+           for row in events):
+        return {"status": "blocked_non_purchase_exclusion"}
+    before = replay_running_balances(events)
+    if any(row.get("stored_old") is None or row.get("stored_new") is None
+           or Decimal(str(row["stored_old"])) != row["old_quantity"]
+           or Decimal(str(row["stored_new"])) != row["new_quantity"] for row in before):
+        return {"status": "blocked_incomplete_ledger"}
+    proposed = []
+    for row in events:
+        if str(row["id"]) in excluded_ids:
+            continue
+        proposed.append({**row, "quantity": baseline_after} if row is baseline[0] else dict(row))
+    after = replay_running_balances(proposed)
+    if any(row["new_quantity"] < 0 for row in after):
+        return {"status": "blocked_negative_replay"}
+    return {"status": "conditional_signed_replay",
+            "before": str(before[-1]["new_quantity"]),
+            "after": str(after[-1]["new_quantity"]),
+            "preserved_event_count": len(proposed) - 1,
+            "safe_to_apply": False}
+
+
+def _current_scenario(conn, owner, baseline, alternative, rid):
+    from app.services.historical_household_stock_writer import _project_historical_purchase_cadences
+    linked = conn.execute(text("""
+        SELECT e.id, e.event_type, e.household_article_id
+        FROM inventory_events e
+        JOIN receipt_table_lines rtl ON rtl.id=e.source_line_id
+        JOIN receipt_tables rt ON rt.id=rtl.receipt_table_id AND rt.household_id=e.household_id
+        WHERE e.household_id=:owner AND rt.id=:rid
+        LIMIT 20001
+    """), {"owner": owner, "rid": rid}).mappings().all()
+    if len(linked) > 20000:
+        return {"status": "blocked_event_limit", "safe_to_apply": False}
+    excluded = frozenset(str(r["id"]) for r in linked
+                         if r["event_type"] in {"purchase", "auto_repurchase"})
+    before, _ = _project_historical_purchase_cadences(conn, owner=owner, calculated=baseline)
+    after, _ = _project_historical_purchase_cadences(
+        conn, owner=owner, calculated=alternative, diagnostic_excluded_events=excluded)
+    cadence = [{"household_article_id": aid, "before": before.get(aid), "after": after.get(aid)}
+               for aid in sorted(set(before) | set(after)) if before.get(aid) != after.get(aid)]
+    quantities_before, quantities_after = baseline["quantities"], alternative["quantities"]
+    affected = {aid for aid in set(quantities_before) | set(quantities_after)
+                if quantities_before.get(aid, 0) != quantities_after.get(aid, 0)}
+    affected.update(str(row["household_article_id"]) for row in linked if row["household_article_id"])
+    if len(affected) > 100:
+        return {"status": "blocked_article_limit", "safe_to_apply": False}
+    comparisons = []
+    for aid in sorted(affected):
+        events = conn.execute(text("""
+            SELECT id, event_type, quantity, source, old_quantity AS stored_old,
+                   new_quantity AS stored_new
+            FROM inventory_events
+            WHERE household_id=:owner AND COALESCE(household_article_id,article_id)=:aid
+            ORDER BY effective_at, event_priority, COALESCE(source_reference,''),
+                     COALESCE(source_line_id,''), id
+            LIMIT 20001
+        """), {"owner": owner, "aid": aid}).mappings().all()
+        result = ({"status": "blocked_event_limit"} if len(events) > 20000 else
+                  _compare_current_ledger(events, baseline_before=quantities_before.get(aid,0),
+                                          baseline_after=quantities_after.get(aid,0),
+                                          excluded_ids=excluded))
+        comparisons.append({"household_article_id": aid, **result})
+    return {"status": "conditional_comparison", "stock": comparisons, "cadence": cadence,
+            "linked_non_purchase_events": len(linked)-len(excluded),
+            "safe_to_apply": False,
+            "note": "Recorded movements are held fixed; dependent automatic consumption and manual corrections require separate proof."}
+
+
+def _compare_historical_scenarios(conn, owner, groups, rejected, *, compare_current=False):
     """Compare alternatives, never select a survivor or authorize a write."""
     from app.services.historical_household_stock_source import _load_automatic_historical_stock
     active_groups = []
@@ -213,14 +297,16 @@ def _compare_historical_scenarios(conn, owner, groups, rejected):
             scenarios.append({"hypothetically_excluded_receipt_id": rid,
                               "source_line_count_before": baseline["source_line_count"],
                               "source_line_count_after": alternative["source_line_count"],
-                              "changes": changes})
+                              "changes": changes,
+                              "current_comparison": (_current_scenario(conn, owner, baseline, alternative, rid)
+                                                     if compare_current else {"status": "not_requested"})})
     return {"status": "calculated_historical_alternatives", "scenarios": scenarios,
             "current_stock_effect_proven": False, "current_cadence_effect_proven": False,
             "safe_to_apply": False, "writes_inventory": False,
             "note": "Historical opening stock only; current events and live cadence are not replayed. Alternatives are not additive."}
 
 
-def audit(conn, *, household_id, roots, compare_history=False):
+def audit(conn, *, household_id, roots, compare_history=False, compare_current=False):
     if not household_id or str(household_id) == "0":
         raise ValueError("regular household required")
     rows = conn.execute(text(_AH_SOURCES),
@@ -299,7 +385,7 @@ def audit(conn, *, household_id, roots, compare_history=False):
         "filename_collisions_with_different_identities": sum(len(ids) > 1 for ids in collisions.values()),
         "unverified_source_counts": dict(rejected),
         "exact_duplicates": duplicates,
-        "historical_comparison": (_compare_historical_scenarios(conn, household_id, duplicates, rejected)
+        "historical_comparison": (_compare_historical_scenarios(conn, household_id, duplicates, rejected, compare_current=compare_current)
                                   if compare_history else {"status": "not_requested"}),
         "stock_evidence_rows_examined": len(evidence_rows),
         "duplicate_groups_with_linked_events": sum(g["linked_inventory_event_count"] > 0 for g in duplicates),
@@ -336,7 +422,7 @@ def main():
                 raise ValueError("invalid household choice")
             selected = choices[index - 1]
             roots = (Path("/app/data"), Path(os.getenv("RETAILER_RECEIPT_STORAGE_ROOT", "/app/data/retailer-receipts/raw")))
-            report = audit(conn, household_id=selected["id"], roots=roots, compare_history=True)
+            report = audit(conn, household_id=selected["id"], roots=roots, compare_history=True, compare_current=True)
             report["household_name"] = selected["name"]
             conn.rollback()
         print(json.dumps(report, ensure_ascii=False, indent=2))

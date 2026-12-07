@@ -309,7 +309,8 @@ def _expire_unreferenced_owned_baseline(conn, *, owner, article_id, baseline, cu
     return True
 
 
-def _sync_historical_purchase_cadences(conn, *, owner: str, calculated: dict) -> dict:
+def _project_historical_purchase_cadences(conn, *, owner: str, calculated: dict,
+                                         diagnostic_excluded_events=frozenset()) -> tuple[dict, str]:
     """Store trusted cadence per matched article, including all synonym members.
 
     The cadence is metadata, never an inventory event. Invalidated historic
@@ -365,6 +366,8 @@ def _sync_historical_purchase_cadences(conn, *, owner: str, calculated: dict) ->
     live_by_article = {}
     live_proof = []
     for event in live_events:
+        if str(event["id"]) in diagnostic_excluded_events:
+            continue
         article_id = str(event["household_article_id"])
         day = str(event["purchase_day"])[:10]
         if not article_id or not day:
@@ -428,6 +431,13 @@ def _sync_historical_purchase_cadences(conn, *, owner: str, calculated: dict) ->
         }
         for member in members:
             rows[member] = record
+    return rows, combined_source_fingerprint
+
+
+def _sync_historical_purchase_cadences(conn, *, owner: str, calculated: dict) -> dict:
+    rows, combined_source_fingerprint = _project_historical_purchase_cadences(
+        conn, owner=owner, calculated=calculated,
+    )
     written = 0
     for article_id, result in sorted(rows.items()):
         if article_id not in (result.get("matched_and_synonyms") or []):
