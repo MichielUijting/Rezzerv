@@ -78,6 +78,8 @@ def build_readonly_snapshot(conn, *, household_id: str, roots: tuple[Path, ...])
         raise ValueError("AH-bronnenlimiet overschreden")
     groups = defaultdict(list)
     unverified = Counter()
+    review_indicators = Counter()
+    parse_states = Counter()
     for row in rows:
         try:
             external_id, _, pdf_state, _ = _identity_evidence(row, roots)
@@ -86,6 +88,16 @@ def build_readonly_snapshot(conn, *, household_id: str, roots: tuple[Path, ...])
             unverified["unverified_or_damaged_source"] += 1
             continue
         rid = str(row.get("receipt_id") or "")
+        parse_status = str(row.get("parse_status") or "missing").strip().lower()
+        parse_states[parse_status] += 1
+        indicators = []
+        if parse_status in {"failed", "partial", "review_needed", "missing"}:
+            indicators.append("parse_or_review_state_needs_inspection")
+        if row.get("total_amount") is None:
+            indicators.append("receipt_total_missing")
+        if row.get("purchase_at") is None:
+            indicators.append("purchase_timestamp_missing")
+        review_indicators.update(indicators)
         deps = {"stock_events": 0, "import_batches": 0, "loyalty_transactions": 0,
                 "protected_lines": 0, "baseline_articles": 0, "cadence_articles": 0}
         if rid:
@@ -110,7 +122,8 @@ def build_readonly_snapshot(conn, *, household_id: str, roots: tuple[Path, ...])
             blockers.append("original_pdf_not_verified")
         groups[external_id].append({
             "raw_receipt_id": str(row["raw_id"]), "receipt_table_id": rid or None,
-            "original_pdf_state": pdf_state, "dependencies": deps,
+            "original_pdf_state": pdf_state, "parse_status": parse_status,
+            "review_indicators": indicators, "dependencies": deps,
             "blockers": sorted(set(blockers)),
         })
     verified_ids = set(groups)
@@ -121,6 +134,9 @@ def build_readonly_snapshot(conn, *, household_id: str, roots: tuple[Path, ...])
         "unverified_sources": dict(unverified),
         "duplicate_groups": duplicates["exact_duplicate_groups"],
         "duplicate_source_records": duplicates["extra_records_in_exact_groups"],
+        "parse_status_counts": dict(sorted(parse_states.items())),
+        "potential_review_indicators": dict(sorted(review_indicators.items())),
+        "review_indicator_is_proof_of_wrong_import": False,
         "receipt_groups": [
             {"external_receipt_id": key, "observations": sorted(value, key=lambda x: x["raw_receipt_id"]),
              "duplicate": len(value) > 1}
