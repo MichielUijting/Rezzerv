@@ -89,4 +89,7 @@ assert.match(service, /purchase_at_source/)
 assert.match(service, /auto_import_paused/)
 console.log('HISTORICAL_IMPORT_PROGRESS_CONTRACT_GREEN')
 
-assert.match(panel, /historical-import-ah-pdf-backfill/)
+// The historical panel supplies the stable prefix; AhImportOutcome appends
+// its suffix at render-time. Never assert a non-existent literal in panel.
+assert.match(panel, /testId="historical-import-ah-outcome"/)
+assert.match(ahPanel, /data-testid=\{testId \+ "-pdf-backfill"\}/)
