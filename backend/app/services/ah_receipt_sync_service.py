@@ -112,6 +112,18 @@ def _safe_ah_import_failure_reason(exc: Exception, stage: str) -> str:
         return "detail_request_failed"
     if not isinstance(exc, ValueError):
         return "other_import_failure"
+    if "ah-pdf" in message:
+        # Distinguish source availability, identity, financial and parser
+        # failures without persisting provider payloads or private error text.
+        if "ontbreekt" in message:
+            return "ah_pdf_unavailable"
+        if "niet duurzaam worden opgeslagen" in message:
+            return "ah_pdf_storage_failed"
+        if "bontotaal" in message:
+            return "ah_pdf_total_conflict"
+        if any(term in message for term in ("identiteit", "aankoopdatum", "winkelidentiteit", "conflicterende bronregels")):
+            return "ah_pdf_source_conflict"
+        return "ah_pdf_unverifiable"
     if "geen artikelregels" in message:
         return "missing_article_lines"
     if "geen bruikbaar totaalbedrag" in message:
@@ -284,7 +296,10 @@ def sync_ah_receipts(
                             envelope.receipt.get("_ah_structure_diagnostic")
                             if stage == "import"
                             and envelope is not None
-                            and _safe_ah_import_failure_reason(exc, stage) == "missing_article_lines"
+                            and _safe_ah_import_failure_reason(exc, stage) in {
+                                "missing_article_lines", "ah_pdf_unavailable", "ah_pdf_storage_failed",
+                                "ah_pdf_total_conflict", "ah_pdf_source_conflict", "ah_pdf_unverifiable",
+                            }
                             else None
                         ),
                     }

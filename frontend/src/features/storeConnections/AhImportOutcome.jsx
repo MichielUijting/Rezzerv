@@ -17,6 +17,11 @@ export const AH_REASON_LABELS = Object.freeze({
   ah_member_identity_conflict: 'Afwijkende persoonlijke AH-identiteit',
   ah_receipt_identity_conflict: 'Afwijkend AH-bonnummer',
   ah_existing_identity_review: 'Bestaande bonidentiteit vereist controle',
+  ah_pdf_unavailable: 'Originele AH-PDF ontbreekt',
+  ah_pdf_storage_failed: 'Originele AH-PDF niet veilig opgeslagen',
+  ah_pdf_total_conflict: 'Bontotaal wijkt af van originele AH-PDF',
+  ah_pdf_source_conflict: 'AH-PDF en API-bron spreken elkaar tegen',
+  ah_pdf_unverifiable: 'AH-PDF niet betrouwbaar genoeg om te verwerken',
 })
 export const AH_SOURCE_DIAGNOSTIC_LABELS = Object.freeze({
   basic_query_has_products: 'Beperkte AH-aanvraag bevat artikelen',
@@ -25,6 +30,7 @@ export const AH_SOURCE_DIAGNOSTIC_LABELS = Object.freeze({
   basic_query_identity_conflict: 'Beperkte aanvraag heeft afwijkende identiteit',
   missing_products_pdf_available: 'Originele PDF ontvangen bij ontbrekende artikelen (niet verwerkt)',
   missing_products_pdf_unavailable: 'Originele PDF niet ontvangen bij ontbrekende artikelen',
+  ah_pdf_fallback_review_required: 'Artikelregels uit de originele AH-PDF vragen controle; geen automatische voorraad',
 })
 
 export default function AhImportOutcome({ refreshKey, testId = 'ah-import-outcome', showEmpty = false }) {

@@ -653,4 +653,7 @@ def _import_retailer_receipt_locked(engine, receipt_storage_root, *, household_i
         "source_id": source.get("id"),
         "source_preview_stored": preview_stored,
         **({"source_pdf_status": pdf_status} if is_ah else {}),
+        **({"ah_pdf_fallback_review": True}
+           if sanitized_envelope.receipt.get("_ah_pdf_fallback_source") == "authenticated_original_pdf_v1"
+           else {}),
     }

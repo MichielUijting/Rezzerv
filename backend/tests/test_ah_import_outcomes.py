@@ -165,3 +165,35 @@ def test_source_diagnostics_are_allowlisted_and_not_double_counted_as_failures()
         "basic_query_has_products": 1, "missing_products_pdf_available": 1,
         "missing_products_pdf_unavailable": 1,
     }
+
+
+def test_pdf_fallback_outcome_is_visible_as_source_review_not_extra_failure():
+    db = FakeDB()
+    save_ah_outcome(FakeEngine(db), "house-a", "user-a", result={
+        "receipts_new": 1, "receipts_processed": 1, "receipts_failed": 0,
+        "receipts": [{"ingest": {
+            "source_pdf_status": "stored", "ah_pdf_fallback_review": True,
+        }}],
+    })
+    values = db.calls[0][1]
+    assert values["status"] == "completed"
+    assert '"ah_pdf_fallback_review_required"' in values["reasons_json"]
+    db.row = {**values, "checked_at": datetime(2026, 12, 7, tzinfo=timezone.utc)}
+    output = read_ah_outcome(db, "house-a", "user-a")
+    assert output["reasons"] == []
+    assert output["source_diagnostics"] == [{"code": "ah_pdf_fallback_review_required", "count": 1}]
+    assert output["source_pdf"]["stored"] == 1
+
+
+def test_pdf_error_classification_is_allowlisted_without_private_data():
+    from app.services.ah_receipt_sync_service import _safe_ah_import_failure_reason
+    cases = (
+        ("Originele AH-PDF ontbreekt voor controle", "ah_pdf_unavailable"),
+        ("Originele AH-PDF kon niet duurzaam worden opgeslagen", "ah_pdf_storage_failed"),
+        ("Bontotaal van AH-PDF en API komt niet overeen", "ah_pdf_total_conflict"),
+        ("AH-PDF en API-bon hebben een conflicterende identiteit", "ah_pdf_source_conflict"),
+        ("Originele AH-PDF bevat onzekere parserregels", "ah_pdf_unverifiable"),
+    )
+    for detail, expected in cases:
+        assert _safe_ah_import_failure_reason(ValueError(detail), "import") == expected
+        assert expected in __import__("app.services.ah_import_outcomes", fromlist=["_ALLOWED"])._ALLOWED

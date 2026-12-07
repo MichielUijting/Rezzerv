@@ -13,12 +13,15 @@ _ALLOWED = frozenset({
     "other_import_failure", "sync_unavailable", "sync_failed",
     "ah_member_identity_conflict", "ah_receipt_identity_conflict",
     "ah_existing_identity_review",
+    "ah_pdf_unavailable", "ah_pdf_storage_failed", "ah_pdf_total_conflict",
+    "ah_pdf_source_conflict", "ah_pdf_unverifiable",
 })
 # Supplemental evidence overlaps the primary failure counts; never count it as
 # a second failed receipt or persist a raw provider payload.
 _SOURCE_DIAGNOSTIC_CODES = frozenset({
     "basic_query_has_products", "basic_query_no_products", "basic_query_unavailable",
     "basic_query_identity_conflict", "missing_products_pdf_available", "missing_products_pdf_unavailable",
+    "ah_pdf_fallback_review_required",
 })
 _PDF_CODES = frozenset({"pdf_stored", "pdf_unavailable", "pdf_storage_failed"})
 _BACKFILL_CODES = frozenset("backfill_" + code for code in _PDF_CODES)
@@ -42,7 +45,10 @@ def _reasons(result, failure):
         code = code if isinstance(code, str) and code in _ALLOWED else "other_import_failure"
         codes[code] = codes.get(code, 0) + 1
         diagnostic = item.get("structure_diagnostic") if isinstance(item, dict) else None
-        if code == "missing_article_lines" and isinstance(diagnostic, dict):
+        if code in {
+            "missing_article_lines", "ah_pdf_unavailable", "ah_pdf_storage_failed",
+            "ah_pdf_total_conflict", "ah_pdf_source_conflict", "ah_pdf_unverifiable",
+        } and isinstance(diagnostic, dict):
             probe = diagnostic.get("basic_query_status")
             probe_code = {"basic_query_has_products": "basic_query_has_products",
                           "basic_query_no_products": "basic_query_no_products",
@@ -60,6 +66,9 @@ def _reasons(result, failure):
         status = ingest.get("source_pdf_status") if isinstance(ingest, dict) else None
         code = "pdf_" + status if isinstance(status, str) else None
         if code in _PDF_CODES:
+            codes[code] = codes.get(code, 0) + 1
+        if isinstance(ingest, dict) and ingest.get("ah_pdf_fallback_review") is True:
+            code = "ah_pdf_fallback_review_required"
             codes[code] = codes.get(code, 0) + 1
     backfill = result.get("source_pdf_backfill") if isinstance(result, dict) else None
     if isinstance(backfill, dict):
