@@ -430,9 +430,17 @@ def find_existing_ah_pdf_target(engine, receipt_storage_root, *, household_id, e
         pdf_path = _source_pdf_path(path)
         if pdf_path.exists() or pdf_path.is_symlink():
             return None
+        expected_pdf_sha256 = None
+        receipt = payload.get("receipt")
+        if isinstance(receipt, dict) and receipt.get("_ah_pdf_fallback_source") == "authenticated_original_pdf_v1":
+            expected_pdf_sha256 = receipt.get("_ah_pdf_sha256")
+            if (not isinstance(expected_pdf_sha256, str) or len(expected_pdf_sha256) != 64
+                    or any(char not in "0123456789abcdef" for char in expected_pdf_sha256)):
+                return None
     except (OSError, ValueError, TypeError, KeyError):
         return None
-    return {"raw_receipt_id": str(row["id"]), "source_id": source_id, "filename": filename}
+    return {"raw_receipt_id": str(row["id"]), "source_id": source_id,
+            "filename": filename, "expected_pdf_sha256": expected_pdf_sha256}
 
 
 def attach_existing_ah_pdf(engine, receipt_storage_root, *, household_id, external_receipt_id, pdf_data_url):
@@ -445,10 +453,15 @@ def attach_existing_ah_pdf(engine, receipt_storage_root, *, household_id, extern
     )
     if target is None:
         return "storage_failed"
+    expected_hash = target.get("expected_pdf_sha256")
+    if expected_hash is not None and hashlib.sha256(pdf).hexdigest() != expected_hash:
+        # Never attach a regenerated, differing PDF to a recovered receipt.
+        return "storage_failed"
     try:
         return "stored" if _store_source_preview(
             engine, receipt_storage_root, household_id=household_id,
-            snapshot_bytes=pdf, **target,
+            snapshot_bytes=pdf, raw_receipt_id=target["raw_receipt_id"],
+            source_id=target["source_id"], filename=target["filename"],
         ) else "storage_failed"
     except OSError:
         return "storage_failed"
