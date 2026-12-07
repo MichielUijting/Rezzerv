@@ -16,6 +16,7 @@ from unittest.mock import patch
 from sqlalchemy import text
 
 from app.maintenance import ah_duplicate_repair as repair
+from app.maintenance.ah_reimport_readiness import build_readonly_snapshot
 from app.services.canonical_inventory_identity_service import apply_inventory_purchase_by_identity
 from app.services.historical_household_stock_writer import refresh_automatic_historical_stock
 from app.services.receipt_historical_import_policy import (
@@ -151,6 +152,16 @@ def prove_ah_duplicate_repair(conn, *, seed_household, seed_provider, seed_recei
         protected_before = snapshot(protected[0])
         original_stock = stock(owner, aid)
         original_cadence = cadence(owner, aid)
+        readiness = build_readonly_snapshot(conn, household_id=owner, roots=(root,))
+        assert readiness["status"] == "read_only_incomplete"
+        assert readiness["duplicate_groups"] == 1
+        assert readiness["verified_external_receipt_count"] == 2
+        assert readiness["safe_to_apply"] is False
+        assert readiness["writes_receipts"] is False and readiness["writes_inventory"] is False
+        assert any("historical_stock_or_cadence_dependencies" in item["blockers"]
+                   for group in readiness["receipt_groups"] for item in group["observations"])
+        assert snapshot(owner) == before, "AH reimport baseline wrote data"
+        print("PR742_AH_POSTGRESQL_READONLY_REIMPORT_BASELINE_GREEN")
         plan = repair.build_repair_plan(conn, household_id=owner, roots=(root,))
         assert snapshot(owner) == before, "preview wrote data"
         assert len(plan["actions"]) == 1, plan
