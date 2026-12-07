@@ -199,3 +199,191 @@ def _apply_historical_effect(conn, owner, effect):
                          baseline=baseline, fingerprint=effect["after_fingerprint"],
                          cutoff=effect["cutoff"])
     _sync_historical_purchase_cadences(conn, owner=owner, calculated=calculated)
+
+
+def _pure_purchase_projection(events, excluded, current):
+    from decimal import Decimal
+    from app.services.temporal_inventory_service import replay_running_balances
+    if not events or not excluded or any(
+        e.get("event_type") != "purchase" or e.get("location_id") is not None
+        or e.get("quantity") is None or Decimal(str(e["quantity"])) <= 0
+        for e in events
+    ):
+        return None
+    ids = {str(e["id"]) for e in events}
+    if not excluded <= ids or len(ids) != len(events):
+        return None
+    before = replay_running_balances(events)
+    if any(e.get("stored_old") is None or e.get("stored_new") is None
+           or Decimal(str(e["stored_old"])) != e["old_quantity"]
+           or Decimal(str(e["stored_new"])) != e["new_quantity"] for e in before):
+        return None
+    if before[-1]["new_quantity"] != Decimal(str(current)):
+        return None
+    after = replay_running_balances([e for e in events if str(e["id"]) not in excluded])
+    if not after:
+        return None
+    return {"before": str(before[-1]["new_quantity"]), "after": str(after[-1]["new_quantity"])}
+
+
+def _current_pair(conn, owner, group):
+    # Approved receipts are preserved as approved facts, even after archival.
+    if (group["conflicting_source_payloads"] or group["conflicting_totals"]
+            or group["conflicting_purchase_dates"] or len(group["records"]) != 2):
+        return None
+    pair = sorted(group["records"], key=lambda r: r["raw_receipt_id"])
+    if any(r["archived_or_deleted"] or r["workflow_state"] != "active"
+           or not r["approved"] or not r["receipt_table_id"]
+           or r["source_pdf"] != "missing" for r in pair):
+        return None
+    from app.services.receipt_historical_import_policy import read_household_cutover
+    from app.services.synonym_auto_consume_identity import confirmed_household_synonym_group
+    from app.services.historical_household_stock_source import load_automatic_historical_stock
+    from app.services.historical_household_stock_writer import _project_historical_purchase_cadences
+    cutoff = read_household_cutover(conn, owner)
+    if cutoff is None or any(not r["purchase_date"] or r["purchase_date"] < str(cutoff)[:10] for r in pair):
+        return None
+    observations = []
+    for record in pair:
+        rid = record["receipt_table_id"]
+        params = {"owner": owner, "rid": rid, "ref": "receipt:"+rid, "raw":record["raw_receipt_id"]}
+        lines = conn.execute(text("""
+            SELECT rtl.id, to_jsonb(rtl) - ARRAY['id','receipt_table_id','logical_line_key','created_at','updated_at'] AS facts
+            FROM receipt_table_lines rtl JOIN receipt_tables rt ON rt.id=rtl.receipt_table_id
+            WHERE rt.household_id=:owner AND rt.id=:rid ORDER BY rtl.line_index, rtl.id LIMIT 5001
+        """), params).mappings().all()
+        if not lines or len(lines)>5000:
+            return None
+        facts = [r["facts"] for r in lines]
+        if any(f.get("is_deleted") or any(v is not None for k,v in f.items() if k.startswith("corrected_"))
+               or f.get("line_role") != "product" or not f.get("inventory_eligible")
+               or not f.get("matched_article_id") for f in facts):
+            return None
+        batches = conn.execute(text("""
+            SELECT id, import_status FROM purchase_import_batches
+            WHERE household_id=:owner AND source_reference=:ref
+        """), params).mappings().all()
+        if len(batches)!=1 or batches[0]["import_status"] != "processed":
+            return None
+        if conn.execute(text("""
+            SELECT EXISTS(SELECT 1 FROM loyalty_stamp_transactions WHERE household_id=:owner AND receipt_table_id=:rid)
+            OR EXISTS(SELECT 1 FROM raw_receipts WHERE household_id=:owner AND duplicate_of_raw_receipt_id=:raw)
+        """), params).scalar_one():
+            return None
+        events = conn.execute(text("""
+            SELECT e.id, e.event_type, e.quantity, e.household_article_id, e.source_reference,
+                   e.source_line_id, e.location_id, rtl.line_index
+            FROM inventory_events e LEFT JOIN receipt_table_lines rtl
+              ON rtl.id=e.source_line_id AND rtl.receipt_table_id=:rid
+            WHERE e.household_id=:owner AND (e.source_reference=:ref OR e.source_line_id IN
+                  (SELECT id FROM receipt_table_lines WHERE receipt_table_id=:rid))
+            ORDER BY rtl.line_index,e.id LIMIT 5001
+        """), params).mappings().all()
+        if len(events)!=len(lines) or len({e["source_line_id"] for e in events})!=len(lines):
+            return None
+        by_line = {str(r["id"]):r["facts"] for r in lines}
+        if any(e["source_reference"]!=params["ref"] or e["event_type"]!="purchase"
+               or e["location_id"] is not None or str(e["source_line_id"]) not in by_line
+               or str(e["household_article_id"])!=str(by_line[str(e["source_line_id"])]["matched_article_id"])
+               for e in events):
+            return None
+        observations.append((facts, events, str(batches[0]["id"])))
+    first, second = observations
+    def signature(events):
+        return [(e["line_index"],str(e["household_article_id"]),str(e["quantity"])) for e in events]
+    if first[0]!=second[0] or signature(first[1])!=signature(second[1]):
+        return None
+    changes = []
+    excluded = {str(e["id"]) for e in second[1]}
+    for aid in sorted({str(e["household_article_id"]) for e in second[1]}):
+        if set(confirmed_household_synonym_group(conn, owner, aid)) != {aid}:
+            return None
+        params = {"owner":owner,"aid":aid}
+        stock = conn.execute(text("""
+            SELECT id,aantal,space_id,sublocation_id,status FROM inventory
+            WHERE household_id=:owner AND household_article_id=:aid
+        """),params).mappings().all()
+        if len(stock)!=1 or stock[0]["space_id"] is not None or stock[0]["sublocation_id"] is not None or stock[0]["status"]!="active":
+            return None
+        ledger = conn.execute(text("""
+            SELECT id,event_type,quantity,location_id,old_quantity AS stored_old,new_quantity AS stored_new
+            FROM inventory_events WHERE household_id=:owner AND COALESCE(household_article_id,article_id)=:aid
+            ORDER BY effective_at,event_priority,COALESCE(source_reference,''),COALESCE(source_line_id,''),id LIMIT 20001
+        """),params).mappings().all()
+        if len(ledger)>20000:
+            return None
+        local_excluded = excluded & {str(e["id"]) for e in ledger}
+        result = _pure_purchase_projection(ledger, local_excluded, stock[0]["aantal"])
+        if result is None:
+            return None
+        changes.append({"article_id":aid, **result, "inventory_id":str(stock[0]["id"]),
+                        "ledger_sha256":hashlib.sha256(json.dumps([dict(e) for e in ledger],sort_keys=True,default=str).encode()).hexdigest()})
+    calculated = load_automatic_historical_stock(conn, household_id=owner)
+    if calculated.get("status")!="calculated":
+        return None
+    cadence, fingerprint = _project_historical_purchase_cadences(conn, owner=owner, calculated=calculated,
+        diagnostic_excluded_events=frozenset(excluded))
+    return {"keeper_raw_id":pair[0]["raw_receipt_id"],"duplicate_raw_id":pair[1]["raw_receipt_id"],
+            "duplicate_table_id":pair[1]["receipt_table_id"],"batch_id":second[2],
+            "event_ids":sorted(excluded),"changes":changes,"cadence_fingerprint":fingerprint,
+            "source_sha256":pair[1]["source_sha256"]}
+
+
+def build_current_repair_plan(conn, *, household_id, roots):
+    report = audit(conn, household_id=household_id, roots=roots)
+    action = None
+    if not report["unverified_source_counts"]:
+        for group in report["exact_duplicates"]:
+            action = _current_pair(conn, household_id, group)
+            if action is not None:
+                break
+    payload = {"household_id": household_id,"action":action,"writes_inventory":False}
+    return {**payload,"plan_sha256":hashlib.sha256(json.dumps(payload,sort_keys=True,default=str).encode()).hexdigest()}
+
+
+def apply_current_repair_plan(engine, *, household_id, roots, expected_plan_sha256):
+    """Explicit operator-only; no background execution. Roll back on any mismatch."""
+    from app.services.receipt_lifecycle_foundation_service import apply_unpack_receipt_lifecycle_action
+    from app.services.receipt_inventory_lifecycle_service import remove_receipt_inventory_events
+    from app.services.historical_household_stock_source import load_automatic_historical_stock
+    from app.services.historical_household_stock_writer import _project_historical_purchase_cadences, _sync_historical_purchase_cadences
+    if engine.dialect.name!="postgresql" or not household_id or household_id=="0":
+        raise ValueError("PostgreSQL en regulier huishouden vereist")
+    with engine.begin() as conn:
+        conn.exec_driver_sql("LOCK TABLE raw_receipts, receipt_sources, receipt_tables, receipt_table_lines, "
+            "inventory_events, inventory, household_articles, purchase_import_batches, purchase_import_lines, "
+            "loyalty_stamp_transactions, household_historical_auto_stock_baselines, "
+            "household_historical_purchase_cadences IN SHARE ROW EXCLUSIVE MODE NOWAIT")
+        plan = build_current_repair_plan(conn, household_id=household_id, roots=roots)
+        if plan["plan_sha256"]!=expected_plan_sha256:
+            raise ValueError("Actueel herstelplan gewijzigd")
+        action = plan["action"]
+        if action is None:
+            return {"archived_count":0,"writes_inventory":False}
+        disposition = apply_unpack_receipt_lifecycle_action(conn, batch_id=action["batch_id"],
+            household_id=household_id, action="archive")
+        if disposition["receipt_table_id"]!=action["duplicate_table_id"]:
+            raise ValueError("Afwijkende bonidentiteit")
+        result = remove_receipt_inventory_events(conn, receipt_table_id=action["duplicate_table_id"],household_id=household_id)
+        if result["removed_event_count"]!=len(action["event_ids"]) or set(result["affected_articles"])!={c["article_id"] for c in action["changes"]}:
+            raise ValueError("Afwijkende voorraadbewegingen")
+        for change in action["changes"]:
+            from decimal import Decimal
+            qty = conn.execute(text("SELECT aantal FROM inventory WHERE id=:id AND household_id=:owner"),
+                {"id":change["inventory_id"],"owner":household_id}).scalar_one()
+            if Decimal(str(qty))!=Decimal(change["after"]):
+                raise ValueError("Afwijkende eindvoorraad")
+        raw = conn.execute(text("""
+            UPDATE raw_receipts SET duplicate_of_raw_receipt_id=:keeper,raw_status='duplicate',deleted_at=CURRENT_TIMESTAMP
+            WHERE household_id=:owner AND id=:raw AND deleted_at IS NULL AND duplicate_of_raw_receipt_id IS NULL
+        """),{"owner":household_id,"keeper":action["keeper_raw_id"],"raw":action["duplicate_raw_id"]})
+        if raw.rowcount!=1:
+            raise ValueError("Bronbon gewijzigd")
+        calculated = load_automatic_historical_stock(conn,household_id=household_id)
+        if calculated.get("status")!="calculated":
+            raise ValueError("Onvolledige historische bron")
+        _, fingerprint = _project_historical_purchase_cadences(conn,owner=household_id,calculated=calculated)
+        if fingerprint!=action["cadence_fingerprint"]:
+            raise ValueError("Koopritme gewijzigd")
+        _sync_historical_purchase_cadences(conn,owner=household_id,calculated=calculated)
+        return {"archived_count":1,"writes_inventory":True,"removed_event_count":len(action["event_ids"])}

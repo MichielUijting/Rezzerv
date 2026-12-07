@@ -216,3 +216,15 @@ def test_historical_repair_does_not_admit_direct_inventory_events():
     assert _eligible_group(group, historical=True) is not None
     group["linked_inventory_event_count"] = 1
     assert _eligible_group(group, historical=True) is None
+
+
+def test_current_repair_pure_purchase_ledger_and_later_purchase():
+    from app.maintenance.ah_duplicate_repair import _pure_purchase_projection
+    events = [{"id":str(i),"event_type":"purchase","quantity":2,"stored_old":i*2,
+               "stored_new":i*2+2,"location_id":None} for i in range(3)]
+    assert _pure_purchase_projection(events, {"1"}, 6) == {"before":"6","after":"4"}
+    assert _pure_purchase_projection(events, {"1"}, 7) is None
+    events[2]["event_type"]="consume"
+    assert _pure_purchase_projection(events, {"1"}, 6) is None
+    events[2]["event_type"]="manual_adjustment"
+    assert _pure_purchase_projection(events, {"1"}, 6) is None
