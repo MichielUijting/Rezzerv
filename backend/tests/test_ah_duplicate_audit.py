@@ -6,16 +6,18 @@ from app.maintenance.ah_duplicate_audit import audit
 
 
 class FakeConn:
-    def __init__(self, rows):
+    def __init__(self, rows, evidence=()):
         self.rows = rows
+        self.evidence = evidence
     def execute(self, query, params):
         assert str(query).lstrip().startswith("SELECT")
         assert params["owner"] == "household"
+        self.selected = self.evidence if "e.source_line_id=rtl.id" in str(query) else self.rows
         return self
     def mappings(self):
         return self
     def all(self):
-        return self.rows
+        return self.selected
 
 
 def row(tmp_path, name, external, *, approved=False, total="2.00"):
@@ -70,3 +72,36 @@ def test_audit_query_uses_integer_inventory_flag_and_boolean_validation():
     assert "rtl.inventory_eligible=TRUE" not in _AH_SOURCES
     assert "COALESCE(rtl.is_validated,FALSE)=TRUE" in _AH_SOURCES
     assert "COALESCE(rtl.is_deleted,FALSE)=FALSE" in _AH_SOURCES
+
+
+def test_duplicate_stock_evidence_distinguishes_direct_events_and_indirect_cadence(tmp_path):
+    a = row(tmp_path, "one", "AH-100")
+    b = row(tmp_path, "two", "AH-100")
+    def evidence(receipt, event, role="product"):
+        return {"receipt_id": receipt, "line_id": "line-"+receipt,
+                "line_role": role, "inventory_eligible": int(role == "product"),
+                "household_article_id": "article", "event_id": event,
+                "event_type": "purchase", "baseline_article_id": "article",
+                "cadence_article_id": "article"}
+    result = audit(FakeConn([a,b], [evidence("table-one", "event-a"),
+                                    evidence("table-one", "event-a"),
+                                    evidence("table-two", "event-b", "financial")]),
+                   household_id="household", roots=(tmp_path,))
+    group = result["exact_duplicates"][0]
+    assert group["linked_inventory_event_count"] == 2
+    assert group["receipts_with_linked_events"] == 2
+    assert group["linked_financial_event_count"] == 1
+    assert group["related_purchase_cadence_count"] == 1
+    assert group["related_historical_baseline_count"] == 1
+    assert group["safe_to_reverse"] is False
+    assert group["actual_stock_effect"] == "linked_events_present_net_effect_unproven"
+    assert result["writes_inventory"] is False
+
+
+def test_no_direct_events_does_not_prove_no_stock_or_prediction_effect(tmp_path):
+    result = audit(FakeConn([row(tmp_path,"one","AH-100"), row(tmp_path,"two","AH-100")]),
+                   household_id="household", roots=(tmp_path,))
+    group = result["exact_duplicates"][0]
+    assert group["linked_inventory_event_count"] == 0
+    assert group["actual_stock_effect"] == "no_direct_line_events_found_indirect_effect_unproven"
+    assert group["safe_to_reverse"] is False

@@ -82,6 +82,88 @@ def _identity_evidence(row, roots):
     return external_id, receipt, pdf_state
 
 
+_STOCK_EVIDENCE = """
+SELECT rt.id AS receipt_id, rtl.id AS line_id, rtl.line_role,
+       rtl.inventory_eligible, rtl.is_deleted,
+       ha.id AS household_article_id,
+       e.id AS event_id, e.event_type, e.quantity AS event_quantity,
+       b.household_article_id AS baseline_article_id,
+       c.household_article_id AS cadence_article_id
+FROM receipt_tables rt
+JOIN raw_receipts rr ON rr.id=rt.raw_receipt_id AND rr.household_id=rt.household_id
+JOIN receipt_sources rs ON rs.id=rr.source_id AND rs.household_id=rt.household_id
+JOIN receipt_table_lines rtl ON rtl.receipt_table_id=rt.id
+LEFT JOIN household_articles ha ON ha.id=rtl.matched_article_id AND ha.household_id=rt.household_id
+LEFT JOIN inventory_events e ON e.source_line_id=rtl.id AND e.household_id=rt.household_id
+LEFT JOIN household_historical_auto_stock_baselines b
+  ON b.household_article_id=ha.id AND b.household_id=rt.household_id
+LEFT JOIN household_historical_purchase_cadences c
+  ON c.household_article_id=ha.id AND c.household_id=rt.household_id
+WHERE rt.household_id=:owner AND rs.type='retailer_api' AND rs.source_path='ah'
+ORDER BY rt.id, rtl.id, e.id LIMIT :limit
+"""
+MAX_EVIDENCE_ROWS = 100000
+
+
+def _stock_evidence(rows):
+    """Distinguish persisted event evidence from merely related projections.
+
+    A baseline/cadence on the same article does not prove that this receipt
+    contributed to it. Never infer a reversible stock delta from these links.
+    """
+    by_receipt = defaultdict(lambda: {
+        "events": {}, "financial_events": set(), "articles": set(),
+        "baseline_articles": set(), "cadence_articles": set(),
+    })
+    for row in rows:
+        record = by_receipt[str(row["receipt_id"])]
+        article = row.get("household_article_id")
+        if article:
+            record["articles"].add(str(article))
+        if row.get("baseline_article_id"):
+            record["baseline_articles"].add(str(row["baseline_article_id"]))
+        if row.get("cadence_article_id"):
+            record["cadence_articles"].add(str(row["cadence_article_id"]))
+        event = row.get("event_id")
+        if event:
+            record["events"][str(event)] = str(row.get("event_type") or "unknown")
+            if row.get("line_role") == "financial" or row.get("inventory_eligible") == 0:
+                record["financial_events"].add(str(event))
+    return by_receipt
+
+
+def _group_stock_evidence(entries, evidence):
+    events = {}
+    financial = set()
+    articles = set()
+    baseline = set()
+    cadence = set()
+    event_receipts = 0
+    for entry in entries:
+        found = evidence.get(entry["receipt_table_id"], {})
+        linked = found.get("events", {})
+        event_receipts += bool(linked)
+        events.update(linked)
+        financial.update(found.get("financial_events", ()))
+        articles.update(found.get("articles", ()))
+        baseline.update(found.get("baseline_articles", ()))
+        cadence.update(found.get("cadence_articles", ()))
+        entry["linked_inventory_event_count"] = len(linked)
+        entry["linked_financial_event_count"] = len(found.get("financial_events", ()))
+    return {
+        "linked_inventory_event_count": len(events),
+        "event_types": dict(Counter(events.values())),
+        "receipts_with_linked_events": event_receipts,
+        "linked_financial_event_count": len(financial),
+        "affected_household_article_count": len(articles),
+        "related_historical_baseline_count": len(baseline),
+        "related_purchase_cadence_count": len(cadence),
+        "actual_stock_effect": ("linked_events_present_net_effect_unproven" if events
+                                else "no_direct_line_events_found_indirect_effect_unproven"),
+        "safe_to_reverse": False,
+    }
+
+
 def audit(conn, *, household_id, roots):
     if not household_id or str(household_id) == "0":
         raise ValueError("regular household required")
@@ -128,6 +210,11 @@ def audit(conn, *, household_id, roots):
             "api_has_payments": "payments" in payload,
             "api_has_return_payment": "returnPayment" in payload,
         }
+    evidence_rows = conn.execute(text(_STOCK_EVIDENCE),
+                                 {"owner": household_id, "limit": MAX_EVIDENCE_ROWS + 1}).mappings().all()
+    if len(evidence_rows) > MAX_EVIDENCE_ROWS:
+        raise ValueError("stock_evidence_limit")
+    evidence = _stock_evidence(evidence_rows)
     duplicates = []
     for external_id, matched in sorted(groups.items()):
         entries = list(matched.values())
@@ -142,7 +229,7 @@ def audit(conn, *, household_id, roots):
             "protected_user_data": any(x["approved"] or x["protected_lines"] for x in entries),
             "article_matches_exist": any(x["matched_lines"] for x in entries),
             "potential_stock_inputs": any(x["inventory_candidates"] for x in entries),
-            "actual_stock_effect": "not_established_read_only",
+            **_group_stock_evidence(entries, evidence),
             "safe_survivor": None,
             "records": entries,
         })
@@ -156,12 +243,16 @@ def audit(conn, *, household_id, roots):
         "filename_collisions_with_different_identities": sum(len(ids) > 1 for ids in collisions.values()),
         "unverified_source_counts": dict(rejected),
         "exact_duplicates": duplicates,
+        "stock_evidence_rows_examined": len(evidence_rows),
+        "duplicate_groups_with_linked_events": sum(g["linked_inventory_event_count"] > 0 for g in duplicates),
+        "duplicate_groups_with_related_cadences": sum(g["related_purchase_cadence_count"] > 0 for g in duplicates),
         "safe_to_auto_merge": False,
         "writes_receipts": False,
         "writes_inventory": False,
         "limitations": [
             "Unverified sources and same-filename entries are never assumed to be the same purchase.",
-            "Potential inventory rows are not proof of actual stock mutations.",
+            "Direct line-linked events are recorded evidence, not proof of a reversible net stock effect.",
+            "Historical baselines and cadence links are article-level associations only; indirect effects require canonical replay.",
             "No canonical survivor is chosen; user corrections and approvals are protected.",
         ],
     }
