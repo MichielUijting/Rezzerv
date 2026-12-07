@@ -218,7 +218,16 @@ def prove_ah_duplicate_repair(conn, *, seed_household, seed_provider, seed_recei
             """), {"id": new_id(), "owner": owner, "aid": aid, "old": index, "new": index+1,
                    "ref": "receipt:"+item["rid"], "line": item["line"],
                    "day": item["day"].isoformat(), "moment": item["day"].isoformat()+"T00:00:00+00:00"})
-        assert stock(owner, aid) == 3
+        # The inventory writer reconciles against events already present at
+        # invocation time. Our synthetic fixture inserts its event afterward;
+        # reconcile the complete ledger before testing the repair, just as
+        # the production temporal projection does.
+        from app.services.temporal_inventory_service import reconcile_inventory_total
+        projection = reconcile_inventory_total(conn, household_id=owner,
+                                               household_article_id=aid)
+        assert projection["event_count"] == 3, projection
+        assert projection["current_quantity"] == 3, projection
+        assert stock(owner, aid) == 3, projection
         before = snapshot(owner)
         plan = repair.build_current_repair_plan(conn, household_id=owner, roots=(root,))
         assert snapshot(owner) == before
