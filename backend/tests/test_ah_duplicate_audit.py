@@ -166,3 +166,38 @@ def test_current_ledger_does_not_assume_manual_absolute_correction_is_delta():
     result = _compare_current_ledger([{"id":"manual","event_type":"manual_adjustment","quantity":2}],
                                     baseline_before=4, baseline_after=3, excluded_ids=set())
     assert result["status"] == "blocked_unknown_or_manual_event"
+
+
+def test_repair_eligibility_rejects_protected_or_different_sources():
+    from app.maintenance.ah_duplicate_repair import _eligible_group
+    records = [{"raw_receipt_id": rid, "receipt_table_id": rid+"-table",
+                "archived_or_deleted": False, "workflow_state": "active",
+                "source_pdf": "missing", "parse_status": "parsed"} for rid in ("b","a")]
+    group = {"records": records, "conflicting_source_payloads": False,
+             "conflicting_totals": False, "conflicting_purchase_dates": False,
+             "protected_user_data": False, "article_matches_exist": False,
+             "linked_inventory_event_count": 0}
+    assert [r["raw_receipt_id"] for r in _eligible_group(group)] == ["a","b"]
+    for field in ("conflicting_source_payloads","protected_user_data","article_matches_exist","linked_inventory_event_count"):
+        assert _eligible_group({**group, field: True}) is None
+    records[0]["source_pdf"] = "verified_sha256"
+    assert _eligible_group(group) is None
+
+
+def test_repair_plan_changed_blocks_before_archive(monkeypatch):
+    from app.maintenance import ah_duplicate_repair as repair
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+    import pytest
+    class Conn:
+        def exec_driver_sql(self, sql):
+            assert "NOWAIT" in sql
+    class Engine:
+        dialect = SimpleNamespace(name="postgresql")
+        @contextmanager
+        def begin(self):
+            yield Conn()
+    monkeypatch.setattr(repair, "build_repair_plan", lambda *a, **k: {"plan_sha256":"b"*64})
+    monkeypatch.setattr(repair, "archive_verified_duplicate_pair", lambda *a, **k: pytest.fail("stale plan wrote"))
+    with pytest.raises(ValueError, match="gewijzigd"):
+        repair.apply_repair_plan(Engine(), household_id="home", roots=(), expected_plan_sha256="a"*64)
