@@ -1374,6 +1374,13 @@ def main() -> None:
                     current_only_savepoint.rollback()
                 print("RECEIPT_HISTORY_POSTGRESQL_CURRENT_ONLY_CADENCE_GREEN")
 
+                with conn.begin_nested() as ah_duplicate_savepoint:
+                    from ah_duplicate_repair_postgresql_proof import prove_ah_duplicate_repair
+                    prove_ah_duplicate_repair(conn, seed_household=_seed_household,
+                        seed_provider=_seed_provider_and_connection, seed_receipt=_seed_receipt,
+                        new_id=_id)
+                    ah_duplicate_savepoint.rollback()
+
                 with conn.begin_nested() as sku_proof_savepoint:
                     _prove_pr732_repeated_store_sku_identity(conn)
                     sku_proof_savepoint.rollback()
