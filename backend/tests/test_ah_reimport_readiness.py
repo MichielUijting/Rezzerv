@@ -114,3 +114,21 @@ def test_unknown_or_system_household_rejected_before_queries(monkeypatch, tmp_pa
     with pytest.raises(ValueError, match="Regulier huishouden"):
         readiness.build_readonly_snapshot(conn, household_id=owner, roots=(tmp_path,))
     assert conn.queries == []
+
+
+def test_parse_review_indicators_are_not_claimed_as_proven_import_errors(monkeypatch, tmp_path):
+    _fixture(monkeypatch)
+    row = _row("one")
+    row["parse_status"] = "partial"
+    row["total_amount"] = None
+    row["purchase_at"] = None
+    result = readiness.build_readonly_snapshot(
+        ReadOnlyConn([row]), household_id="household-one", roots=(tmp_path,))
+    assert result["parse_status_counts"] == {"partial": 1}
+    assert result["potential_review_indicators"] == {
+        "parse_or_review_state_needs_inspection": 1,
+        "purchase_timestamp_missing": 1,
+        "receipt_total_missing": 1,
+    }
+    assert result["review_indicator_is_proof_of_wrong_import"] is False
+    assert result["safe_to_apply"] is False
