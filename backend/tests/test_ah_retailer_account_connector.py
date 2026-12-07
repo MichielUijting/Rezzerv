@@ -503,3 +503,45 @@ def test_ah_explicit_member_conflict_rejects_receipt_before_pdf_or_probe():
         client.get_receipt_envelope(AHAccountSession("access","refresh",member_id="expected-member"),
                                     AHReceiptSummary("synthetic",None,2))
     assert len(calls) == 1
+
+
+def test_ah_explicit_financial_representations_are_not_added_twice():
+    from app.integrations.retailer_receipts import RetailerReceiptEnvelope
+    from decimal import Decimal
+    source = RetailerReceiptEnvelope(provider="ah", external_receipt_id="synthetic-overlap", receipt={
+        "totalAmount": "10.30", "discountTotal": "1.00",
+        "subtotalProducts": {"amount": {"amount": "10.00"}},
+        "products": [
+            {"name": "Testproduct", "quantity": 1, "lineTotal": "10.00", "deposit": {"amount": "0.30"}},
+            {"name": "Statiegeld", "lineType": "deposit", "lineTotal": "0.30"},
+            {"name": "Koopzegels", "lineType": "loyalty", "lineTotal": "1.00"},
+            {"name": "Bonus", "lineType": "discount", "lineTotal": "-1.00"},
+        ],
+        "stamps": {"amount": {"amount": "1.00"}},
+        "discounts": [{"amount": {"amount": "-1.00"}}],
+    })
+    result = normalize_retailer_receipt(source, scan_id="synthetic", document_sha256="a"*64)
+    assert not result.quality.requires_review
+    assert [line.line_type for line in result.receipt.lines] == ["product", "deposit", "loyalty", "discount"]
+    assert result.receipt.totals.deposit_total == Decimal("0.30")
+    assert result.receipt.lines[2].quantity is None
+    source.receipt["stamps"]["amount"]["amount"] = "2.00"
+    result = normalize_retailer_receipt(source, scan_id="synthetic", document_sha256="a"*64)
+    assert result.quality.requires_review
+
+
+def test_ah_net_discount_needs_subtotal_evidence_and_consistent_discount_details():
+    from app.integrations.retailer_receipts import RetailerReceiptEnvelope
+    source = RetailerReceiptEnvelope(provider="ah", external_receipt_id="synthetic-net", receipt={
+        "totalAmount": "9.00", "discountTotal": "1.00",
+        "products": [{"name": "Testproduct", "quantity": 1, "lineTotal": "9.00"}],
+        "discounts": [{"amount": {"amount": "-1.00"}}],
+    })
+    def normalize():
+        return normalize_retailer_receipt(source, scan_id="synthetic", document_sha256="a"*64)
+    assert normalize().quality.requires_review
+    source.receipt["subtotalProducts"] = {"amount": {"amount": "10.00"}}
+    # AH subtotalProducts has a nested money object; use the actual query shape.
+    assert not normalize().quality.requires_review
+    source.receipt["discounts"][0]["amount"]["amount"] = "-2.00"
+    assert normalize().quality.requires_review
