@@ -438,10 +438,13 @@ def test_callback_exchanges_code_and_persists_session_for_bound_household(monkey
         def close(self) -> None:
             seen["closed"] = True
 
-    def fake_save_session(engine, household_id: str, session: AHAccountSession) -> None:
+    def fake_save_session(engine, household_id: str, session: AHAccountSession, *,
+                          user_id: str | None = None, new_connection: bool = False) -> None:
         seen["engine"] = engine
         seen["household_id"] = household_id
         seen["session"] = session
+        seen["user_id"] = user_id
+        seen["new_connection"] = new_connection
 
     monkeypatch.setattr(oauth, "AHReceiptClient", FakeClient)
     monkeypatch.setattr(oauth, "save_ah_session", fake_save_session)
@@ -459,6 +462,8 @@ def test_callback_exchanges_code_and_persists_session_for_bound_household(monkey
     )
     assert seen["code"] == "one-time-code"
     assert seen["household_id"] == "household-bound"
+    assert seen["user_id"] is None
+    assert seen["new_connection"] is True
     assert seen["session"] == AHAccountSession("access-secret", "refresh-secret")
     assert seen["closed"] is True
     assert oauth.get_ah_oauth_flow(flow.flow_id) is None
