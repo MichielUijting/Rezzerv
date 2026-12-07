@@ -2077,6 +2077,8 @@ def _assert_safe_original_ah_pdf_reparse(engine, receipt_storage_root: Path, rec
                       AND (COALESCE(rtl.is_validated, FALSE)
                            OR rtl.corrected_raw_label IS NOT NULL
                            OR rtl.corrected_line_total IS NOT NULL
+                           OR rtl.corrected_quantity IS NOT NULL
+                           OR rtl.corrected_unit IS NOT NULL
                            OR rtl.matched_article_id IS NOT NULL)
                 ) AS has_user_or_identity_changes
             FROM receipt_tables rt
