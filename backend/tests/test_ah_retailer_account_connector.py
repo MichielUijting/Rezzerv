@@ -284,6 +284,8 @@ def test_ah_empty_products_exposes_only_safe_structure_counts() -> None:
         "alternate_fields": ["items"],
         "discounts_count": 1,
         "payments_count": 1,
+        "basic_query_status": "basic_query_no_products",
+        "original_pdf_available": False,
     }
     assert "private" not in str(report).lower()
 
@@ -457,3 +459,47 @@ def test_ah_missing_source_fields_are_not_approved_by_arithmetic():
             envelope, scan_id="synthetic", document_sha256="a"*64))
         assert determine_final_parse_status(result) == "review_needed"
         assert reason in result.parser_diagnostics["ah_review_reasons"]
+
+
+def test_ah_null_products_compares_basic_query_and_original_pdf_without_inventing_lines():
+    import json
+    import base64
+    calls = []
+    def handler(request):
+        calls.append(request)
+        if request.method == "GET":
+            assert "authorization" not in request.headers
+            return httpx.Response(200, headers={"Content-Type": "application/pdf"},
+                                  content=b"%PDF-1.4\n%%EOF\n")
+        body = json.loads(request.content)
+        assert body["variables"] == {"id": "synthetic"}
+        assert request.headers["authorization"] == "Bearer synthetic-access"
+        if "posReceiptPdf" in body["query"]:
+            return httpx.Response(200, json={"data":{"posReceiptPdf":{"url":"https://documents.ah.nl/test.pdf"}}})
+        products = [{"name":"Synthetic", "quantity":1, "amount":{"amount":2}}] if "FetchReceiptBasic" in body["query"] else None
+        return httpx.Response(200, json={"data":{"posReceiptDetails":{"id":"synthetic","memberId":"synthetic-member",
+            "products":products,"payments":[{"amount":{"amount":2}}]}}})
+    client = AHReceiptClient(http_client=httpx.Client(transport=httpx.MockTransport(handler)))
+    session = AHAccountSession("synthetic-access","synthetic-refresh",member_id="synthetic-member")
+    active, envelope = client.get_receipt_envelope(session, AHReceiptSummary("synthetic","2026-01-01T10:00:00",2))
+    assert active == session
+    assert envelope.receipt["products"] == []
+    diagnostic = envelope.receipt["_ah_structure_diagnostic"]
+    assert diagnostic["basic_query_status"] == "basic_query_has_products"
+    assert diagnostic["original_pdf_available"] is True
+    assert envelope.receipt["_sourcePdfDataUrl"].startswith("data:application/pdf;base64,")
+    assert len(calls) == 4
+
+
+def test_ah_explicit_member_conflict_rejects_receipt_before_pdf_or_probe():
+    import pytest
+    calls = []
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(200,json={"data":{"posReceiptDetails":{
+            "id":"synthetic","memberId":"different-member","products":None}}})
+    client = AHReceiptClient(http_client=httpx.Client(transport=httpx.MockTransport(handler)))
+    with pytest.raises(ValueError, match="actieve winkelidentiteit"):
+        client.get_receipt_envelope(AHAccountSession("access","refresh",member_id="expected-member"),
+                                    AHReceiptSummary("synthetic",None,2))
+    assert len(calls) == 1

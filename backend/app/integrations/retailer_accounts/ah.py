@@ -61,6 +61,17 @@ _RECEIPT_DETAILS_QUERY = """query FetchReceipt($id: String!) {
 }"""
 
 
+_RECEIPT_BASIC_DETAILS_QUERY = """query FetchReceiptBasic($id: String!) {
+  posReceiptDetails(id: $id) {
+    id
+    memberId
+    products { id quantity name price { amount } amount { amount } }
+    discounts { type name amount { amount } }
+    payments { method amount { amount } }
+  }
+}"""
+
+
 _RECEIPT_PDF_QUERY = """query FetchReceiptPdf($id: String!) {
   posReceiptPdf(id: $id) { url }
 }"""
@@ -327,8 +338,37 @@ class AHReceiptClient:
         if str(details["id"]) != summary.receipt_id:
             raise ValueError("AH bonidentiteit wijkt af van de aangevraagde bon")
 
+        # A nonempty authenticated member identifier must agree when both
+        # sides supply it. Do not retry under a different account.
+        if active.member_id and details.get("memberId") and str(details["memberId"]) != active.member_id:
+            raise ValueError("AH bon hoort niet bij de actieve winkelidentiteit")
+
+        probe_status = None
+        if not isinstance(details.get("products"), list) or not details["products"]:
+            # One bounded read-only comparison with the original field set.
+            # A reduced query is diagnostic only: missing financial fields
+            # cannot establish that its product rows are a complete receipt.
+            probe_status = "unavailable"
+            try:
+                probe = self._post_json("/graphql", {
+                    "query": _RECEIPT_BASIC_DETAILS_QUERY,
+                    "variables": {"id": summary.receipt_id},
+                }, access_token=active.access_token)
+                candidate = (probe.get("data") or {}).get("posReceiptDetails")
+                if not probe.get("errors") and isinstance(candidate, dict):
+                    if str(candidate.get("id") or "") != summary.receipt_id:
+                        probe_status = "identity_conflict"
+                    elif active.member_id and candidate.get("memberId") and str(candidate["memberId"]) != active.member_id:
+                        probe_status = "identity_conflict"
+                    elif isinstance(candidate.get("products"), list) and any(isinstance(row, dict) for row in candidate["products"]):
+                        probe_status = "basic_query_has_products"
+                    else:
+                        probe_status = "basic_query_no_products"
+            except (httpx.HTTPError, ValueError, TypeError, AttributeError):
+                pass
+
         products: list[dict[str, Any]] = []
-        for row in details.get("products") or []:
+        for row in details.get("products") if isinstance(details.get("products"), list) else []:
             if not isinstance(row, dict):
                 continue
             unit_price = row.get("price") or {}
@@ -376,6 +416,7 @@ class AHReceiptClient:
                 ],
                 "discounts_count": len(details.get("discounts")) if isinstance(details.get("discounts"), list) else 0,
                 "payments_count": len(details.get("payments")) if isinstance(details.get("payments"), list) else 0,
+                "basic_query_status": probe_status or "not_needed",
             }
 
         source_discount = details.get("discountTotal")
@@ -393,13 +434,14 @@ class AHReceiptClient:
         }
         if empty_products_diagnostic is not None:
             receipt_payload["_ah_structure_diagnostic"] = empty_products_diagnostic
-        if products:
-            # The original document is optional source evidence. Do not refresh
-            # credentials here: the caller persists the active detail session.
-            # A PDF failure must not discard an otherwise usable receipt.
-            pdf_url = self.get_original_receipt_pdf(active, summary.receipt_id)
-            if pdf_url is not None:
-                receipt_payload["_sourcePdfDataUrl"] = pdf_url
+        # Also investigate the original PDF when article details are absent.
+        # Evidence only: no automatic OCR-to-stock fallback or synthetic lines.
+        # Never retry with another account or refresh credentials here.
+        pdf_url = self.get_original_receipt_pdf(active, summary.receipt_id)
+        if empty_products_diagnostic is not None:
+            empty_products_diagnostic["original_pdf_available"] = pdf_url is not None
+        if pdf_url is not None:
+            receipt_payload["_sourcePdfDataUrl"] = pdf_url
         return active, RetailerReceiptEnvelope(
             provider="ah",
             external_receipt_id=summary.receipt_id,
