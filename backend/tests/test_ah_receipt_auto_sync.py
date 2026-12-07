@@ -68,6 +68,7 @@ def test_sync_fetches_details_only_for_new_ah_receipts(tmp_path, monkeypatch):
         lambda _engine, _household_id: {"last_sync_at": "2026-09-30T12:05:00+00:00"},
     )
 
+    monkeypatch.setattr(sync_service, "find_existing_ah_receipt", lambda *a, **k: None)
     imported: list[str] = []
 
     def fake_import(_engine, _receipt_storage_root, *, household_id, envelope):
@@ -147,6 +148,7 @@ def test_sync_failed_receipt_is_retryable_without_duplicate_success(tmp_path, mo
     known_ids: set[str] = set()
     imported: list[str] = []
     attempts: dict[str, int] = {}
+    monkeypatch.setattr(sync_service, "find_existing_ah_receipt", lambda *a, **k: None)
 
     class RetryClient(FakeClient):
         def list_receipts(self, session, *, limit=100):
@@ -207,3 +209,63 @@ def test_safe_ah_import_failure_reasons_never_expose_raw_error_text():
     assert classify(ValueError("Gedeelde inhoud is niet als bruikbare kassabon herkend."), "import") == "receipt_not_recognized"
     assert classify(ValueError("account secret: do not expose"), "import") == "other_validation_failure"
     assert classify(ValueError("account secret: do not expose"), "details") == "detail_request_failed"
+
+
+def test_personal_history_reuses_only_exact_household_receipt_before_details(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    from app.services import store_onboarding_progress_service as onboarding
+
+    class Engine:
+        @contextmanager
+        def begin(self):
+            yield object()
+
+    class Client(FakeClient):
+        def list_receipts(self, session, *, limit=100, offset=0):
+            return super().list_receipts(session, limit=limit)
+
+    client = Client()
+    checkpoint, proof, lookups = [], [], []
+    monkeypatch.setattr(sync_service, "get_ah_session", lambda *a, **k: "session")
+    monkeypatch.setattr(sync_service, "save_ah_session", lambda *a, **k: None)
+    monkeypatch.setattr(sync_service, "get_known_ah_receipt_ids", lambda *a, **k: set())
+    monkeypatch.setattr(sync_service, "ah_session_status", lambda *a, **k: {})
+    monkeypatch.setattr(sync_service, "find_existing_ah_pdf_target", lambda *a, **k: None)
+    monkeypatch.setattr(sync_service, "mark_ah_receipts_synced",
+                        lambda e, h, ids, **k: checkpoint.append((h, set(ids), k["user_id"])))
+    monkeypatch.setattr(onboarding, "confirm_personal_ah_sync", lambda *a: proof.append(a[1:]))
+
+    def lookup(e, root, *, household_id, external_receipt_id):
+        assert household_id == "home"
+        lookups.append(external_receipt_id)
+        return {"receipt_table_id": "existing"} if external_receipt_id == "known-1" else None
+
+    monkeypatch.setattr(sync_service, "find_existing_ah_receipt", lookup)
+    monkeypatch.setattr(sync_service, "import_retailer_receipt", lambda *a, **k: {"duplicate": False})
+    result = sync_service.sync_ah_receipts(Engine(), tmp_path, household_id="home",
+        user_id="new-member", client=client, full_history=True)
+    assert lookups == ["known-1", "new-2"]
+    assert client.detail_calls == ["new-2"]
+    assert result["receipts_found"] == 2
+    assert result["receipts_new"] == result["receipts_processed"] == 1
+    assert result["receipts_skipped_known"] == result["receipts_skipped_household_known"] == 1
+    assert result["receipts_failed"] == 0
+    assert checkpoint == [("home", {"known-1", "new-2"}, "new-member")]
+    assert proof == [("home", "new-member")]
+
+
+def test_ambiguous_household_identity_is_not_success_or_detail_request(tmp_path, monkeypatch):
+    client = FakeClient()
+    monkeypatch.setattr(sync_service, "get_ah_session", lambda *a, **k: "session")
+    monkeypatch.setattr(sync_service, "save_ah_session", lambda *a, **k: None)
+    monkeypatch.setattr(sync_service, "get_known_ah_receipt_ids", lambda *a, **k: {"known-1"})
+    monkeypatch.setattr(sync_service, "ah_session_status", lambda *a, **k: {})
+    monkeypatch.setattr(sync_service, "touch_ah_sync", lambda *a, **k: None)
+    def blocked(*a, **k):
+        raise ValueError("Meerdere bestaande AH-bonnen vereisen identiteitscontrole")
+    monkeypatch.setattr(sync_service, "find_existing_ah_receipt", blocked)
+    result = sync_service.sync_ah_receipts(object(), tmp_path, household_id="home", client=client)
+    assert client.detail_calls == []
+    assert result["receipts_failed"] == 1
+    assert result["receipts_processed"] == 0
+    assert result["receipts_skipped_household_known"] == 0

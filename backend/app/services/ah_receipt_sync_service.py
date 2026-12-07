@@ -19,6 +19,7 @@ from app.services.retailer_account_secure_store import (
 )
 from app.services.retailer_receipt_import_service import (
     import_retailer_receipt, find_existing_ah_pdf_target, attach_existing_ah_pdf,
+    find_existing_ah_receipt,
 )
 
 
@@ -190,11 +191,25 @@ def sync_ah_receipts(
         imported: list[dict[str, Any]] = []
         errors: list[dict[str, str]] = []
         completed_ids: set[str] = set()
+        household_known_ids: set[str] = set()
 
         for summary in pending:
-            stage = "details"
+            stage = "import"
             envelope = None
             try:
+                # The authenticated personal list is the sole source of IDs.
+                # A household receipt may already exist even when this owner's
+                # checkpoint is empty. Reuse the exact same identity authority
+                # as ingestion; ambiguous evidence remains a retryable failure.
+                existing = find_existing_ah_receipt(
+                    engine, receipt_storage_root, household_id=household_id,
+                    external_receipt_id=summary.receipt_id,
+                )
+                if existing is not None:
+                    household_known_ids.add(summary.receipt_id)
+                    completed_ids.add(summary.receipt_id)
+                    continue
+                stage = "details"
                 session, envelope = active_client.get_receipt_envelope(session, summary)
                 save_ah_session(engine, household_id, session, **({'user_id': user_id} if user_id is not None else {}))
                 stage = "import"
@@ -205,6 +220,9 @@ def sync_ah_receipts(
                     envelope=envelope,
                 )
                 completed_ids.add(envelope.external_receipt_id)
+                if result.get("duplicate_reason") == "exact_ah_external_identity":
+                    household_known_ids.add(summary.receipt_id)
+                    continue
                 imported.append(
                     {
                         "external_receipt_id": envelope.external_receipt_id,
@@ -237,7 +255,7 @@ def sync_ah_receipts(
         # Bound optional requests to keep regular synchronization usable.
         pdf_backfill = {"stored": 0, "unavailable": 0, "storage_failed": 0}
         if full_history:
-            for summary in [item for item in summaries if item.receipt_id in known_ids]:
+            for summary in [item for item in summaries if item.receipt_id in known_ids | household_known_ids]:
                 if sum(pdf_backfill.values()) >= 20:
                     break
                 try:
@@ -261,7 +279,7 @@ def sync_ah_receipts(
         else:
             touch_ah_sync(engine, household_id, **({"user_id": user_id} if user_id is not None else {}))
 
-        if user_id is not None and full_history and not errors and len(imported) == len(pending):
+        if user_id is not None and full_history and not errors and len(completed_ids) == len(pending):
             from app.services.store_onboarding_progress_service import confirm_personal_ah_sync
             with engine.begin() as conn:
                 confirm_personal_ah_sync(conn, household_id, user_id)
@@ -269,8 +287,9 @@ def sync_ah_receipts(
         return {
             "provider": "ah",
             "receipts_found": len(summaries),
-            "receipts_new": len(pending),
-            "receipts_skipped_known": len(summaries) - len(pending),
+            "receipts_new": len(pending) - len(household_known_ids),
+            "receipts_skipped_known": len(summaries) - len(pending) + len(household_known_ids),
+            "receipts_skipped_household_known": len(household_known_ids),
             "receipts_processed": len(imported),
             "receipts_failed": len(errors),
             "receipts": imported,
