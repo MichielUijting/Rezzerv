@@ -463,3 +463,68 @@ def apply_current_repair_plan(engine, *, household_id, roots, expected_plan_sha2
             raise ValueError("Koopritme gewijzigd")
         _sync_historical_purchase_cadences(conn,owner=household_id,calculated=calculated)
         return {"archived_count":1,"writes_inventory":True,"removed_event_count":len(action["event_ids"])}
+
+
+def _parse_operator_args(argv):
+    import argparse
+    import re
+    parser = argparse.ArgumentParser(description="Inhuis AH-duplicaten: controle en expliciet herstel")
+    parser.add_argument("--household-id", required=True)
+    parser.add_argument("--mode", choices=("historical", "current"), required=True)
+    parser.add_argument("--apply-plan-sha256")
+    args = parser.parse_args(argv)
+    if not args.household_id.strip() or args.household_id == "0":
+        parser.error("Een regulier huishouden is vereist")
+    if args.apply_plan_sha256 is not None and not re.fullmatch(r"[a-f0-9]{64}", args.apply_plan_sha256):
+        parser.error("Exacte SHA-256 van het herstelplan vereist")
+    return args
+
+
+def _operator_run(engine, args, roots):
+    from app.maintenance.pr732_independent_stock_audit import list_audit_households
+    from app.services.maintenance_postgres_admission import admit_operation, complete_operation
+    owner = args.household_id
+    builder, applier = ((build_repair_plan, apply_repair_plan) if args.mode == "historical"
+                        else (build_current_repair_plan, apply_current_repair_plan))
+    if engine.dialect.name != "postgresql":
+        raise ValueError("PostgreSQL vereist")
+    with engine.connect() as conn:
+        conn.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        if not any(str(h["id"]) == owner for h in list_audit_households(conn)):
+            raise ValueError("Onbekend regulier huishouden")
+        if args.apply_plan_sha256 is None:
+            plan = builder(conn, household_id=owner, roots=roots)
+            return {"status": "preview_only", "mode": args.mode, "plan": plan}
+    # Register with the canonical maintenance write barrier BEFORE any write.
+    # An unexpected failure deliberately leaves the admission unresolved, as
+    # required by the existing maintenance crash-recovery contract.
+    with engine.begin() as conn:
+        operation = admit_operation(conn, kind="maintenance:ah_duplicate_repair")
+    result = applier(engine, household_id=owner, roots=roots,
+                     expected_plan_sha256=args.apply_plan_sha256)
+    with engine.begin() as conn:
+        complete_operation(conn, operation_id=operation)
+    return {"status": "applied", "mode": args.mode, "result": result}
+
+
+def main(argv=None):
+    import os
+    from pathlib import Path
+    from app.db import DATASTORE_KIND, engine, get_runtime_datastore_info
+    args = _parse_operator_args(argv)
+    if DATASTORE_KIND != "postgresql" or get_runtime_datastore_info().get("policy") != "postgresql-only":
+        raise SystemExit("STOP: PostgreSQL runtime vereist")
+    roots = (Path("/app/data"), Path(os.getenv("RETAILER_RECEIPT_STORAGE_ROOT",
+                                               "/app/data/retailer-receipts/raw")))
+    try:
+        report = _operator_run(engine, args, roots)
+        print(json.dumps(report, ensure_ascii=False, indent=2, default=str))
+    except Exception as exc:
+        # Never disclose connection strings, SQL parameters or source contents.
+        print(json.dumps({"status": "BLOCKED", "error_type": type(exc).__name__,
+                          "message": "Herstel niet bevestigd; controleer onderhoudsstatus en maak een nieuw herstelplan."}))
+        raise SystemExit(2) from None
+
+
+if __name__ == "__main__":
+    main()

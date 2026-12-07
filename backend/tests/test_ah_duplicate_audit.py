@@ -259,3 +259,37 @@ def test_automatic_day_projection_blocks_unlinked_deduction():
                "source":"auto_repurchase","source_reference":"b","source_line_id":"b",
                "stored_old":2,"stored_new":1,"location_id":None}]
     assert _automatic_day_projection(events, {"a"}, 1) is None
+
+
+def test_operator_requires_explicit_regular_household_and_exact_apply_digest():
+    from app.maintenance.ah_duplicate_repair import _parse_operator_args
+    import pytest
+    args = _parse_operator_args(["--household-id","home","--mode","historical"])
+    assert args.apply_plan_sha256 is None
+    for extra in (["--household-id","0","--mode","historical"],
+                  ["--household-id","home","--mode","current","--apply-plan-sha256","bad"]):
+        with pytest.raises(SystemExit):
+            _parse_operator_args(extra)
+
+
+def test_operator_preview_is_read_only_and_never_admits_writer(monkeypatch):
+    from app.maintenance import ah_duplicate_repair as repair
+    from app.maintenance import pr732_independent_stock_audit as stock
+    from app.services import maintenance_postgres_admission as admission
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+    import pytest
+    class Conn:
+        def exec_driver_sql(self, sql):
+            assert sql.endswith("READ ONLY")
+    class Engine:
+        dialect = SimpleNamespace(name="postgresql")
+        @contextmanager
+        def connect(self):
+            yield Conn()
+    monkeypatch.setattr(stock, "list_audit_households", lambda conn: [{"id":"home"}])
+    monkeypatch.setattr(repair, "build_repair_plan", lambda conn, **kw: {"plan_sha256":"a"*64})
+    monkeypatch.setattr(admission, "admit_operation", lambda *a, **k: pytest.fail("preview admitted writer"))
+    monkeypatch.setattr(repair, "apply_repair_plan", lambda *a, **k: pytest.fail("preview mutated data"))
+    args = repair._parse_operator_args(["--household-id","home","--mode","historical"])
+    assert repair._operator_run(Engine(), args, ())["status"] == "preview_only"

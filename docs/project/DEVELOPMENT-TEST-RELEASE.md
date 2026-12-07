@@ -287,3 +287,20 @@ Een Draft PR, groene startup of groene technische rehearsal is nooit op zichzelf
 Oudere meetpunten en runner-versies blijven bruikbaar als historische evidence wanneer zij expliciet als historisch zijn gelabeld. Zij zijn geen vervanging voor de actuele PostgreSQL startup- en ketenauthority hierboven.
 
 Voor de huidige operationele baseline per 2 september 2026 gelden PostgreSQL 17, Alembic-head `20260902_01`, `start.bat` voor normale startup en `scripts/run-receipt-inventory-chain.ps1` voor de canonical 12/12 receipt/inventory-keten.
+
+
+### AH-duplicaten: expliciete onderhoudsingang (PR #742)
+
+TEST_LEVEL_PROVISIONAL: L. De interne module `app.maintenance.ah_duplicate_repair`
+is uitsluitend bedoeld voor een bevoegde operator in de bestaande backendruntime.
+Geen publieke HTTP-route, geen automatische startup- of achtergrondtaak.
+Een expliciet regulier huishoud-ID en modus (historical/current) zijn verplicht.
+Zonder apply-plan-SHA is de uitvoering uitsluitend een PostgreSQL read-only
+repeatable-read diagnose. Een afzonderlijk geautoriseerde uitvoering vereist de
+exacte SHA-256 van het getoonde plan; de bestaande onderhouds-write-barrier
+registreert de operatie vóór de hersteltransactie. De herstelservice controleert
+het plan opnieuw onder databasevergrendeling en stopt bij afwijkingen.
+Een onverwachte fout laat de onderhoudsregistratie onopgelost conform het
+bestaande crash-recoverycontract. Voer geen muterende onderhoudsactie uit zonder
+afzonderlijke toestemming, gevalideerde kandidaat en gecontroleerde backup.
+Complexe of onbewezen gevallen blijven geblokkeerd. Geen bronbestanden wissen.
