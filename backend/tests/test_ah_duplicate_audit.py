@@ -105,3 +105,36 @@ def test_no_direct_events_does_not_prove_no_stock_or_prediction_effect(tmp_path)
     assert group["linked_inventory_event_count"] == 0
     assert group["actual_stock_effect"] == "no_direct_line_events_found_indirect_effect_unproven"
     assert group["safe_to_reverse"] is False
+
+
+def test_historical_alternatives_reuse_canonical_replay_without_choosing_survivor(monkeypatch, tmp_path):
+    from app.services import historical_household_stock_source as source
+    calls = []
+    def replay(conn, *, household_id, diagnostic_exclusions=frozenset()):
+        assert household_id == "household"
+        calls.append(diagnostic_exclusions)
+        qty = 2 if not diagnostic_exclusions else 1
+        return {"status": "calculated", "quantities": {"article": qty},
+                "purchase_days_by_article": {"article": ["2026-01-02"]},
+                "purchase_cadences": {}, "source_line_count": qty}
+    monkeypatch.setattr(source, "_load_automatic_historical_stock", replay)
+    result = audit(FakeConn([row(tmp_path, "one", "AH-100"), row(tmp_path, "two", "AH-100")]),
+                   household_id="household", roots=(tmp_path,), compare_history=True)
+    comparison = result["historical_comparison"]
+    assert calls == [frozenset(), frozenset({"table-one"}), frozenset({"table-two"})]
+    assert comparison["status"] == "calculated_historical_alternatives"
+    assert comparison["safe_to_apply"] is False
+    assert comparison["current_stock_effect_proven"] is False
+    assert comparison["scenarios"][0]["changes"][0]["opening_quantity_after"] == 1
+    assert result["exact_duplicates"][0]["safe_survivor"] is None
+
+
+def test_historical_comparison_blocks_incomplete_identity_evidence():
+    from app.maintenance.ah_duplicate_audit import _compare_historical_scenarios
+    group = {"records": [
+        {"receipt_table_id": "a", "archived_or_deleted": False, "workflow_state": "active"},
+        {"receipt_table_id": "b", "archived_or_deleted": False, "workflow_state": "active"},
+    ]}
+    result = _compare_historical_scenarios(None, "household", [group], {"source_hash_mismatch": 1})
+    assert result["status"] == "blocked_incomplete_identity_evidence"
+    assert result["writes_inventory"] is False

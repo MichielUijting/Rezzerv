@@ -164,7 +164,63 @@ def _group_stock_evidence(entries, evidence):
     }
 
 
-def audit(conn, *, household_id, roots):
+def _compare_historical_scenarios(conn, owner, groups, rejected):
+    """Compare alternatives, never select a survivor or authorize a write."""
+    from app.services.historical_household_stock_source import _load_automatic_historical_stock
+    active_groups = []
+    for group in groups:
+        active = [r for r in group["records"] if not r["archived_or_deleted"]
+                  and r["workflow_state"] in (None, "active") and r["receipt_table_id"]]
+        if len(active) > 1:
+            active_groups.append(active)
+    if not active_groups:
+        return {"status": "no_active_duplicate_groups", "writes_inventory": False}
+    if rejected:
+        return {"status": "blocked_incomplete_identity_evidence", "writes_inventory": False}
+    # Each scenario excludes one verified duplicate record only. No Cartesian
+    # product or cumulative correction is implied; the alternatives may overlap.
+    if sum(len(g) for g in active_groups) > 20:
+        return {"status": "scenario_limit", "writes_inventory": False}
+    baseline = _load_automatic_historical_stock(conn, household_id=owner)
+    if baseline.get("status") != "calculated":
+        return {"status": baseline.get("status", "blocked"), "writes_inventory": False}
+    scenarios = []
+    for group in active_groups:
+        for record in group:
+            rid = record["receipt_table_id"]
+            alternative = _load_automatic_historical_stock(
+                conn, household_id=owner, diagnostic_exclusions=frozenset({rid}),
+            )
+            if alternative.get("status") != "calculated":
+                return {"status": "blocked_incomplete_replay", "writes_inventory": False}
+            before, after = baseline["quantities"], alternative["quantities"]
+            days_before = baseline["purchase_days_by_article"]
+            days_after = alternative["purchase_days_by_article"]
+            changes = []
+            for aid in sorted(set(before) | set(after) | set(days_before) | set(days_after)):
+                qty_before, qty_after = before.get(aid, 0), after.get(aid, 0)
+                old_days, new_days = days_before.get(aid, []), days_after.get(aid, [])
+                if qty_before != qty_after or old_days != new_days:
+                    changes.append({
+                        "household_article_id": aid,
+                        "opening_quantity_before": qty_before,
+                        "opening_quantity_after": qty_after,
+                        "historical_purchase_days_before": old_days,
+                        "historical_purchase_days_after": new_days,
+                        "historical_cadence_before": baseline["purchase_cadences"].get(aid),
+                        "historical_cadence_after": alternative["purchase_cadences"].get(aid),
+                    })
+            scenarios.append({"hypothetically_excluded_receipt_id": rid,
+                              "source_line_count_before": baseline["source_line_count"],
+                              "source_line_count_after": alternative["source_line_count"],
+                              "changes": changes})
+    return {"status": "calculated_historical_alternatives", "scenarios": scenarios,
+            "current_stock_effect_proven": False, "current_cadence_effect_proven": False,
+            "safe_to_apply": False, "writes_inventory": False,
+            "note": "Historical opening stock only; current events and live cadence are not replayed. Alternatives are not additive."}
+
+
+def audit(conn, *, household_id, roots, compare_history=False):
     if not household_id or str(household_id) == "0":
         raise ValueError("regular household required")
     rows = conn.execute(text(_AH_SOURCES),
@@ -243,6 +299,8 @@ def audit(conn, *, household_id, roots):
         "filename_collisions_with_different_identities": sum(len(ids) > 1 for ids in collisions.values()),
         "unverified_source_counts": dict(rejected),
         "exact_duplicates": duplicates,
+        "historical_comparison": (_compare_historical_scenarios(conn, household_id, duplicates, rejected)
+                                  if compare_history else {"status": "not_requested"}),
         "stock_evidence_rows_examined": len(evidence_rows),
         "duplicate_groups_with_linked_events": sum(g["linked_inventory_event_count"] > 0 for g in duplicates),
         "duplicate_groups_with_related_cadences": sum(g["related_purchase_cadence_count"] > 0 for g in duplicates),
@@ -278,7 +336,7 @@ def main():
                 raise ValueError("invalid household choice")
             selected = choices[index - 1]
             roots = (Path("/app/data"), Path(os.getenv("RETAILER_RECEIPT_STORAGE_ROOT", "/app/data/retailer-receipts/raw")))
-            report = audit(conn, household_id=selected["id"], roots=roots)
+            report = audit(conn, household_id=selected["id"], roots=roots, compare_history=True)
             report["household_name"] = selected["name"]
             conn.rollback()
         print(json.dumps(report, ensure_ascii=False, indent=2))
