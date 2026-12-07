@@ -60,3 +60,13 @@ def test_corrupt_source_does_not_block_report_on_other_exact_duplicates(tmp_path
     assert result["unverified_source_counts"]["source_hash_mismatch"] == 1
     assert result["exact_duplicate_groups"] == 1
     assert result["sources_with_verified_identity"] == 2
+
+
+def test_audit_query_uses_integer_inventory_flag_and_boolean_validation():
+    from app.maintenance.ah_duplicate_audit import _AH_SOURCES
+    # PostgreSQL migration converts is_validated/is_deleted to boolean,
+    # but inventory_eligible remains an integer (receipt persistence writes 0/1).
+    assert "rtl.inventory_eligible=1" in _AH_SOURCES
+    assert "rtl.inventory_eligible=TRUE" not in _AH_SOURCES
+    assert "COALESCE(rtl.is_validated,FALSE)=TRUE" in _AH_SOURCES
+    assert "COALESCE(rtl.is_deleted,FALSE)=FALSE" in _AH_SOURCES

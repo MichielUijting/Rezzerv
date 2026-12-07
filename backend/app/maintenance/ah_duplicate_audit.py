@@ -12,6 +12,7 @@ from pathlib import Path
 import sys
 
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from app.maintenance.ah_pdf_comparison import _read_bounded
 
 MAX_SOURCES = 5000
@@ -34,7 +35,7 @@ SELECT rr.id AS raw_id, rr.storage_path, rr.sha256_hash, rr.original_filename,
           AND rtl.matched_article_id IS NOT NULL) AS matched_lines,
        (SELECT COUNT(*) FROM receipt_table_lines rtl
         WHERE rtl.receipt_table_id=rt.id AND COALESCE(rtl.is_deleted,FALSE)=FALSE
-          AND rtl.inventory_eligible=TRUE) AS inventory_candidates
+          AND rtl.inventory_eligible=1) AS inventory_candidates
 FROM raw_receipts rr
 JOIN receipt_sources rs ON rs.id=rr.source_id AND rs.household_id=rr.household_id
 LEFT JOIN receipt_tables rt ON rt.raw_receipt_id=rr.id AND rt.household_id=rr.household_id
@@ -190,8 +191,15 @@ def main():
             report["household_name"] = selected["name"]
             conn.rollback()
         print(json.dumps(report, ensure_ascii=False, indent=2))
-    except Exception:
-        print(json.dumps({"status": "BLOCKED", "reason": "Leescontrole niet volledig; data ongewijzigd."}))
+    except Exception as exc:
+        # Never export SQL text, connection URLs, parameters or source data.
+        diagnostic = {"status": "BLOCKED", "reason": "Leescontrole niet volledig; data ongewijzigd.",
+                      "error_type": type(exc).__name__}
+        if isinstance(exc, DBAPIError):
+            sqlstate = getattr(exc.orig, "sqlstate", None) or getattr(exc.orig, "pgcode", None)
+            if isinstance(sqlstate, str) and len(sqlstate) == 5 and sqlstate.isascii() and sqlstate.isalnum():
+                diagnostic["sqlstate"] = sqlstate
+        print(json.dumps(diagnostic))
         raise SystemExit(2) from None
 
 
