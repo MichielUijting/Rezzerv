@@ -308,7 +308,7 @@ def _line_type(item: dict[str, Any]) -> str:
     return "product"
 
 
-def _normalize_line(item: dict[str, Any], index: int, *, provider: str = "") -> ReceiptLineV1:
+def _normalize_line(item: dict[str, Any], index: int, *, provider: str = "", pdf_fallback: bool = False) -> ReceiptLineV1:
     product = _mapping(_first(item, "product", "article", "item"))
     label = (
         _first(item, "description", "name", "productName", "title", "label", "text")
@@ -335,7 +335,10 @@ def _normalize_line(item: dict[str, Any], index: int, *, provider: str = "") -> 
                 unit_price = embedded_unit if embedded_unit is not None else embedded_total
             if line_total is None:
                 line_total = embedded_total
-    if quantity is None:
+    if quantity is None and not pdf_fallback:
+        # Legacy retailer API normalization has a documented 1-piece default.
+        # An original PDF does not prove that default: retain an unknown
+        # quantity instead of fabricating it, notably on financial rows.
         quantity = Decimal("1")
     if line_total is None and unit_price is not None and provider != "ah":
         line_total = unit_price * quantity
@@ -482,7 +485,10 @@ def normalize_retailer_receipt(
             raw_lines.append({"name": "Koopzegels", "lineType": "loyalty",
                               "quantity": count, "lineTotal": stamp_amount,
                               "unitPrice": stamp_amount / count if count and count > 0 else None})
-    lines = [_normalize_line(item, index, provider=envelope.provider) for index, item in enumerate(raw_lines, start=1)]
+    lines = [
+        _normalize_line(item, index, provider=envelope.provider, pdf_fallback=pdf_fallback)
+        for index, item in enumerate(raw_lines, start=1)
+    ]
     grand_total = _total(payload, lines)
 
     purchase_value = _nested_first(

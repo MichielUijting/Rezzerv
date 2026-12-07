@@ -55,6 +55,7 @@ def test_success_keeps_external_identity_and_original_api_and_finance(recovered)
     assert stripped.receipt["_ah_pdf_sha256"] == hashlib.sha256(PDF).hexdigest()
     canonical = normalize_retailer_receipt(stripped, scan_id="test", document_sha256="hash")
     parsed_receipt = canonical_to_receipt_parse_result(canonical)
+    assert canonical.receipt.lines[1].quantity is None  # no invented deposit count
     assert parsed_receipt.parse_status == "review_needed"
     assert parsed_receipt.parser_diagnostics["ah_pdf_fallback_review"] is True
     assert [l["line_type"] for l in parsed_receipt.lines] == ["product", "deposit"]
