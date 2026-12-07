@@ -53,7 +53,7 @@ def test_success_keeps_external_identity_and_original_api_and_finance(recovered)
     assert doc == PDF
     import hashlib
     assert stripped.receipt["_ah_pdf_sha256"] == hashlib.sha256(PDF).hexdigest()
-    canonical = normalize_retailer_receipt(stripped, scan_id="test", document_sha256="hash")
+    canonical = normalize_retailer_receipt(stripped, scan_id="test", document_sha256="a" * 64)
     parsed_receipt = canonical_to_receipt_parse_result(canonical)
     assert canonical.receipt.lines[1].quantity is None  # no invented deposit count
     assert parsed_receipt.parse_status == "review_needed"
@@ -66,7 +66,7 @@ def test_untrusted_input_cannot_inject_recovered_rows(recovered):
     assert "_ah_pdf_fallback_lines" not in stripped.receipt
     assert "_ah_pdf_fallback_source" not in stripped.receipt
     with pytest.raises(ValueError, match="geen artikelregels"):
-        normalize_retailer_receipt(stripped, scan_id="test", document_sha256="hash")
+        normalize_retailer_receipt(stripped, scan_id="test", document_sha256="a" * 64)
 
 
 @pytest.mark.parametrize("changes,problem", [

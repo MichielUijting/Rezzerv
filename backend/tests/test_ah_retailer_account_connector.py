@@ -318,6 +318,8 @@ def test_ah_explicit_stamps_and_discount_reconcile_through_final_parser():
 
     def handler(request):
         query = json.loads(request.content)["query"]
+        if "posReceiptPdf" in query:
+            return httpx.Response(200, json={"data": {"posReceiptPdf": None}})
         assert "stamps { quantity amount { amount } }" in query
         assert "deposit { amount }" in query
         return httpx.Response(200, json={"data": {"posReceiptDetails": {
