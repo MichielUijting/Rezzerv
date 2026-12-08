@@ -223,3 +223,28 @@ def test_pdf_recovery_stops_when_checkpoint_changes(monkeypatch, tmp_path):
     assert deferred is True
     assert fetched == ["a"]
     assert counts["unavailable"] == 1
+
+
+def test_known_receipt_pdf_recovery_records_transport_reason_without_reimport(monkeypatch, tmp_path):
+    from app.services import ah_receipt_sync_service as sync
+    from types import SimpleNamespace
+    class Client:
+        def list_receipts(self, session, *, limit, offset=0):
+            return session, [SimpleNamespace(receipt_id="known")]
+        def get_original_receipt_pdf_observation(self, session, receipt_id):
+            assert receipt_id == "known"
+            return None, "query_graphql_rejected"
+    monkeypatch.setattr(sync, "get_ah_session", lambda *a, **k: "session")
+    monkeypatch.setattr(sync, "save_ah_session", lambda *a, **k: None)
+    monkeypatch.setattr(sync, "get_known_ah_receipt_ids", lambda *a, **k: {"known"})
+    monkeypatch.setattr(sync, "touch_ah_sync", lambda *a, **k: None)
+    monkeypatch.setattr(sync, "ah_session_status", lambda *a, **k: {})
+    monkeypatch.setattr(sync, "find_existing_ah_pdf_target", lambda *a, **k: {"raw_receipt_id": "raw"})
+    monkeypatch.setattr(sync, "load_ah_pdf_backfill_checkpoint", lambda *a, **k: ("{}", "opaque"))
+    monkeypatch.setattr(sync, "save_ah_pdf_backfill_checkpoint", lambda *a, **k: None)
+    monkeypatch.setattr(sync, "attach_existing_ah_pdf", lambda *a, **k: "unavailable")
+    monkeypatch.setattr(sync, "import_retailer_receipt", lambda *a, **k: pytest.fail("known receipt must not be reimported"))
+    result = sync.sync_ah_receipts(object(), tmp_path, household_id="home", client=Client(), full_history=True)
+    assert result["source_pdf_backfill_observations"] == {"query_graphql_rejected": 1}
+    assert result["source_pdf_backfill"] == {"stored": 0, "unavailable": 1, "storage_failed": 0}
+    assert result["receipts_processed"] == 0

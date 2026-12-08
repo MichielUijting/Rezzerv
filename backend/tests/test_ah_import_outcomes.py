@@ -231,3 +231,21 @@ def test_pdf_retrieval_codes_are_separate_and_allowlisted():
     assert {item["code"]: item["count"] for item in outcome["source_diagnostics"]} == {
         "pdf_retrieval_query_graphql_rejected": 1, "pdf_retrieval_url_rejected": 1,
     }
+
+
+def test_backfill_transport_observation_survives_backfill_only_save():
+    db = FakeDB()
+    save_ah_outcome(FakeEngine(db), "house-a", "user-a", result={
+        "receipts_new": 0, "receipts_processed": 0, "receipts_failed": 0,
+        "source_pdf_backfill": {"stored": 0, "unavailable": 1, "storage_failed": 0},
+        "source_pdf_backfill_observations": {"query_graphql_rejected": 1, "private-value": 1},
+    })
+    values = db.calls[0][1]
+    assert values["backfill_only"] is True
+    assert "private-value" not in repr(values)
+    assert "backfill_pdf_retrieval_query_graphql_rejected" in values["backfill_json"]
+    db.row = {**values, "checked_at": datetime(2026, 12, 8, tzinfo=timezone.utc)}
+    outcome = read_ah_outcome(db, "house-a", "user-a")
+    assert outcome["source_diagnostics"] == [{"code": "backfill_pdf_retrieval_query_graphql_rejected", "count": 1}]
+    assert outcome["source_pdf_backfill"]["unavailable"] == 1
+    assert outcome["reasons"] == []

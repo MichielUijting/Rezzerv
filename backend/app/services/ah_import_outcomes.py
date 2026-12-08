@@ -34,6 +34,7 @@ _SOURCE_DIAGNOSTIC_CODES = _SOURCE_DIAGNOSTIC_CODES | frozenset(
 )
 _PDF_CODES = frozenset({"pdf_stored", "pdf_unavailable", "pdf_storage_failed"})
 _BACKFILL_CODES = frozenset("backfill_" + code for code in _PDF_CODES)
+_BACKFILL_RETRIEVAL_CODES = frozenset("backfill_pdf_retrieval_" + code for code in _PDF_RETRIEVAL_CODES)
 _SCAN_FIELDS = ("receipts_found", "receipts_skipped_known", "receipts_skipped_household_known")
 _SCAN_CODES = frozenset("scan_" + key for key in _SCAN_FIELDS)
 
@@ -99,6 +100,12 @@ def _reasons(result, failure):
             count = backfill.get(status)
             if type(count) is int and 0 < count <= 20:
                 codes["backfill_pdf_" + status] = count
+    observations = result.get("source_pdf_backfill_observations") if isinstance(result, dict) else None
+    if isinstance(observations, dict):
+        for observation, count in observations.items():
+            if (isinstance(observation, str) and observation in _PDF_RETRIEVAL_CODES
+                    and type(count) is int and 0 < count <= 20):
+                codes["backfill_pdf_retrieval_" + observation] = count
     return [{"code": code, "count": count} for code, count in sorted(codes.items())]
 
 
@@ -113,7 +120,7 @@ def save_ah_outcome(engine, household_id, user_id=None, *, result=None, failure=
     status = "failed" if failure else ("partial" if counts["receipts_failed"] else "completed")
     reasons = _reasons(values, failure)
     backfill_only = not failure and all(value == 0 for value in counts.values())
-    backfill = [item for item in reasons if item["code"] in _BACKFILL_CODES]
+    backfill = [item for item in reasons if item["code"] in _BACKFILL_CODES | _BACKFILL_RETRIEVAL_CODES]
     params = {**_identity(household_id, user_id), **counts, "status": status,
               "reasons_json": json.dumps(reasons, separators=(",", ":")),
               "backfill_only": backfill_only,
@@ -202,7 +209,7 @@ def read_ah_outcome(conn, household_id, user_id=None):
         if isinstance(code, str) and code in _PDF_CODES:
             pdf_counts[code.removeprefix("pdf_")] = item["count"]
             continue
-        if isinstance(code, str) and code in _SOURCE_DIAGNOSTIC_CODES:
+        if isinstance(code, str) and code in _SOURCE_DIAGNOSTIC_CODES | _BACKFILL_RETRIEVAL_CODES:
             source_diagnostics.append({"code": code, "count": item["count"]})
             continue
         reasons.append({"code": code if isinstance(code, str) and code in _ALLOWED else "other_import_failure",
