@@ -292,3 +292,35 @@ def test_independent_synonym_audit_fails_closed_for_other_household():
         db, {"my-a": _synonym_article("A")}
     )
     assert groups == {} and unresolved == set() and linked == {"my-a"}
+
+
+def test_independent_bijna_op_baseline_forecast_is_conditional_not_ui_proof():
+    from datetime import date
+    from app.maintenance.pr732_independent_stock_audit import (
+        independent_baseline_replacement_forecast as forecast,
+    )
+    purchase_days = [
+        ("2026-01-01", 2),
+        ("2026-01-11", 1),
+        ("2026-01-11", 2),
+    ]
+    args = {
+        "cadence_verified": True,
+        "current_stock": 3,
+        "minimum_stock": 1,
+        "mode": "consume_all_existing_before_purchase",
+        "horizon_days": 8,
+        "today": date(2026, 1, 12),
+    }
+    result = forecast(purchase_days, **args)
+    assert result["status"] == "CONDITIONAL_ORIGINAL_PURCHASE_FORECAST_NOT_UI_VERIFIED"
+    assert result["source_purchase_days"] == 2  # one repeat, not three
+    assert result["predicted_quantity_at_horizon"] == "0.300"
+    assert result["low_stock_at_horizon"] is True
+    assert forecast(purchase_days, **{**args, "horizon_days": 5})[
+        "low_stock_at_horizon"] is False
+    assert forecast(purchase_days, **{**args, "cadence_verified": False}) is None
+    assert forecast(purchase_days, **{**args, "mode": "none"}) is None
+    assert forecast(purchase_days, **{**args, "minimum_stock": None}) is None
+    assert forecast(purchase_days, **{**args, "today": date(2025, 12, 31)}) is None
+    assert forecast(purchase_days[:1], **args) is None
