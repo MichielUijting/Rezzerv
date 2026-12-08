@@ -95,6 +95,27 @@ def audit_historical_unlinked_identity(conn, *, household_id: str) -> dict:
         already_linked = len(by_catalog.get(strict_product, ())) if strict_product else 0
         collision = bool(by_name.get(" ".join(label.casefold().split()))) if name_ok else False
         preflight = source_ok and units_ok and name_ok and claim_ok and not linked
+        if not preflight:
+            review_outcome = "source_or_household_evidence_requires_review"
+        elif proven_sku_article:
+            review_outcome = "proven_existing_household_sku_repair_candidate"
+        elif strict_product and already_linked == 1:
+            review_outcome = "proven_catalog_household_repair_candidate"
+        elif strict_product and already_linked > 1:
+            review_outcome = "ambiguous_catalog_household_candidates_review"
+        elif strict_product and collision:
+            review_outcome = "proven_catalog_but_private_same_name_unproven_review"
+        elif collision:
+            review_outcome = "private_same_name_not_identity_proof_review"
+        else:
+            review_outcome = "missing_confirmed_identity_review"
+        # This is an evidence-aware review disposition, not a second matcher.
+        # The existing Artikelbeheer / receipt reviewer remains the authority.
+        repair_candidate = bool(
+            preflight and (
+                proven_sku_article or strict_product and already_linked == 1
+            )
+        )
         # These are OBSERVATIONS, not a reconstruction of a writer execution.
         finding = {
             "line_key": sha256(str(row.get("line_id") or "").encode("utf-8")).hexdigest(),
@@ -112,10 +133,13 @@ def audit_historical_unlinked_identity(conn, *, household_id: str) -> dict:
             "historical_sku_household_match_proven_now": bool(proven_sku_article),
             "same_name_household_candidate_unproven": collision,
             "basic_writer_preflight_only": preflight,
+            "review_outcome": review_outcome,
+            "proven_repair_candidate": repair_candidate,
             "writer_was_invoked": "NOT_PROVEN",
         }
         findings.append(finding)
         summary[(provider, "unlinked")] += 1
+        summary[(provider, review_outcome)] += 1
         for key in ("strict_catalog_identity_proven_now",
                     "historical_sku_household_match_proven_now",
                     "same_name_household_candidate_unproven",
