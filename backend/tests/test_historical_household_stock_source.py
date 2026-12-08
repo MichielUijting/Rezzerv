@@ -23,7 +23,8 @@ class Rows:
 
 class Conn:
     def __init__(self, receipts, *, mode="consume_all_existing_before_purchase",
-                 overrides=None, consumable=1):
+                 overrides=None, consumable=1, article_name="Melk"):
+        self.article_name = article_name
         self.receipts = receipts
         self.queries = []
         self.consumable = consumable
@@ -52,7 +53,7 @@ class Conn:
             return Rows(self.receipts)
         if "FROM household_articles ha" in sql:
             return Rows([{
-                "id": "ha-1", "naam": "Melk", "global_product_id": "gp-1",
+                "id": "ha-1", "naam": self.article_name, "global_product_id": "gp-1",
                 "consumable": self.consumable, "default_inventory_handling": "STOCK",
                 "global_product_status": "active", "size_value": 1,
                 "size_unit": "l",
@@ -110,6 +111,12 @@ def test_article_override_and_consumable_precedence():
               overrides={"ha-1": "always_on"}), 4),
         (Conn(rows, mode="consume_all_existing_before_purchase", consumable=0), 7),
         (Conn(rows, mode="consume_all_existing_before_purchase", consumable=None), 4),
+        # A non-food name without Catalogus classification is UNKNOWN, not No.
+        (Conn(rows, mode="consume_all_existing_before_purchase",
+              consumable=None, article_name="Onbekend artikel"), 4),
+        # A separately configured positive article override beats explicit No.
+        (Conn(rows, mode="consume_all_existing_before_purchase",
+              consumable=0, overrides={"ha-1": "always_on"}), 4),
     ):
         result = source.load_automatic_historical_stock(case, household_id="home")
         assert result["quantities"]["ha-1"] == expected

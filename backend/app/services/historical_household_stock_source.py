@@ -108,7 +108,12 @@ def _setting_modes(conn, owner):
 def _effective_mode(article: dict, household_mode: str, overrides: dict) -> str:
     # Use the same classification decision as the live path, without writes.
     stored = article.get("consumable")
-    consumable = bool(stored) if stored is not None else infer_consumable_from_name(article.get("naam"))
+    # Positive seed evidence may classify an unknown food as Yes. A negative
+    # name hint is NOT a confirmed No: keep unknown for household automation.
+    consumable = (
+        bool(stored) if stored is not None
+        else (True if infer_consumable_from_name(article.get("naam")) else None)
+    )
     override = normalize_article_auto_consume_mode(overrides.get(str(article["id"])))
     return resolve_auto_consume_effective_mode(household_mode, override, consumable)
 

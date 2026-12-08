@@ -2021,7 +2021,9 @@ def get_article_consumable_state(conn, household_id: str, article_id: str | None
                 conn, household_id=household_id, article_id=normalized_article_id,
                 kind="automatic_positive",
             )
-    return inferred
+    # No food hint is not proof of an explicit non-consumable classification.
+    # Preserve NULL for the canonical live/historical automation decision.
+    return True if inferred else None
 
 
 def find_existing_household_article_name(conn, household_id: str, article_name: str) -> str | None:
@@ -9123,8 +9125,8 @@ def determine_auto_consume_decision(
     )
     requested_deduction_quantity = int(product_day_decision["requested_deduction_quantity"])
     should_auto_consume = requested_deduction_quantity > 0
-    if not consumable:
-        decision_reason = 'article not consumable'
+    if consumable is False and effective_mode == ARTICLE_AUTO_CONSUME_NONE:
+        decision_reason = 'article explicitly not consumable'
     elif pre_purchase_total <= 0:
         decision_reason = 'existing stock missing'
     elif article_override == ARTICLE_AUTO_CONSUME_NONE:

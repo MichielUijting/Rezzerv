@@ -4,7 +4,9 @@ from app.services.product_day_auto_consume_service import (
     AUTO_CONSUME_ALL_EXISTING,
     AUTO_CONSUME_NONE,
     AUTO_CONSUME_PURCHASED_QUANTITY,
+    AUTO_CONSUME_FOLLOW_HOUSEHOLD,
     compute_product_day_auto_deduction,
+    resolve_auto_consume_effective_mode,
 )
 
 
@@ -212,3 +214,21 @@ def test_none_mode_never_consumes():
         purchased=4,
     )
     assert result["requested_deduction_quantity"] == 0
+
+def test_pr745_unknown_versus_explicit_nonconsumable_policy():
+    household = AUTO_CONSUME_ALL_EXISTING
+    follow = AUTO_CONSUME_FOLLOW_HOUSEHOLD
+    assert resolve_auto_consume_effective_mode(household, follow, None) == household
+    assert resolve_auto_consume_effective_mode(household, follow, True) == household
+    assert resolve_auto_consume_effective_mode(household, follow, False) == AUTO_CONSUME_NONE
+    assert resolve_auto_consume_effective_mode(household, AUTO_CONSUME_NONE, None) == AUTO_CONSUME_NONE
+    # An explicit article-level exception is stronger than the default No.
+    assert resolve_auto_consume_effective_mode(
+        household, AUTO_CONSUME_PURCHASED_QUANTITY, False,
+    ) == AUTO_CONSUME_PURCHASED_QUANTITY
+    assert resolve_auto_consume_effective_mode(
+        household, AUTO_CONSUME_ALL_EXISTING, False,
+    ) == AUTO_CONSUME_ALL_EXISTING
+    assert resolve_auto_consume_effective_mode(
+        AUTO_CONSUME_NONE, follow, None,
+    ) == AUTO_CONSUME_NONE
