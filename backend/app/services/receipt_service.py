@@ -1960,6 +1960,18 @@ def ingest_receipt(engine, receipt_storage_root: Path, household_id: str, filena
                     'logical_receipt_key': (reimport_lineage or {}).get('logical_receipt_key') or uuid.uuid4().hex,
                 },
             )
+            # Keep original digital import evidence in the same transaction as
+            # the receipt. No new status authority or inventory mutation.
+            from app.integrations.retailer_receipts import RETAILER_RECEIPT_MIME, RetailerReceiptEnvelope
+            if detected_mime == RETAILER_RECEIPT_MIME and parse_result.is_receipt:
+                from app.services.retailer_import_quality import encode_import_quality, PROVIDERS
+                provider = RetailerReceiptEnvelope.model_validate_json(file_bytes).provider
+                if provider in PROVIDERS:
+                    conn.execute(text("""
+                        UPDATE receipt_tables SET retailer_import_quality_json=:quality
+                        WHERE id=:receipt AND household_id=:household
+                    """), {"quality": encode_import_quality(parse_result, provider),
+                           "receipt": receipt_table_id, "household": household_id})
             if parse_result.is_receipt:
                 for index, line in enumerate(parse_result.lines):
                     semantics = derive_receipt_line_semantics(line, store_name=parse_result.store_name)

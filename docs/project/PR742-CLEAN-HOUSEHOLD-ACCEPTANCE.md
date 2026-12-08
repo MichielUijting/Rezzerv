@@ -7,8 +7,9 @@ De bestaande historische diagnose/repair-contracttests blijven regressies.
 ## Meetvolgorde
 - M0: na registratie van beheerder, vóór de eerste winkelkoppeling.
 - M1: na AH van beheerder, indien afzonderlijk observeerbaar zonder de automatische
-  onboarding te verstoren. Anders afzonderlijk AH-bewijs uit de importregistratie
-  bewaren; geen kunstmatige M1 of handmatige onderbreking.
+  onboarding te verstoren. Anders M0 direct vergelijken met M2; AH-bewijs wordt
+  tijdens import in de bon en de bestaande AH-uitkomst vastgelegd. De rapportage
+  vermeldt dat M1 niet afzonderlijk is waargenomen.
 - M2: na alle drie winkels beheerder en afgewikkelde wachtrijen.
 - M3: na uitnodigingslink, eigen accounts van tweede gebruiker, alle drie winkels
   en afgewikkelde wachtrijen.
@@ -33,3 +34,13 @@ audit en de huishoudisolatie. Geen automatische herstelactie, goedkeuring,
 bronverwijdering of mutatie vanuit de diagnose. Geen productiedata in Git.
 Een volledig groene praktijkproef is pas mogelijk nadat ook de bronvergelijking,
 per-import kwaliteitsregistratie en de praktische meetroute zijn gevalideerd.
+
+## Oorspronkelijk importbewijs
+Nieuwe digitale bonnen van AH, Jumbo en Lidl bewaren in dezelfde database-
+transactie een allowlisted JSON-observatie met parserstatus, aantallen per
+canonieke regelrol, financiële controle en afwijkingscodes. Dit verandert geen
+goedkeuring, voorraadbeslissing of bronidentiteit. Reparse overschrijft het
+oorspronkelijke bewijs niet. Oudere bonnen hebben expliciet geen importbewijs.
+AH gebruikt de bestaande financiële autoriteit; een rekenkundige aansluiting
+bij andere ketens is slechts conditioneel. Geen ruwe bontekst, credentials of
+persoonsgegevens in deze observatie.

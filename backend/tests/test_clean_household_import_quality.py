@@ -35,7 +35,7 @@ def test_fail_closed(change):
     if change=="owner":
         new["household_id"]="house-b"
     elif change=="stage":
-        new["stage"]="M2"
+        new["stage"]="M3"
     elif change=="digest":
         old["counts"]["receipts"]=7
     else:
@@ -53,3 +53,6 @@ def test_repeat_requires_stock_and_receipt_facts_not_just_counts():
     new["stock_fingerprint"]="stock"
     new["receipt_fingerprints"]=["changed"]
     assert compare(old,new)["repeat_unchanged"] is False
+
+def test_m1_is_optional_when_automatic_onboarding_continues():
+    assert compare(evidence("M0"),evidence("M2"))["m1_not_separately_observed"] is True

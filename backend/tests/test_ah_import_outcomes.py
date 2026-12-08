@@ -197,3 +197,16 @@ def test_pdf_error_classification_is_allowlisted_without_private_data():
     for detail, expected in cases:
         assert _safe_ah_import_failure_reason(ValueError(detail), "import") == expected
         assert expected in __import__("app.services.ah_import_outcomes", fromlist=["_ALLOWED"])._ALLOWED
+
+def test_original_scan_counts_include_zero_and_are_not_failures():
+    db = FakeDB()
+    save_ah_outcome(FakeEngine(db), "house-a", "user-a", result={
+        "receipts_new": 3, "receipts_processed": 3, "receipts_failed": 0,
+        "receipts_found": 5, "receipts_skipped_known": 2,
+        "receipts_skipped_household_known": 0,
+    })
+    db.row = {**db.calls[0][1], "checked_at": datetime(2026, 12, 8, tzinfo=timezone.utc)}
+    outcome = read_ah_outcome(db, "house-a", "user-a")
+    assert outcome["scan_counts"] == {"receipts_found":5,"receipts_skipped_known":2,
+                                     "receipts_skipped_household_known":0}
+    assert outcome["reasons"] == []

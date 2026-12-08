@@ -25,6 +25,8 @@ _SOURCE_DIAGNOSTIC_CODES = frozenset({
 })
 _PDF_CODES = frozenset({"pdf_stored", "pdf_unavailable", "pdf_storage_failed"})
 _BACKFILL_CODES = frozenset("backfill_" + code for code in _PDF_CODES)
+_SCAN_FIELDS = ("receipts_found", "receipts_skipped_known", "receipts_skipped_household_known")
+_SCAN_CODES = frozenset("scan_" + key for key in _SCAN_FIELDS)
 
 
 def _identity(household_id, user_id):
@@ -36,6 +38,11 @@ def _identity(household_id, user_id):
 
 def _reasons(result, failure):
     codes = {}
+    if isinstance(result, dict):
+        for key in _SCAN_FIELDS:
+            value = result.get(key)
+            if type(value) is int and 0 <= value <= 1000000:
+                codes["scan_" + key] = value
     if failure:
         code = failure if failure in _ALLOWED else "sync_failed"
         codes[code] = 1
@@ -162,12 +169,17 @@ def read_ah_outcome(conn, household_id, user_id=None):
     pdf_counts = {}
     backfill_counts = {}
     source_diagnostics = []
+    scan_counts = {}
     for item in stored if isinstance(stored, list) else ():
         if not isinstance(item, dict) or type(item.get("count")) is not int:
             continue
+        code = item.get("code")
+        if isinstance(code,str) and code in _SCAN_CODES:
+            if 0 <= item["count"] <= 1000000:
+                scan_counts[code.removeprefix("scan_")] = item["count"]
+            continue
         if not 0 < item["count"] <= 1000000:
             continue
-        code = item.get("code")
         if isinstance(code, str) and code in _BACKFILL_CODES:
             backfill_counts[code.removeprefix("backfill_pdf_")] = item["count"]
             continue
@@ -188,6 +200,7 @@ def read_ah_outcome(conn, household_id, user_id=None):
         "receipts_failed": row.get("receipts_failed"),
         "reasons": reasons,
         "source_diagnostics": source_diagnostics,
+        "scan_counts": scan_counts or None,
         # No counts from older versions means not measured, not zero.
         "source_pdf": ({key: pdf_counts.get(key, 0)
                         for key in ("stored", "unavailable", "storage_failed")}

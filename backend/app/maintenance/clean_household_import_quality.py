@@ -29,13 +29,15 @@ SELECT
  (SELECT COUNT(*) FROM personal_retailer_account_credentials WHERE household_id=:owner) AS personal_credentials,
  (SELECT COUNT(*) FROM retailer_account_credentials WHERE household_id=:owner) AS household_credentials,
  (SELECT COUNT(*) FROM personal_retailer_history_runs WHERE household_id=:owner) AS personal_runs,
- (SELECT COUNT(*) FROM retailer_ah_import_outcomes WHERE household_id=:owner) AS ah_outcomes
+ (SELECT COUNT(*) FROM retailer_ah_import_outcomes WHERE household_id=:owner) AS ah_outcomes,
+ (SELECT COUNT(*) FROM household_jumbo_import_runs WHERE household_id=:owner) AS household_jumbo_runs,
+ (SELECT COUNT(*) FROM household_settings WHERE household_id=:owner AND setting_key='lidl_browser_import_run_v1') AS household_lidl_runs
 """
 _RECEIPTS = """
 SELECT rr.id AS raw_id, rr.sha256_hash, rr.storage_path,
        rs.source_path AS provider, rt.id AS receipt_id, rt.parse_status,
        rt.total_amount, rt.discount_total, rt.purchase_at, rt.purchase_at_source,
-       rt.line_count, rt.workflow_state
+       rt.line_count, rt.workflow_state, rt.retailer_import_quality_json
 FROM raw_receipts rr
 LEFT JOIN receipt_sources rs ON rs.id=rr.source_id AND rs.household_id=rr.household_id
 LEFT JOIN receipt_tables rt ON rt.raw_receipt_id=rr.id AND rt.household_id=rr.household_id
@@ -63,11 +65,11 @@ SELECT provider,status,COUNT(*) AS count FROM retailer_import_queue
 WHERE household_id=:owner GROUP BY provider,status ORDER BY provider,status
 """
 _PERSONAL_RUNS = """
-SELECT user_id,provider,scan_complete,queue_ids FROM personal_retailer_history_runs
+SELECT user_id,provider,scan_complete,queue_ids,run_id FROM personal_retailer_history_runs
 WHERE household_id=:owner ORDER BY user_id,provider
 """
 _PERSONAL_AH = """
-SELECT user_id,known_receipt_ids_json FROM personal_retailer_account_credentials
+SELECT user_id,known_receipt_ids_json,last_sync_at FROM personal_retailer_account_credentials
 WHERE household_id=:owner AND provider='ah' ORDER BY user_id
 """
 
@@ -109,7 +111,9 @@ def compare(previous, current):
         raise ValueError("different report schema")
     if previous.get("snapshot_sha256") != digest({k:v for k,v in previous.items() if k != "snapshot_sha256"}):
         raise ValueError("previous snapshot digest mismatch")
-    if STAGES.index(current["stage"]) != STAGES.index(previous["stage"]) + 1:
+    # Automatic onboarding must never be interrupted merely to obtain M1.
+    optional_m1 = previous["stage"] == "M0" and current["stage"] == "M2"
+    if not optional_m1 and STAGES.index(current["stage"]) != STAGES.index(previous["stage"]) + 1:
         raise ValueError("unexpected measurement order")
     if previous["stage"] == "M0" and previous["stage_result"] != "clean_observed":
         raise ValueError("M0 was not clean")
@@ -117,6 +121,7 @@ def compare(previous, current):
         raise ValueError("different count coverage")
     return {
         "previous_stage": previous["stage"],
+        "m1_not_separately_observed": optional_m1,
         "count_delta": {k: current["counts"][k] - previous["counts"][k] for k in current["counts"]},
         "receipt_records_added": len(set(current["receipt_fingerprints"]) - set(previous["receipt_fingerprints"])),
         "receipt_records_removed": len(set(previous["receipt_fingerprints"]) - set(current["receipt_fingerprints"])),
@@ -205,6 +210,18 @@ def snapshot(conn, *, household_id, stage, roots, previous=None):
             bucket["source_verified"] += 1
         except (ValueError,TypeError,KeyError,OSError,StopIteration,AttributeError):
             issues.append("source_unverified")
+        original_quality = None
+        if provider in PROVIDERS:
+            if row["retailer_import_quality_json"] is None:
+                issues.append("original_import_quality_not_recorded")
+            else:
+                original_quality = json.loads(row["retailer_import_quality_json"])
+                if (not isinstance(original_quality,dict) or original_quality.get("schema")!=1
+                        or original_quality.get("provider")!=provider):
+                    raise ValueError("invalid original import evidence")
+                bucket["original_quality_recorded"] += 1
+                bucket["financial_"+original_quality["financial_check"]] += 1
+                issues.extend(original_quality["issues"])
         if issues:
             bucket["receipts_with_observations"] += 1
         fingerprint = digest([str(row["raw_id"]),rid,str(row["sha256_hash"]),
@@ -213,6 +230,7 @@ def snapshot(conn, *, household_id, stage, roots, previous=None):
         fingerprints.append(fingerprint)
         observations.append({"receipt_key":digest([owner,rid,str(row["raw_id"])]),
                              "provider":provider,"issues":sorted(set(issues)),
+                             "original_import_quality":original_quality,
                              "financial_source_reconciliation":"not_proven"})
     for (provider,_), count in identities.items():
         if count>1:
@@ -222,6 +240,7 @@ def snapshot(conn, *, household_id, stage, roots, previous=None):
         uid = str(row["user_id"])
         personal.setdefault(digest([owner,uid]),{})["ah"] = {
             "known_receipts":len(_array(row["known_receipt_ids_json"] or "[]")),
+            "last_sync_at":str(row["last_sync_at"] or ""),
             "latest_outcome":read_ah_outcome(conn,owner,uid),
             "onboarding":read_store_onboarding(conn,owner,user_id=uid)}
     for row in _rows(conn, _PERSONAL_RUNS, owner):
@@ -231,6 +250,33 @@ def snapshot(conn, *, household_id, stage, roots, previous=None):
         result = read_personal_history_progress(conn,owner,uid,provider)
         personal.setdefault(digest([owner,uid]),{})[provider] = {
             k:result[k] for k in ("available","scan_complete","total","processed","review_required","queue_completed")}
+        personal[digest([owner,uid])][provider]["run_fingerprint"] = digest(str(row["run_id"]))
+    # Legacy administrator scope remains distinct from each personal account.
+    household_scope = {}
+    for row in _rows(conn, """SELECT known_receipt_ids_json,last_sync_at
+        FROM retailer_account_credentials WHERE household_id=:owner AND provider='ah'""",owner):
+        household_scope["ah"] = {"known_receipts":len(_array(row["known_receipt_ids_json"] or "[]")),
+            "last_sync_at":str(row["last_sync_at"] or ""),"latest_outcome":read_ah_outcome(conn,owner),
+            "onboarding":read_store_onboarding(conn,owner)}
+    for row in _rows(conn, """SELECT run_id,scan_complete,queue_ids
+        FROM household_jumbo_import_runs WHERE household_id=:owner""",owner):
+        from app.services.jumbo_history_import_service import _queue_completed
+        ids = row["queue_ids"]
+        if not isinstance(ids,list) or len(set(ids))!=len(ids):
+            raise ValueError("invalid household Jumbo queue")
+        household_scope["jumbo"] = {"scan_complete":bool(row["scan_complete"]),
+            "total":len(ids),"queue_completed":bool(row["scan_complete"] and _queue_completed(conn,owner,ids)),
+            "run_fingerprint":digest(str(row["run_id"]))}
+    for row in _rows(conn, """SELECT setting_value FROM household_settings
+        WHERE household_id=:owner AND setting_key='lidl_browser_import_run_v1'""",owner):
+        from app.services.lidl_browser_import_service import _queue_completed
+        state=json.loads(row["setting_value"])
+        ids=state["queue_ids"]
+        if not isinstance(ids,list) or len(set(ids))!=len(ids):
+            raise ValueError("invalid household Lidl queue")
+        household_scope["lidl"]={"scan_complete":state["scan_complete"] is True,
+            "total":len(ids),"queue_completed":bool(state["scan_complete"] and _queue_completed(conn,owner,ids)),
+            "run_fingerprint":digest(str(state["run_id"]))}
     # No names, receipt payloads, tokens or source paths in report.
     stock = {}
     for table in ("inventory","inventory_events","household_articles",
@@ -244,7 +290,7 @@ def snapshot(conn, *, household_id, stage, roots, previous=None):
               "stage_result":stage_result(stage,counts,previous),
               "providers":{k:dict(v) for k,v in provider_counts.items()},
               "queue":[dict(row) for row in _rows(conn,_QUEUE,owner)],
-              "personal":personal,"observations":observations,
+              "personal":personal,"household_scope":household_scope,"observations":observations,
               "receipt_fingerprints":sorted(fingerprints),"stock_fingerprint":digest(stock),
               "complete_provider_history_proven":False,"financial_source_reconciliation_proven":False,
               "writes_database":False,"writes_source_files":False}
