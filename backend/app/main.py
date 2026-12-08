@@ -2116,12 +2116,20 @@ def _adopt_synthetic_household_article_identity(conn, household_id: str, synthet
     return canonical_article_id
 
 
-def ensure_household_article(conn, household_id: str, article_name: str, consumable: bool | None = None) -> str:
+def ensure_household_article(
+    conn, household_id: str, article_name: str, consumable: bool | None = None,
+    *, force_distinct_identity: bool = False,
+) -> str:
     normalized = normalize_household_article_name(article_name)
     if not normalized:
         raise HTTPException(status_code=400, detail="Artikelnaam is verplicht")
 
-    existing_name = find_existing_household_article_name(conn, household_id, normalized)
+    # Only an explicitly verified receipt/Catalogus identity may bypass the
+    # legacy name-based lookup. Other callers preserve their original behavior.
+    existing_name = (
+        None if force_distinct_identity
+        else find_existing_household_article_name(conn, household_id, normalized)
+    )
     final_name = existing_name or normalized
     # Tristate provenance: an unrecognized auto-created item is unknown,
     # never a persisted, falsely explicit non-consumable user decision.
@@ -5770,20 +5778,13 @@ def ensure_household_article_for_global_product(conn, household_id: str, global_
         raise HTTPException(status_code=409, detail="Bonbarcode komt niet overeen met het Catalogusproduct")
     normalized_barcode = requested_gtin or product_gtin
 
-    # A matching article name is not proof that it is the same product.
-    # Never overwrite a different Catalogus link or barcode based on text.
-    name_row = get_household_article_row_by_name(conn, normalized_household_id, product_name)
-    if name_row:
-        old_product = str(name_row.get('global_product_id') or '').strip()
-        old_barcode = normalize_barcode_value(name_row.get('barcode')) if name_row.get('barcode') else None
-        if old_product and old_product != normalized_global_product_id:
-            raise HTTPException(status_code=409, detail="Artikelnaam hoort al bij een ander Catalogusproduct")
-        if old_barcode and normalized_barcode and old_barcode != normalized_barcode:
-            raise HTTPException(status_code=409, detail="Artikel heeft al een andere barcode")
-
+    # The Catalogus ID is the proof; name equality cannot select or block an
+    # unrelated household article. The advisory lock above prevents duplicate
+    # creation for this exact household+Catalogus ID in PostgreSQL.
     option_id = ensure_household_article(
         conn, normalized_household_id, product_name,
         consumable=(True if infer_consumable_from_name(product_name) else None),
+        force_distinct_identity=True,
     )
     article_row = get_household_article_row_by_id(conn, normalized_household_id, option_id)
     if not article_row:

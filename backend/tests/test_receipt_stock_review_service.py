@@ -227,7 +227,7 @@ def test_confirmed_global_product_reuses_canonical_global_resolver():
     module.ensure_household_article_for_global_product.assert_not_called()
 
 
-def test_catalog_link_cannot_overwrite_existing_same_name_household_article():
+def test_catalog_link_creates_distinct_article_without_overwriting_equal_name():
     conn = FakeConn(existing=True)
     module = main()
     module.find_household_article_for_global_product.return_value = None
@@ -235,8 +235,9 @@ def test_catalog_link_cannot_overwrite_existing_same_name_household_article():
         conn, main_module=module, household_id="house-1",
         line={"matched_global_product_id": "global-1", "article_name_raw": "Melk"},
         store_provider_code="retailer",
-    ) is None
-    module.ensure_household_article_for_global_product.assert_not_called()
+    ) == "article-catalog"
+    module.ensure_household_article_for_global_product.assert_called_once()
+    module.ensure_household_article.assert_not_called()
 
 
 def test_financial_lines_are_excluded_but_missing_stock_quantity_blocks_kassa():

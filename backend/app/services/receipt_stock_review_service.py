@@ -198,7 +198,7 @@ def resolve_stock_household_article(
         if linked:
             return str(linked["id"])
         # A catalog link is not permission to merge a different household
-        # article that merely shares its name.
+        # article that merely shares its name. Create/reuse by Catalogus ID.
         global_row = conn.execute(text(
             "SELECT name FROM global_products WHERE id = :id LIMIT 1"
         ), {"id": global_id}).mappings().first()
@@ -208,14 +208,6 @@ def resolve_stock_household_article(
             global_row.get("name") or line.get("article_name_raw")
         )
         if not catalog_name:
-            return None
-        same_name = conn.execute(text("""
-            SELECT 1 FROM household_articles
-            WHERE household_id = :household_id
-              AND LOWER(TRIM(naam)) = LOWER(TRIM(:name))
-            LIMIT 1
-        """), {"household_id": household_id, "name": catalog_name}).first()
-        if same_name:
             return None
         # An external retailer SKU is NEVER a GTIN, even if its digits happen
         # to pass a GS1 checksum. Only an independently supplied checked,
