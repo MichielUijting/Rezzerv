@@ -1,6 +1,8 @@
 # Inhuis — functioneel ontwerp Artikelbeheer-werkproces en Werkvoorraad
 
-Status: **uitgewerkt implementatievoorstel**, 15 november 2026. De eerdere PO-instemming betreft het procesidee; dit document legt de concrete uitvoerings- en acceptatieregels vast. Het verandert op zichzelf geen bestaande runtime-, security- of datacontracten.
+Status: **uitgewerkt implementatievoorstel**, 15 november 2026.
+
+**Normatieve wijziging PR #745 (9 december 2026):** [besluiten 23A/24A/25A/26A](PR745-KASSABON-ARTIKEL-VOORRAAD-PO-BESLUITEN.md) vervangen de exclusieve Superuser-Matchen-beperking: ook bevoegd Frontteam mag de vier reguliere Artikelbeheeracties uitvoeren. Het interne post-commit-workerpad blijft een aparte, beveiligde systeemactie; geen huishouden- of platformprivilege-escalatie. De eerdere PO-instemming betreft het procesidee; dit document legt de concrete uitvoerings- en acceptatieregels vast. Het verandert op zichzelf geen bestaande runtime-, security- of datacontracten.
 
 **TEST_LEVEL_PROVISIONAL: S** voor deze uitsluitend documenterende PR. Vervolg-PR's met runtime- of migratiewijzigingen krijgen afzonderlijke risicoanalyse (naar verwachting L voor backend, M of L voor frontend afhankelijk van de delta).
 
@@ -22,7 +24,7 @@ Buiten scope van dit ontwerp: vrij gokken op naam als productidentiteit, willeke
 6. **Classificatie**: GS1 GPC en CBS ECOICOPv2 blijven afzonderlijke productmetadata; een classificatietaak is niet automatisch een identificatieblokkade. Bestaande specifieke GS1/classification-pending-verwerkingscontracten blijven ongewijzigd.
 7. **Huishouddata**: household_articles.id is het canonieke huishoudartikelanker. Centrale bonartikel/Cataloguskoppeling en huishoudgebonden artikel/voorraaddata blijven gescheiden. Geen automatische huishoudwijziging door platformmatching.
 8. **Kassabonketen**: Kassa en OCR/ingestion zijn invoerlagen. De bestaande statusbaseline, Kassa → Uitpakken → Voorraad en idempotentie blijven de enige authority voor de functionele bon-/voorraadverwerking.
-9. **Autorisatie**: Matchen en de bestaande centrale matchschrijfacties blijven exclusief voor platform-Superusers. Een lees-/overzichtsscherm creëert geen bevoegdheid tot schrijven. Frontteam krijgt alleen bestaande geautoriseerde taken.
+9. **Autorisatie (PR #745 / 23A)**: Matchen en de reguliere centrale matchschrijfacties zijn voor platform-Superusers en expliciet bevoegde Frontteamleden. Een lees-/overzichtsscherm creëert geen schrijfrecht. Server-side platformpermissies en households blijven maatgevend.
 
 Bronnen: AGENTS.md; docs/project/FUNCTIONAL-OVERVIEW.md; docs/project/ARCHITECTURE-AND-DATA.md; docs/architecture/household-article-single-source-contract.md; docs/security/ROLLEN-EN-ACCOUNTMODEL-v2.0.md; docs/Rezzerv-procesketen-kassa-voorraad-bijna-op.md; docs/project/UI-STYLEGUIDE-SUMMARY.md.
 
@@ -57,7 +59,7 @@ Dezelfde projectie leest achterstanden uit bestaande centrale data, zonder eenma
 | Eén actief, bewezen Catalogusproduct | Identiteit afgerond | Overzicht | Geen handwerk |
 | Valide bewaarde barcode, maar centrale koppeling ontbreekt | Catalogus herstellen | Identificeren, bestaande herstelactie | Herstel alleen na actuele veilige verificatie |
 | Geen bewijs of geen bruikbare barcode | Nog identificeren | Identificeren | Kies/bevestig product of barcode waar toegestaan |
-| Meerdere zelfstandig bewezen, verschillende Catalogusproducten bij vergelijkbare bonnaam | Handmatig matchen | Matchen (alleen Superuser) | Selecteer bewust linkerbron en rechter bewezen product |
+| Meerdere zelfstandig bewezen, verschillende Catalogusproducten bij vergelijkbare bonnaam | Handmatig matchen | Matchen (bevoegde Superuser/Frontteam) | Selecteer bewust linkerbron en rechter bewezen product |
 | Meerdere GTIN's voor dezelfde bewezen Catalogus-ID | Automatisch te hergebruiken | Geen handwerk | Geen willekeurige barcodekeuze; ID hergebruiken |
 | Bestaande conflicterende identiteits-/barcodeclaims | Identificatie controleren | Identificeren | Niet automatisch overschrijven; concrete oorzaak tonen |
 | Afzonderlijke bewezen producten met plausibele productvariantrelatie | Synoniem beoordelen | Synoniemen | Expliciete bevestiging volgens veiligheidscontract |
@@ -115,8 +117,8 @@ Dit is een presentatiesortering, geen nieuwe automatische autorisatie en geen ve
 
 ### Rolprojectie
 
-- Superuser: alle taken waarvoor de bestaande platformrechten toegang geven; uitsluitend Superuser heeft toegang tot Matchen en de centrale matchbevestigingen.
-- Frontteam: uitsluitend de taken waarvoor hun huidige platformpermissies werkelijk lezen/schrijven toestaan; een Superuser-match is hooguit als “wacht op Superuser” zichtbaar als de bestaande gegevensautorisatie dit toestaat, maar nooit als eigen uitvoerbare taak.
+- Superuser: de vier reguliere Artikelbeheeracties voor zover de bestaande functionele platformpermissies dat toelaten.
+- Bevoegd Frontteam: dezelfde vier reguliere Artikelbeheeracties, inclusief Matchen en centrale matchbevestiging volgens PO-besluit 23A; geen aanvullende technische platform- of cross-householdrechten.
 - Reguliere huishoudengebruikers: geen platform-Werkvoorraad.
 - Backend bepaalt de rechten en scopes, de UI weerspiegelt ze alleen. Frontendrolvelden zijn niet gezaghebbend.
 
@@ -137,9 +139,9 @@ Eisen:
 
 ### Beveiligingsbesluit nodig vóór fase B
 
-**Actueel contract**: centrale match-POSTs mogen alleen door een platform-Superuser worden aangeroepen. **Nieuw voorstel**: automatische opvolging van een kassabon kan ook ontstaan door een reguliere huishoudgebruiker. Een klantsessie mag daardoor niet indirect de bestaande Superuser-POST uitvoeren.
+**Historisch contract vóór PR #745**: centrale handmatige match-POSTs waren alleen beschikbaar voor platform-Superusers. **Nieuw bindend besluit 23A**: ook een bevoegde Frontteam-actor mag dezelfde bestaande match-POSTs aanroepen; automatische opvolging van een kassabon kan daarnaast ontstaan door een reguliere huishoudgebruiker. Een klantsessie mag daardoor niet indirect de bestaande Superuser-POST uitvoeren.
 
-De technische uitwerking moet daarom eerst één expliciet bevoegd en geaudit intern verwerkingspad ontwerpen en als afzonderlijk securitycontract laten goedkeuren. Tot die goedkeuring is de veilige tussenvariant: bron opslaan, de Werkvoorraad bijwerken en automatische matching uitsluitend via de al toegestane Superuser-ingang Matchen laten lopen. **Geen privilege-escalatie door een scheduler, achtergrondjob of browser.**
+De technische uitwerking moet daarom eerst één expliciet bevoegd en geaudit intern verwerkingspad ontwerpen en als afzonderlijk securitycontract laten goedkeuren. De beveiligde interne post-commit-route is inmiddels ontworpen en ingevoerd in PR #687: bron opslaan, Werkvoorraad bijwerken en automatische matching via de aparte geaudite systeemactor. Handmatige Matchen-acties volgen PR #745 / 23A. **Geen privilege-escalatie door een scheduler, achtergrondjob of browser.**
 
 De wens “automatisch bij iedere nieuwe bon” is dus een doel voor fase B, **niet** een claim dat dit vandaag al bestaat of nu zonder securitybesluit mag worden ingeschakeld.
 
@@ -167,7 +169,7 @@ Voordat hiervoor code wordt gewijzigd moeten de concrete bestaande GET/POSTs, fr
 | A7 | Winkelnummer zonder geverifieerde GTIN | Nooit als globale GTIN opgeslagen |
 | A8 | Courgette geel als afzonderlijk product en synoniemvoorstel | Geen stilzwijgende productfusie; bestaande veilige bevestiging |
 | A9 | GS1 of CBS ontbreekt bij bevestigd product | Classificatie als aparte taak, identiteit blijft bevestigd |
-| A10 | Frontteam opent Werkvoorraad | Alleen geautoriseerde lezing en acties; geen Superuser-match |
+| A10 | Frontteam opent Werkvoorraad | Alleen geautoriseerde lezing en acties; bevoegd Frontteam mag de reguliere Matchen-actie conform 23A |
 | A11 | Gewone gebruiker importeert bon | Geen escalatie naar Superuser-writepad, wel normale kassabonafhandeling |
 | A12 | Werkvoorraad wordt geopend/gefilterd | Read-only; geen POST en geen voorraadmutatie |
 | A13 | Matcher-/tellerbron faalt | “Controle niet voltooid”; geen misleidend afgerond of 0 |

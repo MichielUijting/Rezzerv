@@ -1,5 +1,7 @@
 # Inhuis: autonome bewezen artikelherkenning na bonopslag
 
+**Aanvulling 9 december 2026:** [PR #745 besluiten](../project/PR745-KASSABON-ARTIKEL-VOORRAAD-PO-BESLUITEN.md) wijzigen uitsluitend de handmatige Frontteam-Matchen-autorisatie. De system-service actor, post-commit-boundary en overige veiligheidsgrenzen blijven intact.
+
 Status: implementatiecontract voor PR #687, 15 november 2026.
 TEST_LEVEL_PROVISIONAL: L (backend, autorisatie/audit en kassabonketen).
 
@@ -20,7 +22,7 @@ TEST_LEVEL_PROVISIONAL: L (backend, autorisatie/audit en kassabonketen).
 - De Kassa-response mag daarom niet claimen dat alle herkenning voltooid is. De Werkvoorraad toont de actueel openstaande, onbevestigde taken. Een apart historisch job-/voortgangsscherm wordt hier niet toegevoegd.
 - Een mislukte automatische controle wordt zonder gevoelige kassabon-/accountwaarden gelogd. Een periodieke controle blijft mogelijk; foutieve matching wordt niet automatisch goedgekeurd of verzonnen.
 - Nieuwe echte product-synoniemen zijn **voorstellen ter beoordeling**, geen automatische identiteitsconclusie.
-- De bestaande platform-Matchen HTTP-POST blijft exclusief voor de Superuser. Het achtergrondproces is geen publiek API-route of extra gebruikerspermissie.
+- **PR #745 / 23A:** de bestaande handmatige platform-Matchen HTTP-POST is voor de bevoegde Superuser én Frontteamlid volgens dezelfde centrale permissiecontrole. Het achtergrondproces blijft uitsluitend de bestaande interne geaudite systeemroute, geen publiek extra endpoint of geleend gebruikersrecht.
 - Voor een hele bon geeft de huidige Kassa-keten niet automatisch een definitieve matching-teller: de achtergrondcontrole is asynchroon. De definitieve taakstatus is in Artikelbeheer inzichtelijk.
 - Databasebehoud: geen migratie, geen bestaande bon-/Catalogus-ID-mutatie buiten reeds bestaande bewezen centrale koppelroutes, geen database- of Docker-opstartalternatief.
 
@@ -32,7 +34,7 @@ TEST_LEVEL_PROVISIONAL: L (backend, autorisatie/audit en kassabonketen).
 - Uitgestelde worker start alleen na commit; dubbele bon wordt niet opnieuw als nieuw aangekondigd.
 - Backendstatus locked/draining/blocked weigert nieuwe interne matchschrijfacties.
 - actor_type=system_service en vaste actor-ID in auditroutes; actor_type=platform_user blijft bij Superuser-interacties.
-- Frontteam/huishoudsessies krijgen géén nieuwe centrale match-POST-rechten.
+- Bevoegde Frontteamplatformsessies krijgen uitsluitend het gerichte reguliere Matchen-recht van PR #745 / 23A. Reguliere huishoudsessies krijgen géén centraal match-POST-recht.
 - Grijze gevallen en varianten blijven zichtbaar voor Identificeren, Matchen of Synoniemen.
 
 ## PR-volgorde en versie

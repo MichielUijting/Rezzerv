@@ -1,5 +1,7 @@
 # Huishoudartikel als enige functionele artikelbron
 
+**Aanvulling PR #745 (9 december 2026):** [bindende PO-besluiten 1B–6A](../project/PR745-KASSABON-ARTIKEL-VOORRAAD-PO-BESLUITEN.md) preciseren uitsluitend de bronidentiteit vóór het verkrijgen van het canonieke `household_articles.id`. Winkel, opgeschoonde bonnaam en verschillend bekend winkelartikelnummer moeten veilig worden onderscheiden; gelijke naam is geen merge-autoriteit. De bestaande huishoudisolatie en eventschrijfroute blijven ongewijzigd.
+
 Status: bindend contract voor Uitpakken, Artikelgroepen en Voorraad.
 
 ## Kernregel
