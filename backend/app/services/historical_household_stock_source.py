@@ -133,7 +133,12 @@ def _resolve_article_from_line(line: dict, articles: dict, unique_catalog: dict)
     requested = str(line.get("matched_article_id") or "").strip()
     explicit = str(line.get("explicit_household_article_id") or "").strip()
     pid = str(line.get("product_id") or "").strip()
+    claimed_pid = str(line.get("matched_global_product_id") or "").strip()
     status = str(line.get("article_match_status") or "").strip().lower()
+    # product_id is the LEFT JOIN result. A dangling stored Catalogus
+    # claim is not equivalent to a genuinely private household match.
+    if claimed_pid and claimed_pid != pid:
+        return None
     if requested and (requested != explicit or explicit not in articles):
         return None
     # A stored household ID is not proof that Kassa actually matched this line.
@@ -147,7 +152,10 @@ def _resolve_article_from_line(line: dict, articles: dict, unique_catalog: dict)
     if requested:
         article = articles[requested]
         linked = str(article.get("global_product_id") or "").strip()
-        if pid and linked and linked != pid:
+        # If both identities are supplied, the owned household article must
+        # actually carry the same Catalogus identity. An empty link is not
+        # evidence of agreement; do not silently repair it during replay.
+        if pid and linked != pid:
             return None
         return requested
     if not pid:

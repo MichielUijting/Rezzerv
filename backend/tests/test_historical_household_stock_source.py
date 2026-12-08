@@ -340,3 +340,22 @@ def test_weight_corrected_on_same_receipt_line_changes_replay_proof_not_party_co
 def test_integral_gram_amount_with_identical_mass_label_is_one_party():
     assert source._stock_units("122", "122 g", digital_receipt=True) == 1
     assert source._stock_units("3", "500 g", digital_receipt=True) == 3
+
+
+def test_dangling_catalog_claim_cannot_be_reinterpreted_as_private_match():
+    dangling = line("2026-11-01", "dangling", 3)
+    dangling["product_id"] = None
+    dangling["product_status"] = None
+    good = line("2026-11-03", "good", 2)
+    result = source.load_automatic_historical_stock(Conn([dangling, good]), household_id="home")
+    assert result["excluded_untrusted_rows"] == 1
+    assert result["quantities"] == {"ha-1": 2}
+
+
+def test_explicit_private_household_link_cannot_admit_unattached_catalog_claim():
+    row = line("2026-11-01", "conflict", 3)
+    articles = {"ha-1": {"id": "ha-1", "global_product_id": None}}
+    assert source._resolve_article_from_line(row, articles, {}) is None
+    private = dict(row, product_id=None, matched_global_product_id=None)
+    assert source._resolve_article_from_line(private, articles, {}) == "ha-1"
+    assert source._resolve_article_from_line(row, {"ha-1": {"global_product_id": "gp-1"}}, {}) == "ha-1"
