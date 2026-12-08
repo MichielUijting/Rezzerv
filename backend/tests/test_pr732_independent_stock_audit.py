@@ -209,3 +209,86 @@ def test_source_proof_requires_matching_bytes_within_explicit_isolated_root(tmp_
     assert _receipt_file_proof(receipt, digest, source_roots=(tmp_path,)) == "source_sha256_verified"
     receipt.write_bytes(b"changed")
     assert _receipt_file_proof(receipt, digest, source_roots=(tmp_path,)) == "source_sha256_mismatch"
+
+
+class _SynonymAuditRows:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def mappings(self):
+        return self
+
+    def all(self):
+        return self.rows
+
+
+class _SynonymAuditConnection:
+    def __init__(self, links):
+        self.links = links
+
+    def execute(self, statement):
+        sql = str(statement)
+        assert "FROM article_synonym_links sl" in sql
+        assert "TRIM(sl.confirmed_by) <> ''" in sql
+        return _SynonymAuditRows([
+            link for link in self.links if str(link.get("confirmed_by") or "").strip()
+        ])
+
+
+def _synonym_link(a, b, actor="reviewer", left="active", right="active"):
+    return {
+        "left_product_id": a, "right_product_id": b,
+        "confirmed_by": actor, "left_status": left, "right_status": right,
+    }
+
+
+def _synonym_article(product):
+    return {"global_product_id": product, "status": "active"}
+
+
+def test_readonly_synonym_audit_unions_verified_transitive_purchase_days():
+    from app.maintenance.pr732_independent_stock_audit import (
+        independent_confirmed_synonym_groups, _conditional_cadence,
+    )
+    owned = {"a": _synonym_article("A"), "b": _synonym_article("B"),
+             "c": _synonym_article("C")}
+    db = _SynonymAuditConnection([
+        _synonym_link("A", "B"), _synonym_link("B", "C"),
+        _synonym_link("C", "D", actor=""),  # never accepted as confirmed
+    ])
+    groups, unresolved, linked = independent_confirmed_synonym_groups(db, owned)
+    assert groups == {"a": ("a", "b", "c"), "b": ("a", "b", "c"),
+                      "c": ("a", "b", "c")}
+    assert not unresolved and linked == {"a", "b", "c"}
+    dates = sorted({"2026-03-01", "2026-03-04", "2026-03-08"})
+    expected = {"purchase_day_count": 3, "average_repurchase_interval_days": "3.5",
+                "first_purchase_date": dates[0], "last_purchase_date": dates[-1]}
+    assert _conditional_cadence(dates, expected) == (3.5, True)
+
+
+def test_independent_synonym_audit_rejects_inactive_and_duplicate_identities():
+    from app.maintenance.pr732_independent_stock_audit import (
+        independent_confirmed_synonym_groups,
+    )
+    db = _SynonymAuditConnection([
+        _synonym_link("A", "B", right="inactive")
+    ])
+    owned = {"a": _synonym_article("A"), "b": _synonym_article("B")}
+    groups, unresolved, linked = independent_confirmed_synonym_groups(db, owned)
+    assert groups == {} and unresolved == {"a", "b"} and linked == {"a", "b"}
+    db = _SynonymAuditConnection([_synonym_link("A", "B")])
+    owned["a-duplicate"] = _synonym_article("A")
+    groups, unresolved, _ = independent_confirmed_synonym_groups(db, owned)
+    assert groups == {} and unresolved == {"a", "a-duplicate", "b"}
+
+
+def test_independent_synonym_audit_fails_closed_for_other_household():
+    from app.maintenance.pr732_independent_stock_audit import (
+        independent_confirmed_synonym_groups,
+    )
+    # The caller supplies only the owner-scoped household_articles result.
+    db = _SynonymAuditConnection([_synonym_link("A", "B")])
+    groups, unresolved, linked = independent_confirmed_synonym_groups(
+        db, {"my-a": _synonym_article("A")}
+    )
+    assert groups == {} and unresolved == set() and linked == {"my-a"}
