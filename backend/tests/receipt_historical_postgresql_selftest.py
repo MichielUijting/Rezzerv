@@ -1398,8 +1398,9 @@ def main() -> None:
                                 source = clean_owner+"-retailer-"+retailer
                                 conn.execute(text("""INSERT INTO receipt_sources
                                     (id,household_id,type,label,source_path,is_active)
-                                    VALUES (:id,:owner,'retailer_api',:label,:label,TRUE)"""),
-                                    {"id":source,"owner":clean_owner,"label":retailer})
+                                    VALUES (:id,:owner,'retailer_api',:label,:source_path,TRUE)"""),
+                                    {"id":source,"owner":clean_owner,"label":retailer,
+                                     "source_path":retailer})
                                 envelope=RetailerReceiptEnvelope(provider=retailer,external_receipt_id="synthetic-"+retailer,
                                     receipt={"purchaseAt":"2026-01-0"+str(index+1)+"T10:00:00",
                                     "totalAmount":str(index+2)+".00",
