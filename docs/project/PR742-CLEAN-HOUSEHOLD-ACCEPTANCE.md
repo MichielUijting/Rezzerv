@@ -44,3 +44,11 @@ oorspronkelijke bewijs niet. Oudere bonnen hebben expliciet geen importbewijs.
 AH gebruikt de bestaande financiële autoriteit; een rekenkundige aansluiting
 bij andere ketens is slechts conditioneel. Geen ruwe bontekst, credentials of
 persoonsgegevens in deze observatie.
+
+## Lokale meetroute
+Gebruik scripts/po-tests/Inhuis_PR742_Kwaliteitsmeting.bat na de officiële start.
+Kies M0 vóór koppelen; voer de exacte unieke naam in. Latere metingen gebruiken
+hetzelfde household-ID uit de vorige snapshot. M1 mag worden overgeslagen.
+Rapporten worden niet overschreven. De vergelijking van opgeslagen digitale
+bron en database is een conditionele replaycontrole; zij bewijst niet dat de
+bron zelf alle winkeltransacties bevat of dat een origineel PDF identiek is.

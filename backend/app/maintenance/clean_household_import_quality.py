@@ -365,6 +365,7 @@ def main():
     parser.add_argument("--household-id")
     parser.add_argument("--stage",choices=STAGES)
     parser.add_argument("--previous-stdin",action="store_true")
+    parser.add_argument("--household-name")
     args = parser.parse_args()
     try:
         if DATASTORE_KIND!="postgresql" or get_runtime_datastore_info().get("policy")!="postgresql-only":
@@ -380,6 +381,13 @@ def main():
                 previous=json.load(sys.stdin) if args.previous_stdin else None
                 roots=(Path("/app/data"),Path(os.getenv("RETAILER_RECEIPT_STORAGE_ROOT","/app/data/retailer-receipts/raw")))
                 owner=args.household_id
+                if args.household_name is not None:
+                    if owner or previous is not None:
+                        raise ValueError("ambiguous household selection")
+                    choices=conn.execute(text("SELECT id FROM household_registry WHERE naam=:name AND id<>\'0\'"),{"name":args.household_name}).scalars().all()
+                    if len(choices)!=1:
+                        raise ValueError("household name not unique")
+                    owner=str(choices[0])
                 if previous is not None:
                     if owner and owner!=previous["household_id"]:
                         raise ValueError("household mismatch")
