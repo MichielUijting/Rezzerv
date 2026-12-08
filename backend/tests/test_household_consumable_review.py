@@ -263,3 +263,61 @@ def test_catalog_linked_unknowns_are_prioritized_with_catalog_food_hints(monkeyp
     assert result["items"][1]["catalog_linked"] is False
     assert result["items"][1]["food_hint"] is False
     assert result["items"][1]["consumable"] is None
+
+
+def test_historical_repair_classifies_only_unknown_proven_food_in_one_household(monkeypatch):
+    from app.services import household_consumable_review as review
+
+    candidates = [
+        {"id": "catalog-food", "global_product_id": "gp-food",
+         "active_product_id": "gp-food", "article_name": "Legacy label",
+         "product_name": "Halfvolle melk"},
+        {"id": "private-food", "global_product_id": None,
+         "active_product_id": None, "article_name": "Verse halfvolle melk",
+         "product_name": None},
+        {"id": "kitchen-tool", "global_product_id": None,
+         "active_product_id": None, "article_name": "Melkopschuimer",
+         "product_name": None},
+        {"id": "inactive-catalog", "global_product_id": "gp-retired",
+         "active_product_id": None, "article_name": "Halfvolle melk",
+         "product_name": None},
+    ]
+    class Results:
+        def __init__(self, rows=(), count=1):
+            self.rows = rows
+            self.rowcount = count
+        def mappings(self):
+            return self
+        def all(self):
+            return self.rows
+
+    class Conn:
+        def __init__(self):
+            self.writes = []
+            self.read_sql = ""
+        def execute(self, query, params):
+            sql = str(query)
+            assert params["household_id"] == "home-1"
+            if "SELECT ha.id" in sql:
+                self.read_sql = sql
+                return Results(candidates)
+            assert "UPDATE household_articles" in sql
+            assert "consumable IS NULL" in sql
+            self.writes.append(params["article_id"])
+            return Results()
+
+    recorded = []
+    monkeypatch.setattr(
+        review, "record_classification_origin",
+        lambda conn, **kw: recorded.append(kw),
+    )
+    conn = Conn()
+    assert review.fill_unknown_catalog_consumables(conn, household_id="home-1") == 2
+    assert conn.writes == ["catalog-food", "private-food"]
+    assert {item["article_id"] for item in recorded} == set(conn.writes)
+    assert all(item["kind"] == "automatic_positive" for item in recorded)
+    assert "LEFT JOIN global_products gp" in conn.read_sql
+    assert "ha.consumable IS NULL" in conn.read_sql
+    assert "consumable_origin" in conn.read_sql
+    assert "consumable_review_history" in conn.read_sql
+    assert "FOR UPDATE OF ha" in conn.read_sql
