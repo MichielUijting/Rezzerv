@@ -21,6 +21,8 @@ from app.integrations.retailer_receipts import (
     SUPPORTED_RETAILER_PROVIDERS,
     RetailerReceiptEnvelope,
 )
+from app.services.ah_receipt_background_sync import ah_household_sync_lock
+from app.services.ah_import_outcomes import try_save_ah_outcome, read_ah_outcome
 from app.services.ah_receipt_sync_service import (
     connect_ah_account,
     count_pending_ah_receipts,
@@ -53,6 +55,7 @@ from app.services.retailer_history_progress import (
 from app.services.lidl_import_window_service import get_window, save_window, complete_import
 from app.api.household_profile_routes import _context_and_membership
 from app.services.authorization_foundation_service import evaluate_household_permission
+from app.services.authorization_membership_service import resolve_effective_household_role
 
 router = APIRouter(prefix="/api/receipts/retailers", tags=["receipts-retailers"])
 
@@ -452,7 +455,6 @@ def _ah_account_scope(authorization: str | None) -> tuple[str, dict]:
 
     runtime = require_household_context(authorization)
     household_id = household_context_from_runtime_context(runtime).active_household_id
-    role = str(runtime.get("display_role") or "").strip().lower()
     with engine.connect() as conn:
         context, membership_id = _context_and_membership(conn)
         if str(context.active_household_id) != str(household_id):
@@ -460,11 +462,15 @@ def _ah_account_scope(authorization: str | None) -> tuple[str, dict]:
         user_id = str(context.user_id or "").strip()
         if not user_id or context.context_type != "regular":
             raise HTTPException(status_code=403, detail="Regulier gebruikersaccount vereist")
-        if role == "member":
-            # Never grant a household-wide retailer account through a custom
-            # household_settings.manage permission on a regular member.
+        # Authorize from the active canonical membership, never a presentation
+        # role in the runtime payload. Non-admin members own their connections,
+        # even when an unrelated settings permission has been granted.
+        role_key = resolve_effective_household_role(
+            conn, household_id=str(household_id), membership_id=membership_id,
+        )
+        if role_key in {"household.member", "household.advanced_member"}:
             return household_id, {"user_id": user_id}
-        if role != "admin":
+        if role_key != "household.admin":
             raise HTTPException(status_code=403, detail="Regulier huishoudlid vereist")
         decision = evaluate_household_permission(
             conn, household_id=str(household_id), membership_id=membership_id,
@@ -542,6 +548,10 @@ def get_ah_account_status(
 ):
     household_id, scope = _ah_account_scope(authorization)
     status = ah_session_status(engine, household_id, **scope)
+    if scope.get("user_id"):
+        from app.services.store_onboarding_progress_service import personal_ah_sync_confirmed
+        with engine.connect() as conn:
+            status["full_history_confirmed"] = personal_ah_sync_confirmed(conn, household_id, scope["user_id"])
     if isinstance(attempt_id, str):
         status["attempt_status"] = ah_oauth_attempt_status(household_id, attempt_id, **scope)
     return status
@@ -721,22 +731,38 @@ def get_retailer_pending_receipt_summary(
     }
 
 
+@router.get("/ah/import-outcome")
+def get_ah_import_outcome(authorization: Optional[str] = Header(None)):
+    """Read only the caller's latest persisted AH result, not raw receipt data."""
+    household_id, scope = _ah_account_scope(authorization)
+    with engine.connect() as conn:
+        return {"result": read_ah_outcome(conn, household_id, scope.get("user_id"))}
+
+
 @router.post("/ah/sync")
 def sync_ah_account_receipts(
     payload: AHSyncRequest,
     authorization: Optional[str] = Header(None),
 ):
     household_id, scope = _ah_account_scope(authorization)
-    try:
-        return sync_ah_receipts(
-            engine,
-            RECEIPT_STORAGE_ROOT,
-            household_id=household_id,
-            limit=payload.limit,
-            **({"full_history": True} if payload.full_history else {}),
-            **scope,
-        )
-    except httpx.HTTPError as exc:
-        raise HTTPException(status_code=502, detail="Albert Heijn-bonnen konden niet worden opgehaald") from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    with ah_household_sync_lock(engine, household_id) as acquired:
+        if not acquired:
+            return {"provider": "ah", "sync_in_progress": True}
+        try:
+            result = sync_ah_receipts(
+                engine,
+                RECEIPT_STORAGE_ROOT,
+                household_id=household_id,
+                limit=payload.limit,
+                **({"full_history": True} if payload.full_history else {}),
+                **scope,
+            )
+        except httpx.HTTPError as exc:
+            try_save_ah_outcome(engine, household_id, scope.get("user_id"), failure="sync_unavailable")
+            raise HTTPException(status_code=502, detail="Albert Heijn-bonnen konden niet worden opgehaald") from exc
+        except ValueError as exc:
+            try_save_ah_outcome(engine, household_id, scope.get("user_id"), failure="sync_failed")
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        else:
+            saved = try_save_ah_outcome(engine, household_id, scope.get("user_id"), result=result)
+            return {**result, "import_outcome_saved": saved}

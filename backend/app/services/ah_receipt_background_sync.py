@@ -12,11 +12,13 @@ import logging
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from collections.abc import Callable
+from contextlib import contextmanager
 
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from app.services.maintenance_runtime import writer_operation
+from app.services.ah_import_outcomes import try_save_ah_outcome
 from app.services.platform_feature_flag_service import (
     FEATURE_FLAG_RETAILER_AUTO_IMPORT, is_platform_feature_enabled,
 )
@@ -43,6 +45,29 @@ def _lock_key(household_id: str) -> int:
     return int.from_bytes(hashlib.sha256(payload).digest()[:8], "big", signed=True)
 
 
+@contextmanager
+def ah_household_sync_lock(engine, household_id):
+    """Same nonblocking session lock for manual and scheduled imports."""
+    if engine.dialect.name != "postgresql":
+        yield True
+        return
+    with engine.connect() as conn:
+        key = _lock_key(household_id)
+        acquired = bool(conn.execute(text("SELECT pg_try_advisory_lock(:lock_key)"),
+                                     {"lock_key": key}).scalar())
+        try:
+            conn.commit()
+            yield acquired
+        finally:
+            if acquired:
+                try:
+                    conn.execute(text("SELECT pg_advisory_unlock(:lock_key)"), {"lock_key": key})
+                    conn.commit()
+                except BaseException:
+                    conn.invalidate()
+                    raise
+
+
 def _due(last_sync_at, now: datetime) -> bool:
     if last_sync_at is None:
         return True
@@ -61,19 +86,23 @@ def _admitted_ah_sync(engine: Engine, receipt_root: Path, household_id: str, *, 
     # or isolated contract tests; failures remain behind maintenance admission.
     from app.services.ah_receipt_sync_service import AHPreImportFailure, sync_ah_receipts
     try:
-        sync_ah_receipts(
+        outcome = sync_ah_receipts(
             engine,
             receipt_root,
             household_id=household_id,
             limit=AH_AUTO_SYNC_LIMIT,
             classify_preimport_failures=True,
+            repair_history_pdf=True,
             **({'user_id': user_id} if user_id is not None else {}),
         )
     except AHPreImportFailure:
-        # No receipt import or persisted sync mutation was attempted. The
-        # wrapper can complete the durable admission without hiding an
-        # interrupted import. Never log account or provider error details.
+        # No receipt import was attempted. Record only the safe failure
+        # category within this writer admission, then finish the admission.
+        try_save_ah_outcome(engine, household_id, user_id, failure="sync_unavailable")
         return False
+    # Unknown/interrupted imports deliberately escape the handler above and
+    # leave their existing maintenance admission unresolved.
+    try_save_ah_outcome(engine, household_id, user_id, result=outcome)
     return True
 
 
@@ -114,46 +143,38 @@ def sync_due_ah_households(
         if not household_id or not _due(row.get("last_sync_at"), now):
             continue
         result["due"] += 1
-        with engine.connect() as lock_conn:
-            key = _lock_key(household_id)
-            acquired = bool(lock_conn.execute(
-                text("SELECT pg_try_advisory_lock(:lock_key)"), {"lock_key": key}
-            ).scalar())
+        with ah_household_sync_lock(engine, household_id) as acquired:
             if not acquired:
                 result["locked"] += 1
                 continue
+            # Recheck freshness under the lock: another API process may
+            # already have finished this household while we were waiting.
+            table = "personal_retailer_account_credentials" if user_id is not None else "retailer_account_credentials"
+            owner = " AND user_id = :user_id" if user_id is not None else ""
+            params = {"household_id": household_id}
+            if user_id is not None:
+                params["user_id"] = user_id
+            with engine.connect() as freshness_conn:
+                last_run = freshness_conn.execute(text(f"""
+                SELECT last_sync_at
+                FROM {table}
+                WHERE provider = 'ah' AND household_id = :household_id{owner}
+            """), params).scalar_one_or_none()
+            if not _due(last_run, datetime.now(timezone.utc)):
+                continue
             try:
-                # Recheck freshness under the lock: another API process may
-                # already have finished this household while we were waiting.
-                table = "personal_retailer_account_credentials" if user_id is not None else "retailer_account_credentials"
-                owner = " AND user_id = :user_id" if user_id is not None else ""
-                params = {"household_id": household_id}
-                if user_id is not None:
-                    params["user_id"] = user_id
-                last_run = lock_conn.execute(text(f"""
-                    SELECT last_sync_at
-                    FROM {table}
-                    WHERE provider = 'ah' AND household_id = :household_id{owner}
-                """), params).scalar_one_or_none()
-                if not _due(last_run, datetime.now(timezone.utc)):
-                    continue
-                try:
-                    completed = _admitted_ah_sync(engine, receipt_root, household_id, **({'user_id': user_id} if user_id is not None else {}))
-                except Exception:
-                    # Fail closed for this household. Do not log provider errors,
-                    # access tokens, receipt IDs or potentially sensitive bodies.
-                    LOGGER.warning("AH background sync failed for one household")
+                completed = _admitted_ah_sync(engine, receipt_root, household_id, **({'user_id': user_id} if user_id is not None else {}))
+            except Exception:
+                # Fail closed for this household. Do not log provider errors,
+                # access tokens, receipt IDs or potentially sensitive bodies.
+                LOGGER.warning("AH background sync failed for one household")
+                result["failed"] += 1
+            else:
+                if completed is False:
+                    LOGGER.warning("AH background sync failed before receipt import")
                     result["failed"] += 1
                 else:
-                    if completed is False:
-                        LOGGER.warning("AH background sync failed before receipt import")
-                        result["failed"] += 1
-                    else:
-                        result["completed"] += 1
-            finally:
-                lock_conn.execute(
-                    text("SELECT pg_advisory_unlock(:lock_key)"), {"lock_key": key}
-                )
+                    result["completed"] += 1
     return result
 
 

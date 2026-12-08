@@ -341,3 +341,31 @@ def dedupe_receipts_for_household(engine, household_id: str) -> dict[str, Any]:
         'kept_count': len(rows) - len(duplicate_rows),
         'duplicate_table_ids': [row['receipt_table_id'] for row in duplicate_rows],
     }
+
+
+def archive_verified_duplicate_pair(conn, *, household_id: str, duplicate_raw_id: str,
+                                    duplicate_table_id: str, keeper_raw_id: str) -> None:
+    """Internal disposition primitive; caller must lock and prove safe duplicate."""
+    if not household_id or household_id == "0" or duplicate_raw_id == keeper_raw_id:
+        raise ValueError("Ongeldige dubbele bon")
+    params = {"owner": household_id, "raw": duplicate_raw_id,
+              "table": duplicate_table_id, "keeper": keeper_raw_id}
+    raw = conn.execute(text("""
+        UPDATE raw_receipts SET duplicate_of_raw_receipt_id=:keeper,
+            raw_status='duplicate', deleted_at=CURRENT_TIMESTAMP
+        WHERE id=:raw AND household_id=:owner AND deleted_at IS NULL
+          AND duplicate_of_raw_receipt_id IS NULL
+          AND EXISTS (SELECT 1 FROM raw_receipts k WHERE k.id=:keeper
+                       AND k.household_id=:owner AND k.deleted_at IS NULL
+                       AND k.duplicate_of_raw_receipt_id IS NULL)
+    """), params)
+    if raw.rowcount != 1:
+        raise ValueError("Dubbele bronbon gewijzigd")
+    table = conn.execute(text("""
+        UPDATE receipt_tables SET workflow_state='archived',
+            deleted_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP
+        WHERE id=:table AND raw_receipt_id=:raw AND household_id=:owner
+          AND deleted_at IS NULL AND approved_at IS NULL AND workflow_state='active'
+    """), params)
+    if table.rowcount != 1:
+        raise ValueError("Dubbele kassabon gewijzigd")

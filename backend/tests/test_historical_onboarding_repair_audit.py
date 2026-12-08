@@ -7,6 +7,7 @@ from app.services.historical_onboarding_repair_audit import (
 def _row(*, day, sku="123", name="MELK", article=None, store="lidl"):
     return {
         "source_type": "retailer_api", "source_provider": store,
+        "line_role": "product", "inventory_eligible": True,
         "external_article_code": sku, "raw_label": name,
         "matched_article_id": article, "purchase_at": day,
     }
@@ -94,3 +95,12 @@ def test_enabled_prediction_is_not_reported_as_disabled():
     assert prediction_setting_blockers(_Conn("true", "100"), "h1")[
         "prediction_explicitly_stored_disabled"
     ] is False
+
+
+def test_financial_and_loyalty_rows_never_count_as_unlinked_articles():
+    product = _row(day="2026-10-01", article=None)
+    financial = {**product, "line_role": "financial", "inventory_eligible": False}
+    loyalty = {**product, "line_role": "loyalty", "inventory_eligible": False}
+    result = summarize_historical_repair_evidence([product, financial, loyalty], {})
+    assert result["unlinked_digital_rows"] == 1
+    assert result["repeated_sku_description_groups"] == 0

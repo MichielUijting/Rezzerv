@@ -309,7 +309,8 @@ def _expire_unreferenced_owned_baseline(conn, *, owner, article_id, baseline, cu
     return True
 
 
-def _sync_historical_purchase_cadences(conn, *, owner: str, calculated: dict) -> dict:
+def _project_historical_purchase_cadences(conn, *, owner: str, calculated: dict,
+                                         diagnostic_excluded_events=frozenset()) -> tuple[dict, str]:
     """Store trusted cadence per matched article, including all synonym members.
 
     The cadence is metadata, never an inventory event. Invalidated historic
@@ -365,6 +366,8 @@ def _sync_historical_purchase_cadences(conn, *, owner: str, calculated: dict) ->
     live_by_article = {}
     live_proof = []
     for event in live_events:
+        if str(event["id"]) in diagnostic_excluded_events:
+            continue
         article_id = str(event["household_article_id"])
         day = str(event["purchase_day"])[:10]
         if not article_id or not day:
@@ -428,6 +431,13 @@ def _sync_historical_purchase_cadences(conn, *, owner: str, calculated: dict) ->
         }
         for member in members:
             rows[member] = record
+    return rows, combined_source_fingerprint
+
+
+def _sync_historical_purchase_cadences(conn, *, owner: str, calculated: dict) -> dict:
+    rows, combined_source_fingerprint = _project_historical_purchase_cadences(
+        conn, owner=owner, calculated=calculated,
+    )
     written = 0
     for article_id, result in sorted(rows.items()):
         if article_id not in (result.get("matched_and_synonyms") or []):
@@ -589,6 +599,13 @@ def refresh_automatic_historical_stock(conn, *, household_id: str) -> dict:
     if cutoff is None:
         return {"status": "legacy_untouched", "created": 0, "revised": 0, "skipped": 0}
 
+    # Prove a complete readable source before any repair, default-setting
+    # write, article bootstrap, baseline expiration or cadence deletion.
+    preflight = load_automatic_historical_stock(conn, household_id=owner)
+    if preflight.get("status") != "calculated":
+        return {"status": "not_ready", "created": 0, "revised": 0, "skipped": 0,
+                "source_status": preflight.get("status")}
+
     # The old new-household onboarding could omit prediction settings entirely.
     # Never overwrite even an explicit 'false' / 100-day user configuration.
     from app.services.household_onboarding_service import (
@@ -599,7 +616,9 @@ def refresh_automatic_historical_stock(conn, *, household_id: str) -> dict:
     from app.services.household_consumable_review import fill_unknown_catalog_consumables
     calculated = load_automatic_historical_stock(conn, household_id=owner)
     if calculated.get("status") != "calculated":
-        return {"status": "not_ready", "created": 0, "revised": 0, "skipped": 0}
+        # Repairs above may already have written within this transaction.
+        # A normal return would commit an incomplete repair.
+        raise ValueError("Historische broncontrole gewijzigd tijdens herstel; transactie afgebroken")
     # Historic duplicates with a confirmed *central* product identity may be
     # repaired only while original automatic baselines are untouched. The
     # service preserves all receipts and aborts each unsafe group separately.
@@ -635,6 +654,14 @@ def refresh_automatic_historical_stock(conn, *, household_id: str) -> dict:
     # historical receipt lines after identity repair or source invalidation.
     # Remove only our own provably untouched baseline, never unrelated stock.
     for article_id in sorted(set(baseline) - set(quantities)):
+        # Losing historical evidence for one member must never erase its
+        # opening stock after current activity in a confirmed synonym group.
+        members = tuple(sorted(set(confirmed_household_synonym_group(
+            conn, owner, article_id,
+        ) or (article_id,)) | {article_id}))
+        if _block_existing_business_history(conn, owner, members):
+            skipped += 1
+            continue
         if _expire_unreferenced_owned_baseline(
             conn, owner=owner, article_id=article_id,
             baseline=baseline[article_id], cutoff=cutoff,

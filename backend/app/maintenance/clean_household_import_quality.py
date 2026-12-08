@@ -1,0 +1,406 @@
+"""Local operator evidence for a new household, never a repair or status authority."""
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+import hashlib
+import json
+from pathlib import Path
+
+from sqlalchemy import text
+
+PROVIDERS = ("ah", "jumbo", "lidl")
+STAGES = ("M0", "M1", "M2", "M3", "M4")
+MAX_RECEIPTS = 5000
+MAX_LINES = 100000
+
+_COUNTS = """
+SELECT
+ (SELECT COUNT(*) FROM raw_receipts WHERE household_id=:owner) AS raw_receipts,
+ (SELECT COUNT(*) FROM receipt_tables WHERE household_id=:owner) AS receipts,
+ (SELECT COUNT(*) FROM household_articles WHERE household_id=:owner) AS articles,
+ (SELECT COUNT(*) FROM inventory WHERE household_id=:owner) AS inventory_positions,
+ (SELECT COUNT(*) FROM inventory_events WHERE household_id=:owner) AS inventory_events,
+ (SELECT COUNT(*) FROM purchase_import_batches WHERE household_id=:owner) AS import_batches,
+ (SELECT COUNT(*) FROM loyalty_stamp_transactions WHERE household_id=:owner) AS loyalty_transactions,
+ (SELECT COUNT(*) FROM household_historical_auto_stock_baselines WHERE household_id=:owner) AS baselines,
+ (SELECT COUNT(*) FROM household_historical_purchase_cadences WHERE household_id=:owner) AS cadences,
+ (SELECT COUNT(*) FROM retailer_import_queue WHERE household_id=:owner) AS queue_items,
+ (SELECT COUNT(*) FROM personal_retailer_account_credentials WHERE household_id=:owner) AS personal_credentials,
+ (SELECT COUNT(*) FROM retailer_account_credentials WHERE household_id=:owner) AS household_credentials,
+ (SELECT COUNT(*) FROM personal_retailer_history_runs WHERE household_id=:owner) AS personal_runs,
+ (SELECT COUNT(*) FROM retailer_ah_import_outcomes WHERE household_id=:owner) AS ah_outcomes,
+ (SELECT COUNT(*) FROM household_jumbo_import_runs WHERE household_id=:owner) AS household_jumbo_runs,
+ (SELECT COUNT(*) FROM household_settings WHERE household_id=:owner AND setting_key='lidl_browser_import_run_v1') AS household_lidl_runs
+"""
+_RECEIPTS = """
+SELECT rr.id AS raw_id, rr.sha256_hash, rr.storage_path,
+       rs.source_path AS provider, rt.id AS receipt_id, rt.parse_status,
+       rt.total_amount, rt.discount_total, rt.purchase_at, rt.purchase_at_source,
+       rt.line_count, rt.workflow_state, rt.retailer_import_quality_json
+FROM raw_receipts rr
+LEFT JOIN receipt_sources rs ON rs.id=rr.source_id AND rs.household_id=rr.household_id
+LEFT JOIN receipt_tables rt ON rt.raw_receipt_id=rr.id AND rt.household_id=rr.household_id
+  AND rt.deleted_at IS NULL
+WHERE rr.household_id=:owner AND rr.deleted_at IS NULL
+  AND rr.duplicate_of_raw_receipt_id IS NULL
+ORDER BY rr.id,rt.id LIMIT :limit
+"""
+_LINES = """
+SELECT rt.id AS receipt_id, rtl.id, rtl.line_role, rtl.inventory_eligible,
+       rtl.line_total, rtl.discount_amount, rtl.quantity, rtl.unit_price,
+       rtl.raw_label, rtl.normalized_label, rtl.unit,
+       rtl.matched_article_id, ha.id AS own_article_id,
+       rtl.is_deleted, rtl.corrected_line_total, rtl.corrected_quantity,
+       rtl.corrected_raw_label, rtl.corrected_unit,
+       (SELECT COUNT(*) FROM inventory_events e
+        WHERE e.household_id=:owner AND e.source_line_id=rtl.id) AS event_count
+FROM receipt_tables rt
+JOIN receipt_table_lines rtl ON rtl.receipt_table_id=rt.id
+LEFT JOIN household_articles ha ON ha.id=rtl.matched_article_id AND ha.household_id=:owner
+WHERE rt.household_id=:owner AND rt.deleted_at IS NULL
+ORDER BY rt.id,rtl.id LIMIT :limit
+"""
+_QUEUE = """
+SELECT provider,status,COUNT(*) AS count FROM retailer_import_queue
+WHERE household_id=:owner GROUP BY provider,status ORDER BY provider,status
+"""
+_PERSONAL_RUNS = """
+SELECT user_id,provider,scan_complete,queue_ids,run_id FROM personal_retailer_history_runs
+WHERE household_id=:owner ORDER BY user_id,provider
+"""
+_PERSONAL_AH = """
+SELECT user_id,known_receipt_ids_json,last_sync_at FROM personal_retailer_account_credentials
+WHERE household_id=:owner AND provider='ah' ORDER BY user_id
+"""
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, default=str,
+                                     separators=(",", ":")).encode()).hexdigest()
+
+
+def _rows(conn, query, owner, **extra):
+    return conn.execute(text(query), {"owner": owner, **extra}).mappings().all()
+
+
+def _array(raw):
+    value = json.loads(raw)
+    if not isinstance(value, list) or not all(isinstance(item, str) and item for item in value):
+        raise ValueError("invalid checkpoint")
+    if len(set(value)) != len(value):
+        raise ValueError("duplicate checkpoint")
+    return value
+
+
+def stage_result(stage, counts, previous=None):
+    if stage not in STAGES:
+        raise ValueError("invalid stage")
+    if stage == "M0":
+        if previous is not None:
+            raise ValueError("M0 cannot have previous evidence")
+        return "clean_observed" if counts and all(v == 0 for v in counts.values()) else "not_clean"
+    if previous is None:
+        raise ValueError("previous snapshot required")
+    return "observations_only"
+
+
+def compare(previous, current):
+    if previous["household_id"] != current["household_id"]:
+        raise ValueError("different household")
+    if previous["schema"] != current["schema"]:
+        raise ValueError("different report schema")
+    if previous.get("snapshot_sha256") != digest({k:v for k,v in previous.items() if k != "snapshot_sha256"}):
+        raise ValueError("previous snapshot digest mismatch")
+    # Automatic onboarding must never be interrupted merely to obtain M1.
+    optional_m1 = previous["stage"] == "M0" and current["stage"] == "M2"
+    if not optional_m1 and STAGES.index(current["stage"]) != STAGES.index(previous["stage"]) + 1:
+        raise ValueError("unexpected measurement order")
+    if previous["stage"] == "M0" and previous["stage_result"] != "clean_observed":
+        raise ValueError("M0 was not clean")
+    if set(previous["counts"]) != set(current["counts"]):
+        raise ValueError("different count coverage")
+    return {
+        "previous_stage": previous["stage"],
+        "m1_not_separately_observed": optional_m1,
+        "count_delta": {k: current["counts"][k] - previous["counts"][k] for k in current["counts"]},
+        "receipt_records_added": len(set(current["receipt_fingerprints"]) - set(previous["receipt_fingerprints"])),
+        "receipt_records_removed": len(set(previous["receipt_fingerprints"]) - set(current["receipt_fingerprints"])),
+        "repeat_unchanged": (current["counts"] == previous["counts"]
+                             and current["receipt_fingerprints"] == previous["receipt_fingerprints"]
+                             and current["stock_fingerprint"] == previous["stock_fingerprint"]) if current["stage"] == "M4" else None,
+    }
+
+
+def compare_source(raw, row, stored_lines, provider):
+    """Compare persisted facts to canonical replay of the retained source.
+    This is not an independent proof of the retailer's complete history.
+    """
+    from app.integrations.retailer_receipts import RetailerReceiptEnvelope, normalize_retailer_receipt
+    from app.integrations.receipt_scanners.normalizer import canonical_to_receipt_parse_result
+    from app.maintenance.ah_pdf_comparison import _line_facts, _number
+    from decimal import Decimal
+    if hashlib.sha256(raw).hexdigest() != str(row["sha256_hash"]):
+        return {"status":"not_proven","reasons":["source_hash_mismatch"]}
+    try:
+        envelope=RetailerReceiptEnvelope.model_validate_json(raw)
+        if envelope.provider!=provider:
+            raise ValueError("provider mismatch")
+        canonical=normalize_retailer_receipt(envelope,scan_id="quality-audit",
+                                            document_sha256=hashlib.sha256(raw).hexdigest())
+        parsed=canonical_to_receipt_parse_result(canonical)
+        active=[line for line in stored_lines if not line.get("is_deleted")]
+        expected_products,expected_financial,expected_incomplete=_line_facts(parsed.lines)
+        actual_products,actual_financial,actual_incomplete=_line_facts(active)
+        differences=[]
+        missing=[]
+        for key in ("total_amount","discount_total"):
+            a,b=_number(getattr(parsed,key)),_number(row[key])
+            if a is None or b is None:
+                if key=="total_amount" or a!=b:
+                    missing.append(key+"_unverified")
+            elif abs(a-b)>Decimal("0.01"):
+                differences.append(key)
+        if expected_products!=actual_products:
+            differences.append("product_facts")
+        if expected_financial!=actual_financial:
+            differences.append("financial_or_loyalty_facts")
+        if expected_incomplete or actual_incomplete or not expected_products:
+            missing.append("incomplete_line_evidence")
+        if canonical.quality is None or canonical.quality.requires_review:
+            missing.append("canonical_source_review")
+        if any(line.get(k) is not None for line in active for k in
+               ("corrected_line_total","corrected_quantity","corrected_raw_label","corrected_unit")):
+            missing.append("manual_corrections_present")
+        return {"status":"review_difference" if differences else
+                "not_proven" if missing else "conditional_match",
+                "differences":differences,"reasons":missing,
+                "independent_original_document_proven":False}
+    except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):
+        return {"status":"not_proven","reasons":["source_replay_unavailable"]}
+
+
+def snapshot(conn, *, household_id, stage, roots, previous=None):
+    from app.maintenance.ah_duplicate_audit import _identity_evidence
+    from app.maintenance.ah_pdf_comparison import _read_bounded
+    from app.services.ah_import_outcomes import read_ah_outcome
+    from app.services.personal_retailer_history_service import read_personal_history_progress
+    from app.services.store_onboarding_progress_service import read_store_onboarding
+    owner = str(household_id or "").strip()
+    if not owner or owner == "0":
+        raise ValueError("regular household required")
+    if not _rows(conn, "SELECT id FROM household_registry WHERE id=:owner", owner):
+        raise ValueError("unknown household")
+    counts = {k:int(v) for k,v in _rows(conn, _COUNTS, owner)[0].items()}
+    rows = _rows(conn, _RECEIPTS, owner, limit=MAX_RECEIPTS+1)
+    lines = _rows(conn, _LINES, owner, limit=MAX_LINES+1)
+    if len(rows)>MAX_RECEIPTS or len(lines)>MAX_LINES:
+        raise ValueError("evidence limit exceeded")
+    by_receipt = {}
+    for line in lines:
+        by_receipt.setdefault(str(line["receipt_id"]), []).append(dict(line))
+    observations = []
+    identities = Counter()
+    fingerprints = []
+    provider_counts = {p:Counter() for p in (*PROVIDERS,"other")}
+    for row in rows:
+        provider = row["provider"] if row["provider"] in PROVIDERS else "other"
+        bucket = provider_counts[provider]
+        bucket["active_sources"] += 1
+        rid = str(row["receipt_id"] or "")
+        receipt_lines = by_receipt.get(rid, [])
+        issues = []
+        if not rid:
+            issues.append("missing_receipt_table")
+        else:
+            bucket["receipt_tables"] += 1
+            if row["parse_status"] not in {"parsed","approved"}:
+                issues.append("parser_review_or_failure")
+            if row["purchase_at"] is None or row["purchase_at_source"] == "import_default":
+                issues.append("purchase_date_unverified")
+            if row["total_amount"] is None:
+                issues.append("total_missing")
+            if row["line_count"] != len(receipt_lines):
+                issues.append("stored_line_count_difference")
+            active = [line for line in receipt_lines if not line["is_deleted"]]
+            bucket["active_lines"] += len(active)
+            for line in active:
+                if line["line_role"] == "product" and line["inventory_eligible"]:
+                    bucket["physical_lines"] += 1
+                    if not line["own_article_id"]:
+                        bucket["unlinked_physical_lines"] += 1
+                if line["matched_article_id"] and not line["own_article_id"]:
+                    issues.append("article_outside_household_or_missing")
+                if line["line_role"] in {"financial","loyalty"} and line["event_count"]:
+                    issues.append("nonphysical_line_has_inventory_event")
+                if line["line_role"] in {"product","financial","loyalty"} and line["line_total"] is None:
+                    issues.append("line_amount_missing")
+                if line["line_role"] in {None,"unknown"}:
+                    issues.append("uncertain_line_role")
+        source_comparison = {"status":"not_proven"}
+        try:
+            if provider == "ah":
+                external_id, _, pdf_state, _ = _identity_evidence(row, roots)
+                identities[(provider,external_id)] += 1
+                bucket["pdf_"+pdf_state] += 1
+                if pdf_state != "verified_sha256":
+                    issues.append("original_pdf_digest_not_proven")
+            else:
+                path = Path(str(row["storage_path"] or ""))
+                root = next(r for r in roots if path.resolve().is_relative_to(r.resolve()))
+                data = _read_bounded(path, root)
+                if hashlib.sha256(data).hexdigest() != str(row["sha256_hash"]):
+                    raise ValueError("source hash")
+                if provider in PROVIDERS:
+                    envelope = json.loads(data)
+                    external_id = envelope.get("external_receipt_id")
+                    if envelope.get("provider") != provider or not isinstance(external_id,str) or not external_id.strip():
+                        raise ValueError("source identity")
+                    identities[(provider,external_id)] += 1
+            bucket["source_verified"] += 1
+            if provider in PROVIDERS and rid:
+                path = Path(str(row["storage_path"] or ""))
+                root = next(r for r in roots if path.resolve().is_relative_to(r.resolve()))
+                source_comparison = compare_source(_read_bounded(path,root),row,receipt_lines,provider)
+                bucket["source_comparison_"+source_comparison["status"]] += 1
+                if source_comparison["status"] != "conditional_match":
+                    issues.append("source_comparison_requires_review")
+        except (ValueError,TypeError,KeyError,OSError,StopIteration,AttributeError):
+            issues.append("source_unverified")
+        original_quality = None
+        if provider in PROVIDERS:
+            if row["retailer_import_quality_json"] is None:
+                issues.append("original_import_quality_not_recorded")
+            else:
+                original_quality = json.loads(row["retailer_import_quality_json"])
+                if (not isinstance(original_quality,dict) or original_quality.get("schema")!=1
+                        or original_quality.get("provider")!=provider):
+                    raise ValueError("invalid original import evidence")
+                bucket["original_quality_recorded"] += 1
+                bucket["financial_"+original_quality["financial_check"]] += 1
+                issues.extend(original_quality["issues"])
+        if issues:
+            bucket["receipts_with_observations"] += 1
+        fingerprint = digest([str(row["raw_id"]),rid,str(row["sha256_hash"]),
+                              str(row["total_amount"]),str(row["discount_total"]),
+                              row["parse_status"],row["workflow_state"],receipt_lines])
+        fingerprints.append(fingerprint)
+        observations.append({"receipt_key":digest([owner,rid,str(row["raw_id"])]),
+                             "provider":provider,"issues":sorted(set(issues)),
+                             "original_import_quality":original_quality,
+                             "financial_source_reconciliation":source_comparison})
+    for (provider,_), count in identities.items():
+        if count>1:
+            provider_counts[provider]["extra_external_identity_records"] += count-1
+    personal = {}
+    for row in _rows(conn, _PERSONAL_AH, owner):
+        uid = str(row["user_id"])
+        personal.setdefault(digest([owner,uid]),{})["ah"] = {
+            "known_receipts":len(_array(row["known_receipt_ids_json"] or "[]")),
+            "last_sync_at":str(row["last_sync_at"] or ""),
+            "latest_outcome":read_ah_outcome(conn,owner,uid),
+            "onboarding":read_store_onboarding(conn,owner,user_id=uid)}
+    for row in _rows(conn, _PERSONAL_RUNS, owner):
+        uid, provider = str(row["user_id"]),row["provider"]
+        if provider not in {"jumbo","lidl"}:
+            raise ValueError("unknown personal provider")
+        result = read_personal_history_progress(conn,owner,uid,provider)
+        personal.setdefault(digest([owner,uid]),{})[provider] = {
+            k:result[k] for k in ("available","scan_complete","total","processed","review_required","queue_completed")}
+        personal[digest([owner,uid])][provider]["run_fingerprint"] = digest(str(row["run_id"]))
+    # Legacy administrator scope remains distinct from each personal account.
+    household_scope = {}
+    for row in _rows(conn, """SELECT known_receipt_ids_json,last_sync_at
+        FROM retailer_account_credentials WHERE household_id=:owner AND provider='ah'""",owner):
+        household_scope["ah"] = {"known_receipts":len(_array(row["known_receipt_ids_json"] or "[]")),
+            "last_sync_at":str(row["last_sync_at"] or ""),"latest_outcome":read_ah_outcome(conn,owner),
+            "onboarding":read_store_onboarding(conn,owner)}
+    for row in _rows(conn, """SELECT run_id,scan_complete,queue_ids
+        FROM household_jumbo_import_runs WHERE household_id=:owner""",owner):
+        from app.services.jumbo_history_import_service import _queue_completed
+        ids = row["queue_ids"]
+        if not isinstance(ids,list) or len(set(ids))!=len(ids):
+            raise ValueError("invalid household Jumbo queue")
+        household_scope["jumbo"] = {"scan_complete":bool(row["scan_complete"]),
+            "total":len(ids),"queue_completed":bool(row["scan_complete"] and _queue_completed(conn,owner,ids)),
+            "run_fingerprint":digest(str(row["run_id"]))}
+    for row in _rows(conn, """SELECT setting_value FROM household_settings
+        WHERE household_id=:owner AND setting_key='lidl_browser_import_run_v1'""",owner):
+        from app.services.lidl_browser_import_service import _queue_completed
+        state=json.loads(row["setting_value"])
+        ids=state["queue_ids"]
+        if not isinstance(ids,list) or len(set(ids))!=len(ids):
+            raise ValueError("invalid household Lidl queue")
+        household_scope["lidl"]={"scan_complete":state["scan_complete"] is True,
+            "total":len(ids),"queue_completed":bool(state["scan_complete"] and _queue_completed(conn,owner,ids)),
+            "run_fingerprint":digest(str(state["run_id"]))}
+    # No names, receipt payloads, tokens or source paths in report.
+    stock = {}
+    for table in ("inventory","inventory_events","household_articles",
+                  "household_historical_auto_stock_baselines","household_historical_purchase_cadences",
+                  "loyalty_stamp_transactions"):
+        stock[table] = sorted(digest(dict(row)) for row in _rows(
+            conn,f"SELECT * FROM {table} WHERE household_id=:owner LIMIT :limit",owner,limit=MAX_LINES+1))
+        if len(stock[table])>MAX_LINES:
+            raise ValueError("stock evidence limit")
+    report = {"schema":1,"household_id":owner,"stage":stage,"counts":counts,
+              "stage_result":stage_result(stage,counts,previous),
+              "providers":{k:dict(v) for k,v in provider_counts.items()},
+              "queue":[dict(row) for row in _rows(conn,_QUEUE,owner)],
+              "personal":personal,"household_scope":household_scope,"observations":observations,
+              "receipt_fingerprints":sorted(fingerprints),"stock_fingerprint":digest(stock),
+              "complete_provider_history_proven":False,"financial_source_reconciliation_proven":False,
+              "writes_database":False,"writes_source_files":False}
+    if previous is not None:
+        report["comparison"] = compare(previous,report)
+    report["snapshot_sha256"] = digest(report)
+    return report
+
+
+def main():
+    import os
+    from app.db import DATASTORE_KIND, engine, get_runtime_datastore_info
+    parser = argparse.ArgumentParser(description="Inhuis schoon huishouden: kwaliteitsmeting")
+    parser.add_argument("--list-households",action="store_true")
+    parser.add_argument("--household-id")
+    parser.add_argument("--stage",choices=STAGES)
+    parser.add_argument("--previous-stdin",action="store_true")
+    parser.add_argument("--household-name")
+    args = parser.parse_args()
+    try:
+        if DATASTORE_KIND!="postgresql" or get_runtime_datastore_info().get("policy")!="postgresql-only":
+            raise ValueError("PostgreSQL required")
+        with engine.connect() as conn:
+            conn.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            if args.list_households:
+                report={"households":[dict(row) for row in conn.execute(text(
+                    "SELECT id,naam FROM household_registry WHERE id<>'0' ORDER BY naam,id"
+                )).mappings().all()]}
+            else:
+                import sys
+                previous=json.load(sys.stdin) if args.previous_stdin else None
+                roots=(Path("/app/data"),Path(os.getenv("RETAILER_RECEIPT_STORAGE_ROOT","/app/data/retailer-receipts/raw")))
+                owner=args.household_id
+                if args.household_name is not None:
+                    if owner or previous is not None:
+                        raise ValueError("ambiguous household selection")
+                    choices=conn.execute(text("SELECT id FROM household_registry WHERE naam=:name AND id<>\'0\'"),{"name":args.household_name}).scalars().all()
+                    if len(choices)!=1:
+                        raise ValueError("household name not unique")
+                    owner=str(choices[0])
+                if previous is not None:
+                    if owner and owner!=previous["household_id"]:
+                        raise ValueError("household mismatch")
+                    owner=previous["household_id"]
+                report=snapshot(conn,household_id=owner,stage=args.stage,roots=roots,previous=previous)
+            conn.rollback()
+        print(json.dumps(report,ensure_ascii=True,default=str,indent=2))
+        if report.get("stage_result")=="not_clean":
+            raise SystemExit(3)
+    except Exception as exc:
+        print(json.dumps({"status":"BLOCKED","error_type":type(exc).__name__,"writes_database":False}))
+        raise SystemExit(2) from None
+
+
+if __name__=="__main__":
+    main()

@@ -438,10 +438,13 @@ def test_callback_exchanges_code_and_persists_session_for_bound_household(monkey
         def close(self) -> None:
             seen["closed"] = True
 
-    def fake_save_session(engine, household_id: str, session: AHAccountSession) -> None:
+    def fake_save_session(engine, household_id: str, session: AHAccountSession, *,
+                          user_id: str | None = None, new_connection: bool = False) -> None:
         seen["engine"] = engine
         seen["household_id"] = household_id
         seen["session"] = session
+        seen["user_id"] = user_id
+        seen["new_connection"] = new_connection
 
     monkeypatch.setattr(oauth, "AHReceiptClient", FakeClient)
     monkeypatch.setattr(oauth, "save_ah_session", fake_save_session)
@@ -459,6 +462,8 @@ def test_callback_exchanges_code_and_persists_session_for_bound_household(monkey
     )
     assert seen["code"] == "one-time-code"
     assert seen["household_id"] == "household-bound"
+    assert seen["user_id"] is None
+    assert seen["new_connection"] is True
     assert seen["session"] == AHAccountSession("access-secret", "refresh-secret")
     assert seen["closed"] is True
     assert oauth.get_ah_oauth_flow(flow.flow_id) is None
@@ -678,3 +683,35 @@ def test_personal_ah_attempt_is_not_visible_to_other_household_members():
     assert oauth.ah_oauth_attempt_status("household-1", flow.attempt_id, user_id="member-b") == "unknown"
     assert oauth.ah_oauth_attempt_status("household-1", flow.attempt_id) == "unknown"
     assert oauth.ah_oauth_attempt_status("household-2", flow.attempt_id, user_id="member-a") == "unknown"
+
+
+def test_personal_onboarding_callback_resets_checkpoint_without_parallel_import(monkeypatch):
+    oauth.reset_ah_oauth_flows_for_tests()
+    flow = oauth.create_ah_oauth_flow(
+        _request(host="localhost"), household_id="household-bound",
+        return_to="http://localhost:5174/onboarding/winkels",
+        user_id="new-member", onboarding=True,
+    )
+    calls = []
+
+    class Client:
+        def exchange_code(self, code):
+            calls.append("exchange")
+            return AHAccountSession("synthetic-access", "synthetic-refresh")
+
+        def close(self):
+            pass
+
+    def save(_engine, household_id, session, **scope):
+        calls.append((household_id, scope))
+
+    monkeypatch.setattr(oauth, "AHReceiptClient", Client)
+    monkeypatch.setattr(oauth, "save_ah_session", save)
+    request = _request(host="localhost", cookie=f"inhuis_ah_oauth_flow={flow.flow_id}")
+    response = asyncio.run(oauth.ah_oauth_callback(request, code="one-time-code"))
+    assert response.status_code == 302
+    assert response.background is None
+    assert calls == ["exchange", ("household-bound", {"user_id": "new-member", "new_connection": True})]
+    asyncio.run(oauth.ah_oauth_callback(request, code="one-time-code"))
+    assert len(calls) == 2
+    assert oauth.ah_oauth_attempt_status("household-bound", flow.attempt_id, user_id="new-member") == "connected"

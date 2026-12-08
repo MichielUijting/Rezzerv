@@ -1,8 +1,9 @@
 import { useState } from 'react'
 import Button from '../../ui/Button'
+import AhImportOutcome from './AhImportOutcome.jsx'
 import { fetchJson } from '../stores/storeImportShared.jsx'
 import {
-  historyCount, historicalStoreRows,
+  historyCount, historicalStoreRows, retailerQueueFailureSummary,
 } from './historicalImportStatusModel.js'
 
 /**
@@ -13,6 +14,7 @@ export default function HistoricalImportProgress({ summary, loading, error, onRe
   const rows = historicalStoreRows(summary)
   const [evidence, setEvidence] = useState({ provider: '', loading: false, items: [], error: '' })
   const [recalculation, setRecalculation] = useState({ busy: false, message: '', error: '' })
+  const [ahRevision, setAhRevision] = useState(0)
   async function recalculateHistoricalStock() {
     setRecalculation({ busy: true, message: '', error: '' })
     try {
@@ -55,7 +57,7 @@ export default function HistoricalImportProgress({ summary, loading, error, onRe
               {recalculation.busy ? 'Aanvragen…' : 'Bestaande bonnen opnieuw controleren'}
             </Button>
           ) : null}
-          <Button type="button" variant="secondary" onClick={onRefresh}
+          <Button type="button" variant="secondary" onClick={() => { onRefresh?.(); setAhRevision(value => value + 1) }}
             disabled={loading} data-testid="historical-import-refresh">
             {loading ? 'Bijwerken…' : 'Vernieuwen'}
           </Button>
@@ -108,6 +110,7 @@ export default function HistoricalImportProgress({ summary, loading, error, onRe
             <div role="listitem" key={row.code} data-testid={'historical-import-' + row.code}
               style={{ display: 'grid', rowGap: '4px', paddingBottom: '12px', borderBottom: '1px solid var(--color-border, #d9dfe3)' }}>
               <strong>{row.name}</strong>
+              {row.code === 'ah' ? <AhImportOutcome testId="historical-import-ah-outcome" refreshKey={summary} key={ahRevision} /> : null}
               <span>Opgeslagen bonnen (niet noodzakelijk in Kassa): {receiptLabel(row.kassa_receipts)}</span>
               <span>Waarvan nog in Kassa te behandelen: {receiptLabel(row.kassa_inbox_receipts)}</span>
               <span>Historische bonnen bruikbaar voor analyse: {historyCount(row.historical_receipts)}</span>
@@ -121,6 +124,12 @@ export default function HistoricalImportProgress({ summary, loading, error, onRe
                 {' · '}Bezig met verwerken: {historyCount(row.queue_processing)}</span>
               <span>Controle nodig: {historyCount(row.queue_review_required)}
                 {' · '}Opgeslagen bonnen met onzekere datum of verwerking: {historyCount(row.review_receipts)}</span>
+              {row.queue_failure_reasons?.length > 0 ? (
+                <span data-testid={'historical-import-queue-reasons-' + row.code}>
+                  Blijvend vastgelegde importproblemen: {retailerQueueFailureSummary(row.queue_failure_reasons)}.
+                  Deze bonnen zijn niet als verwerkt bevestigd.
+                </span>
+              ) : null}
               <div>
                 <Button type="button" variant="secondary"
                   data-testid={'historical-import-evidence-' + row.code}

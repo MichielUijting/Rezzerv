@@ -50,6 +50,9 @@ class FakeConnection:
     def __exit__(self, *_args):
         return None
 
+    def commit(self):
+        pass
+
     def execute(self, stmt, values=None):
         sql = str(stmt)
         if "SELECT state FROM maintenance_control" in sql:
@@ -179,7 +182,11 @@ def test_known_preimport_failure_is_completed_without_claiming_sync_success(monk
         raise sync_service.AHPreImportFailure("No import started")
 
     monkeypatch.setattr(sync_service, "sync_ah_receipts", unavailable)
-    assert worker._admitted_ah_sync.__wrapped__(None, tmp_path, "household-a") is False
+    outcomes = []
+    monkeypatch.setattr(worker, "try_save_ah_outcome",
+                        lambda _e, h, u, **kw: outcomes.append((h, u, kw)))
+    assert worker._admitted_ah_sync.__wrapped__(None, tmp_path, "household-a", user_id="member-a") is False
+    assert outcomes == [("household-a", "member-a", {"failure": "sync_unavailable"})]
 
 
 def test_unclassified_import_failure_must_remain_unresolved(monkeypatch, tmp_path):
@@ -187,6 +194,8 @@ def test_unclassified_import_failure_must_remain_unresolved(monkeypatch, tmp_pat
         raise RuntimeError("unknown state after import started")
 
     monkeypatch.setattr(sync_service, "sync_ah_receipts", interrupted)
+    monkeypatch.setattr(worker, "try_save_ah_outcome",
+                        lambda *_args, **_kw: pytest.fail("unresolved import must not become a completed outcome"))
     with pytest.raises(RuntimeError, match="unknown state"):
         worker._admitted_ah_sync.__wrapped__(None, tmp_path, "household-a")
 
@@ -308,3 +317,30 @@ def test_background_expiry_independent_of_ah_feature_flag(monkeypatch, tmp_path)
 
     asyncio.run(once())
     assert calls == ["expiry"]
+
+
+def test_background_import_outcome_uses_exact_owner_and_never_retries_on_diagnostic_failure(monkeypatch, tmp_path):
+    result = {"receipts_processed": 1, "receipts_failed": 0}
+    calls = []
+    def sync(_engine, _root, **kwargs):
+        calls.append(("sync", kwargs["household_id"], kwargs.get("user_id")))
+        return result
+    def save(_engine, household_id, user_id, **kwargs):
+        calls.append(("outcome", household_id, user_id, kwargs))
+        return False
+    monkeypatch.setattr(sync_service, "sync_ah_receipts", sync)
+    monkeypatch.setattr(worker, "try_save_ah_outcome", save)
+    assert worker._admitted_ah_sync.__wrapped__(None, tmp_path, "household-a", user_id="member-a") is True
+    assert calls == [
+        ("sync", "household-a", "member-a"),
+        ("outcome", "household-a", "member-a", {"result": result}),
+    ]
+
+
+def test_shared_manual_lock_is_nonblocking_and_released(tmp_path):
+    engine = FakeEngine([], lock_enabled=False)
+    with worker.ah_household_sync_lock(engine, "household-a") as acquired:
+        assert acquired is False
+    engine.lock_enabled = True
+    with worker.ah_household_sync_lock(engine, "household-a") as acquired:
+        assert acquired is True

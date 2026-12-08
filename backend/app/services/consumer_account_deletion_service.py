@@ -286,6 +286,7 @@ def _purge_personal_references(conn: Connection, uid: str, email: str) -> None:
         "personal_retailer_history_queue",
         "personal_retailer_history_runs",
         "personal_retailer_account_credentials",
+        "retailer_ah_import_outcomes",
     ):
         _required_columns(conn, table, {"user_id", "household_id"})
         change(table, "user_id", "delete")

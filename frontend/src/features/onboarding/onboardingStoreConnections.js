@@ -54,6 +54,28 @@ export function hasStoreOnboardingToResume(state) {
 
 
 
+/** Find a previously scanned personal run without starting a new browser scan.
+ * A read error is not proof that no run exists; callers must stop and retry.
+ */
+export async function findResumablePersonalHistory(state, {
+  fetchProgress = code => storeOnboardingRequest('/api/receipts/retailers/personal-history/progress?provider=' + encodeURIComponent(code)),
+  skipped = new Set(),
+} = {}) {
+  if (state?.personal !== true || state.pending !== true) return null
+  for (const provider of state.selected || []) {
+    if (!['jumbo', 'lidl'].includes(provider) || ['success', 'empty'].includes(state.results?.[provider])) continue
+    const progress = await fetchProgress(provider)
+    if (!progress || typeof progress.scan_complete !== 'boolean') throw new Error('De opgeslagen winkelimport kon niet worden gecontroleerd.')
+    if (progress.scan_complete !== true) continue
+    if (!progress.run_id || !Number.isInteger(progress.total) || progress.total < 0) {
+      throw new Error('De opgeslagen winkelimport is onvolledig.')
+    }
+    const key = provider + ':' + progress.run_id
+    if (!skipped.has(key)) return { provider, progress, key }
+  }
+  return null
+}
+
 /** A browser ACK is not proof that Kassa has processed personal receipts. */
 export async function awaitPersonalHistoryCompletion(provider, runId, {
   fetchProgress = code => storeOnboardingRequest('/api/receipts/retailers/personal-history/progress?provider=' + encodeURIComponent(code)),

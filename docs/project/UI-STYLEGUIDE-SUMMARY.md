@@ -365,7 +365,7 @@ Voor de mobiele Voorraadpilot geldt:
 
 ## Passieve meldingen op mobiel
 
-Passieve succes-, info-, waarschuwing- en foutmeldingen gebruiken uitsluitend de centrale `AppFeedbackProvider/useAppFeedback` en worden op mobiele schermen als **overlay** gerenderd:
+Passieve succes- en informatiemeldingen gebruiken uitsluitend de centrale `AppFeedbackProvider/useAppFeedback` en worden op mobiele schermen als **overlay** gerenderd:
 - de melding neemt geen ruimte in de documentflow in en schuift onderliggende inhoud nooit op;
 - de mobiele overlay gebruikt `--color-mobile-ui-primary` (standaard `#005F6A`);
 - één klik/tap **op de melding** sluit de melding;
@@ -485,6 +485,8 @@ De centrale authority voor feedback is `AppFeedbackProvider/useAppFeedback`. Sch
 
 **Bindend PO-besluit 6 november 2026 — applicatiebreed:** status-, succes-, waarschuwing- en foutmeldingen staan nooit als dynamische melding tussen de inhoud van een scherm. Alleen een centrale overlay of de centrale vaste balk onderin is toegestaan. Een **foutmelding** is altijd een centrale, blokkerende melding met expliciete **OK**-knop, ook op mobiel: zij verdwijnt **niet** na een timer, niet bij klikken op de melding en niet bij klikken buiten de overlay. Onderliggende functionele leegstand-, veldlabel- en voortgangsmetadata zijn geen tijdelijke meldingen. Schermen implementeren geen eigen `rz-inline-feedback`-meldingsblokken of fout-dismisstimers.
 
+**Bindend PO-besluit 5 december 2026 — applicatiebreed:** ook passieve waarschuwingen blijven net als fouten zichtbaar tot expliciet OK, op desktop en mobiel. Geen timer, buitenklik, navigatiecleanup of automatische voortgang-/succesmelding mag een onbevestigde waarschuwing of fout verwijderen. Afzonderlijke vervolgwaarschuwingen en fouten worden in volgorde aangeboden. Interactieve bevestigingen behouden hun bestaande expliciete acties; tijdelijke succes- en informatiemeldingen behouden het bestaande patroon.
+
 ### Desktop: ondoorzichtige resultaatmeldingen bij Uitpakken (8 november 2026)
 
 - Een bulkactie **Naar voorraad** toont slechts **één** centrale melding via `AppFeedbackProvider/useAppFeedback`. Dezelfde actie mag niet daarnaast een eigen `rz-modal-backdrop` of tweede passieve melding openen.
@@ -495,7 +497,7 @@ De centrale authority voor feedback is `AppFeedbackProvider/useAppFeedback`. Sch
 
 ### Mobiele passieve feedback
 
-Op mobiele schermen is **niet-foutieve, passieve** feedback altijd een **overlay**:
+Op mobiele schermen is **passieve succes- en informatiefeedback** altijd een **overlay**:
 - de melding staat buiten de documentflow en schuift inhoud nooit omlaag of omhoog;
 - er wordt op mobiel geen permanente lege feedbackbalk of extra feedback-clearance gereserveerd;
 - de overlay gebruikt `--color-mobile-ui-primary` (standaard `#005F6A`) met witte tekst;
@@ -2172,7 +2174,7 @@ Na de bestaande winkelkeuze toont Inhuis alleen de noodzakelijke handeling. De m
 
 Binnen Gebruikers & rollen gebruikt de beheerder de bestaande Input- en Button-componenten voor het accountadres, **Link aanmaken**, **Link kopiëren**, **Nieuwe link** en **Intrekken**. De persoonlijke URL staat tijdelijk in een alleen-lezen veld in een compact, responsief deelpaneel, met een aanklikbare hyperlink en **Link delen** wanneer het platform de Web Share API ondersteunt. Kopiëren biedt waar ondersteund HTML-hyperlink en platte URL; anders alleen de platte URL. Na kopiëren blijft het deelpaneel beschikbaar tot het scherm wordt verlaten of de link wordt vervangen of ingetrokken. Geen e-mailactie of verzendstatus. De URL gebruikt uitsluitend het centraal geconfigureerde uitnodigingsadres, niet het adres van de beheerder. Zonder geldige configuratie zijn Link aanmaken en Nieuwe link uitgeschakeld met een korte uitleg; bij een Tailscale-adres wordt de toegangsvoorwaarde getoond. Feedback gebruikt de centrale Melding-overlay. De uitnodigingspagina gebruikt de bestaande Header, Card en Input; Huishouden is alleen-lezen en toont de server-bevestigde naam. Installatie blijft een expliciete gebruikersactie met bestaande Button en korte platforminstructies. Geen nieuwe globale design tokens of navigatiepatronen.
 
-De installatieoverdracht wordt expliciet voorbereid met een kortlevende beveiligde cookie; na starten van de geïnstalleerde webapp wordt de uitnodiging alleen hervat als de browser die cookie deelt en de server de uitnodiging opnieuw valideert. Een gewone browserstart behoudt het bestaande inlogpad. De Android-testapp accepteert in het bestaande beveiligde startveld ook een geplakte uitnodigingslink; dit is een herstelroute, geen bewijs van een geverifieerde Android App Link of automatische APK-installatie.
+De installatieoverdracht wordt expliciet voorbereid met een kortlevende beveiligde cookie; na starten van de geïnstalleerde webapp wordt de uitnodiging alleen hervat als de browser die cookie deelt en de server de uitnodiging opnieuw valideert. Een gewone browserstart behoudt het bestaande inlogpad. Op de uitnodigingspagina staat één optionele installatieactie boven de direct beschikbare accountvelden; de korte platformspecifieke vervolgstap en hervatinstructie verschijnen pas na expliciete, geslaagde voorbereiding. Een geïnstalleerde app toont geen installatieacties. De alleen-lezen huishoudnaam wordt niet herhaald in afzonderlijke uitleg. Bij geweigerde installatie blijft registratie of inloggen in dezelfde browser mogelijk. De Android-testapp accepteert in het bestaande beveiligde startveld ook een geplakte uitnodigingslink; dit is een herstelroute, geen bewijs van een geverifieerde Android App Link of automatische APK-installatie.
 
 
 ## Native iOS: veilige schermranden (29 november 2026)
@@ -2192,3 +2194,8 @@ Desktop en mobiel tonen per artikel uitsluitend de representatieve foto en de no
 Voorraad is de presentatiebaseline voor Bijna op en Winkelen. Mobiel wordt de bestaande `MobileArticleRow` hergebruikt: links bulkselectie, foto, normale artikelnaam en bestaande schermspecifieke acties rechts. Selectie van de huidige pagina en van alle artikelen zijn afzonderlijke acties; selectie blijft behouden tijdens paginering. Exporteren exporteert uitsluitend de geselecteerde artikelen via CSV. De normale voorraadstart blijft gepagineerd; volledige selectie/export mag pas op expliciete gebruikersactie de volledige voorraad opvragen. De koopstatus is onafhankelijk van bulkselectie. Foto's volgen de bestaande Catalogusautoriteit, zonder nieuwe matches of gegevensmutaties.
 
 De expliciete PO-uitzondering op de bestaande desktop-only exportregel geldt uitsluitend voor de mobiele artikeloverzichten Voorraad, Bijna op en Winkelen. Gebruik `Button allowMobileExport`; overige exports blijven onder de bestaande viewportregel vallen.
+
+
+### AH-historie en originele bronbon — 5 december 2026
+
+In Instellingen → Winkelkoppelingen gebruikt AH naast Nu synchroniseren een bestaande secundaire Button met **Volledige historie controleren**. Deze expliciete actie hergebruikt de volledige server-side historische scan en voegt ontbrekende originele PDF's toe waar de opgeslagen bonidentiteit aantoonbaar overeenkomt. De gewone synchronisatie blijft incrementeel. De centrale feedback onderscheidt nieuwe bonnen van aanvullende bronbestanden; ontbrekende PDF's zijn geen mislukte aankopen. Geen nieuw navigatiepatroon.

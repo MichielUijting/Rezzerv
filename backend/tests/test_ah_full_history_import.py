@@ -104,3 +104,122 @@ def test_full_history_persists_rotating_session_after_each_page():
     assert session == "session"
     assert len(receipts) == 205
     assert len(saved) == 3
+
+
+def test_full_history_backfills_only_known_original_documents_without_reimport(monkeypatch, tmp_path):
+    from app.services import ah_receipt_sync_service as sync
+    from types import SimpleNamespace
+    class Client:
+        def list_receipts(self, session, *, limit, offset=0):
+            return session, [SimpleNamespace(receipt_id="known")]
+        def get_original_receipt_pdf(self, session, receipt_id):
+            assert receipt_id == "known"
+            return "document"
+    monkeypatch.setattr(sync, "get_ah_session", lambda *a, **k: "session")
+    monkeypatch.setattr(sync, "save_ah_session", lambda *a, **k: None)
+    monkeypatch.setattr(sync, "get_known_ah_receipt_ids", lambda *a, **k: {"known"})
+    monkeypatch.setattr(sync, "touch_ah_sync", lambda *a, **k: None)
+    monkeypatch.setattr(sync, "ah_session_status", lambda *a, **k: {})
+    monkeypatch.setattr(sync, "find_existing_ah_pdf_target", lambda *a, **k: {"raw_receipt_id": "raw"})
+    calls = []
+    monkeypatch.setattr(sync, "load_ah_pdf_backfill_checkpoint", lambda *a, **k: ("{}", "opaque"))
+    monkeypatch.setattr(sync, "save_ah_pdf_backfill_checkpoint", lambda *a, **k: None)
+    monkeypatch.setattr(sync, "attach_existing_ah_pdf", lambda *a, **k: calls.append(k) or "stored")
+    monkeypatch.setattr(sync, "import_retailer_receipt", lambda *a, **k: pytest.fail("known receipt must not be reimported"))
+    result = sync.sync_ah_receipts(object(), tmp_path, household_id="home", client=Client(), full_history=True)
+    assert result["source_pdf_backfill"] == {"stored": 1, "unavailable": 0, "storage_failed": 0}
+    assert result["receipts_processed"] == 0
+    assert calls == [{"household_id": "home", "external_receipt_id": "known", "pdf_data_url": "document"}]
+
+
+def test_pdf_recovery_rotates_past_twenty_unavailable_documents_after_restart(monkeypatch, tmp_path):
+    import json
+    from app.services import ah_receipt_sync_service as sync
+    persisted = {"raw": "{}"}
+    fetched = []
+    summaries = [_summary(f"known-{i:03}") for i in range(45)]
+    class Client:
+        def get_original_receipt_pdf(self, session, receipt_id):
+            fetched.append(receipt_id)
+            return None
+    def load(*a, **k):
+        assert k == {"user_id": "member-a"}
+        return persisted["raw"], "opaque"
+    def save(*a, **k):
+        assert k["user_id"] == "member-a"
+        assert k["previous_json"] == persisted["raw"]
+        assert k["ciphertext"] == "opaque"
+        persisted["raw"] = k["next_json"]
+    monkeypatch.setattr(sync, "load_ah_pdf_backfill_checkpoint", load)
+    monkeypatch.setattr(sync, "save_ah_pdf_backfill_checkpoint", save)
+    monkeypatch.setattr(sync, "find_existing_ah_pdf_target", lambda *a, **k: {"raw_receipt_id": "local"})
+    monkeypatch.setattr(sync, "attach_existing_ah_pdf", lambda *a, **k: "unavailable")
+    for _ in range(3):
+        counts, deferred = sync._run_ah_pdf_backfill(
+            object(), tmp_path, household_id="home", user_id="member-a",
+            client=Client(), session="session", summaries=list(reversed(summaries)),
+            known_ids={item.receipt_id for item in summaries},
+            full_history=True, recent_limit=100,
+        )
+        assert counts["unavailable"] == 20
+        assert deferred is False
+    assert len(set(fetched[:45])) == 45
+    state = json.loads(persisted["raw"])
+    assert len(state["attempts"]) == 45
+    assert all(item["status"] == "unavailable" for item in state["attempts"])
+    assert "known-000" not in persisted["raw"]
+
+
+def test_scheduled_pdf_recovery_visits_older_authenticated_pages_without_import(monkeypatch, tmp_path):
+    from app.services import ah_receipt_sync_service as sync
+    persisted = {"raw": "{}"}
+    pages, fetched = [], []
+    recent = [_summary(f"recent-{i:03}") for i in range(100)]
+    class Client:
+        def list_receipts(self, session, *, limit, offset):
+            pages.append(offset)
+            return session, [_summary("old-receipt")] if offset == 100 else []
+        def get_original_receipt_pdf(self, session, receipt_id):
+            fetched.append(receipt_id)
+            return "document"
+    monkeypatch.setattr(sync, "load_ah_pdf_backfill_checkpoint", lambda *a, **k: (persisted["raw"], "opaque"))
+    monkeypatch.setattr(sync, "save_ah_pdf_backfill_checkpoint", lambda *a, **k: persisted.update(raw=k["next_json"]))
+    monkeypatch.setattr(sync, "save_ah_session", lambda *a, **k: None)
+    monkeypatch.setattr(sync, "find_existing_ah_pdf_target",
+                        lambda *a, **k: {"raw_receipt_id": "local"} if k["external_receipt_id"] == "old-receipt" else None)
+    monkeypatch.setattr(sync, "attach_existing_ah_pdf", lambda *a, **k: "stored")
+    monkeypatch.setattr(sync, "import_retailer_receipt", lambda *a, **k: pytest.fail("no import"))
+    for _ in range(2):
+        counts, deferred = sync._run_ah_pdf_backfill(
+            object(), tmp_path, household_id="home", user_id="member-a",
+            client=Client(), session="session", summaries=recent, known_ids=set(),
+            full_history=False, recent_limit=100,
+        )
+        assert deferred is False
+    assert pages == [100]
+    assert fetched == ["old-receipt"]
+    assert counts["stored"] == 1
+    assert sync._decode_pdf_backfill_state(persisted["raw"])["offset"] == 0
+
+
+def test_pdf_recovery_stops_when_checkpoint_changes(monkeypatch, tmp_path):
+    from app.services import ah_receipt_sync_service as sync
+    fetched = []
+    class Client:
+        def get_original_receipt_pdf(self, session, receipt_id):
+            fetched.append(receipt_id)
+            return None
+    monkeypatch.setattr(sync, "load_ah_pdf_backfill_checkpoint", lambda *a, **k: ("{}", "opaque"))
+    def conflict(*a, **k):
+        raise ValueError("account changed")
+    monkeypatch.setattr(sync, "save_ah_pdf_backfill_checkpoint", conflict)
+    monkeypatch.setattr(sync, "find_existing_ah_pdf_target", lambda *a, **k: {"raw_receipt_id": "local"})
+    monkeypatch.setattr(sync, "attach_existing_ah_pdf", lambda *a, **k: "unavailable")
+    counts, deferred = sync._run_ah_pdf_backfill(
+        object(), tmp_path, household_id="home", user_id="member-a", client=Client(),
+        session="session", summaries=[_summary("a"), _summary("b")], known_ids={"a", "b"},
+        full_history=True, recent_limit=100,
+    )
+    assert deferred is True
+    assert fetched == ["a"]
+    assert counts["unavailable"] == 1

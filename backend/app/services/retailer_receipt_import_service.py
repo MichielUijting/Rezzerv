@@ -18,7 +18,9 @@ import binascii
 import hashlib
 import json
 import re
+import tempfile
 from pathlib import Path
+from contextlib import contextmanager, nullcontext
 from typing import Any
 
 from sqlalchemy import text
@@ -89,6 +91,29 @@ def ensure_retailer_receipt_source(
 
 _SOURCE_SNAPSHOT_KEY = "_sourceSnapshotDataUrl"
 _MAX_SOURCE_SNAPSHOT_BYTES = 8 * 1024 * 1024
+_SOURCE_PDF_KEY = "_sourcePdfDataUrl"
+
+
+def _decode_source_pdf_data_url(value: Any) -> bytes | None:
+    prefix = "data:application/pdf;base64,"
+    if not isinstance(value, str) or not value.startswith(prefix):
+        return None
+    encoded = value[len(prefix):]
+    if len(encoded) > 4 * ((_MAX_SOURCE_SNAPSHOT_BYTES + 2) // 3):
+        return None
+    try:
+        decoded = base64.b64decode(encoded, validate=True)
+    except (ValueError, binascii.Error):
+        return None
+    if not decoded.startswith(b"%PDF-") or len(decoded) > _MAX_SOURCE_SNAPSHOT_BYTES:
+        return None
+    if not decoded.rstrip().endswith(b"%%EOF"):
+        return None
+    return decoded
+
+
+def _source_pdf_path(storage_path: Path) -> Path:
+    return Path(str(storage_path) + ".source-preview.pdf")
 
 
 def _decode_source_snapshot_data_url(value: Any) -> bytes | None:
@@ -112,9 +137,22 @@ def _decode_source_snapshot_data_url(value: Any) -> bytes | None:
 
 def _sanitize_envelope_and_snapshot(
     envelope: RetailerReceiptEnvelope,
+    *,
+    trusted_ah_pdf_fallback: bool = False,
 ) -> tuple[RetailerReceiptEnvelope, bytes | None]:
     receipt_payload = dict(envelope.receipt or {})
+    # The PDF hash is derived only from actual authenticated document bytes.
+    receipt_payload.pop("_ah_pdf_sha256", None)
+    # External JSON cannot impersonate authenticated PDF recovery.
+    if not trusted_ah_pdf_fallback or envelope.provider != "ah":
+        receipt_payload.pop("_ah_pdf_fallback_source", None)
+        receipt_payload.pop("_ah_pdf_fallback_lines", None)
     snapshot_bytes = _decode_source_snapshot_data_url(receipt_payload.pop(_SOURCE_SNAPSHOT_KEY, None))
+    pdf_value = receipt_payload.pop(_SOURCE_PDF_KEY, None)
+    if envelope.provider == "ah":
+        snapshot_bytes = _decode_source_pdf_data_url(pdf_value) or snapshot_bytes
+        if trusted_ah_pdf_fallback and receipt_payload.get("_ah_pdf_fallback_source") == "authenticated_original_pdf_v1" and snapshot_bytes:
+            receipt_payload["_ah_pdf_sha256"] = hashlib.sha256(snapshot_bytes).hexdigest()
     sanitized = RetailerReceiptEnvelope(
         schema_version=envelope.schema_version,
         provider=envelope.provider,
@@ -134,6 +172,9 @@ def _store_source_preview(
     *,
     raw_receipt_id: str | None,
     snapshot_bytes: bytes | None,
+    household_id: str,
+    source_id: str | None,
+    filename: str,
 ) -> bool:
     if not raw_receipt_id or not snapshot_bytes:
         return False
@@ -144,11 +185,15 @@ def _store_source_preview(
                 SELECT storage_path
                 FROM raw_receipts
                 WHERE id = :raw_receipt_id
+                  AND household_id = :household_id
+                  AND source_id = :source_id
+                  AND original_filename = :filename
                   AND deleted_at IS NULL
                 LIMIT 1
                 """
             ),
-            {"raw_receipt_id": str(raw_receipt_id)},
+            {"raw_receipt_id": str(raw_receipt_id), "household_id": str(household_id),
+             "source_id": source_id, "filename": filename},
         ).mappings().first()
     if not row or not row.get("storage_path"):
         return False
@@ -157,12 +202,34 @@ def _store_source_preview(
         storage_path.resolve().relative_to(receipt_storage_root.resolve())
     except Exception:
         return False
-    preview_path = _source_preview_path(storage_path)
-    preview_path.parent.mkdir(parents=True, exist_ok=True)
-    temp_path = preview_path.with_suffix(preview_path.suffix + ".tmp")
-    temp_path.write_bytes(snapshot_bytes)
-    temp_path.replace(preview_path)
-    return True
+    is_pdf = snapshot_bytes.startswith(b"%PDF-")
+    preview_path = _source_pdf_path(storage_path) if is_pdf else _source_preview_path(storage_path)
+    if not storage_path.is_file() or preview_path.is_symlink():
+        return False
+    try:
+        preview_path.resolve().relative_to(receipt_storage_root.resolve())
+    except ValueError:
+        return False
+    # Never overwrite an original PDF with a later, potentially different source.
+    if is_pdf and preview_path.exists():
+        return preview_path.is_file() and preview_path.read_bytes() == snapshot_bytes
+    temp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=preview_path.parent, delete=False) as handle:
+            temp_path = Path(handle.name)
+            handle.write(snapshot_bytes)
+        if is_pdf:
+            # Atomic create-only publication; concurrent imports cannot overwrite.
+            try:
+                preview_path.hardlink_to(temp_path)
+            except FileExistsError:
+                return preview_path.is_file() and not preview_path.is_symlink() and preview_path.read_bytes() == snapshot_bytes
+        else:
+            temp_path.replace(preview_path)
+        return True
+    finally:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
 
 
 def _stable_envelope_bytes(envelope: RetailerReceiptEnvelope) -> bytes:
@@ -324,27 +391,212 @@ def _refresh_existing_retailer_receipt_if_safe(
         "line_count": reparsed.get("line_count"),
     }
 
+def find_existing_ah_pdf_target(engine, receipt_storage_root, *, household_id, external_receipt_id):
+    """Only attach evidence to one intact, exact original receipt.
+
+    The caller must have obtained the external ID from its authenticated AH
+    history. A sanitized filename alone is not proof of receipt identity.
+    No receipt, stock, approval or checkpoint changes are performed.
+    """
+    filename = f"ah-{_safe_external_id(external_receipt_id)}.inhuis-receipt.json"
+    source_id = f"{household_id}-retailer-ah"
+    with engine.connect() as conn:
+        rows = conn.execute(text("""
+            SELECT rr.id, rr.storage_path, rr.sha256_hash
+            FROM raw_receipts rr
+            JOIN receipt_tables rt ON rt.raw_receipt_id=rr.id AND rt.household_id=rr.household_id
+            JOIN receipt_sources rs ON rs.id=rr.source_id AND rs.household_id=rr.household_id
+            WHERE rr.household_id=:household_id AND rr.source_id=:source_id
+              AND rr.original_filename=:filename AND rs.type='retailer_api' AND rs.source_path='ah'
+              AND rr.deleted_at IS NULL AND rt.deleted_at IS NULL
+              AND rr.duplicate_of_raw_receipt_id IS NULL
+              AND COALESCE(rt.workflow_state, 'active')='active'
+            LIMIT 2
+        """), {"household_id": household_id, "source_id": source_id, "filename": filename}).mappings().all()
+    if len(rows) != 1:
+        return None
+    row = rows[0]
+    try:
+        path = Path(str(row["storage_path"]))
+        path.resolve().relative_to(receipt_storage_root.resolve())
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > _MAX_SOURCE_SNAPSHOT_BYTES:
+            return None
+        original = path.read_bytes()
+        if hashlib.sha256(original).hexdigest() != row["sha256_hash"]:
+            return None
+        payload = json.loads(original)
+        if not isinstance(payload, dict) or payload.get("provider") != "ah" or payload.get("external_receipt_id") != external_receipt_id:
+            return None
+        pdf_path = _source_pdf_path(path)
+        if pdf_path.exists() or pdf_path.is_symlink():
+            return None
+        expected_pdf_sha256 = None
+        receipt = payload.get("receipt")
+        if isinstance(receipt, dict) and receipt.get("_ah_pdf_fallback_source") == "authenticated_original_pdf_v1":
+            expected_pdf_sha256 = receipt.get("_ah_pdf_sha256")
+            if (not isinstance(expected_pdf_sha256, str) or len(expected_pdf_sha256) != 64
+                    or any(char not in "0123456789abcdef" for char in expected_pdf_sha256)):
+                return None
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+    return {"raw_receipt_id": str(row["id"]), "source_id": source_id,
+            "filename": filename, "expected_pdf_sha256": expected_pdf_sha256}
+
+
+def attach_existing_ah_pdf(engine, receipt_storage_root, *, household_id, external_receipt_id, pdf_data_url):
+    pdf = _decode_source_pdf_data_url(pdf_data_url)
+    if pdf is None:
+        return "unavailable"
+    target = find_existing_ah_pdf_target(
+        engine, receipt_storage_root, household_id=household_id,
+        external_receipt_id=external_receipt_id,
+    )
+    if target is None:
+        return "storage_failed"
+    expected_hash = target.get("expected_pdf_sha256")
+    if expected_hash is not None and hashlib.sha256(pdf).hexdigest() != expected_hash:
+        # Never attach a regenerated, differing PDF to a recovered receipt.
+        return "storage_failed"
+    try:
+        return "stored" if _store_source_preview(
+            engine, receipt_storage_root, household_id=household_id,
+            snapshot_bytes=pdf, raw_receipt_id=target["raw_receipt_id"],
+            source_id=target["source_id"], filename=target["filename"],
+        ) else "storage_failed"
+    except OSError:
+        return "storage_failed"
+
+
+@contextmanager
+def _ah_receipt_identity_lock(engine, household_id, external_id):
+    if engine.dialect.name != "postgresql":
+        yield
+        return
+    key = int.from_bytes(hashlib.sha256(
+        json.dumps(["inhuis:ah:receipt", household_id, external_id],
+                   separators=(",", ":")).encode()
+    ).digest()[:8], "big", signed=True)
+    with engine.connect() as conn:
+        acquired = bool(conn.execute(text("SELECT pg_try_advisory_lock(:key)"),
+                                     {"key": key}).scalar())
+        if not acquired:
+            raise ValueError("AH-bon wordt al verwerkt; probeer later opnieuw")
+        try:
+            conn.commit()
+            yield
+        finally:
+            try:
+                conn.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": key})
+                conn.commit()
+            except BaseException:
+                conn.invalidate()
+                raise
+
+
+def find_existing_ah_receipt(engine, receipt_storage_root, *, household_id, external_receipt_id):
+    """Match exact, intact source identity within the household, not file hash alone.
+
+    Archived receipts also block reimport. Ambiguous or damaged candidates
+    fail closed; never select a survivor or overwrite user corrections here.
+    """
+    filename = f"ah-{_safe_external_id(external_receipt_id)}.inhuis-receipt.json"
+    with engine.connect() as conn:
+        rows = conn.execute(text("""
+            SELECT rr.id AS raw_receipt_id, rr.storage_path, rr.sha256_hash,
+                   rt.id AS receipt_table_id, rt.parse_status, rt.workflow_state
+            FROM raw_receipts rr
+            LEFT JOIN receipt_tables rt ON rt.raw_receipt_id=rr.id AND rt.household_id=rr.household_id
+            JOIN receipt_sources rs ON rs.id=rr.source_id AND rs.household_id=rr.household_id
+            WHERE rr.household_id=:household_id AND rr.source_id=:source_id
+              AND rr.original_filename=:filename AND rs.type='retailer_api' AND rs.source_path='ah'
+              AND rr.deleted_at IS NULL AND (rt.id IS NULL OR rt.deleted_at IS NULL)
+              AND rr.duplicate_of_raw_receipt_id IS NULL
+            LIMIT 3
+        """), {"household_id": household_id, "source_id": f"{household_id}-retailer-ah",
+                "filename": filename}).mappings().all()
+    matches = []
+    for row in rows:
+        try:
+            path = Path(str(row["storage_path"]))
+            path.resolve().relative_to(receipt_storage_root.resolve())
+            if path.is_symlink() or not path.is_file() or path.stat().st_size > _MAX_SOURCE_SNAPSHOT_BYTES:
+                raise ValueError("invalid source")
+            with path.open("rb") as stream:
+                raw = stream.read(_MAX_SOURCE_SNAPSHOT_BYTES + 1)
+            if len(raw) > _MAX_SOURCE_SNAPSHOT_BYTES or hashlib.sha256(raw).hexdigest() != row["sha256_hash"]:
+                raise ValueError("invalid source")
+            payload = RetailerReceiptEnvelope.model_validate_json(raw)
+            if payload.provider != "ah":
+                raise ValueError("invalid source")
+            if payload.receipt.get("_ah_pdf_fallback_source"):
+                companion = _source_pdf_path(path)
+                if (companion.is_symlink() or not companion.is_file()
+                        or companion.stat().st_size > _MAX_SOURCE_SNAPSHOT_BYTES):
+                    raise ValueError("missing original PDF")
+                pdf = companion.read_bytes()
+                if (not pdf.startswith(b"%PDF-") or not pdf.rstrip().endswith(b"%%EOF")
+                        or hashlib.sha256(pdf).hexdigest() != payload.receipt.get("_ah_pdf_sha256")):
+                    raise ValueError("original PDF integrity mismatch")
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            raise ValueError("AH-bonidentiteit niet veilig vast te stellen") from exc
+        if payload.external_receipt_id == external_receipt_id:
+            matches.append(row)
+    if len(rows) >= 3 or len(matches) > 1:
+        raise ValueError("Meerdere bestaande AH-bonnen vereisen identiteitscontrole")
+    if not matches:
+        return None
+    row = matches[0]
+    if not row.get("receipt_table_id"):
+        raise ValueError("Bestaande AH-bron heeft geen bevestigd bonrecord")
+    return {"raw_receipt_id": str(row["raw_receipt_id"]),
+            "receipt_table_id": str(row["receipt_table_id"]),
+            "duplicate": True, "duplicate_reason": "exact_ah_external_identity",
+            "parse_status": row.get("parse_status"), "workflow_state": row.get("workflow_state")}
+
+
 def import_retailer_receipt(
     engine: Engine,
     receipt_storage_root: Path,
     *,
     household_id: str,
     envelope: RetailerReceiptEnvelope,
+    trusted_ah_pdf_fallback: bool = False,
 ) -> dict[str, Any]:
+    if trusted_ah_pdf_fallback and envelope.provider != "ah":
+        raise ValueError("PDF-terugval is uitsluitend toegestaan voor AH")
     if envelope.provider == "picnic":
         # Contract/normalization is testable, but live account orders are not
         # certified against final Picnic invoices. Do not write Kassa data.
         raise ValueError("Picnic-import naar Kassa wacht op definitieve factuurvalidatie")
     validate_jumbo_receipt_for_import(envelope)
-    sanitized_envelope, snapshot_bytes = _sanitize_envelope_and_snapshot(envelope)
-    source = ensure_retailer_receipt_source(
-        engine,
-        household_id=household_id,
-        provider=envelope.provider,
+    sanitized_envelope, snapshot_bytes = _sanitize_envelope_and_snapshot(
+        envelope, trusted_ah_pdf_fallback=trusted_ah_pdf_fallback,
     )
+    if trusted_ah_pdf_fallback and (
+        not snapshot_bytes or not snapshot_bytes.startswith(b"%PDF-")
+        or sanitized_envelope.receipt.get("_ah_pdf_fallback_source") != "authenticated_original_pdf_v1"
+    ):
+        raise ValueError("Gecontroleerde AH-PDF ontbreekt voor terugvalverwerking")
+    lock = (_ah_receipt_identity_lock(engine, household_id, envelope.external_receipt_id)
+            if envelope.provider == "ah" else nullcontext())
+    with lock:
+        return _import_retailer_receipt_locked(engine, receipt_storage_root,
+            household_id=household_id, sanitized_envelope=sanitized_envelope,
+            snapshot_bytes=snapshot_bytes)
+
+
+def _import_retailer_receipt_locked(engine, receipt_storage_root, *, household_id,
+                                    sanitized_envelope, snapshot_bytes):
+    is_ah = sanitized_envelope.provider == "ah"
+    existing = (find_existing_ah_receipt(engine, receipt_storage_root,
+                    household_id=household_id, external_receipt_id=sanitized_envelope.external_receipt_id)
+                if is_ah else None)
+    source = ({"id": f"{household_id}-retailer-ah"} if existing else
+              ensure_retailer_receipt_source(engine, household_id=household_id,
+                                             provider=sanitized_envelope.provider))
     file_bytes = _stable_envelope_bytes(sanitized_envelope)
     filename = f"{sanitized_envelope.provider}-{_safe_external_id(sanitized_envelope.external_receipt_id)}.inhuis-receipt.json"
-    result = ingest_receipt(
+    result = existing or ingest_receipt(
         engine,
         receipt_storage_root,
         household_id,
@@ -354,7 +606,11 @@ def import_retailer_receipt(
         mime_type=RETAILER_RECEIPT_MIME,
         reject_non_receipt=True,
     )
-    if result.get("duplicate"):
+    if is_ah and result.get("duplicate") and result.get("duplicate_reason") != "exact_ah_external_identity":
+        # The generic content duplicate guard is not proof of AH source identity.
+        # Do not mark a different external receipt as successfully imported.
+        raise ValueError("AH-bon lijkt op een bestaande bon, maar externe identiteit is niet bevestigd")
+    if result.get("duplicate") and not is_ah:
         refreshed = _refresh_existing_retailer_receipt_if_safe(
             engine,
             receipt_storage_root,
@@ -366,16 +622,38 @@ def import_retailer_receipt(
         )
         if refreshed is not None:
             result = refreshed
-    preview_stored = _store_source_preview(
-        engine,
-        receipt_storage_root,
-        raw_receipt_id=result.get("raw_receipt_id"),
-        snapshot_bytes=snapshot_bytes,
+    is_pdf = bool(snapshot_bytes and snapshot_bytes.startswith(b"%PDF-"))
+    try:
+        preview_stored = _store_source_preview(
+            engine,
+            receipt_storage_root,
+            raw_receipt_id=result.get("raw_receipt_id"),
+            snapshot_bytes=snapshot_bytes,
+            household_id=household_id,
+            source_id=source.get("id"),
+            filename=filename,
+        )
+    except OSError:
+        if not (is_ah and is_pdf):
+            raise
+        # The canonical receipt was already imported. Do not retry its
+        # ingestion merely because optional source-document storage failed.
+        preview_stored = False
+    pdf_status = (
+        "stored" if is_pdf and preview_stored else
+        "storage_failed" if is_pdf else "unavailable"
     )
+    if sanitized_envelope.receipt.get("_ah_pdf_fallback_source") and pdf_status != "stored":
+        # A PDF-derived import cannot complete without its original evidence.
+        raise ValueError("Originele AH-PDF kon niet duurzaam worden opgeslagen")
     return {
         **result,
         "provider": sanitized_envelope.provider,
         "external_receipt_id": sanitized_envelope.external_receipt_id,
         "source_id": source.get("id"),
         "source_preview_stored": preview_stored,
+        **({"source_pdf_status": pdf_status} if is_ah else {}),
+        **({"ah_pdf_fallback_review": True}
+           if sanitized_envelope.receipt.get("_ah_pdf_fallback_source") == "authenticated_original_pdf_v1"
+           else {}),
     }

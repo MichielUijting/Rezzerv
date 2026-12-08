@@ -164,7 +164,11 @@ test('L4-02 admin invite -> accept -> permissions -> household switch -> isolati
     await memberPage.goto(new URL(expectedLink).pathname)
     await expect(memberPage.getByTestId('invitation-acceptance-page')).toBeVisible()
     await expect(memberPage.getByTestId('invitation-authenticated-actions')).toBeVisible()
-    await expect(memberPage.getByText(expectedAdminHousehold, { exact: false })).toBeVisible()
+    const invitedHousehold = memberPage.getByTestId('invitation-household-readonly')
+    await expect(invitedHousehold).toBeVisible()
+    await expect(invitedHousehold).toHaveValue(expectedAdminHousehold)
+    await expect(invitedHousehold).not.toBeEditable()
+    await expect(invitedHousehold).toHaveAttribute('aria-readonly', 'true')
 
     const acceptResponsePromise = memberPage.waitForResponse((response) => (
       response.url().includes('/api/household/invitations/accept/')
@@ -236,6 +240,116 @@ test('L4-02 admin invite -> accept -> permissions -> household switch -> isolati
 
     const replay = await memberPage.request.get(`/api/household/invitations/accept/${rawToken}`)
     expect(replay.status()).toBe(409)
+    // A second invitation is accepted by a brand-new account, rather than a
+    // previously registered member. This closes the missing browser chain:
+    // link -> registration -> live cookie -> personal AH/Jumbo/Lidl choice.
+    const invitedEmail = expectedMemberEmail.replace('@', '+invitation-onboarding@')
+    const newInvitationResponsePromise = adminPage.waitForResponse(response => (
+      response.url().includes('/api/household/invitations')
+      && response.request().method() === 'POST'
+    ))
+    await adminPage.getByTestId('household-invitation-submit').click()
+    const newInvitationResponse = await newInvitationResponsePromise
+    expect(newInvitationResponse.status()).toBe(201)
+    const newToken = (await newInvitationResponse.json()).invitation_token
+    expect(newToken).toMatch(/^[A-Za-z0-9_-]{43}$/)
+
+    const invitedContext = await browser.newContext({ baseURL })
+    const invitedPage = await invitedContext.newPage()
+    try {
+      await invitedPage.goto('/uitnodiging/' + newToken)
+      await expect(invitedPage.getByTestId('invitation-register-form')).toBeVisible()
+      await expect(invitedPage.getByTestId('invitation-household-readonly')).toHaveValue(expectedAdminHousehold)
+      await invitedPage.getByTestId('invitation-register-email').fill(invitedEmail)
+      await invitedPage.getByTestId('invitation-register-password').fill(accountPassword)
+      await invitedPage.getByTestId('invitation-register-password-repeat').fill(accountPassword)
+      const registerResponsePromise = invitedPage.waitForResponse(response => (
+        response.url().includes('/api/household/invitations/accept/' + newToken + '/register')
+        && response.request().method() === 'POST'
+      ))
+      await invitedPage.getByTestId('invitation-register-submit').click()
+      const registrationResponse = await registerResponsePromise
+      expect(registrationResponse.status()).toBe(201)
+      expect(await registrationResponse.json()).toMatchObject({
+        store_onboarding_required: true,
+        active_household_id: adminSessionBeforeInvite.active_household_id,
+      })
+      // The GET is real, using the Set-Cookie received by this new browser.
+      const invitationSession = await readSession(invitedPage)
+      expect(invitationSession.email).toBe(invitedEmail.toLowerCase())
+      expect(invitationSession.role).toBe('member')
+      expect(invitationSession.active_household_id).toBe(adminSessionBeforeInvite.active_household_id)
+      await expect(invitedPage).toHaveURL(/\/onboarding\/winkels$/)
+      await expect(invitedPage.getByTestId('store-onboarding-selection')).toBeVisible()
+      await expect(invitedPage.getByTestId('store-onboarding-unavailable')).toHaveCount(0)
+      for (const retailer of ['ah', 'jumbo', 'lidl']) {
+        await expect(invitedPage.getByTestId('onboarding-select-' + retailer)).toBeVisible()
+      }
+      for (const path of [
+        '/api/receipts/retailers/ah/status',
+        '/api/receipts/retailers/lidl/import-window',
+        '/api/receipts/retailers/personal-history/progress?provider=jumbo',
+      ]) {
+        const response = await invitedPage.request.get(path)
+        expect(response.status(), path + ': ' + (await response.text()).slice(0, 300)).toBe(200)
+      }
+      // A reload mid-onboarding keeps the personal store choice available.
+      // No core APIs are mutated directly: this authority uses browser UI only.
+      await invitedPage.getByTestId('onboarding-store-row-lidl').locator('label').click()
+      await expect(invitedPage.getByTestId('onboarding-select-lidl')).toBeChecked()
+      await invitedPage.reload()
+      await expect(invitedPage.getByTestId('store-onboarding-selection')).toBeVisible()
+      // Unconfirmed checkboxes are deliberately local until the user confirms.
+      await expect(invitedPage.getByTestId('onboarding-select-lidl')).not.toBeChecked()
+      const laterResponsePromise = invitedPage.waitForResponse(response => (
+        new URL(response.url()).pathname === '/api/onboarding/stores/selection'
+        && response.request().method() === 'PUT'
+      ))
+      await invitedPage.getByTestId('onboarding-stores-later').click()
+      const laterResponse = await laterResponsePromise
+      expect(laterResponse.status()).toBe(200)
+      expect((await laterResponse.json()).pending).toBe(false)
+      await expect(invitedPage).toHaveURL(/\/home$/)
+      await invitedPage.goto('/onboarding/winkels')
+      await expect(invitedPage).toHaveURL(/\/home$/)
+      // An invited regular member can change just the forecast horizon.
+      const settingsPath = '/api/household/almost-out-settings'
+      const beforeResponse = await invitedPage.request.get(settingsPath)
+      expect(beforeResponse.status()).toBe(200)
+      const before = await beforeResponse.json()
+      expect(before.can_edit_prediction_days).toBe(true)
+      expect(before.is_household_admin).toBe(false)
+      const nextDays = before.prediction_days === 13 ? 14 : 13
+      await invitedPage.goto('/bijna-op')
+      await invitedPage.getByTestId('almost-out-prediction-edit').click()
+      await invitedPage.getByTestId('almost-out-prediction-input').fill(String(nextDays))
+      const saveTerm = invitedPage.waitForResponse(response => (
+        new URL(response.url()).pathname === settingsPath + '/prediction-term'
+        && response.request().method() === 'PATCH'
+      ))
+      await invitedPage.getByTestId('almost-out-prediction-save').click()
+      expect((await saveTerm).status()).toBe(200)
+      await expect(invitedPage.getByTestId('almost-out-prediction-current')).toContainText(nextDays + ' dagen')
+      const after = await (await adminPage.request.get(settingsPath)).json()
+      expect(after).toMatchObject({
+        prediction_days: nextDays, prediction_enabled: before.prediction_enabled,
+        shopping_days: before.shopping_days, policy_mode: before.policy_mode,
+      })
+      // Full settings management remains administrator-only.
+      const forbidden = await invitedPage.request.put(settingsPath, { data: {
+        prediction_days: nextDays, prediction_enabled: before.prediction_enabled,
+        shopping_days: before.shopping_days, policy_mode: before.policy_mode,
+      } })
+      expect(forbidden.status()).toBe(403)
+      await invitedPage.reload()
+      await expect(invitedPage.getByTestId('almost-out-prediction-current')).toContainText(nextDays + ' dagen')
+      await invitedPage.setViewportSize({ width: 390, height: 844 })
+      await expect(invitedPage.getByTestId('almost-out-prediction-edit')).toBeVisible()
+
+    } finally {
+      await invitedContext.close()
+    }
+
     console.log('P0_L4_02_MEMBERSHIP_SWITCH_BROWSER_GREEN')
   } finally {
     await adminContext.close()

@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+import logging
 from pathlib import Path
 from typing import Any
 
 from sqlalchemy.engine import Engine
 
 from app.integrations.retailer_accounts import AHReceiptClient
+from app.services.ah_pdf_fallback import prepare_authenticated_ah_pdf_fallback
 from app.services.retailer_account_secure_store import (
     ah_session_status,
     delete_ah_session,
@@ -16,8 +20,13 @@ from app.services.retailer_account_secure_store import (
     mark_ah_receipts_synced,
     save_ah_session,
     touch_ah_sync,
+    load_ah_pdf_backfill_checkpoint,
+    save_ah_pdf_backfill_checkpoint,
 )
-from app.services.retailer_receipt_import_service import import_retailer_receipt
+from app.services.retailer_receipt_import_service import (
+    import_retailer_receipt, find_existing_ah_pdf_target, attach_existing_ah_pdf,
+    find_existing_ah_receipt,
+)
 
 
 class AHPreImportFailure(Exception):
@@ -40,9 +49,8 @@ def connect_ah_account(
     active_client = client or AHReceiptClient()
     try:
         session = active_client.exchange_code(code_or_redirect)
-        save_ah_session(engine, household_id, session, **({
-            'user_id': user_id, 'new_connection': True,
-        } if user_id is not None else {}))
+        save_ah_session(engine, household_id, session, new_connection=True,
+                        **({'user_id': user_id} if user_id is not None else {}))
         return ah_session_status(engine, household_id, **({"user_id": user_id} if user_id is not None else {}))
     finally:
         if owns_client:
@@ -94,11 +102,32 @@ def count_pending_ah_receipts(
 
 def _safe_ah_import_failure_reason(exc: Exception, stage: str) -> str:
     """Public diagnostic category; never return raw provider/receipt error messages."""
+    message = str(exc).lower() if isinstance(exc, ValueError) else ""
+    if "actieve winkelidentiteit" in message:
+        return "ah_member_identity_conflict"
+    if "bonidentiteit wijkt af" in message:
+        return "ah_receipt_identity_conflict"
+    if any(fragment in message for fragment in (
+        "vereisen identiteitscontrole", "bonidentiteit niet veilig vast te stellen",
+        "geen bevestigd bonrecord",
+    )):
+        return "ah_existing_identity_review"
     if stage != "import":
         return "detail_request_failed"
     if not isinstance(exc, ValueError):
         return "other_import_failure"
-    message = str(exc).lower()
+    if "ah-pdf" in message:
+        # Distinguish source availability, identity, financial and parser
+        # failures without persisting provider payloads or private error text.
+        if "ontbreekt" in message:
+            return "ah_pdf_unavailable"
+        if "niet duurzaam worden opgeslagen" in message:
+            return "ah_pdf_storage_failed"
+        if "bontotaal" in message:
+            return "ah_pdf_total_conflict"
+        if any(term in message for term in ("identiteit", "aankoopdatum", "winkelidentiteit", "conflicterende bronregels")):
+            return "ah_pdf_source_conflict"
+        return "ah_pdf_unverifiable"
     if "geen artikelregels" in message:
         return "missing_article_lines"
     if "geen bruikbaar totaalbedrag" in message:
@@ -142,6 +171,126 @@ def _list_complete_ah_history(client, session, *, on_page=None):
     raise ValueError("AH-historie kon niet volledig worden gelezen")
 
 
+_PDF_BACKFILL_LIMIT = 20
+_PDF_STATUSES = frozenset({"stored", "unavailable", "storage_failed"})
+_LOGGER = logging.getLogger(__name__)
+
+
+def _decode_pdf_backfill_state(raw: str) -> dict:
+    if len(raw) > 1_000_000:
+        raise ValueError("AH PDF-herstelstatus te groot")
+    state = json.loads(raw)
+    if state == {}:
+        return {"offset": 0, "attempts": []}
+    if not isinstance(state, dict) or set(state) != {"offset", "attempts"}:
+        raise ValueError("AH PDF-herstelstatus ongeldig")
+    offset, attempts = state["offset"], state["attempts"]
+    if (type(offset) is not int or not 0 <= offset < AH_INITIAL_HISTORY_MAX_RECEIPTS
+            or offset % AH_INITIAL_HISTORY_PAGE_SIZE
+            or not isinstance(attempts, list) or len(attempts) > AH_INITIAL_HISTORY_MAX_RECEIPTS):
+        raise ValueError("AH PDF-herstelstatus ongeldig")
+    seen = set()
+    for entry in attempts:
+        if not isinstance(entry, dict) or set(entry) != {"key", "status"}:
+            raise ValueError("AH PDF-herstelstatus ongeldig")
+        key, status = entry["key"], entry["status"]
+        if (not isinstance(key, str) or len(key) != 64
+                or any(c not in "0123456789abcdef" for c in key) or key in seen
+                or not isinstance(status, str) or status not in _PDF_STATUSES):
+            raise ValueError("AH PDF-herstelstatus ongeldig")
+        seen.add(key)
+    return state
+
+
+def _pdf_backfill_key(external_id: str) -> str:
+    return hashlib.sha256(external_id.encode("utf-8")).hexdigest()
+
+
+def _run_ah_pdf_backfill(engine, root, *, household_id, user_id, client, session,
+                         summaries, known_ids, full_history, recent_limit):
+    counts = {"stored": 0, "unavailable": 0, "storage_failed": 0}
+    candidates = [item for item in summaries if item.receipt_id in known_ids] if full_history else []
+    if full_history and not candidates:
+        return counts, False
+    scope = {"user_id": user_id} if user_id is not None else {}
+    try:
+        previous, ciphertext = load_ah_pdf_backfill_checkpoint(engine, household_id, session, **scope)
+        state = _decode_pdf_backfill_state(previous)
+
+        def persist():
+            nonlocal previous
+            next_json = json.dumps(state, separators=(",", ":"), sort_keys=True)
+            if next_json != previous:
+                save_ah_pdf_backfill_checkpoint(engine, household_id, previous_json=previous,
+                                                next_json=next_json, ciphertext=ciphertext, **scope)
+                previous = next_json
+
+        if not full_history:
+            # One bounded historical page in addition to the normal recent sync.
+            # Never import old receipts or infer onboarding completion here.
+            offset = state["offset"]
+            if offset == 0 and recent_limit == AH_INITIAL_HISTORY_PAGE_SIZE:
+                candidates = list(summaries)
+            else:
+                session, candidates = client.list_receipts(
+                    session, limit=AH_INITIAL_HISTORY_PAGE_SIZE, offset=offset,
+                )
+                save_ah_session(engine, household_id, session, **scope)
+                current, ciphertext = load_ah_pdf_backfill_checkpoint(engine, household_id, session, **scope)
+                if current != previous:
+                    raise ValueError("AH PDF-herstelstatus tussentijds gewijzigd")
+            if (len(candidates) > AH_INITIAL_HISTORY_PAGE_SIZE
+                    or len({item.receipt_id for item in candidates}) != len(candidates)):
+                raise ValueError("AH PDF-historiepagina niet betrouwbaar")
+        positions = {item["key"]: i for i, item in enumerate(state["attempts"])}
+        ordered = sorted(candidates, key=lambda item: (
+            positions.get(_pdf_backfill_key(item.receipt_id), -1), item.receipt_id,
+        ))
+        for summary in ordered:
+            if sum(counts.values()) >= _PDF_BACKFILL_LIMIT:
+                break
+            try:
+                target = find_existing_ah_pdf_target(
+                    engine, root, household_id=household_id, external_receipt_id=summary.receipt_id,
+                )
+                if target is None:
+                    # Present, ambiguous or absent local identity: no download.
+                    continue
+                document = client.get_original_receipt_pdf(session, summary.receipt_id)
+            except Exception:
+                status = "storage_failed"
+            else:
+                # A changed credential or lost membership blocks attachment.
+                if load_ah_pdf_backfill_checkpoint(engine, household_id, session, **scope) != (previous, ciphertext):
+                    raise ValueError("AH PDF-herstelkoppeling tussentijds gewijzigd")
+                try:
+                    status = attach_existing_ah_pdf(
+                        engine, root, household_id=household_id,
+                        external_receipt_id=summary.receipt_id, pdf_data_url=document,
+                    )
+                except Exception:
+                    status = "storage_failed"
+            if not isinstance(status, str) or status not in _PDF_STATUSES:
+                status = "storage_failed"
+            counts[status] += 1
+            key = _pdf_backfill_key(summary.receipt_id)
+            state["attempts"] = ([entry for entry in state["attempts"] if entry["key"] != key]
+                                 + [{"key": key, "status": status}])[-AH_INITIAL_HISTORY_MAX_RECEIPTS:]
+            # Durable least-recently-attempted ordering survives process restart.
+            persist()
+        if not full_history:
+            next_offset = state["offset"] + AH_INITIAL_HISTORY_PAGE_SIZE
+            state["offset"] = (next_offset if len(candidates) == AH_INITIAL_HISTORY_PAGE_SIZE
+                               and next_offset < AH_INITIAL_HISTORY_MAX_RECEIPTS else 0)
+            persist()
+    except Exception:
+        # Optional recovery must not turn a committed import into a failed one.
+        # Never log account identifiers, provider errors or credential content.
+        _LOGGER.warning("AH original PDF recovery deferred")
+        return counts, True
+    return counts, False
+
+
 def sync_ah_receipts(
     engine: Engine,
     receipt_storage_root: Path,
@@ -152,6 +301,7 @@ def sync_ah_receipts(
     user_id: str | None = None,
     classify_preimport_failures: bool = False,
     full_history: bool = False,
+    repair_history_pdf: bool = False,
 ) -> dict[str, Any]:
     try:
         session = get_ah_session(engine, household_id, **({"user_id": user_id} if user_id is not None else {}))
@@ -188,21 +338,67 @@ def sync_ah_receipts(
         imported: list[dict[str, Any]] = []
         errors: list[dict[str, str]] = []
         completed_ids: set[str] = set()
+        household_known_ids: set[str] = set()
 
         for summary in pending:
-            stage = "details"
+            stage = "import"
             envelope = None
             try:
+                # The authenticated personal list is the sole source of IDs.
+                # A household receipt may already exist even when this owner's
+                # checkpoint is empty. Reuse the exact same identity authority
+                # as ingestion; ambiguous evidence remains a retryable failure.
+                try:
+                    existing = find_existing_ah_receipt(
+                        engine, receipt_storage_root, household_id=household_id,
+                        external_receipt_id=summary.receipt_id,
+                    )
+                except ValueError:
+                    # An earlier PDF import can have committed its source JSON
+                    # just before an interrupted companion-PDF write. Repair
+                    # only an exact intact source from this authenticated list,
+                    # never a damaged or ambiguous receipt.
+                    target = find_existing_ah_pdf_target(
+                        engine, receipt_storage_root, household_id=household_id,
+                        external_receipt_id=summary.receipt_id,
+                    )
+                    if target is None:
+                        raise
+                    document = active_client.get_original_receipt_pdf(session, summary.receipt_id)
+                    if attach_existing_ah_pdf(
+                        engine, receipt_storage_root, household_id=household_id,
+                        external_receipt_id=summary.receipt_id, pdf_data_url=document,
+                    ) != "stored":
+                        raise
+                    existing = find_existing_ah_receipt(
+                        engine, receipt_storage_root, household_id=household_id,
+                        external_receipt_id=summary.receipt_id,
+                    )
+                if existing is not None:
+                    household_known_ids.add(summary.receipt_id)
+                    completed_ids.add(summary.receipt_id)
+                    continue
+                stage = "details"
                 session, envelope = active_client.get_receipt_envelope(session, summary)
                 save_ah_session(engine, household_id, session, **({'user_id': user_id} if user_id is not None else {}))
                 stage = "import"
+                needs_pdf = not (
+                    isinstance(envelope.receipt.get("products"), list)
+                    and any(isinstance(item, dict) for item in envelope.receipt["products"])
+                )
+                if needs_pdf:
+                    envelope = prepare_authenticated_ah_pdf_fallback(envelope, summary)
                 result = import_retailer_receipt(
                     engine,
                     receipt_storage_root,
                     household_id=household_id,
                     envelope=envelope,
+                    **({"trusted_ah_pdf_fallback": True} if needs_pdf else {}),
                 )
                 completed_ids.add(envelope.external_receipt_id)
+                if result.get("duplicate_reason") == "exact_ah_external_identity":
+                    household_known_ids.add(summary.receipt_id)
+                    continue
                 imported.append(
                     {
                         "external_receipt_id": envelope.external_receipt_id,
@@ -225,18 +421,32 @@ def sync_ah_receipts(
                             envelope.receipt.get("_ah_structure_diagnostic")
                             if stage == "import"
                             and envelope is not None
-                            and _safe_ah_import_failure_reason(exc, stage) == "missing_article_lines"
+                            and _safe_ah_import_failure_reason(exc, stage) in {
+                                "missing_article_lines", "ah_pdf_unavailable", "ah_pdf_storage_failed",
+                                "ah_pdf_total_conflict", "ah_pdf_source_conflict", "ah_pdf_unverifiable",
+                            }
                             else None
                         ),
                     }
                 )
+
+        # Original-document recovery only; no reparse, stock or approval writes.
+        pdf_backfill = {"stored": 0, "unavailable": 0, "storage_failed": 0}
+        pdf_backfill_deferred = False
+        if full_history or repair_history_pdf:
+            pdf_backfill, pdf_backfill_deferred = _run_ah_pdf_backfill(
+                engine, receipt_storage_root, household_id=household_id, user_id=user_id,
+                client=active_client, session=session, summaries=summaries,
+                known_ids=known_ids | household_known_ids, full_history=full_history,
+                recent_limit=limit,
+            )
 
         if completed_ids:
             mark_ah_receipts_synced(engine, household_id, completed_ids, **({'user_id': user_id} if user_id is not None else {}))
         else:
             touch_ah_sync(engine, household_id, **({"user_id": user_id} if user_id is not None else {}))
 
-        if user_id is not None and full_history and not errors and len(imported) == len(pending):
+        if user_id is not None and full_history and not errors and len(completed_ids) == len(pending):
             from app.services.store_onboarding_progress_service import confirm_personal_ah_sync
             with engine.begin() as conn:
                 confirm_personal_ah_sync(conn, household_id, user_id)
@@ -244,11 +454,14 @@ def sync_ah_receipts(
         return {
             "provider": "ah",
             "receipts_found": len(summaries),
-            "receipts_new": len(pending),
-            "receipts_skipped_known": len(summaries) - len(pending),
+            "receipts_new": len(pending) - len(household_known_ids),
+            "receipts_skipped_known": len(summaries) - len(pending) + len(household_known_ids),
+            "receipts_skipped_household_known": len(household_known_ids),
             "receipts_processed": len(imported),
             "receipts_failed": len(errors),
             "receipts": imported,
+            "source_pdf_backfill": pdf_backfill,
+            "source_pdf_backfill_deferred": pdf_backfill_deferred,
             "errors": errors,
             "persistence": "encrypted_database",
             "last_sync_at": ah_session_status(engine, household_id, **({"user_id": user_id} if user_id is not None else {})).get("last_sync_at"),

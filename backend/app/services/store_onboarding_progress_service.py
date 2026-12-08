@@ -126,6 +126,18 @@ def _personal_ah_sync_key(user_id: str) -> str:
     return _personal_key(user_id) + ":ah_sync_complete"
 
 
+def personal_ah_sync_confirmed(conn, household_id, user_id):
+    return conn.execute(text("""
+        SELECT 1 FROM personal_retailer_account_credentials c
+        JOIN household_settings s ON s.household_id=c.household_id
+          AND s.setting_key=:setting_key AND s.setting_value='true'
+          AND s.updated_at >= c.created_at
+        WHERE c.household_id=:household_id AND c.user_id=:user_id
+          AND c.provider='ah' LIMIT 1
+    """), {"household_id": household_id, "user_id": user_id,
+           "setting_key": _personal_ah_sync_key(user_id)}).scalar_one_or_none() is not None
+
+
 def confirm_personal_ah_sync(conn, household_id: str, user_id: str) -> None:
     """Persist proof only after a complete, successful server-side AH scan.
 

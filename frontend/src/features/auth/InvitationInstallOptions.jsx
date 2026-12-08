@@ -73,39 +73,43 @@ export default function InvitationInstallOptions({ encodedToken }) {
   }
 
   return (
-    <section data-testid="invitation-install-options" aria-label="Inhuis installeren" style={{ display: 'grid', gap: 8, marginBottom: 16 }}>
+    <section data-testid="invitation-install-options" aria-label="Inhuis installeren" style={{ display: 'grid', gap: 8, marginBottom: 12 }}>
       {installed || nativeShell ? (
-        <p data-testid="invitation-already-installed">Je gebruikt de geïnstalleerde Inhuis-app.</p>
+        <p data-testid="invitation-already-installed" style={{ margin: 0 }}>Je gebruikt de geïnstalleerde Inhuis-app.</p>
+      ) : !window.isSecureContext ? (
+        <p data-testid="invitation-install-insecure" style={{ margin: 0 }}>
+          Installeren vereist de beveiligde Inhuis-link. Je kunt hier verder in de browser.
+        </p>
       ) : (
         <>
-          <p style={{ margin: 0 }}>
-            Je kunt Inhuis op je apparaat installeren of direct in de browser gebruiken. Installeren vereist jouw toestemming.
-          </p>
-          {!prepared && window.isSecureContext ? (
-            <Button type="button" onClick={prepareInstallation} disabled={installPending} data-testid="invitation-prepare-install">
-              {installPending ? 'Bezig…' : 'Installatie voorbereiden'}
-            </Button>
-          ) : null}
-          {prepareError ? <p>Installatieoverdracht kon niet worden voorbereid. Probeer opnieuw of ga hier verder.</p> : null}
-          {prepared && installPrompt ? (
+          {!prepared ? (
+            <>
+              <Button type="button" onClick={prepareInstallation} disabled={installPending} data-testid="invitation-prepare-install">
+                {installPending ? 'Bezig…' : 'Inhuis installeren'}
+              </Button>
+              <p style={{ margin: 0 }}>Of ga hieronder direct verder in de browser.</p>
+            </>
+          ) : installPrompt ? (
             <Button type="button" onClick={requestInstallation} disabled={installPending} data-testid="invitation-install-button">
-              {installPending ? 'Installatie openen…' : 'Inhuis installeren'}
+              {installPending ? 'Installatie openen…' : 'Installatie bevestigen'}
             </Button>
           ) : isAppleMobile ? (
-            <p data-testid="invitation-install-manual">
-              Op iPhone of iPad: open de link in Safari en kies Deel → Zet op beginscherm.
+            <p data-testid="invitation-install-manual" style={{ margin: 0 }}>
+              Open deze link in Safari en kies Deel → Zet op beginscherm.
               De toekomstige native iOS-app is nog niet beschikbaar via deze link.
             </p>
           ) : (
-            <p data-testid="invitation-install-manual">
-              Geen installatieknop zichtbaar? Kies in Chrome of Edge het browsermenu en daarna App installeren,
-              of op Android Toevoegen aan startscherm. Dit vereist een bereikbare beveiligde Inhuis-website.
+            <p data-testid="invitation-install-manual" style={{ margin: 0 }}>
+              Kies App installeren of Toevoegen aan startscherm in het browsermenu.
             </p>
           )}
-          <p style={{ margin: 0 }}>
-            {prepared ? 'Open Inhuis binnen 15 minuten na installatie. De uitnodiging wordt hervat als de browser de beveiligde gegevens deelt.' : 'Bereid de installatie voor om de uitnodiging bij de eerste start te hervatten.'}
-            {' '}Als het platform geen gegevens deelt, open de oorspronkelijke uitnodigingslink opnieuw. Voor de Android-testapp kun je de link ook in het beveiligde startscherm plakken.
-          </p>
+          {prepareError ? <p role="status" style={{ margin: 0 }}>Installatieoverdracht niet gelukt. Probeer opnieuw of ga hieronder verder.</p> : null}
+          {prepared ? (
+            <p data-testid="invitation-install-resume-hint" style={{ margin: 0 }}>
+              Open Inhuis binnen 15 minuten. Wordt de uitnodiging niet hervat? Open de oorspronkelijke link opnieuw.
+              Voor de Android-testapp kun je de link ook in het beveiligde startscherm plakken.
+            </p>
+          ) : null}
         </>
       )}
     </section>

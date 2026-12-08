@@ -131,7 +131,8 @@ def _decimal(value: Any) -> Decimal | None:
             cleaned = cleaned.replace(",", ".")
         value = cleaned
     try:
-        return Decimal(str(value))
+        number = Decimal(str(value))
+        return number if number.is_finite() else None
     except (InvalidOperation, ValueError, TypeError):
         return None
 
@@ -298,6 +299,8 @@ def _line_type(item: dict[str, Any]) -> str:
         return "loyalty"
     if raw in {"payment", "betaling"}:
         return "payment"
+    if raw == "fee":
+        return "fee"
     if raw in {"tax", "vat", "btw"}:
         return "tax"
     if raw in {"total", "totaal", "subtotal", "subtotaal"}:
@@ -305,7 +308,7 @@ def _line_type(item: dict[str, Any]) -> str:
     return "product"
 
 
-def _normalize_line(item: dict[str, Any], index: int, *, provider: str = "") -> ReceiptLineV1:
+def _normalize_line(item: dict[str, Any], index: int, *, provider: str = "", pdf_fallback: bool = False) -> ReceiptLineV1:
     product = _mapping(_first(item, "product", "article", "item"))
     label = (
         _first(item, "description", "name", "productName", "title", "label", "text")
@@ -332,9 +335,12 @@ def _normalize_line(item: dict[str, Any], index: int, *, provider: str = "") -> 
                 unit_price = embedded_unit if embedded_unit is not None else embedded_total
             if line_total is None:
                 line_total = embedded_total
-    if quantity is None:
+    if quantity is None and not pdf_fallback and not (provider == "ah" and _line_type(item) != "product"):
+        # Legacy retailer API normalization has a documented 1-piece default.
+        # An original PDF does not prove that default: retain an unknown
+        # quantity instead of fabricating it, notably on financial rows.
         quantity = Decimal("1")
-    if line_total is None and unit_price is not None:
+    if line_total is None and unit_price is not None and quantity is not None and provider != "ah":
         line_total = unit_price * quantity
 
     discount = _decimal(_first(item, "discount_amount", "discountAmount", "discount", "priceDiscount"))
@@ -436,6 +442,12 @@ def normalize_retailer_receipt(
 ) -> CanonicalReceiptV1:
     payload = envelope.receipt
     raw_lines = _line_candidates(payload)
+    pdf_fallback = envelope.provider == "ah" and payload.get("_ah_pdf_fallback_source") == "authenticated_original_pdf_v1"
+    if pdf_fallback:
+        # Another observation of the SAME authenticated external receipt.
+        if raw_lines or not isinstance(payload.get("_ah_pdf_fallback_lines"), list):
+            raise ValueError("AH-PDF-terugval heeft conflicterende bronregels")
+        raw_lines = payload["_ah_pdf_fallback_lines"]
     if not raw_lines:
         raise ValueError("Digitale kassabon bevat geen artikelregels")
     if envelope.provider == "lidl":
@@ -445,7 +457,59 @@ def normalize_retailer_receipt(
     for item in raw_lines:
         if parse_weight_detail(_first(item, 'raw_text', 'rawText', 'text', 'label', 'name', 'description', 'productName', 'title')):
             item['_inhuis_unresolved_weight_detail'] = True
-    lines = [_normalize_line(item, index, provider=envelope.provider) for index, item in enumerate(raw_lines, start=1)]
+    ah_missing_product_fields = 0
+    ah_financial_conflicts = []
+    if envelope.provider == "ah":
+        for item in raw_lines:
+            if _line_type(item) == "product" and (
+                not str(_first(item, "description", "name", "productName", "title", "label", "text")
+                        or _first(_mapping(_first(item, "product", "article", "item")), "description", "name", "title", "label") or "").strip()
+                or _decimal(_first(item, "quantity", "count", "qty", "units")) is None
+            ):
+                ah_missing_product_fields += 1
+        # Separate representations of the same financial component are not
+        # additive. Compare aggregates rather than guessing line identities.
+        if not pdf_fallback:
+            for key, label, kind in (("deposit", "Statiegeld", "deposit"),
+                                     ("packageTax", "Verpakkingsheffing", "fee")):
+                components = []
+                for item in raw_lines:
+                    if _line_type(item) != "product" or item.get(key) is None:
+                        continue
+                    amount = _decimal(item[key])
+                    if amount is None:
+                        ah_financial_conflicts.append(key)
+                    elif amount != 0:
+                        components.append(amount)
+                explicit = [item for item in raw_lines if _line_type(item) == kind]
+                if components and explicit:
+                    amounts = [_decimal(_first(item, "line_total", "lineTotal", "totalPrice", "total", "amount", "finalPrice"))
+                               for item in explicit]
+                    if any(amount is None for amount in amounts) or sum(components) != sum(amounts):
+                        ah_financial_conflicts.append(key)
+                    # Preserve explicit rows; never duplicate ambiguous money.
+                elif components:
+                    raw_lines.extend({"name": label, "lineType": kind, "lineTotal": amount}
+                                     for amount in components)
+        stamps = _mapping(payload.get("stamps"))
+        stamp_amount = _decimal(stamps.get("amount"))
+        explicit_stamps = [item for item in raw_lines if _line_type(item) == "loyalty"]
+        if stamps.get("amount") is not None and stamp_amount is None:
+            ah_financial_conflicts.append("stamps")
+        if stamp_amount is not None and explicit_stamps:
+            amounts = [_decimal(_first(item, "line_total", "lineTotal", "totalPrice", "total", "amount", "finalPrice"))
+                       for item in explicit_stamps]
+            if any(amount is None for amount in amounts) or sum(amounts) != stamp_amount:
+                ah_financial_conflicts.append("stamps")
+        elif stamp_amount is not None and stamp_amount != 0:
+            count = _decimal(stamps.get("quantity"))
+            raw_lines.append({"name": "Koopzegels", "lineType": "loyalty",
+                              "quantity": count, "lineTotal": stamp_amount,
+                              "unitPrice": stamp_amount / count if count and count > 0 else None})
+    lines = [
+        _normalize_line(item, index, provider=envelope.provider, pdf_fallback=pdf_fallback)
+        for index, item in enumerate(raw_lines, start=1)
+    ]
     grand_total = _total(payload, lines)
 
     purchase_value = _nested_first(
@@ -484,6 +548,9 @@ def normalize_retailer_receipt(
 
     missing_line_totals = sum(1 for line in lines if line.line_total is None)
     warnings: list[dict[str, Any]] = []
+    if ah_missing_product_fields:
+        warnings.append({"code": "AH_PRODUCT_FIELDS_MISSING", "count": ah_missing_product_fields,
+                         "message": "AH-artikelnaam of hoeveelheid ontbreekt in de bron."})
     if any(item.get('_inhuis_unresolved_weight_detail') for item in raw_lines):
         warnings.append({'code': 'UNRESOLVED_WEIGHT_DETAIL', 'message': 'Een gewichtsregel kon niet veilig aan het artikel worden gekoppeld.'})
     if missing_line_totals:
@@ -505,18 +572,73 @@ def normalize_retailer_receipt(
     # AH discounts may be exposed separately from the product amounts. Both
     # gross and already-discounted product totals are accepted; a discrepancy
     # is reviewable rather than silently changing financial or stock lines.
+    if pdf_fallback:
+        warnings.append({
+            "code": "AH_PDF_FALLBACK_REVIEW_REQUIRED",
+            "message": "Artikelregels uit de originele AH-PDF vereisen controle.",
+        })
+    if envelope.provider == "ah":
+        # A refund is a settlement fact, not a purchased product or a discount.
+        # Its relationship to physical returns is not established by the AH
+        # amount alone. Retain the source payload and require review rather
+        # than treating a return receipt as an ordinary approved purchase.
+        refund = payload.get("returnPayment")
+        if refund is not None:
+            refund_amount = _decimal(_mapping(refund).get("amount"))
+            if refund_amount is None or refund_amount != 0:
+                warnings.append({
+                    "code": "AH_RETURN_PAYMENT_REVIEW_REQUIRED",
+                    "message": "AH-retourbetaling vereist controle van de oorspronkelijke aankoop.",
+                })
+    if envelope.provider == "ah" and ah_financial_conflicts:
+        warnings.append({"code": "AH_TOTAL_RECONCILIATION_REQUIRED",
+                         "message": "AH bevat conflicterende financiële broncomponenten."})
     if envelope.provider == "ah" and not missing_line_totals:
+        detail_total = _decimal(payload.get("total"))
+        if detail_total is not None and abs(detail_total - grand_total) > Decimal("0.01"):
+            warnings.append({"code": "AH_TOTAL_SOURCE_CONFLICT", "message": "AH-bondetails en bonoverzicht verschillen."})
         product_total = sum(
             (line.line_total for line in lines
-             if line.line_type in {"product", "deposit"} and line.line_total is not None),
+             if line.line_type in {"product", "deposit", "loyalty", "fee"} and line.line_total is not None),
             Decimal("0"),
         )
-        applied_discount = abs(discount_total) if discount_total is not None else Decimal("0")
-        difference = min(
-            abs(product_total - grand_total),
-            abs(product_total - applied_discount - grand_total),
-        )
-        if difference > Decimal("0.01"):
+        # The discount header, detail list and explicit discount rows may be
+        # alternate observations of the same amount, not independent charges.
+        tolerance = Decimal("0.01")
+        detail_rows = payload.get("discounts")
+        detail_amounts = ([_decimal(row.get("amount")) if isinstance(row, dict) else None
+                           for row in detail_rows] if isinstance(detail_rows, list) else [])
+        explicit_amounts = [line.line_total for line in lines if line.line_type == "discount"]
+        observed_discounts = []
+        invalid_discount = False
+        for amounts in (detail_amounts, explicit_amounts):
+            if amounts:
+                if any(amount is None for amount in amounts):
+                    invalid_discount = True
+                else:
+                    # Mixed signs can denote reversals; do not assume abs per row.
+                    observed_discounts.append(abs(sum(amounts)))
+        if discount_total is not None:
+            observed_discounts.append(abs(discount_total))
+        if observed_discounts and max(observed_discounts) - min(observed_discounts) > tolerance:
+            invalid_discount = True
+        applied_discount = observed_discounts[-1] if observed_discounts else Decimal("0")
+        if discount_total is None and observed_discounts and not invalid_discount:
+            discount_total = applied_discount
+
+        # Explicit subtotal evidence constrains the gross/net interpretation.
+        # Without it, an exact gross calculation can still be checked against
+        # the stated discount, but an unexplained already-net amount requires review.
+        source_subtotal = _decimal(_mapping(payload.get("subtotalProducts")).get("amount"))
+        physical_total = sum((line.line_total for line in lines if line.line_type == "product"), Decimal("0"))
+        gross_matches = abs(product_total - applied_discount - grand_total) <= tolerance
+        net_matches = abs(product_total - grand_total) <= tolerance
+        if source_subtotal is not None:
+            gross_matches = gross_matches and abs(physical_total - source_subtotal) <= tolerance
+            net_matches = net_matches and abs(physical_total + applied_discount - source_subtotal) <= tolerance
+        elif applied_discount:
+            net_matches = False
+        if invalid_discount or not (gross_matches or net_matches):
             warnings.append({
                 "code": "AH_TOTAL_RECONCILIATION_REQUIRED",
                 "message": "Artikelregels, kortingen en AH-bontotaal sluiten niet op elkaar aan.",

@@ -115,3 +115,57 @@ def test_zero_quantity_baseline_has_no_stock_row_to_remove():
                 baseline=zero, cutoff=date(2026, 11, 20),
             )
     assert all("DELETE" not in sql for sql, _ in conn.events)
+
+
+def test_incomplete_historical_source_stops_before_any_repair_or_write():
+    conn = object()
+    with patch.object(writer, "_locked_cutover", return_value=date(2026, 11, 20)), \
+         patch.object(writer, "load_automatic_historical_stock",
+                      return_value={"status": "source_limit_reached"}) as preflight, \
+         patch.object(writer, "_prepare_historical_article_links") as repair, \
+         patch.object(writer, "_owned_baselines") as baselines, \
+         patch("app.services.household_onboarding_service.ensure_store_onboarding_prediction_defaults_if_missing") as defaults:
+        outcome = writer.refresh_automatic_historical_stock(conn, household_id="home-1")
+    assert outcome["status"] == "not_ready"
+    assert outcome["source_status"] == "source_limit_reached"
+    preflight.assert_called_once_with(conn, household_id="home-1")
+    repair.assert_not_called()
+    baselines.assert_not_called()
+    defaults.assert_not_called()
+
+
+def test_source_becoming_incomplete_after_repair_aborts_outer_transaction():
+    conn = object()
+    with patch.object(writer, "_locked_cutover", return_value=date(2026, 11, 20)), \
+         patch.object(writer, "load_automatic_historical_stock",
+                      side_effect=[{"status": "calculated"}, {"status": "source_limit_reached"}]), \
+         patch.object(writer, "_prepare_historical_article_links") as repair, \
+         patch("app.services.household_onboarding_service.ensure_store_onboarding_prediction_defaults_if_missing"):
+        with pytest.raises(ValueError, match="transactie afgebroken"):
+            writer.refresh_automatic_historical_stock(conn, household_id="home-1")
+    repair.assert_called_once()
+
+
+def test_expiring_historical_member_preserves_stock_when_confirmed_synonym_has_current_history():
+    conn = object()
+    calculated = {
+        "status": "calculated", "quantities": {},
+        "source_fingerprint": "a" * 64, "synonym_groups": {},
+    }
+    with patch.object(writer, "_locked_cutover", return_value=date(2026, 11, 20)), \
+         patch.object(writer, "load_automatic_historical_stock", return_value=calculated), \
+         patch.object(writer, "_prepare_historical_article_links"), \
+         patch("app.services.household_onboarding_service.ensure_store_onboarding_prediction_defaults_if_missing"), \
+         patch("app.services.historical_household_duplicate_repair.repair_proven_historical_household_duplicates", return_value={"merged": 0}), \
+         patch("app.services.household_consumable_review.fill_unknown_catalog_consumables", return_value=0), \
+         patch.object(writer, "_owned_baselines", return_value={"ha-1": BASELINE}), \
+         patch.object(writer, "ensure_locationless_inventory_identity_guard"), \
+         patch.object(writer, "confirmed_household_synonym_group", return_value=("ha-1", "ha-2")), \
+         patch.object(writer, "_block_existing_business_history", return_value=True) as blocked, \
+         patch.object(writer, "_expire_unreferenced_owned_baseline") as expire, \
+         patch.object(writer, "_sync_historical_purchase_cadences", return_value={}):
+        report = writer.refresh_automatic_historical_stock(conn, household_id="home-1")
+    blocked.assert_called_once_with(conn, "home-1", ("ha-1", "ha-2"))
+    expire.assert_not_called()
+    assert report["skipped"] == 1
+    assert report["expired"] == 0

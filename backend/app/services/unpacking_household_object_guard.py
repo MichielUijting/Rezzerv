@@ -129,6 +129,12 @@ def install_unpacking_household_object_guard(main_module) -> None:
 
     @app.middleware("http")
     async def unpacking_household_object_guard(request, call_next):
+        # Unrelated requests never resolve a purchase-import object. Avoid
+        # checking out a database connection on the event loop for every AH
+        # status request, static asset and other unrelated endpoint.
+        path = request.url.path.strip()
+        if not (_LINE_PATH.match(path) or _BATCH_PATH.match(path)):
+            return await call_next(request)
         try:
             with main_module.engine.begin() as conn:
                 authorize_purchase_import_request(

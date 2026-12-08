@@ -87,6 +87,25 @@ def canonical_to_receipt_parse_result(value: CanonicalReceiptV1) -> ReceiptParse
         lines.append(legacy_line)
 
     parser_diagnostics = getattr(value, "_legacy_parser_diagnostics", None)
+    if value.provider is not None and value.provider.code == "retailer-ah":
+        parser_diagnostics = dict(parser_diagnostics or summarize_lines_parser_diagnostics(lines))
+        parser_diagnostics["ah_financial_source"] = True
+        parser_diagnostics["ah_pdf_fallback_review"] = any(
+            isinstance(item, dict) and item.get("code") == "AH_PDF_FALLBACK_REVIEW_REQUIRED"
+            for item in receipt.warnings
+        )
+        # Preserve source quality at the legacy boundary; no financial acceptance
+        # based on a contradictory canonical warning.
+        parser_diagnostics["ah_financial_review"] = bool(value.quality is None or value.quality.requires_review)
+        allowed = {"AH_PRODUCT_FIELDS_MISSING", "MISSING_LINE_TOTAL", "UNRESOLVED_WEIGHT_DETAIL",
+                   "AH_RETURN_PAYMENT_REVIEW_REQUIRED", "AH_TOTAL_SOURCE_CONFLICT",
+                   "AH_TOTAL_RECONCILIATION_REQUIRED",
+                   "AH_PDF_FALLBACK_REVIEW_REQUIRED"}
+        parser_diagnostics["ah_review_reasons"] = sorted({
+            item.get("code") if isinstance(item.get("code"), str) and item["code"] in allowed
+            else "OTHER_REVIEW"
+            for item in receipt.warnings if isinstance(item, dict)
+        })
     canonical_parse_status = "review_needed"
     if value.quality is not None and value.quality.requires_review is False:
         canonical_parse_status = "approved"
@@ -99,7 +118,12 @@ def canonical_to_receipt_parse_result(value: CanonicalReceiptV1) -> ReceiptParse
         store_branch=receipt.store.branch_name,
         purchase_at=_purchase_at_from_canonical(value),
         total_amount=_to_decimal(receipt.totals.grand_total),
-        discount_total=_to_decimal(receipt.totals.discount_total),
+        # Persist the legacy signed discount convention for AH as well; the
+        # receipt status authority and review recomputation consume this value.
+        discount_total=(-abs(_to_decimal(receipt.totals.discount_total))
+                        if value.provider is not None and value.provider.code == "retailer-ah"
+                        and receipt.totals.discount_total is not None
+                        else _to_decimal(receipt.totals.discount_total)),
         currency=receipt.transaction.currency or "EUR",
         lines=lines,
         parser_diagnostics=parser_diagnostics or summarize_lines_parser_diagnostics(lines),

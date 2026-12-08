@@ -35,9 +35,10 @@ import ImportProgress from './ImportProgress.jsx'
 import StoreOnboardingSelection from '../onboarding/StoreOnboardingSelection.jsx'
 import {
   fetchStoreOnboardingProgress, saveStoreOnboardingSelection,
-  saveStoreOnboardingResult, nextStoreForOnboarding, skipStoreForOnboarding, awaitPersonalHistoryCompletion,
+  saveStoreOnboardingResult, nextStoreForOnboarding, skipStoreForOnboarding, awaitPersonalHistoryCompletion, findResumablePersonalHistory,
 } from '../onboarding/onboardingStoreConnections.js'
 import HistoricalImportProgress from './HistoricalImportProgress.jsx'
+import AhImportOutcome, { AH_REASON_LABELS, AH_SOURCE_DIAGNOSTIC_LABELS } from './AhImportOutcome.jsx'
 import { hasPendingHistoryWork } from './historicalImportStatusModel.js'
 import RetailerBookmarkletHelp from './RetailerBookmarkletHelp.jsx'
 import { detectMobileRetailerEnvironment } from './retailerMobileEnvironment.js'
@@ -68,7 +69,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
   const [storeOnboardingBusy, setStoreOnboardingBusy] = useState(false)
   const [personalImportWaiting, setPersonalImportWaiting] = useState(false)
   const lidlOnboardingQueueIdRef = useRef(null)
-  const resumedPersonalRunRef = useRef('')
+  const resumedPersonalRunRef = useRef(new Set())
   const lastStoreAttemptRef = useRef('')
   const nativeAutoOpenedRef = useRef('')
   const [connectionHelpOpen, setConnectionHelpOpen] = useState(() => new URLSearchParams(window.location.search).has('ah'))
@@ -215,7 +216,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       renderCell: row => (
         <span
           data-testid={`receipt-connection-updated-${row.providerCode}`}
-          title={row.isDefaultImportDate ? 'Nog geen bonnen verwerkt. Startdatum voor de eerste keer ophalen.' : undefined}
+          title={row.isDefaultImportDate ? 'Nog geen bevestigde importdatum. De historische startdatum staat bij de importperiode.' : undefined}
         >
           {row.lastSyncLabel}
         </span>
@@ -309,6 +310,12 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
     setIsLoading(true)
     setError('')
     try {
+      if (onboardingMode) {
+        // Fetch the persisted personal selection first. An unrelated retailer
+        // status failure may not be presented as an inactive onboarding.
+        const progress = await fetchStoreOnboardingProgress()
+        setStoreOnboarding(previous => previous ?? progress)
+      }
       const householdData = await fetchJson('/api/household')
       const [providerData, connectionData] = await Promise.all([
         fetchJson('/api/store-providers'),
@@ -318,11 +325,6 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       setProviders(providerData)
       setConnections(connectionData)
       await loadAhStatus()
-      if (onboardingMode) {
-        const progress = await fetchStoreOnboardingProgress()
-        // Keep a newer OAuth/browser result when the initial fetch races it.
-        setStoreOnboarding(previous => previous ?? progress)
-      }
       const windowData = await fetchJson('/api/receipts/retailers/lidl/import-window')
       setLidlWindow(windowData)
       setLidlFrom(windowData.configured_from_date || windowData.from_date || '')
@@ -351,6 +353,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         // A confirmed AH account is not proof that its historical receipts
         // were successfully synchronized. Attempt the initial sync now.
         const synced = await syncAhReceipts()
+        if (synced === null || synced === undefined) return false
         if (!synced) result = 'failed'
       }
       if (storeOnboarding?.personal && ['jumbo', 'lidl'].includes(provider) &&
@@ -417,22 +420,19 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
   useEffect(() => {
     if (!onboardingMode || !storeOnboarding?.personal || !storeOnboarding.pending ||
         activeProvider || personalImportWaiting || storeOnboardingBusy) return undefined
-    const unfinished = (storeOnboarding.selected || []).find(code =>
-      ['jumbo', 'lidl'].includes(code) && !['success', 'empty'].includes(storeOnboarding.results?.[code]))
-    if (!unfinished) return undefined
     let cancelled = false
     async function resumeConfirmedHistory() {
       try {
-        const progress = await fetchJson('/api/receipts/retailers/personal-history/progress?provider=' +
-          encodeURIComponent(unfinished))
-        if (cancelled || progress?.scan_complete !== true || !progress?.run_id) return
-        const key = unfinished + ':' + progress.run_id
-        if (resumedPersonalRunRef.current === key) return
-        resumedPersonalRunRef.current = key
-        await markOnboardingStoreResult(unfinished, progress.total > 0 ? 'success' : 'empty',
+        const saved = await findResumablePersonalHistory(storeOnboarding, {
+          skipped: resumedPersonalRunRef.current,
+        })
+        if (cancelled || !saved) return
+        const { provider, progress, key } = saved
+        resumedPersonalRunRef.current.add(key)
+        await markOnboardingStoreResult(provider, progress.total > 0 ? 'success' : 'empty',
           progress.queue_id, progress.run_id)
       } catch {
-        // The user can retry using the saved import state after a read failure.
+        // Explicit retry checks the durable run again before opening a shop.
       }
     }
     void resumeConfirmedHistory()
@@ -541,7 +541,18 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       const confirmed = await saveStoreOnboardingSelection(selected)
       setStoreOnboarding(confirmed)
       setPendingStoreSelection(null)
-      launchConfirmedOnboardingStore(confirmed, preparedPromise)
+      // Explicit retry must check every unfinished personal store before
+      // launching a new retailer session. Never overwrite a completed scan
+      // whose Kassa processing or result acknowledgement was interrupted.
+      const saved = await findResumablePersonalHistory(confirmed)
+      if (saved) {
+        const { provider, progress, key } = saved
+        resumedPersonalRunRef.current.add(key)
+        await markOnboardingStoreResult(provider, progress.total > 0 ? 'success' : 'empty',
+          progress.queue_id, progress.run_id)
+      } else {
+        launchConfirmedOnboardingStore(confirmed, preparedPromise)
+      }
     } catch (err) {
       // Retain every local checkbox for an explicit retry of the same selection.
       showFeedback({
@@ -1532,77 +1543,85 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
     }
   }
 
-  async function syncAhReceipts() {
+  async function recoverAhOnboardingProof() {
+    // Read-only recovery: a lost response must never manufacture success or
+    // cause a second import. Only the server's personal full-history proof counts.
+    if (onboardingMode) {
+      for (let attempt = 0; attempt < 12 && ahSyncPageMountedRef.current; attempt += 1) {
+        try {
+          const status = await loadAhStatus()
+          if (status?.full_history_confirmed === true) {
+            setAhPhase('completed')
+            setAhSyncProgress('Volledige AH-historie door Inhuis bevestigd.')
+            return true
+          }
+        } catch { /* transient read failure is not an import failure */ }
+        if (attempt < 11) await new Promise(resolve => window.setTimeout(resolve, 5000))
+      }
+    }
+    setAhPhase('idle')
+    setAhSyncProgress('AH-import nog niet bevestigd. Controleer de status of probeer opnieuw.')
+    return null
+  }
+
+  async function syncAhReceipts({ fullHistory = false } = {}) {
     setAhBusy(true)
     setAhPhase('fetching')
     setAhCounts(null)
     setAhProgress(null)
     setAhSyncProgress('AH-bonnen worden opgehaald en gecontroleerd…')
     try {
+      if (onboardingMode) {
+        const status = await loadAhStatus()
+        if (status?.full_history_confirmed === true) {
+          setAhPhase('completed')
+          setAhSyncProgress('Volledige AH-historie door Inhuis bevestigd.')
+          return true
+        }
+      }
       const result = await fetchJson('/api/receipts/retailers/ah/sync', {
         method: 'POST',
-        body: JSON.stringify({ limit: 100, full_history: Boolean(onboardingMode) }),
+        body: JSON.stringify({ limit: 100, full_history: Boolean(onboardingMode || fullHistory) }),
       })
+      if (result?.sync_in_progress === true) {
+        setAhSyncProgress('Een AH-import loopt al. Het resultaat wordt nog gecontroleerd.')
+        return await recoverAhOnboardingProof()
+      }
       const found = Number(result?.receipts_found || 0)
       const processed = Number(result?.receipts_processed || 0)
       const skipped = Number(result?.receipts_skipped_known || 0)
       const failed = Number(result?.receipts_failed || 0)
-      const summary = found + ' gevonden · ' + processed + ' nieuw verwerkt · ' + skipped + ' al bekend · ' + failed + ' mislukt.'
-      const failedStages = new Set((Array.isArray(result?.errors) ? result.errors : [])
-        .map((entry) => entry?.stage === 'details' ? 'ophalen van bondetails' : entry?.stage === 'import' ? 'verwerken in Kassa' : 'onbekende stap'))
-      const failedTypes = new Set((Array.isArray(result?.errors) ? result.errors : [])
-        .map((entry) => ['ValueError', 'HTTPStatusError', 'TimeoutException', 'ConnectError', 'IntegrityError'].includes(entry?.error_type) ? entry.error_type : 'overige fout'))
-      const reasonLabels = {
-        missing_article_lines: 'Geen artikelregels beschikbaar',
-        missing_total_amount: 'Geen bruikbaar totaalbedrag',
-        receipt_not_recognized: 'Bon niet als bruikbare kassabon herkend',
-        inactive_source: 'Importbron niet actief',
-        other_validation_failure: 'Andere validatiefout',
-        detail_request_failed: 'Fout bij het ophalen van AH-details',
-        other_import_failure: 'Andere importfout',
-      }
-      const reasons = new Set((Array.isArray(result?.errors) ? result.errors : [])
-        .map((entry) => reasonLabels[entry?.reason_code] || 'Reden nog onbekend'))
-      const failureDiagnosis = failed
-        ? 'Fout bij: ' + [...failedStages].join(', ') + '. Type: ' + [...failedTypes].join(', ') + '. Reden: ' + [...reasons].join(', ') + '.'
+      const backfill = result?.source_pdf_backfill
+      const pdfSummary = backfill && (backfill.stored || backfill.unavailable || backfill.storage_failed)
+        ? ' Originele PDF bij bestaande bonnen: ' + Number(backfill.stored || 0) + ' toegevoegd, '
+          + Number(backfill.unavailable || 0) + ' niet ontvangen, ' + Number(backfill.storage_failed || 0) + ' niet opgeslagen.'
         : ''
-      const emptyLineDiagnostics = (Array.isArray(result?.errors) ? result.errors : [])
-        .filter((entry) => entry?.reason_code === 'missing_article_lines' && entry?.structure_diagnostic)
-        .map((entry) => entry.structure_diagnostic)
-      const lineDiagnostic = emptyLineDiagnostics.map((item) => {
-        const rawCount = Number.isInteger(item?.raw_products_count) ? item.raw_products_count : 0
-        const mappedCount = Number.isInteger(item?.mapped_products_count) ? item.mapped_products_count : 0
-        const discountsCount = Number.isInteger(item?.discounts_count) ? item.discounts_count : 0
-        const paymentsCount = Number.isInteger(item?.payments_count) ? item.payments_count : 0
-        const safeFields = new Set(['items', 'lines', 'receiptLines', 'basketItems', 'entries'])
-        const alternatives = Array.isArray(item?.alternate_fields)
-          ? item.alternate_fields.filter((key) => safeFields.has(key))
-          : []
-        const rawType = ['missing', 'list', 'null', 'other'].includes(item?.products_type) ? item.products_type : 'onbekend'
-        return 'AH-structuur: products=' + rawType + ' (' + rawCount + ' ruwe regels, '
-          + mappedCount + ' herkend), andere artikelvelden=' + (alternatives.join(', ') || 'geen')
-          + ', kortingen=' + discountsCount + ', betalingen=' + paymentsCount + '.'
-      }).join(' ')
-      const failedReceiptDates = (Array.isArray(result?.errors) ? result.errors : []).map((entry) => {
-        // Only accept calendar-like AH timestamps; never echo arbitrary provider data.
-        const value = typeof entry?.date_time === 'string' ? entry.date_time.trim() : ''
-        const match = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/.exec(value)
-        if (!match) return 'Datum niet beschikbaar; tijd niet beschikbaar; transactietype niet beschikbaar.'
-        const [, year, month, day, hour, minute] = match
-        const validDate = Number(month) >= 1 && Number(month) <= 12
-          && Number(day) >= 1 && Number(day) <= new Date(Date.UTC(Number(year), Number(month), 0)).getUTCDate()
-        const validTime = hour === undefined || (Number(hour) <= 23 && Number(minute) <= 59)
-        if (!validDate || !validTime) return 'Datum niet beschikbaar; tijd niet beschikbaar; transactietype niet beschikbaar.'
-        return 'Mislukte bon van ' + day + '-' + month + '-' + year
-          + (hour === undefined ? ', tijd niet beschikbaar' : ' om ' + hour + ':' + minute)
-          + '; transactietype niet beschikbaar.'
-      }).join(' ')
+      const summary = found + ' gevonden · ' + processed + ' nieuw verwerkt · ' + skipped + ' al bekend · ' + failed + ' mislukt.' + pdfSummary
+      const failureCounts = new Map()
+      const diagnosticCounts = new Map()
+      const increment = (map, code) => map.set(code, (map.get(code) || 0) + 1)
+      for (const entry of Array.isArray(result?.errors) ? result.errors : []) {
+        const code = Object.hasOwn(AH_REASON_LABELS, entry?.reason_code) ? entry.reason_code : 'other_import_failure'
+        increment(failureCounts, code)
+        const diagnostic = entry?.structure_diagnostic
+        if (code !== 'missing_article_lines' || !diagnostic) continue
+        const probe = diagnostic.basic_query_status === 'unavailable' ? 'basic_query_unavailable'
+          : diagnostic.basic_query_status === 'identity_conflict' ? 'basic_query_identity_conflict'
+          : diagnostic.basic_query_status
+        if (Object.hasOwn(AH_SOURCE_DIAGNOSTIC_LABELS, probe) && String(probe).startsWith('basic_query_')) increment(diagnosticCounts, probe)
+        if (typeof diagnostic.original_pdf_available === 'boolean') increment(diagnosticCounts,
+          diagnostic.original_pdf_available ? 'missing_products_pdf_available' : 'missing_products_pdf_unavailable')
+      }
+      const formatCounts = (counts, labels) => [...counts].map(([code, count]) => labels[code] + ' (' + count + ')').join('; ')
+      const failureDiagnosis = failed ? 'Redenen: ' + (formatCounts(failureCounts, AH_REASON_LABELS) || 'Nog onbekend') + '.' : ''
+      const lineDiagnostic = diagnosticCounts.size ? ' Aanvullende broncontrole (aantallen kunnen overlappen): ' +
+        formatCounts(diagnosticCounts, AH_SOURCE_DIAGNOSTIC_LABELS) + '.' : ''
       setAhCounts({ new: processed, known: skipped, refreshed: 0, failed })
       if (Number.isSafeInteger(found) && found >= 0 && Number.isSafeInteger(processed + skipped) && processed + skipped >= 0 && processed + skipped <= found) {
         setAhProgress({ processed: processed + skipped, total: found })
       }
       setAhPhase(failed ? 'failed' : 'completed')
-      setAhSyncProgress(summary + (failureDiagnosis ? ' ' + failureDiagnosis : '') + (lineDiagnostic ? ' ' + lineDiagnostic : '') + (failedReceiptDates ? ' ' + failedReceiptDates : ''))
+      setAhSyncProgress(summary + (failureDiagnosis ? ' ' + failureDiagnosis : '') + (lineDiagnostic ? ' ' + lineDiagnostic : ''))
       if (!ahSyncPageMountedRef.current) return
       showFeedback({
         key: 'ah-receipt-sync',
@@ -1610,7 +1629,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         title: failed ? 'AH-synchronisatie deels gelukt' : 'AH-synchronisatie afgerond',
         message: summary,
         detail: failed
-          ? failureDiagnosis + (lineDiagnostic ? ' ' + lineDiagnostic : '') + (failedReceiptDates ? ' ' + failedReceiptDates : '') + ' Mislukte bonnen worden bij een volgende synchronisatie opnieuw geprobeerd.'
+          ? failureDiagnosis + (lineDiagnostic ? ' ' + lineDiagnostic : '') + ' Mislukte bonnen worden bij een volgende synchronisatie opnieuw geprobeerd.'
           : processed ? 'De nieuwe bonnen staan nu in Kassa.' : 'Er waren geen nieuwe bonnen om te verwerken.',
       })
       await loadAhStatus()
@@ -1618,6 +1637,10 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       return failed === 0
     } catch (err) {
       const message = normalizeErrorMessage(err?.message) || 'De AH-bonnen konden niet worden opgehaald.'
+      if (onboardingMode) {
+        setAhSyncProgress('Verbinding onderbroken. Inhuis controleert het bestaande importresultaat.')
+        return await recoverAhOnboardingProof()
+      }
       setAhPhase('failed')
       setAhSyncProgress('AH-synchronisatie mislukt. ' + message)
       if (!ahSyncPageMountedRef.current) return
@@ -1802,12 +1825,16 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
               onRetry={startOnboardingStore}
               onLater={finishGuidance}
             />
+          ) : isLoading ? (
+            <Card><p data-testid="store-onboarding-loading">Winkelkeuze laden…</p></Card>
+          ) : storeOnboarding?.available === false ? (
+            <Card>
+              <p data-testid="store-onboarding-unavailable">De eerste winkelonboarding is niet actief voor dit huishouden. Winkels kun je via Instellingen koppelen.</p>
+              <Button type="button" variant="secondary" onClick={finishGuidance}>Naar dashboard</Button>
+            </Card>
           ) : (
             <Card>
-              <p data-testid="store-onboarding-unavailable">
-                {isLoading ? 'Winkelkeuze laden…' : 'De eerste winkelonboarding is niet actief voor dit huishouden. Winkels kun je via Instellingen koppelen.'}
-              </p>
-              <Button type="button" variant="secondary" onClick={finishGuidance}>Naar dashboard</Button>
+              <Button type="button" onClick={() => void loadPageData()} data-testid="store-onboarding-retry">Opnieuw proberen</Button>
             </Card>
           )
         ) : null}
@@ -1874,6 +1901,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
               </p>
             </div>
 
+            {ahConnection?.connected ? <AhImportOutcome refreshKey={ahConnection} showEmpty /> : null}
             {!ahConnection?.connected ? (
               <div style={{ display: 'grid', rowGap: '10px' }}>
                 <div style={{ color: '#667085' }}>
@@ -1887,8 +1915,11 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
               </div>
             ) : (
               <div style={{ display: 'flex', columnGap: '12px', rowGap: '12px', flexWrap: 'wrap' }}>
-                <Button type="button" onClick={syncAhReceipts} disabled={ahBusy} data-testid="ah-sync-receipts">
+                <Button type="button" onClick={() => void syncAhReceipts()} disabled={ahBusy} data-testid="ah-sync-receipts">
                   {ahBusy ? 'AH-bonnen ophalen…' : 'Nu synchroniseren'}
+                </Button>
+                <Button type="button" variant="secondary" onClick={() => void syncAhReceipts({ fullHistory: true })} disabled={ahBusy} data-testid="ah-sync-full-history">
+                  Volledige historie controleren
                 </Button>
                 <Button type="button" variant="secondary" onClick={disconnectAh} disabled={ahBusy} data-testid="ah-disconnect">
                   Ontkoppelen

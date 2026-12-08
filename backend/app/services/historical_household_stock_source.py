@@ -51,7 +51,8 @@ _HISTORICAL_AUTO_SOURCE_SQL = _HISTORICAL_PRODUCT_LINES_SQL.replace(
 ).replace(
     "rt.store_name, rr.sha256_hash,",
     "rt.store_name, rr.sha256_hash, rs.type AS source_type, rs.source_path AS source_provider, "
-    "rtl.raw_label, rtl.corrected_raw_label, rtl.external_article_code, rtl.barcode,",
+    "rtl.raw_label, rtl.corrected_raw_label, rtl.external_article_code, rtl.barcode, "
+    "rt.approved_at AS receipt_approved_at, rtl.is_validated AS line_is_validated,",
 ).replace(
     "JOIN raw_receipts rr ON rr.id = rt.raw_receipt_id",
     "JOIN raw_receipts rr ON rr.id = rt.raw_receipt_id AND rr.household_id = rt.household_id "
@@ -195,6 +196,11 @@ def _confirmed_group_factors(conn, *, owner, articles, modes, candidates):
 
 
 def load_automatic_historical_stock(conn, *, household_id: str) -> dict:
+    return _load_automatic_historical_stock(conn, household_id=household_id)
+
+
+def _load_automatic_historical_stock(conn, *, household_id: str,
+                                     diagnostic_exclusions: frozenset[str] = frozenset()) -> dict:
     """Read-only complete replay for the entire household, no page truncation."""
     owner = str(household_id or "").strip()
     if not owner or owner == "0":
@@ -213,6 +219,7 @@ def load_automatic_historical_stock(conn, *, household_id: str) -> dict:
     if len(source) > MAX_HISTORICAL_PURCHASE_LINES:
         return {"status": "source_limit_reached", "household_id": owner,
                 "writes_inventory": False, "quantities": {}, "source_line_count": 0}
+    source = [row for row in source if str(row["receipt_table_id"]) not in diagnostic_exclusions]
     articles = _owned_articles(conn, owner)
     household_mode, overrides = _setting_modes(conn, owner)
     modes = {aid: _effective_mode(article, household_mode, overrides)
