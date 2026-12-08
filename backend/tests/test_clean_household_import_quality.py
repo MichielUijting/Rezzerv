@@ -70,3 +70,28 @@ def test_source_replay_detects_missing_product_and_total():
     assert "product_facts" in result["differences"]
     row["sha256_hash"]="wrong"
     assert compare_source(raw,row,[],"ah")["status"]=="not_proven"
+
+
+def test_correction_fields_do_not_assert_manual_provenance():
+    from app.maintenance.clean_household_import_quality import correction_field_evidence
+    from app.integrations.retailer_receipts.normalizer import clean_lidl_transaction_label
+
+    # Derive a matching example from the existing supported suffix contract.
+    raw = "Appels 2,49"
+    normalized, _, _, _ = clean_lidl_transaction_label(raw)
+    assert normalized == "Appels"
+    result = correction_field_evidence([
+        {"raw_label": raw, "corrected_raw_label": normalized},
+        {"raw_label": raw, "corrected_raw_label": normalized, "corrected_quantity": 2},
+        {"raw_label": raw, "corrected_raw_label": "Andere naam"},
+        {"raw_label": raw, "corrected_raw_label": normalized, "is_deleted": True},
+        {"raw_label": raw},
+    ], "lidl")
+    assert result["populated_lines"] == 3
+    assert result["field_counts"] == {"corrected_raw_label": 3, "corrected_quantity": 1,
+                                      "corrected_unit": 0, "corrected_line_total": 0}
+    assert result["lidl_label_only_consistent_with_historical_normalization"] == 1
+    assert result["other_populated_lines"] == 2
+    assert result["correction_origin_proven"] is False
+    assert correction_field_evidence([{"raw_label": raw, "corrected_raw_label": normalized}],
+                                     "ah")["other_populated_lines"] == 1

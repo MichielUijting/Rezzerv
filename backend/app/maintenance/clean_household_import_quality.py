@@ -132,6 +132,46 @@ def compare(previous, current):
     }
 
 
+def correction_field_evidence(lines, provider):
+    """Describe populated fields without inventing their provenance.
+
+    Historical Lidl normalization itself may write corrected_raw_label.
+    A matching derived label is consistent with that operation, not proof
+    that it ran or that no person edited the line. Never clear a review flag
+    merely on the basis of this observation.
+    """
+    from app.integrations.retailer_receipts.normalizer import clean_lidl_transaction_label
+
+    fields = ("corrected_raw_label", "corrected_quantity", "corrected_unit", "corrected_line_total")
+    counts = dict.fromkeys(fields, 0)
+    populated_lines = 0
+    lidl_label_consistent = 0
+    other_populated_lines = 0
+    for line in lines:
+        if line.get("is_deleted"):
+            continue
+        present = [key for key in fields if line.get(key) is not None]
+        if not present:
+            continue
+        populated_lines += 1
+        for key in present:
+            counts[key] += 1
+        if provider == "lidl" and present == ["corrected_raw_label"]:
+            raw = " ".join(str(line.get("raw_label") or "").split())
+            normalized, _, _, _ = clean_lidl_transaction_label(raw)
+            if normalized and normalized != raw and line["corrected_raw_label"] == normalized:
+                lidl_label_consistent += 1
+                continue
+        other_populated_lines += 1
+    return {
+        "populated_lines": populated_lines,
+        "field_counts": counts,
+        "lidl_label_only_consistent_with_historical_normalization": lidl_label_consistent,
+        "other_populated_lines": other_populated_lines,
+        "correction_origin_proven": False,
+    }
+
+
 def compare_source(raw, row, stored_lines, provider):
     """Compare persisted facts to canonical replay of the retained source.
     This is not an independent proof of the retailer's complete history.
@@ -169,12 +209,13 @@ def compare_source(raw, row, stored_lines, provider):
             missing.append("incomplete_line_evidence")
         if canonical.quality is None or canonical.quality.requires_review:
             missing.append("canonical_source_review")
-        if any(line.get(k) is not None for line in active for k in
-               ("corrected_line_total","corrected_quantity","corrected_raw_label","corrected_unit")):
-            missing.append("manual_corrections_present")
+        corrections = correction_field_evidence(active, provider)
+        if corrections["populated_lines"]:
+            missing.append("correction_fields_present_origin_unverified")
         return {"status":"review_difference" if differences else
                 "not_proven" if missing else "conditional_match",
                 "differences":differences,"reasons":missing,
+                "correction_fields":corrections,
                 "independent_original_document_proven":False}
     except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):
         return {"status":"not_proven","reasons":["source_replay_unavailable"]}
