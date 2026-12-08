@@ -169,6 +169,28 @@ def test_unconfirmed_same_name_is_not_silently_joined_to_existing_article():
     module.ensure_household_article.assert_not_called()
 
 
+def test_pr745_numbered_receipt_must_not_reuse_name_only_store_memory(monkeypatch):
+    # A store/name/brand choice is not proof of this *different* retailer SKU.
+    monkeypatch.setattr(
+        "app.services.receipt_stock_review_service._confirmed_catalog_product_for_receipt",
+        lambda *args, **kwargs: None,
+    )
+    conn = FakeConn(memory={
+        "article_id": "unrelated-sku", "preferred_location_id": None,
+        "times_confirmed": 5,
+    }, existing=True)
+    module = main()
+    for code_field in ("retailer_sku", "external_article_code"):
+        resolved = resolve_stock_household_article(
+            conn, main_module=module, household_id="house-1",
+            line={"article_name_raw": "MELK", code_field: "sku-2"},
+            store_provider_code="lidl", allow_historical_bootstrap=False,
+        )
+        assert resolved is None
+    assert not any("FROM store_import_memory" in sql for sql, _ in conn.queries)
+    module.ensure_household_article.assert_not_called()
+
+
 def test_genuinely_new_kassa_article_gets_canonical_id():
     conn = FakeConn(existing=False)
     module = main()

@@ -233,7 +233,7 @@ def resolve_stock_household_article(
     # A proven, household-owned retailer SKU is stronger than an unconfirmed
     # receipt label; the existing canonical household resolver remains the
     # only authority to create or select the final article ID.
-    retailer_sku = str(line.get("retailer_sku") or "").strip()
+    retailer_sku = str(line.get("retailer_sku") or line.get("external_article_code") or "").strip()
     if retailer_sku:
         proven = find_proven_store_sku_household_article_id(
             conn, household_id=household_id,
@@ -245,14 +245,20 @@ def resolve_stock_household_article(
         if proven:
             return proven
 
-    remembered = find_confirmed_household_article_id(
-        conn, household_id=household_id,
-        store_provider_code=store_provider_code,
-        article_name=line.get("article_name_raw"),
-        brand=line.get("brand_raw"),
-    )
-    if remembered:
-        return remembered
+    # Store memory is keyed only by retailer/name/brand and does NOT prove a
+    # retailer article number. A numbered source must resolve its own exact
+    # SKU (or a confirmed Catalogus identity) before any household reuse.
+    # Otherwise two distinct SKUs with the same label silently merge (2B).
+    # Preserve the legacy explicitly confirmed memory route for absent SKU.
+    if not retailer_sku:
+        remembered = find_confirmed_household_article_id(
+            conn, household_id=household_id,
+            store_provider_code=store_provider_code,
+            article_name=line.get("article_name_raw"),
+            brand=line.get("brand_raw"),
+        )
+        if remembered:
+            return remembered
     if not (allow_new_receipt_article or allow_historical_bootstrap):
         return None
 
