@@ -1381,7 +1381,6 @@ def main() -> None:
                     from contextlib import contextmanager
                     from tempfile import TemporaryDirectory
                     from pathlib import Path
-                    from unittest.mock import patch
                     class QualityEngine:
                         @contextmanager
                         def begin(self):
