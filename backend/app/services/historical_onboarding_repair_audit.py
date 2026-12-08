@@ -12,6 +12,7 @@ from collections import defaultdict
 from app.integrations.retailer_receipts.normalizer import clean_lidl_transaction_label
 from app.receipt_ingestion.receipt_line_semantics import derive_receipt_line_semantics
 from app.services.product_taxonomy_store import infer_food_consumable_from_seed
+from app.services.receipt_weight_party import stock_units_for_receipt
 
 
 def summarize_historical_repair_evidence(rows, articles: dict) -> dict:
@@ -28,6 +29,22 @@ def summarize_historical_repair_evidence(rows, articles: dict) -> dict:
     unlinked_parser_approved = 0
     unlinked_receipt_approval_recorded = 0
     invalid_household_reference = 0
+    # Non-identifying preflight observations; a source/quantity/name pass is
+    # not proof of a Catalogus identity or permission to create an article.
+    unlinked_preflight = {
+        "source_hash_missing": 0,
+        "stock_quantity_not_proven": 0,
+        "receipt_label_missing": 0,
+        "stored_catalog_claim_unusable": 0,
+        "possible_household_name_collision": 0,
+        "passes_basic_writer_preflight_only": 0,
+    }
+    # Name equality is ONLY a review signal; never use it to identify items.
+    active_household_names = {
+        " ".join(str(a.get("naam") or "").casefold().split())
+        for a in articles.values()
+        if str(a.get("naam") or "").strip()
+    }
 
     for record in rows:
         row = dict(record)
@@ -42,7 +59,8 @@ def summarize_historical_repair_evidence(rows, articles: dict) -> dict:
         if semantics.get("line_role") != "product" or not semantics.get("inventory_eligible"):
             continue
         article_id = str(row.get("matched_article_id") or "").strip()
-        if article_id and article_id in articles:
+        linked = bool(article_id and article_id in articles)
+        if linked:
             observed_ids.add(article_id)
         else:
             unmatched += 1
@@ -60,6 +78,31 @@ def summarize_historical_repair_evidence(rows, articles: dict) -> dict:
         if store == "lidl":
             name = clean_lidl_transaction_label(name)[0]
         label_key = " ".join(str(name).casefold().split())
+        if not linked:
+            source_ok = bool(row.get("sha256_hash"))
+            quantity_ok = stock_units_for_receipt(
+                row.get("quantity"), row.get("unit"),
+                historical=True, digital_receipt=True,
+            ) is not None
+            name_ok = bool(label_key)
+            claim = str(row.get("matched_global_product_id") or "").strip()
+            claim_ok = not claim or (
+                str(row.get("product_status") or "").lower() == "active"
+                and str(row.get("article_match_status") or "").lower()
+                in {"matched", "product_matched"}
+            )
+            if not source_ok:
+                unlinked_preflight["source_hash_missing"] += 1
+            if not quantity_ok:
+                unlinked_preflight["stock_quantity_not_proven"] += 1
+            if not name_ok:
+                unlinked_preflight["receipt_label_missing"] += 1
+            if not claim_ok:
+                unlinked_preflight["stored_catalog_claim_unusable"] += 1
+            if name_ok and label_key in active_household_names:
+                unlinked_preflight["possible_household_name_collision"] += 1
+            if source_ok and quantity_ok and name_ok and claim_ok and not article_id:
+                unlinked_preflight["passes_basic_writer_preflight_only"] += 1
         if not sku or not label_key:
             continue
         key = (store, sku, label_key)
@@ -105,6 +148,9 @@ def summarize_historical_repair_evidence(rows, articles: dict) -> dict:
         "unlinked_digital_rows_parser_approved": unlinked_parser_approved,
         "unlinked_digital_rows_receipt_approval_recorded": unlinked_receipt_approval_recorded,
         "unlinked_digital_rows_invalid_household_reference": invalid_household_reference,
+        # Reasons may overlap. Passing these conditions never authorizes a
+        # household merge and is NOT proof that the background writer ran.
+        "unlinked_writer_preflight_observations": unlinked_preflight,
         "physical_inventory_changed": False,
         "household_article_identities_changed": False,
         "requires_canonical_proof_before_merge": True,
