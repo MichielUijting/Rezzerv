@@ -123,3 +123,32 @@ def test_empty_confirmation_actor_never_expands_household_group():
     })
     # The fake validates that the canonical SQL filters confirmed_by above.
     assert confirmed_household_synonym_group(db, "h1", "a") == ("a", "b", "c")
+
+
+def test_catalog_confirmed_pairs_exclude_legacy_blank_actor():
+    from sqlalchemy import create_engine, text
+    from app.services.article_synonym_service import confirmed_pairs
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    with engine.begin() as conn:
+        conn.execute(text("""
+            CREATE TABLE article_synonym_links (
+                left_product_id TEXT NOT NULL, right_product_id TEXT NOT NULL,
+                confirmed_by TEXT NOT NULL
+            )
+        """))
+        conn.execute(text("""
+            INSERT INTO article_synonym_links
+            (left_product_id, right_product_id, confirmed_by)
+            VALUES ('A','B','reviewer'), ('B','C',''), ('C','D','  ')
+        """))
+        assert confirmed_pairs(conn) == {("A", "B")}
+    engine.dispose()
+
+
+def test_catalog_confirmation_requires_nonempty_actor():
+    import pytest
+    from fastapi import HTTPException
+    from app.services.article_synonym_service import confirm_pairs
+    with pytest.raises(HTTPException) as exc:
+        confirm_pairs(None, [], " ")
+    assert exc.value.status_code == 409
