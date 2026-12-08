@@ -56,3 +56,17 @@ def test_repeat_requires_stock_and_receipt_facts_not_just_counts():
 
 def test_m1_is_optional_when_automatic_onboarding_continues():
     assert compare(evidence("M0"),evidence("M2"))["m1_not_separately_observed"] is True
+
+def test_source_replay_detects_missing_product_and_total():
+    import hashlib,json
+    from app.maintenance.clean_household_import_quality import compare_source
+    raw=json.dumps({"provider":"ah","external_receipt_id":"synthetic",
+        "receipt":{"purchaseAt":"2026-01-01T10:00:00","totalAmount":"2.00",
+        "items":[{"name":"Test","quantity":1,"unitPrice":"2.00","totalPrice":"2.00"}]}}).encode()
+    row={"sha256_hash":hashlib.sha256(raw).hexdigest(),"total_amount":9,"discount_total":None}
+    result=compare_source(raw,row,[],"ah")
+    assert result["status"]=="review_difference",result
+    assert "total_amount" in result["differences"]
+    assert "product_facts" in result["differences"]
+    row["sha256_hash"]="wrong"
+    assert compare_source(raw,row,[],"ah")["status"]=="not_proven"

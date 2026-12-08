@@ -49,6 +49,7 @@ ORDER BY rr.id,rt.id LIMIT :limit
 _LINES = """
 SELECT rt.id AS receipt_id, rtl.id, rtl.line_role, rtl.inventory_eligible,
        rtl.line_total, rtl.discount_amount, rtl.quantity, rtl.unit_price,
+       rtl.raw_label, rtl.normalized_label, rtl.unit,
        rtl.matched_article_id, ha.id AS own_article_id,
        rtl.is_deleted, rtl.corrected_line_total, rtl.corrected_quantity,
        rtl.corrected_raw_label, rtl.corrected_unit,
@@ -131,6 +132,54 @@ def compare(previous, current):
     }
 
 
+def compare_source(raw, row, stored_lines, provider):
+    """Compare persisted facts to canonical replay of the retained source.
+    This is not an independent proof of the retailer's complete history.
+    """
+    from app.integrations.retailer_receipts import RetailerReceiptEnvelope, normalize_retailer_receipt
+    from app.integrations.receipt_scanners.normalizer import canonical_to_receipt_parse_result
+    from app.maintenance.ah_pdf_comparison import _line_facts, _number
+    from decimal import Decimal
+    if hashlib.sha256(raw).hexdigest() != str(row["sha256_hash"]):
+        return {"status":"not_proven","reasons":["source_hash_mismatch"]}
+    try:
+        envelope=RetailerReceiptEnvelope.model_validate_json(raw)
+        if envelope.provider!=provider:
+            raise ValueError("provider mismatch")
+        canonical=normalize_retailer_receipt(envelope,scan_id="quality-audit",
+                                            document_sha256=hashlib.sha256(raw).hexdigest())
+        parsed=canonical_to_receipt_parse_result(canonical)
+        active=[line for line in stored_lines if not line.get("is_deleted")]
+        expected_products,expected_financial,expected_incomplete=_line_facts(parsed.lines)
+        actual_products,actual_financial,actual_incomplete=_line_facts(active)
+        differences=[]
+        missing=[]
+        for key in ("total_amount","discount_total"):
+            a,b=_number(getattr(parsed,key)),_number(row[key])
+            if a is None or b is None:
+                if key=="total_amount" or a!=b:
+                    missing.append(key+"_unverified")
+            elif abs(a-b)>Decimal("0.01"):
+                differences.append(key)
+        if expected_products!=actual_products:
+            differences.append("product_facts")
+        if expected_financial!=actual_financial:
+            differences.append("financial_or_loyalty_facts")
+        if expected_incomplete or actual_incomplete or not expected_products:
+            missing.append("incomplete_line_evidence")
+        if canonical.quality is None or canonical.quality.requires_review:
+            missing.append("canonical_source_review")
+        if any(line.get(k) is not None for line in active for k in
+               ("corrected_line_total","corrected_quantity","corrected_raw_label","corrected_unit")):
+            missing.append("manual_corrections_present")
+        return {"status":"review_difference" if differences else
+                "not_proven" if missing else "conditional_match",
+                "differences":differences,"reasons":missing,
+                "independent_original_document_proven":False}
+    except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):
+        return {"status":"not_proven","reasons":["source_replay_unavailable"]}
+
+
 def snapshot(conn, *, household_id, stage, roots, previous=None):
     from app.maintenance.ah_duplicate_audit import _identity_evidence
     from app.maintenance.ah_pdf_comparison import _read_bounded
@@ -188,6 +237,7 @@ def snapshot(conn, *, household_id, stage, roots, previous=None):
                     issues.append("line_amount_missing")
                 if line["line_role"] in {None,"unknown"}:
                     issues.append("uncertain_line_role")
+        source_comparison = {"status":"not_proven"}
         try:
             if provider == "ah":
                 external_id, _, pdf_state, _ = _identity_evidence(row, roots)
@@ -208,6 +258,13 @@ def snapshot(conn, *, household_id, stage, roots, previous=None):
                         raise ValueError("source identity")
                     identities[(provider,external_id)] += 1
             bucket["source_verified"] += 1
+            if provider in PROVIDERS and rid:
+                path = Path(str(row["storage_path"] or ""))
+                root = next(r for r in roots if path.resolve().is_relative_to(r.resolve()))
+                source_comparison = compare_source(_read_bounded(path,root),row,receipt_lines,provider)
+                bucket["source_comparison_"+source_comparison["status"]] += 1
+                if source_comparison["status"] != "conditional_match":
+                    issues.append("source_comparison_requires_review")
         except (ValueError,TypeError,KeyError,OSError,StopIteration,AttributeError):
             issues.append("source_unverified")
         original_quality = None
@@ -231,7 +288,7 @@ def snapshot(conn, *, household_id, stage, roots, previous=None):
         observations.append({"receipt_key":digest([owner,rid,str(row["raw_id"])]),
                              "provider":provider,"issues":sorted(set(issues)),
                              "original_import_quality":original_quality,
-                             "financial_source_reconciliation":"not_proven"})
+                             "financial_source_reconciliation":source_comparison})
     for (provider,_), count in identities.items():
         if count>1:
             provider_counts[provider]["extra_external_identity_records"] += count-1
@@ -322,7 +379,12 @@ def main():
                 import sys
                 previous=json.load(sys.stdin) if args.previous_stdin else None
                 roots=(Path("/app/data"),Path(os.getenv("RETAILER_RECEIPT_STORAGE_ROOT","/app/data/retailer-receipts/raw")))
-                report=snapshot(conn,household_id=args.household_id,stage=args.stage,roots=roots,previous=previous)
+                owner=args.household_id
+                if previous is not None:
+                    if owner and owner!=previous["household_id"]:
+                        raise ValueError("household mismatch")
+                    owner=previous["household_id"]
+                report=snapshot(conn,household_id=owner,stage=args.stage,roots=roots,previous=previous)
             conn.rollback()
         print(json.dumps(report,ensure_ascii=True,default=str,indent=2))
         if report.get("stage_result")=="not_clean":

@@ -1374,6 +1374,56 @@ def main() -> None:
                     current_only_savepoint.rollback()
                 print("RECEIPT_HISTORY_POSTGRESQL_CURRENT_ONLY_CADENCE_GREEN")
 
+                with conn.begin_nested() as clean_quality_savepoint:
+                    from app.maintenance.clean_household_import_quality import snapshot
+                    from app.integrations.retailer_receipts import RetailerReceiptEnvelope, RETAILER_RECEIPT_MIME
+                    from app.services.receipt_service import ingest_receipt
+                    from contextlib import contextmanager
+                    from tempfile import TemporaryDirectory
+                    from pathlib import Path
+                    from unittest.mock import patch
+                    class QualityEngine:
+                        @contextmanager
+                        def begin(self):
+                            with conn.begin_nested():
+                                yield conn
+                    clean_owner = _seed_household(conn)
+                    foreign_owner = _seed_household(conn)
+                    with TemporaryDirectory(prefix="clean-quality-") as directory:
+                        root = Path(directory)
+                        before = snapshot(conn,household_id=clean_owner,stage="M0",roots=(root,))
+                        assert before["stage_result"]=="clean_observed",before
+                        other_before = snapshot(conn,household_id=foreign_owner,stage="M0",roots=(root,))
+                        with patch("app.services.article_recognition_background_worker.signal_receipt_committed"):
+                            for index, retailer in enumerate(("ah","jumbo","lidl")):
+                                source = clean_owner+"-retailer-"+retailer
+                                conn.execute(text("""INSERT INTO receipt_sources
+                                    (id,household_id,type,label,source_path,is_active)
+                                    VALUES (:id,:owner,'retailer_api',:label,:label,TRUE)"""),
+                                    {"id":source,"owner":clean_owner,"label":retailer})
+                                envelope=RetailerReceiptEnvelope(provider=retailer,external_receipt_id="synthetic-"+retailer,
+                                    receipt={"purchaseAt":"2026-01-0"+str(index+1)+"T10:00:00",
+                                    "totalAmount":str(index+2)+".00",
+                                    "items":[{"name":"Synthetic "+retailer,"quantity":1,
+                                    "unitPrice":str(index+2)+".00","totalPrice":str(index+2)+".00"}]})
+                                raw=envelope.model_dump_json().encode()
+                                args=(QualityEngine(),root,clean_owner,retailer+".json",raw)
+                                result=ingest_receipt(*args,source_id=source,mime_type=RETAILER_RECEIPT_MIME)
+                                assert not result["duplicate"],result
+                                duplicate=ingest_receipt(*args,source_id=source,mime_type=RETAILER_RECEIPT_MIME)
+                                assert duplicate["duplicate"],duplicate
+                        after=snapshot(conn,household_id=clean_owner,stage="M2",roots=(root,),previous=before)
+                        assert after["counts"]["receipts"]==3,after
+                        assert all(after["providers"][p]["original_quality_recorded"]==1 for p in ("ah","jumbo","lidl")),after
+                        assert all(o["financial_source_reconciliation"]["status"]=="conditional_match"
+                                   for o in after["observations"]),after
+                        third=snapshot(conn,household_id=clean_owner,stage="M3",roots=(root,),previous=after)
+                        fourth=snapshot(conn,household_id=clean_owner,stage="M4",roots=(root,),previous=third)
+                        assert fourth["comparison"]["repeat_unchanged"],fourth
+                        assert snapshot(conn,household_id=foreign_owner,stage="M0",roots=(root,))==other_before
+                    clean_quality_savepoint.rollback()
+                print("PR742_CLEAN_HOUSEHOLD_IMPORT_QUALITY_POSTGRESQL_GREEN")
+
                 with conn.begin_nested() as ah_duplicate_savepoint:
                     from ah_duplicate_repair_postgresql_proof import prove_ah_duplicate_repair
                     prove_ah_duplicate_repair(conn, seed_household=_seed_household,

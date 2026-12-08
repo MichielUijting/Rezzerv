@@ -139,6 +139,7 @@ jobs:
           grep -F 'PR732_POSTGRESQL_100_DAY_BIJNA_OP_GREEN' pr732-postgresql-evidence.log
           grep -F 'PR732_POSTGRESQL_CONSUMABLE_REVIEW_GREEN' pr732-postgresql-evidence.log
           grep -F 'PR732_POSTGRESQL_REPEAT_NO_NEW_STOCK_EVENTS_GREEN' pr732-postgresql-evidence.log
+          grep -F 'PR742_CLEAN_HOUSEHOLD_IMPORT_QUALITY_POSTGRESQL_GREEN' pr732-postgresql-evidence.log
           grep -F 'PR742_AH_POSTGRESQL_READONLY_REIMPORT_BASELINE_GREEN' pr732-postgresql-evidence.log
           grep -F 'PR742_AH_POSTGRESQL_HISTORICAL_REPAIR_GREEN' pr732-postgresql-evidence.log
           grep -F 'PR742_AH_POSTGRESQL_CURRENT_REPAIR_GREEN' pr732-postgresql-evidence.log
