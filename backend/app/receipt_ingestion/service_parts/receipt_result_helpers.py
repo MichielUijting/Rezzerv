@@ -118,6 +118,10 @@ def _receipt_result_line_discount_sum(lines: list[dict[str, Any]] | None) -> Dec
 
 
 def _receipt_result_net_sum(parse_result: ReceiptParseResult) -> Decimal:
+    if (parse_result.parser_diagnostics or {}).get("lidl_net_amounts_source") is True:
+        # Structured Lidl line totals are already net; discount metadata is
+        # retained for reporting, never added or deducted again.
+        return _receipt_result_line_sum(parse_result.lines)
     if (parse_result.parser_diagnostics or {}).get("ah_financial_source") is True:
         return _receipt_result_line_sum(parse_result.lines) - abs(_result_decimal(parse_result.discount_total))
     return (
@@ -233,6 +237,13 @@ def determine_final_parse_status(parse_result: ReceiptParseResult) -> str:
         # reconciliation checks both conventions, but never invents amounts.
         if total_diff is not None:
             total_diff = min(total_diff, abs(_receipt_result_line_sum(lines) - _result_decimal(parse_result.total_amount)))
+        return 'approved' if total_diff is not None and total_diff <= Decimal('0.01') else 'review_needed'
+
+    if (parse_result.parser_diagnostics or {}).get('lidl_net_amounts_source') is True:
+        if (parse_result.parser_diagnostics or {}).get('lidl_financial_review') is not False:
+            return 'review_needed'
+        if any(line.get('line_total') is None for line in lines):
+            return 'review_needed'
         return 'approved' if total_diff is not None and total_diff <= Decimal('0.01') else 'review_needed'
 
     # Strong financial acceptance for ordinary receipt extraction.

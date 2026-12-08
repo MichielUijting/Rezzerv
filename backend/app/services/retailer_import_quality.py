@@ -57,7 +57,7 @@ def build_import_quality(parsed, provider):
             financial = "canonical_ah_reconciled"
         else:
             issues.add("financial_reconciliation_not_proven")
-    elif diff is not None and diff <= Decimal("0.02") and not issues.intersection(
+    elif (provider != "lidl" or status == "approved") and diff is not None and diff <= Decimal("0.02") and not issues.intersection(
             {"line_amount_missing","receipt_total_missing","untyped_line"}):
         # Only the existing parser's arithmetic, not independent source proof.
         financial = "conditional_arithmetic_match"

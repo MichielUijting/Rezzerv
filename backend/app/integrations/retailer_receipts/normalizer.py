@@ -560,6 +560,33 @@ def normalize_retailer_receipt(
             "message": "Niet alle digitale bonregels bevatten een regelbedrag.",
         })
 
+    if envelope.provider == "lidl":
+        # The Lidl web/native bridge sends net lineTotal and positive discount
+        # observations (both line and receipt aggregate). They are not charges.
+        # Fail closed on conflicting discount evidence, rather than trying
+        # alternate sums until one happens to match.
+        tolerance = Decimal("0.01")
+        line_discounts = [line.discount_amount for line in lines if line.discount_amount is not None]
+        observed_discount = sum(line_discounts, Decimal("0"))
+        explicit_total = _decimal(_nested_first(
+            payload, "grand_total", "grandTotal", "totalAmount", "totalPrice",
+            "total", "amountPaid", "finalAmount",
+        ))
+        if (any(amount < 0 for amount in line_discounts)
+                or (discount_total is not None and
+                    (discount_total < 0 or abs(discount_total - observed_discount) > tolerance))
+                or (observed_discount != 0 and (
+                    explicit_total is None
+                    or any(line.line_type == "discount" for line in lines)
+                    or any(line.discount_amount is not None and line.discount_amount > 0
+                           and line.gross_amount is not None and line.line_total is not None
+                           and abs(line.gross_amount - line.discount_amount - line.line_total) > tolerance
+                           for line in lines)))):
+            warnings.append({
+                "code": "LIDL_DISCOUNT_RECONCILIATION_REQUIRED",
+                "message": "Lidl-kortingsgegevens zijn niet eenduidig aangesloten.",
+            })
+
     if envelope.provider == "picnic":
         # Mathematical agreement within an order is not proof of what was
         # delivered, invoiced or credited. Keep canonical quality reviewable
