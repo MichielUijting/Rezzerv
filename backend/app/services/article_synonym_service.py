@@ -499,7 +499,16 @@ def confirm_pairs(conn, selections, actor_id, decisions=()):
             INSERT INTO article_synonym_links
                 (left_product_id, right_product_id, confirmed_by, source_fingerprint, method, score)
             VALUES (:left, :right, :actor, :fingerprint, :method, :score)
-            ON CONFLICT (left_product_id, right_product_id) DO NOTHING
+            -- A legacy blank-actor row is not a confirmed relationship.
+            -- After a fresh, validated explicit confirmation, re-establish
+            -- actor/provenance on that exact direct pair only. A truly
+            -- confirmed row is immutable under duplicate/retry requests.
+            ON CONFLICT (left_product_id, right_product_id) DO UPDATE
+            SET confirmed_by = excluded.confirmed_by,
+                source_fingerprint = excluded.source_fingerprint,
+                method = excluded.method,
+                score = excluded.score
+            WHERE TRIM(article_synonym_links.confirmed_by) = ''
         '''), dict(left=left, right=right, actor=actor_id, fingerprint=proposal['fingerprint'], method='manual_catalog_review_v1' if proposal.get('manual') else METHOD, score=proposal['score']))
     report = propagate_confirmed_classifications(
         conn, existing | set(to_insert),
