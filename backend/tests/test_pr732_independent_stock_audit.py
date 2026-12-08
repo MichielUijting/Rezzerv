@@ -168,3 +168,32 @@ def test_independent_bijna_op_minimum_threshold_is_narrow_and_proof_sensitive():
     assert independent_minimum_stock_evidence(**{**options, "minimum_stock": None})["comparison"] == "NOT_PROVEN_MINIMUM_STOCK_UNSET"
     assert independent_minimum_stock_evidence(**{**options, "has_synonym_group": True})["comparison"] == "NOT_PROVEN_SYNONYM_GROUP"
     assert independent_minimum_stock_evidence(**{**options, "ledger_status": "NOT_PROVEN_UNKNOWN_EVENT_TYPE"})["comparison"] == "NOT_PROVEN_STOCK_RECONSTRUCTION"
+
+
+def test_cadence_independent_of_stock_classification_and_same_day_duplicates():
+    from app.maintenance.pr732_independent_stock_audit import _conditional_cadence
+    days = ["2026-01-01", "2026-01-01", "2026-01-05", "2026-01-10"]
+    stored = {"purchase_day_count": 3, "first_purchase_date": "2026-01-01",
+              "last_purchase_date": "2026-01-10", "average_repurchase_interval_days": "4.500"}
+    assert _conditional_cadence(days, stored) == (4.5, True)
+    assert _conditional_cadence(days, stored, blocked=True) == (None, None)
+    assert _conditional_cadence(days[:2], stored) == (None, None)
+    assert _conditional_cadence(days, None) == (4.5, False)
+    assert _conditional_cadence(days, {**stored, "purchase_day_count": 2}) == (4.5, False)
+    assert _conditional_cadence(days, {**stored, "average_repurchase_interval_days": "NaN"}) == (4.5, False)
+
+
+def test_identity_evidence_distinguishes_missing_catalog_only_and_invalid_household_links():
+    from app.maintenance.pr732_independent_stock_audit import _identity_evidence_for_line
+    articles = {"owned": {"status": "active", "global_product_id": "p"},
+                "inactive": {"status": "inactive", "global_product_id": "p"}}
+    catalog = {"p": ["owned"]}
+    row = {"article_match_status": "matched", "matched_global_product_id": "p",
+           "matched_catalog_status": "active"}
+    assert _identity_evidence_for_line({}, articles, catalog) == (None, "no_household_or_catalog_link")
+    assert _identity_evidence_for_line(row, articles, catalog) == (None, "catalog_link_unique_household_candidate")
+    assert _identity_evidence_for_line(row, articles, {"p": ["owned", "other"]}) == (None, "catalog_link_multiple_household_candidates")
+    assert _identity_evidence_for_line({**row, "matched_article_id": "owned"}, articles, catalog) == ("owned", "persisted_household_match")
+    assert _identity_evidence_for_line({**row, "matched_article_id": "foreign"}, articles, catalog) == (None, "household_link_not_owned_or_missing")
+    assert _identity_evidence_for_line({**row, "matched_article_id": "inactive"}, articles, catalog) == (None, "household_link_inactive")
+    assert _identity_evidence_for_line({**row, "matched_article_id": "owned", "matched_global_product_id": "other"}, articles, catalog) == (None, "household_catalog_link_conflict_or_inactive")
