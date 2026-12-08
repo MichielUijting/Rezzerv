@@ -197,3 +197,15 @@ def test_identity_evidence_distinguishes_missing_catalog_only_and_invalid_househ
     assert _identity_evidence_for_line({**row, "matched_article_id": "foreign"}, articles, catalog) == (None, "household_link_not_owned_or_missing")
     assert _identity_evidence_for_line({**row, "matched_article_id": "inactive"}, articles, catalog) == (None, "household_link_inactive")
     assert _identity_evidence_for_line({**row, "matched_article_id": "owned", "matched_global_product_id": "other"}, articles, catalog) == (None, "household_catalog_link_conflict_or_inactive")
+
+
+def test_source_proof_requires_matching_bytes_within_explicit_isolated_root(tmp_path):
+    import hashlib
+    from app.maintenance.pr732_independent_stock_audit import _receipt_file_proof
+    receipt = tmp_path / "synthetic.json"
+    receipt.write_bytes(b"synthetic")
+    digest = hashlib.sha256(b"synthetic").hexdigest()
+    assert _receipt_file_proof(receipt, digest) == "path_outside_backend_receipt_storage"
+    assert _receipt_file_proof(receipt, digest, source_roots=(tmp_path,)) == "source_sha256_verified"
+    receipt.write_bytes(b"changed")
+    assert _receipt_file_proof(receipt, digest, source_roots=(tmp_path,)) == "source_sha256_mismatch"

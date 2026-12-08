@@ -59,12 +59,12 @@ def classify_package_count(quantity, unit, *, digital):
     return int(amount), "proven_count_of_packages"
 
 
-def _receipt_file_proof(filename, stored_sha):
+def _receipt_file_proof(filename, stored_sha, *, source_roots=(Path("/app/data"),)):
     """Only read files from their stored path; never modify or relocate them."""
     if not filename:
         return "no_source_file_path"
     path = Path(str(filename)).resolve()
-    if not path.is_relative_to(Path("/app/data")):
+    if not any(path.is_relative_to(Path(root).resolve()) for root in source_roots):
         return "path_outside_backend_receipt_storage"
     if not path.is_file():
         return "source_file_not_readable_in_backend"
@@ -363,7 +363,9 @@ def _household(conn):
     return possible[0], 1
 
 
-def audit(conn):
+def audit(conn, *, source_roots=(Path("/app/data"),)):
+    # The normal runtime keeps its original storage boundary. Isolated
+    # caller-owned CI fixture storage can be admitted explicitly.
     database = conn.execute(text("""
         SELECT current_database() AS database,
                current_user AS runtime_role
@@ -497,7 +499,8 @@ def audit(conn):
         rid = str(r["receipt_id"])
         line_id = str(r["line_id"])
         if rid not in files:
-            files[rid] = _receipt_file_proof(r.get("storage_path"), r.get("sha256_hash"))
+            files[rid] = _receipt_file_proof(r.get("storage_path"), r.get("sha256_hash"),
+                                             source_roots=source_roots)
         day = str(r.get("purchase_at") or "")[:10]
         in_initial_window = bool(day) and history_start <= day < str(cutoff)[:10]
         aid = str(r.get("matched_article_id") or "")
@@ -598,7 +601,8 @@ def audit(conn):
 
     comparisons = []
     for aid in sorted(set(purchases) | set(baseline_by_article) | set(current_by_article)
-                      | set(events_by_article) | set(cadence_by_article) | set(cadence_days)):
+                      | set(events_by_article) | set(cadence_by_article) | set(cadence_days)
+                      | set(uncertainties) | set(cadence_uncertainties)):
         article = articles.get(aid)
         mode = _mode_for_article(article, household_mode)
         expected = (

@@ -792,7 +792,38 @@ def _prove_pr732_independent_readonly_audit(conn):
     previous = os.environ.get("REZZERV_AUDIT_HOUSEHOLD_ID")
     os.environ["REZZERV_AUDIT_HOUSEHOLD_ID"] = home
     try:
-        output = audit(conn)
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        # The synthetic seed records previously used ci-only:// placeholders.
+        # Materialize the exact bytes whose SHA was recorded by _seed_receipt,
+        # only in this CI-owned temporary directory and rollback transaction.
+        with TemporaryDirectory(prefix="pr732-audit-source-") as directory:
+            root = Path(directory)
+            fixtures = conn.execute(text("""
+                SELECT rr.id AS raw_id, rt.id AS receipt_id, rr.sha256_hash
+                FROM raw_receipts rr JOIN receipt_tables rt
+                  ON rt.raw_receipt_id=rr.id AND rt.household_id=rr.household_id
+                WHERE rr.household_id=:home
+            """), {"home": home}).mappings().all()
+            assert len(fixtures) == 3
+            for fixture in fixtures:
+                contents = str(fixture["receipt_id"]).encode()
+                assert hashlib.sha256(contents).hexdigest() == fixture["sha256_hash"]
+                path = root / (str(fixture["raw_id"]) + ".json")
+                path.write_bytes(contents)
+                conn.execute(text("""
+                    UPDATE raw_receipts SET storage_path=:path
+                    WHERE id=:raw_id AND household_id=:home
+                """), {"path": str(path), "raw_id": fixture["raw_id"], "home": home})
+            output = audit(conn, source_roots=(root,))
+            assert output["unresolved_source_files"] == 0, output
+            # Prove a wrong hash actually blocks the same physical line.
+            historical_fixture = next(row for row in fixtures if row["receipt_id"] == receipt)
+            (root / (str(historical_fixture["raw_id"]) + ".json")).write_bytes(b"corrupted synthetic source")
+            rejected = audit(conn, source_roots=(root,))
+            assert rejected["unresolved_source_files"] == 1, rejected
+            assert next(row for row in rejected["lines"] if row["in_initial_historical_window"])["reason"] == "original_source_file_unverified", rejected
+            assert rejected["comparisons"][0]["comparison_status"] == "NOT_INDEPENDENTLY_PROVEN", rejected
     finally:
         if previous is None:
             os.environ.pop("REZZERV_AUDIT_HOUSEHOLD_ID", None)
