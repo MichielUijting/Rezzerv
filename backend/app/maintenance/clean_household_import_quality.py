@@ -209,6 +209,15 @@ def compare_source(raw, row, stored_lines, provider):
             missing.append("incomplete_line_evidence")
         if canonical.quality is None or canonical.quality.requires_review:
             missing.append("canonical_source_review")
+        # Source-derived canonical line types are more precise than the stored
+        # broad financial role. Report amounts, never names or identifiers.
+        from collections import Counter
+        component_counts = Counter(line.line_type for line in canonical.receipt.lines)
+        component_amounts = {
+            kind: str(sum((line.line_total for line in canonical.receipt.lines
+                           if line.line_type == kind and line.line_total is not None), Decimal("0")))
+            for kind in sorted(component_counts)
+        }
         corrections = correction_field_evidence(active, provider)
         if corrections["populated_lines"]:
             missing.append("correction_fields_present_origin_unverified")
@@ -216,6 +225,8 @@ def compare_source(raw, row, stored_lines, provider):
                 "not_proven" if missing else "conditional_match",
                 "differences":differences,"reasons":missing,
                 "correction_fields":corrections,
+                "canonical_component_counts":dict(sorted(component_counts.items())),
+                "canonical_component_amounts":component_amounts,
                 "independent_original_document_proven":False}
     except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):
         return {"status":"not_proven","reasons":["source_replay_unavailable"]}

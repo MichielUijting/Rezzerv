@@ -19,6 +19,7 @@ from typing import Any
 
 from app.receipt_ingestion.amounts import parse_decimal as _parse_decimal
 from app.receipt_ingestion.parser_diagnostics import summarize_lines_parser_diagnostics
+from app.receipt_ingestion.receipt_line_semantics import AH_TOTAL_COMPONENT_LINE_TYPES
 from app.receipt_ingestion.text_encoding_normalization import normalize_receipt_text_encoding
 
 
@@ -123,7 +124,19 @@ def _receipt_result_net_sum(parse_result: ReceiptParseResult) -> Decimal:
         # retained for reporting, never added or deducted again.
         return _receipt_result_line_sum(parse_result.lines)
     if (parse_result.parser_diagnostics or {}).get("ah_financial_source") is True:
-        return _receipt_result_line_sum(parse_result.lines) - abs(_result_decimal(parse_result.discount_total))
+        # Use exactly the charge components used by the canonical AH authority.
+        # Explicit discount, payment and subtotal rows are not additive.
+        charges = sum((_result_decimal(line.get("line_total")) for line in (parse_result.lines or [])
+                       if isinstance(line, dict) and line.get("line_type") in AH_TOTAL_COMPONENT_LINE_TYPES),
+                      Decimal("0.00"))
+        gross_net = charges - abs(_result_decimal(parse_result.discount_total))
+        # Already-net amounts are an alternative ONLY if the canonical source
+        # validation admitted them. Do not repair a disputed total by inference.
+        if ((parse_result.parser_diagnostics or {}).get("ah_financial_review") is False
+                and parse_result.total_amount is not None
+                and abs(charges - _result_decimal(parse_result.total_amount)) <= Decimal("0.01")):
+            return charges
+        return gross_net
     return (
         _receipt_result_line_sum(parse_result.lines)
         + _receipt_result_line_discount_sum(parse_result.lines)
@@ -233,10 +246,8 @@ def determine_final_parse_status(parse_result: ReceiptParseResult) -> str:
     if (parse_result.parser_diagnostics or {}).get('ah_financial_source') is True:
         if (parse_result.parser_diagnostics or {}).get('ah_financial_review') is not False:
             return 'review_needed'
-        # The AH source may already contain net product amounts. The canonical
-        # reconciliation checks both conventions, but never invents amounts.
-        if total_diff is not None:
-            total_diff = min(total_diff, abs(_receipt_result_line_sum(lines) - _result_decimal(parse_result.total_amount)))
+        # The shared net-sum calculation already uses canonical charge types
+        # and only accepts a net convention admitted by the source authority.
         return 'approved' if total_diff is not None and total_diff <= Decimal('0.01') else 'review_needed'
 
     if (parse_result.parser_diagnostics or {}).get('lidl_net_amounts_source') is True:

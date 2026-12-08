@@ -576,3 +576,33 @@ def test_ah_pdf_retrieval_observation_is_not_part_of_stored_source():
     sanitized, document = _sanitize_envelope_and_snapshot(envelope)
     assert "_ah_pdf_retrieval_observation" not in sanitized.receipt
     assert document is None
+
+
+def test_ah_legacy_arithmetic_uses_canonical_charge_components_only():
+    from decimal import Decimal
+    from app.integrations.retailer_receipts import RetailerReceiptEnvelope
+    from app.integrations.receipt_scanners.normalizer import canonical_to_receipt_parse_result
+    from app.receipt_ingestion.service_parts.receipt_result_helpers import (
+        _receipt_result_total_diff, determine_final_parse_status,
+    )
+    from app.services.retailer_import_quality import build_import_quality
+
+    source = RetailerReceiptEnvelope(provider="ah", external_receipt_id="synthetic-charges",
+        receipt={"dateTime": "2026-01-01T10:00:00", "totalAmount": "9.50", "discountTotal": "1.00",
+                 "products": [
+                     {"name": "Synthetic", "quantity": 1, "unitPrice": "10.00", "lineTotal": "10.00"},
+                     {"name": "Deposit", "lineType": "deposit", "lineTotal": "0.50"},
+                     {"name": "Discount", "lineType": "discount", "lineTotal": "-1.00"},
+                     {"name": "Payment", "lineType": "payment", "lineTotal": "9.50"},
+                 ]})
+    def parse():
+        return canonical_to_receipt_parse_result(normalize_retailer_receipt(
+            source, scan_id="synthetic", document_sha256="a"*64))
+    parsed = parse()
+    assert _receipt_result_total_diff(parsed) == Decimal("0")
+    assert determine_final_parse_status(parsed) == "approved"
+    assert build_import_quality(parsed, "ah")["financial_check"] == "canonical_ah_reconciled"
+    source.receipt["totalAmount"] = "9.47"
+    parsed = parse()
+    assert _receipt_result_total_diff(parsed) == Decimal("0.03")
+    assert determine_final_parse_status(parsed) == "review_needed"

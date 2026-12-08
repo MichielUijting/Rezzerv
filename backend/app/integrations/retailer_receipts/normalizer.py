@@ -34,6 +34,7 @@ from app.integrations.receipt_scanners.schemas.canonical_receipt_v1 import (
 )
 from app.integrations.retailer_receipts.contracts import RetailerReceiptEnvelope
 from app.receipt_ingestion.line_classifier import receipt_financial_candidate_line_type
+from app.receipt_ingestion.receipt_line_semantics import AH_TOTAL_COMPONENT_LINE_TYPES
 from app.receipt_ingestion.weight_detail import parse_weight_detail, confirmed_weight_continuation
 
 _PROVIDER_NAMES = {
@@ -626,7 +627,7 @@ def normalize_retailer_receipt(
             warnings.append({"code": "AH_TOTAL_SOURCE_CONFLICT", "message": "AH-bondetails en bonoverzicht verschillen."})
         product_total = sum(
             (line.line_total for line in lines
-             if line.line_type in {"product", "deposit", "loyalty", "fee"} and line.line_total is not None),
+             if line.line_type in AH_TOTAL_COMPONENT_LINE_TYPES and line.line_total is not None),
             Decimal("0"),
         )
         # The discount header, detail list and explicit discount rows may be
