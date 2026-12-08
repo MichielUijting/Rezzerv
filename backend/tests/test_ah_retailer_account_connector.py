@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlparse
 
 import httpx
+import pytest
 
 from app.integrations.retailer_accounts.ah import (
     AHAccountSession,
