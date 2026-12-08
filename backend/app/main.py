@@ -2151,18 +2151,35 @@ def ensure_household_article(
             {"id": article_id, "household_id": str(household_id), "naam": normalized, "consumable": None if resolved_consumable is None else int(resolved_consumable)},
         )
     else:
+        # Legacy name-based callers are only unambiguous when exactly one
+        # canonical household article owns the label. With multiple products
+        # sharing a name (PO 2B), updating by name would mutate *both* rows.
+        candidates = conn.execute(
+            text("""
+                SELECT id FROM household_articles
+                WHERE household_id = :household_id
+                  AND lower(trim(naam)) = lower(trim(:naam))
+                ORDER BY created_at ASC, id ASC
+                LIMIT 2
+            """),
+            {"household_id": str(household_id), "naam": final_name},
+        ).scalars().all()
+        if len(candidates) != 1:
+            raise HTTPException(
+                status_code=409,
+                detail="Artikelnaam is niet uniek of bestaat niet; selecteer het huishoudartikel op ID",
+            )
+        article_id = str(candidates[0])
         conn.execute(
             text(
                 """
                 UPDATE household_articles
                 SET consumable = COALESCE(consumable, :consumable), updated_at = CURRENT_TIMESTAMP
-                WHERE household_id = :household_id AND lower(trim(naam)) = lower(trim(:naam))
+                WHERE household_id = :household_id AND id = :article_id
                 """
             ),
-            {"household_id": str(household_id), "naam": final_name, "consumable": None if resolved_consumable is None else int(resolved_consumable)},
+            {"household_id": str(household_id), "article_id": article_id, "consumable": None if resolved_consumable is None else int(resolved_consumable)},
         )
-        existing_row = get_household_article_row_by_name(conn, household_id, final_name)
-        article_id = str(existing_row.get('id')) if existing_row and existing_row.get('id') else None
     if article_id:
         if not existing_name and resolved_consumable is not None:
             from app.services.household_consumable_review import record_classification_origin
