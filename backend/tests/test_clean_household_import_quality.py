@@ -77,7 +77,7 @@ def test_correction_fields_do_not_assert_manual_provenance():
     from app.integrations.retailer_receipts.normalizer import clean_lidl_transaction_label
 
     # Derive a matching example from the existing supported suffix contract.
-    raw = "Appels 2,49"
+    raw = "Appels 2,49 A"
     normalized, _, _, _ = clean_lidl_transaction_label(raw)
     assert normalized == "Appels"
     result = correction_field_evidence([
