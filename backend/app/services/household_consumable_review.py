@@ -248,19 +248,26 @@ def record_classification_origin(
 
 
 def fill_unknown_catalog_consumables(conn, *, household_id: str) -> int:
-    """Use the confirmed Catalogus identity and existing food taxonomy.
+    """Classify only unknown owned food articles using one taxonomy authority.
 
-    No legacy False, explicit choice or existing origin is changed.  A food
-    hint on an unrelated receipt name is not an identity or classification.
+    Prefer an active linked Catalogus name; when no Catalogus identity exists,
+    the canonical *household article's own* name may supply a conservative
+    positive food taxonomy match. This is a consumption hint, NEVER a product
+    identity match. A dangling/inactive Catalogus link is not fallback proof.
+    Existing False, explicit choices and any historical provenance are untouched.
+    All writes occur within the caller's single maintenance transaction.
     """
     owner = _require_household_and_actor(household_id)
     rows = conn.execute(text("""
-        SELECT ha.id, gp.name AS product_name
+        SELECT ha.id, ha.naam AS article_name,
+               ha.global_product_id, gp.id AS active_product_id,
+               gp.name AS product_name
         FROM household_articles ha
-        JOIN global_products gp ON gp.id = ha.global_product_id
+        LEFT JOIN global_products gp
+          ON gp.id = ha.global_product_id
+         AND LOWER(COALESCE(gp.status, 'active')) = 'active'
         WHERE ha.household_id = :household_id
           AND COALESCE(ha.status, 'active') = 'active'
-          AND gp.status = 'active'
           AND ha.consumable IS NULL
           AND NOT EXISTS (
               SELECT 1 FROM household_article_settings hs
@@ -272,7 +279,14 @@ def fill_unknown_catalog_consumables(conn, *, household_id: str) -> int:
     """), {"household_id": owner}).mappings().all()
     count = 0
     for row in rows:
-        if infer_food_consumable_from_seed(row.get("product_name")) is not True:
+        if row.get("global_product_id") and not row.get("active_product_id"):
+            # Neither inactive nor dangling product links may be reinterpreted.
+            continue
+        name = (
+            row.get("product_name") if row.get("global_product_id")
+            else row.get("article_name") or row.get("product_name")
+        )
+        if infer_food_consumable_from_seed(name) is not True:
             continue
         article_id = str(row["id"])
         changed = conn.execute(text("""
