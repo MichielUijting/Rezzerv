@@ -221,6 +221,8 @@ def test_pr745_unknown_versus_explicit_nonconsumable_policy():
     assert resolve_auto_consume_effective_mode(household, follow, None) == household
     assert resolve_auto_consume_effective_mode(household, follow, True) == household
     assert resolve_auto_consume_effective_mode(household, follow, False) == AUTO_CONSUME_NONE
+    assert resolve_auto_consume_effective_mode(household, follow, 0) == AUTO_CONSUME_NONE
+    assert resolve_auto_consume_effective_mode(household, follow, 1) == household
     assert resolve_auto_consume_effective_mode(household, AUTO_CONSUME_NONE, None) == AUTO_CONSUME_NONE
     # An explicit article-level exception is stronger than the default No.
     assert resolve_auto_consume_effective_mode(

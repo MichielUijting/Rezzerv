@@ -93,7 +93,9 @@ def resolve_auto_consume_effective_mode(
         effective_mode = AUTO_CONSUME_ALL_EXISTING
     elif article_override == AUTO_CONSUME_NONE:
         effective_mode = AUTO_CONSUME_NONE
-    if consumable is False and article_override not in {
+    # PostgreSQL/SQLite household_articles.consumable is stored as integer
+    # 0/1; both 0 and False mean an explicit No, never unknown.
+    if (consumable is False or consumable == 0) and article_override not in {
         AUTO_CONSUME_PURCHASED_QUANTITY, AUTO_CONSUME_ALL_EXISTING,
     }:
         return AUTO_CONSUME_NONE
