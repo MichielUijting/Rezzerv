@@ -125,6 +125,65 @@ def _conditional_cadence(purchase_days, stored, *, blocked=False):
     return expected, matches
 
 
+def independent_confirmed_synonym_groups(conn, articles):
+    """Independently read verified product edges, then scope to owned articles.
+
+    This audit never calls the production synonym resolver. Catalogus edges
+    without a nonblank confirmation, inactive products, duplicate private
+    representations and oversized components cannot establish a calendar.
+    Return (safe membership, unresolved private members, linked members).
+    """
+    rows = conn.execute(text("""
+        SELECT sl.left_product_id, sl.right_product_id, sl.confirmed_by,
+               lp.status AS left_status, rp.status AS right_status
+        FROM article_synonym_links sl
+        LEFT JOIN global_products lp ON lp.id = sl.left_product_id
+        LEFT JOIN global_products rp ON rp.id = sl.right_product_id
+        WHERE TRIM(sl.confirmed_by) <> ''
+        ORDER BY sl.left_product_id, sl.right_product_id
+    """)).mappings().all()
+    graph = defaultdict(set)
+    invalid = set()
+    for row in rows:
+        left, right = str(row["left_product_id"]), str(row["right_product_id"])
+        graph[left].add(right)
+        graph[right].add(left)
+        if (str(row.get("left_status") or "").lower() != "active"
+                or str(row.get("right_status") or "").lower() != "active"):
+            invalid.update((left, right))
+    by_product = defaultdict(list)
+    for aid, article in articles.items():
+        pid = str(article.get("global_product_id") or "").strip()
+        if pid and str(article.get("status") or "active").lower() == "active":
+            by_product[pid].append(aid)
+
+    groups = {}
+    unresolved = set()
+    linked = {aid for pid in graph for aid in by_product.get(pid, ())}
+    seen = set()
+    for root in sorted(graph):
+        if root in seen:
+            continue
+        component = {root}
+        pending = [root]
+        while pending:
+            node = pending.pop()
+            seen.add(node)
+            for neighbor in graph[node] - component:
+                component.add(neighbor)
+                pending.append(neighbor)
+        members = {aid for pid in component for aid in by_product.get(pid, ())}
+        if (len(component) > 200 or component & invalid
+                or any(len(by_product.get(pid, ())) > 1 for pid in component)):
+            unresolved.update(members)
+            continue
+        if len(members) >= 2:
+            value = tuple(sorted(members))
+            for aid in members:
+                groups[aid] = value
+    return groups, unresolved, linked
+
+
 def _identity_evidence_for_line(row, articles, catalog_articles):
     """Classify persisted identity evidence, never create or confirm a match."""
     aid = str(row.get("matched_article_id") or "").strip()
@@ -443,13 +502,9 @@ def audit(conn, *, source_roots=(Path("/app/data"),)):
         WHERE b.household_id=:owner
     """), {"owner": owner}).mappings().all()
     baseline_by_article = {str(r["household_article_id"]): dict(r) for r in baselines}
-    synonym_articles = set(str(x) for x in conn.execute(text("""
-        SELECT DISTINCT ha.id FROM household_articles ha
-        JOIN article_synonym_links sl
-          ON sl.left_product_id=ha.global_product_id
-          OR sl.right_product_id=ha.global_product_id
-        WHERE ha.household_id=:owner AND sl.confirmed_by IS NOT NULL
-    """), {"owner": owner}).scalars().all())
+    synonym_groups, unresolved_synonym_articles, synonym_articles = (
+        independent_confirmed_synonym_groups(conn, articles)
+    )
     current_rows = conn.execute(text("""
         SELECT id, household_article_id, aantal, status,
                space_id, sublocation_id
@@ -550,12 +605,12 @@ def audit(conn, *, source_roots=(Path("/app/data"),)):
         # mode. Confirmed synonym membership is still unresolved by this audit.
         if reason is None:
             cadence_days[aid].add(day)
-            if aid in synonym_articles:
+            if aid in unresolved_synonym_articles:
                 cadence_uncertainties[aid].add("confirmed_synonym_component_unverified")
             if article and (article.get("consumable") is False or article.get("consumable") == 0) and aid not in classification_origins:
                 reason = "legacy_false_consumable_provenance_unverified"
             elif aid in synonym_articles:
-                reason = "confirmed_synonym_component_unverified"
+                reason = "confirmed_synonym_component_requires_package_factor_audit"
             elif has_overrides:
                 reason = "article_auto_consume_overrides_require_separate_verification"
             elif _mode_for_article(article, household_mode) is None:
@@ -599,6 +654,18 @@ def audit(conn, *, source_roots=(Path("/app/data"),)):
             "reason": reason,
         })
 
+    # Independent calendar union: each confirmed, unambiguous product group
+    # shares a purchase day, including purchases of its other members.
+    # Propagate any failed source proof to every member, not only its origin.
+    for group in set(synonym_groups.values()):
+        dates = set().union(*(cadence_days.get(member, set()) for member in group))
+        blockers = set().union(
+            *(cadence_uncertainties.get(member, set()) for member in group)
+        )
+        for member in group:
+            cadence_days[member].update(dates)
+            cadence_uncertainties[member].update(blockers)
+
     comparisons = []
     for aid in sorted(set(purchases) | set(baseline_by_article) | set(current_by_article)
                       | set(events_by_article) | set(cadence_by_article) | set(cadence_days)
@@ -621,7 +688,7 @@ def audit(conn, *, source_roots=(Path("/app/data"),)):
         days = sorted(cadence_days.get(aid, ()))
         cadence = cadence_by_article.get(aid)
         cadence_expected, cadence_matches = _conditional_cadence(
-            days, cadence, blocked=bool(cadence_uncertainties.get(aid)) or aid in synonym_articles,
+            days, cadence, blocked=bool(cadence_uncertainties.get(aid)),
         )
         comparison_status = (
             "NOT_INDEPENDENTLY_PROVEN" if expected is None
@@ -704,6 +771,8 @@ def audit(conn, *, source_roots=(Path("/app/data"),)):
         "conditional_cadence_matches": sum(x["conditional_cadence_matches"] is True for x in comparisons),
         "stored_cadences_unverified": sum(x["historical_cadence_stored"] is not None
                                           and x["conditional_cadence_matches"] is None for x in comparisons),
+        "independently_resolved_synonym_components": len(set(synonym_groups.values())),
+        "unresolved_synonym_members": len(unresolved_synonym_articles),
         "identity_evidence_counts": [
             {"provider": provider, "reason": reason, "lines": count}
             for (provider, reason), count in sorted(identity_counts.items())
