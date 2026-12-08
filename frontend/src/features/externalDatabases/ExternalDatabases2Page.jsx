@@ -96,7 +96,9 @@ export default function ExternalDatabases2Page() {
   const location = useLocation()
   const navigate = useNavigate()
   const { showFeedback } = useAppFeedback()
-  const isPlatformSuperuser = Boolean(readStoredAuthContext()?.is_platform_superuser)
+  const actor = readStoredAuthContext()
+  const isPlatformSuperuser = Boolean(actor?.is_platform_superuser)
+  const canMatch = Boolean(isPlatformSuperuser || actor?.is_frontteam)
   const restored = location.state?.ed2TableState
   const [items, setItems] = useState([])
   const [previewItems, setPreviewItems] = useState([])
@@ -107,7 +109,7 @@ export default function ExternalDatabases2Page() {
     // Keep the operator's selected workspace in route state, not component state.
     const savedArea = location.state?.ed2ActiveArea
     if (['identity', 'matching', 'classify', 'synonyms', 'workqueue', 'overview'].includes(savedArea)
-        && (savedArea !== 'matching' || isPlatformSuperuser)) return savedArea
+        && (savedArea !== 'matching' || canMatch)) return savedArea
     return location.state?.ed2TableState || location.state?.selectedItemId ? 'identity' : null
   })
   const [counts, setCounts] = useState({ unlinked: 0, classification_pending: 0, linked: 0 })
@@ -140,7 +142,7 @@ export default function ExternalDatabases2Page() {
   const returnState = { filters, activeStatusCounter, sort: tableSort, page: tablePage }
 
   function chooseArea(area) {
-    if (area === 'matching' && !isPlatformSuperuser) return
+    if (area === 'matching' && !canMatch) return
     // An explicit choice starts a fresh check, unlike a breakpoint remount.
     setFreshMatchingSelection(area === 'matching' && activeArea !== 'matching')
     setActiveArea(area)
@@ -487,10 +489,10 @@ export default function ExternalDatabases2Page() {
       <ScreenCard fullWidth>
         <h2>Artikelbeheer</h2>
         <ClassificationWorkMonitor activeArea={activeArea} onAreaChange={chooseArea}
-          isPlatformSuperuser={isPlatformSuperuser} />
-        {activeArea === 'workqueue' ? <ArticleManagementWorkQueue isPlatformSuperuser={isPlatformSuperuser}
+          canMatch={canMatch} />
+        {activeArea === 'workqueue' ? <ArticleManagementWorkQueue canMatch={canMatch}
           onOpenTask={(task) => {
-            if (task.area === 'matching' && !isPlatformSuperuser) return
+            if (task.area === 'matching' && !canMatch) return
             setQueueTaskFocus(task)
             if (task.area === 'identity') {
               setSelectedItem(null)
@@ -507,7 +509,7 @@ export default function ExternalDatabases2Page() {
             }
             chooseArea(task.area)
           }} /> : null}
-        {activeArea === 'matching' && isPlatformSuperuser
+        {activeArea === 'matching' && canMatch
           ? <Ed2MatchPage forceNewCheckOnEntry={freshMatchingSelection}
             initialReceiptItemId={queueTaskFocus?.area === 'matching' ? queueTaskFocus.sourceId : ''} /> : null}
         {activeArea === "classify" ? <CombinedClassificationWorkspace

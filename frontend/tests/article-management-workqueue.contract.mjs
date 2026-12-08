@@ -98,6 +98,9 @@ assert.match(realIdentityReviews.tasks.find(t => t.sourceId === 'saved-unrepaira
 const frontteam = projectArticleWorkQueue(source, products, tasks)
 assert.equal(frontteam.counts.matching, 0)
 assert.equal(frontteam.tasks.some((task) => task.area === 'matching'), false)
+const authorizedFrontteam = projectArticleWorkQueue(source, products, tasks, { canMatch: true })
+assert.equal(authorizedFrontteam.counts.matching, 1)
+assert.equal(authorizedFrontteam.tasks.find(task => task.area === 'matching').sourceId, 'a1')
 assert.equal(frontteam.tasks.filter((task) => task.type === 'classify').length, 2)
 assert.equal(frontteam.tasks.find((task) => task.sourceId === 'a2').type, 'identify')
 const cbsOnly = projectArticleWorkQueue(source, products, tasks, {

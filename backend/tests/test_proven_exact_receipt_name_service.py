@@ -174,40 +174,36 @@ def test_authorization_denies_ordinary_users_before_database_transaction(monkeyp
     assert exc.value.status_code == 403
 
 
-def test_only_superuser_can_run_central_matching(monkeypatch):
+def test_frontteam_and_superuser_share_authorized_matching_not_barcode_repair(monkeypatch):
     from app.api import catalog_routes
     from fastapi import HTTPException
     events = []
-    class NoTransaction:
-        def begin(self):
-            pytest.fail("Frontteam must never reach a matching write transaction")
-    monkeypatch.setattr(catalog_routes, "require_platform_permission_from_session",
-                        lambda *_: SimpleNamespace(user_id="frontteam",
-                            is_platform_superuser=False, is_frontteam=True))
-    monkeypatch.setattr(catalog_routes, "engine", NoTransaction())
-    with pytest.raises(HTTPException) as error:
-        catalog_routes.auto_ed2_proven_exact_names()
-    assert error.value.status_code == 403
-    with pytest.raises(HTTPException) as error:
-        catalog_routes.confirm_ed2_manual_receipt_match(
-            catalog_routes.Ed2ManualReceiptMatchRequest(
-                source_receipt_item_id="receipt-table-line:a",
-                target_receipt_item_id="receipt-table-line:b"))
-    assert error.value.status_code == 403
-
     @contextmanager
     def begin():
         events.append("begin")
         yield FakeConn()
         events.append("commit")
     monkeypatch.setattr(catalog_routes, "engine", SimpleNamespace(begin=begin))
-    monkeypatch.setattr(catalog_routes, "require_platform_permission_from_session",
-                        lambda *_: SimpleNamespace(user_id="superuser",
-                            is_platform_superuser=True, is_frontteam=False))
     monkeypatch.setattr(catalog_routes, "automatically_match_proven_exact_names",
                         lambda conn, *, actor_id: {"ok": True, "actor": actor_id})
-    assert catalog_routes.auto_ed2_proven_exact_names()["actor"] == "superuser"
-    assert events == ["begin", "commit"]
+    monkeypatch.setattr(catalog_routes, "manually_match_confirmed_receipt",
+                        lambda conn, **kw: {"ok": True, "actor": kw["actor_id"]})
+    for role, su, ft in (("frontteam", False, True), ("superuser", True, False)):
+        monkeypatch.setattr(catalog_routes, "require_platform_permission_from_session",
+                            lambda *_: SimpleNamespace(user_id=role,
+                                is_platform_superuser=su, is_frontteam=ft))
+        assert catalog_routes.auto_ed2_proven_exact_names()["actor"] == role
+        assert catalog_routes.confirm_ed2_manual_receipt_match(
+            catalog_routes.Ed2ManualReceiptMatchRequest(
+                source_receipt_item_id="receipt-table-line:a",
+                target_receipt_item_id="receipt-table-line:b"))["actor"] == role
+        if not su:
+            with pytest.raises(HTTPException) as error:
+                catalog_routes._require_authorized_bonnaam_actor(superuser_only=True)
+            assert error.value.status_code == 403
+        else:
+            assert catalog_routes._require_authorized_bonnaam_actor(superuser_only=True).user_id == role
+    assert events == ["begin", "commit"] * 4
 
 
 
