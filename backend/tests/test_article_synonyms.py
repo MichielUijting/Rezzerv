@@ -1367,6 +1367,39 @@ class StoreTest(unittest.TestCase):
             self.assertEqual(service.suggest_pairs(service.load_products(conn), service.confirmed_pairs(conn)), [])
             self.assertEqual(conn.execute(text('SELECT COUNT(*) FROM global_products')).scalar_one(), 3)
 
+    def test_explicit_actor_reconfirms_legacy_blank_actor_without_duplicate_edge(self):
+        # A NOT NULL column once permitted an empty actor. Such an edge is not
+        # confirmed and must neither reach stock nor be reported as linked by
+        # an INSERT ... ON CONFLICT DO NOTHING.
+        with self.engine.begin() as conn:
+            selected = self.selection(conn)
+            conn.execute(text("""
+                INSERT INTO article_synonym_links
+                  (left_product_id, right_product_id, confirmed_by,
+                   source_fingerprint, method, score)
+                VALUES ('a','b','','legacy-unconfirmed','legacy',0.0)
+            """))
+            self.assertEqual(service.confirmed_pairs(conn), set())
+            result = service.confirm_pairs(conn, [selected], 'verified-reviewer')
+            self.assertEqual(result['linked'], 1)
+            row = conn.execute(text("""
+                SELECT confirmed_by, source_fingerprint, method
+                  FROM article_synonym_links
+                 WHERE left_product_id = 'a' AND right_product_id = 'b'
+            """)).mappings().one()
+            self.assertEqual(row['confirmed_by'], 'verified-reviewer')
+            self.assertEqual(row['source_fingerprint'], selected['fingerprint'])
+            self.assertEqual(service.confirmed_pairs(conn), {('a','b')})
+            retry = service.confirm_pairs(conn, [selected], 'other-reviewer')
+            self.assertEqual(retry['already_linked'], 1)
+            self.assertEqual(conn.execute(text("""
+                SELECT confirmed_by FROM article_synonym_links
+                WHERE left_product_id='a' AND right_product_id='b'
+            """)).scalar_one(), 'verified-reviewer')
+            self.assertEqual(conn.execute(text(
+                "SELECT COUNT(*) FROM article_synonym_links"
+            )).scalar_one(), 1)
+
     def test_catalog_counts_distinct_direct_other_shops_not_synonym_products(self):
         with self.engine.begin() as conn:
             conn.execute(text("""
