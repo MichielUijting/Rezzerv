@@ -1,0 +1,116 @@
+# PR #745 — bindende PO-besluiten voor bonverwerking, Artikelbeheer, Voorraad en Bijna op
+
+**Status:** definitief functioneel besluit, 9 december 2026. **TEST_LEVEL_PROVISIONAL: L.**
+**Scope:** gerichte afronding van de bestaande keten, geen nieuw ontwerp of autonome datamigratie. Dit document verduidelijkt of vervangt uitsluitend de hieronder expliciet genoemde eerdere besluiten. De overige security-, household-, herkomst- en voorraadcontracten blijven gelden.
+
+## 1. Dertig definitieve besluiten (nummer en keuzeletter zijn normatief)
+
+### A — Huishoudartikelidentiteit zonder Cataloguskoppeling
+
+1. **1B** — Twee bonartikelen zonder Cataloguskoppeling zijn uitsluitend hetzelfde huishoudartikel bij identieke naam én dezelfde winkel, onder voorbehoud van 2B.
+2. **2B** — Zelfde winkel en naam maar verschillende bekende winkelartikelnummers: afzonderlijke huishoudartikelen tot er bewezen Catalogusidentiteit is.
+3. **3B** — Vergelijk technisch opgeschoonde bonnamen: verwijder uitsluitend prijs, hoeveelheid, overbodige spaties en hoofdletterverschillen. Behoud betekenisdragende kenmerken en originele brondata.
+4. **4A** — Een betrouwbare fysieke voorraadgerechtigde bonregel zonder huishoudartikel/Cataloguskoppeling krijgt via de bestaande canonieke route direct een huishoudartikel en aankoopverwerking; bied de nog onbekende bron aan Artikelbeheer aan. Respecteer Kassa, Uitpakken, Voorraad en huishoudinstellingen.
+
+### B — Catalogus, matching en synoniemen
+
+5. **5A** — Identieke namen bij verschillende winkels met één uniek bewezen Catalogusproduct mogen uitsluitend volgens de bestaande centrale veilige matchingregels automatisch worden gekoppeld.
+6. **6A** — Twee huishoudartikelen die aantoonbaar hetzelfde Catalogusproduct vertegenwoordigen mogen veilig worden samengevoegd met behoud van historie, voorraad en instellingen; conflicten afzonderlijk behandelen.
+7. **7B** — Bevestigde synoniemen van verschillende Catalogusproducten houden afzonderlijke identiteiten; verbruik, herhaalaankopen en Bijna op gebruiken hun bevestigde groep met bewezen hoeveelheidsconversie.
+8. **8A** — Synoniemen automatisch bevestigen uitsluitend binnen eerdere expliciet goedgekeurde en bewezen veilige productregels; overige gevallen voor menselijke beoordeling.
+
+### C — Classificatie
+
+9. **9C** — GS1 GPC én CBS ECOICOPv2 blijven leidend volgens PR #644. Het eerdere CBS-only-besluit uit PR #640 is herroepen.
+10. **10A** — Neem bij bevestigde Catalogusmatch of synoniemrelatie ook beschikbare bevestigde verbruiksclassificatie Ja/Nee over, naast toepasselijke overige classificaties.
+11. **11B** — Bij conflicterende bevestigde classificaties beslist een bevoegde medewerker afzonderlijk per classificatiesysteem; annuleren verandert niets.
+12. **12B** — Een herkenbaar levensmiddel zonder Cataloguskoppeling mag via één bestaande beperkt gecontroleerde woordenlijst automatisch als verbruiksartikel worden geclassificeerd.
+13. **13B** — Een beschikbare bevestigde Catalogus-verbruiksclassificatie heeft voorrang op een eerdere huishoudelijke verbruiksclassificatie, óók wanneer die bewust anders is ingesteld. Dit geldt uitsluitend voor de verbruiksclassificatie; andere artikelinstellingen, minimumvoorraad en afboekafwijkingen blijven behouden. Ontbrekend Catalogusbewijs wist geen bekende huishoudclassificatie.
+
+### D — Voorraad en automatisch verbruik
+
+14. **14A** — Bij een bewezen herhaalaankoop zonder Cataloguskoppeling en met onbekende verbruiksclassificatie geldt de ingestelde huishoudautomatisering, behoudens expliciete artikelafwijking.
+15. **15A** — Nieuwe huishoudens krijgen als standaard bij herhaalaankoop: oude voorraad op nul, nieuwe aankoop toevoegen.
+16. **16A** — Expliciet niet-verbruiksartikel: aankopen optellen zonder automatische afboeking, behalve bij afzonderlijke expliciete artikelafwijking.
+17. **17A** — Meerdere aankopen van hetzelfde artikel op één kalenderdag tellen in historische voorraadopbouw als één productdag; daarna geldt de bestaande afboekregel.
+18. **18A** — Los gewogen artikelen: één voorraadpartij per fysieke aankoopregel met origineel gewicht; verpakte artikelen blijven per verpakking tellen.
+
+### E — Herhaalaankopen en Bijna op
+
+19. **19A** — De eerste bewezen herhaalaankoop op een andere aankoopdag leidt tot een gemiddelde herhaalaankooptermijn.
+20. **20A** — Gebruik alle betrouwbare historische en actuele aankopen, inclusief bewezen matches/synoniemen; maximaal één aankoopmoment per kalenderdag.
+21. **21A** — Een artikel zonder Cataloguskoppeling mag in Bijna op verschijnen wanneer het voldoet aan de bestaande voorraad-, minimum- en voorspelregels.
+22. **22A** — Na later bewezen identiteits- of synoniemrelaties wordt de termijn opnieuw berekend uit de volledige betrouwbare historie.
+
+### F — Artikelbeheer, werkvoorraad en rollen
+
+23. **23A** — Actieve platform-Superusers en bevoegde Frontteamleden mogen Identificeren, Matchen, Synoniemen en Classificeren uitvoeren. Dit **vervangt** de eerdere exclusieve Superuser-writebeperking voor reguliere Matchen-acties in het werkvoorraadontwerp en het post-commit-herkenningscontract. Andere platformrechten en huishoudisolatie worden **niet** uitgebreid.
+24. **24A** — Automatische herkenning start via de bestaande post-commit-verwerking na elke nieuw betrouwbaar opgeslagen bonbron en relevante nieuwe bevestigde Catalogusrelatie.
+25. **25A** — Eén centrale Werkvoorraadtaak per unieke winkelartikelidentiteit, ook bij aankopen door tien huishoudens; bevestigde oplossing is daarna centraal beschikbaar.
+26. **26A** — Ontbrekende Cataloguskoppeling of openstaande Werkvoorraadtaak blokkeert betrouwbare bonverwerking naar Voorraad nooit.
+
+### G — Herstel en acceptatie
+
+27. **27A** — Originele kassabonnen blijven behouden; uitsluitend aantoonbaar verkeerde afgeleide gegevens gericht en idempotent herstellen.
+28. **28A** — Handmatige voorraadcorrecties en latere gebruikersacties blijven behouden. Herstel alleen aantoonbaar veilig afleidbare gegevens; conflicten afzonderlijk. Uitzondering: specifieke Catalogus-verbruiksvoorrang uit 13B.
+29. **29A** — Ontbrekende Cataloguskoppelingen zijn een afzonderlijke Artikelbeheer-werkvoorraadindicator, geen bonimportkwaliteitsfout.
+30. **30A** — Praktijkvalidatie omvat zowel een bestaand testhuishouden met originele bonnen als een schoon nieuw huishouden dat AH, Jumbo en Lidl doorloopt.
+
+## 2. Voorrang, identiteit en historische aansluiting
+
+- **2B beperkt 1B:** gelijke winkel/naam alleen is onvoldoende wanneer verschillende winkelartikelnummers bekend zijn. Ontbrekende nummers zijn niet zonder aanvullend veilig bronbewijs gelijk aan een bekend nummer; geen identiteit verzinnen.
+- **Catalogusidentiteit ≠ bronidentiteit ≠ huishoudartikelidentiteit:** bewezen exact bonlabel en SKU zijn geen universele GTIN; Product-synoniemen zijn geen productmerges; `household_articles.id` blijft het huishoudelijke functionele anker.
+- **13B vervangt de eerdere conservatieve niet-overschrijfregel uitsluitend voor bevestigde Catalogus-verbruiksclassificatie.** Herkomst, expliciet bewijs en audit blijven vereist; GS1/CBS-conflicten volgen 11B. Ontbrekende Cataloguswaarde is geen wissen.
+- **23A vervangt** alleen de eerdere Matchen-beperking tot Superuser. Het systeemservice-workercontract uit PR #687 blijft intern; nieuwe Frontteam-HTTP-bevoegdheid vereist dezelfde bestaande server-side guards, scopes en regressietests. Geen geleende systeemsessie.
+- De overige 30 punten bevestigen of preciseren bestaande contracten voor centrale matching, GS1/CBS, synoniemen, fysieke regels, productdagen, bronbehoud, idempotentie, werkvoorraad en Bijna op.
+- Bij een materieel onopgelost conflict tussen deze besluiten en een bindend security-/identity-/datacontract geldt fail-closed: documenteer het conflict en vraag specifiek PO-besluit vóór de conflicterende mutatie.
+
+## 3. Bronnen en reeds uitgevoerde impactanalyse
+
+**Historische beslisbronnen:** PR #640 (CBS-only, herroepen), #644 (GPC én CBS), #645 (classificatieovername/conflicten), #671 (centrale identiteit), #674 (selectief herstel), #676 (huishouddoublures), #677 (winkel/barcode), #678–#679 (synoniem/factor), #682–#684 (matching/overzicht), #685–#687 (Werkvoorraad en post-commit-worker), #693 en #701 (Bijna op), #707–#708 en #710–#713 (onboarding, historische voorraad en koopritme), #732 (consolidatie).
+
+**Bestaande autoriteiten — verplicht hergebruiken:**
+
+| Beslissing | Bestaande canonieke voorziening |
+| --- | --- |
+| GTIN, barcodes, Catalogusidentiteit | `gtin_validation_service`, `barcode_identity_service`, `barcode_scope_service`, `catalog_identity_resolution_service` |
+| Winkelartikel, bonlabel, huishoudartikel | `external_article_product_link_service`, `proven_exact_receipt_name_service`, `receipt_stock_review_service.resolve_stock_household_article` en bestaande `ensure_household_article` |
+| Synoniem / classificatie | `article_synonym_service`, `synonym_classification_inheritance_service`, `product_taxonomy_store.infer_food_consumable_from_seed`, `household_consumable_review` |
+| Automatisch verbruik en historische voorraad | `product_day_auto_consume_service`, `historical_household_duplicate_repair`, `historical_household_stock_source`, `historical_household_stock_replay`, `historical_household_stock_writer`, `historical_household_purchase_cadence` |
+| Herkenning / werkvoorraad | `article_recognition_background_worker`, `article_workqueue_service` |
+| Bijna op / voorraadpresentatie | `almost_out_query_prefetch`, `almost_out_group_service`, `almost_out_historical_cadence`, `canonical_inventory_identity_service` |
+
+**Concrete codebevindingen die vóór implementatie met actuele callsites en tests moeten worden bevestigd:**
+
+1. `resolve_stock_household_article` en `ensure_household_article` kunnen naamgebaseerd hergebruik blokkeren; `find_proven_store_sku_household_article_id` bestaat. `get_confirmed_store_memory` / `normalized_store_memory_key` bevat mogelijk geen SKU. Corrigeer alleen de canonieke resolver/aanmaakroute, met database-uniciteitscontrole en transactieveiligheid.
+2. `fill_unknown_catalog_consumables` vult slechts onbekende waarden. Bevestig eerst of er werkelijk een centrale, herkomstvastgelegde Catalogus-verbruiksautoriteit bestaat; verwar haar niet met GPC/CBS of huishoudafboekbeleid.
+3. `resolve_auto_consume_effective_mode` en `historical_household_stock_source` onderscheiden onbekend en expliciet Nee mogelijk onvoldoende. Verander de bestaande policy, niet het productdag-/voorraadalgoritme.
+4. `temporary_consumable_automation_policy` bevat zowel een dunne adapter als een PostgreSQL-specifiek voorraadschrijfpunt; verwijder niets zonder bewijs dat bestaande databasecompatibiliteit niet beschadigt.
+5. `historical_household_duplicate_repair` en `historical_household_stock_writer` beschermen bedrijfshistorie, events, instellingen en baselines; onveilige merges blijven geblokkeerd.
+6. De PR #687-worker bestaat al; controleer de post-commit-triggers in plaats van een nieuwe herkenner.
+7. Frontteam-Matchen vereist gerichte backend-, frontend- en testwijzigingen zonder andere rolverruiming.
+8. `almost_out_query_prefetch` onderscheidt bestaande canonieke artikel-ID's; behoud de projectie en verifieer nieuwe regels via onafhankelijke ketentests.
+
+Dit is een **impactanalyse, geen claim dat alle callsites of de nieuwe acceptatiecriteria reeds bewezen zijn**. De eerdere onafhankelijke steekproef telde 37 originele bonnen, 13 fysieke regels zonder huishoudartikel, 203 regels met onbekende verbruiksclassificatie, en 235 voorraadposities waarvan 71 voorwaardelijk controleerbaar en 164 nog niet onafhankelijk bewezen. Bij de 71 werden geen rekenafwijkingen geconstateerd. Onbewezen betekent niet fout; ontbrekende Cataloguskoppeling is geen importfout.
+
+## 4. Beperkte implementatie A–E
+
+**A. Identiteit:** in bestaande bon-naar-huishoudartikel-resolver en aanmaakroute winkel/SKU/schone naam onderscheiden, brongegevens bewaren, geldige fysieke bonregels afhandelen; geen naam-only merge, dubbele voorraadboekingen of tweede resolver.
+
+**B. Classificatie/afboekbeleid:** bestaande Catalogus- en verbruiksherkomstautoriteit gebruiken, gecontroleerde woordenlijst hergebruiken, bevestigde overname/voorrang auditen, `NULL` onderscheiden van expliciet Nee, bestaande productdagregel behouden.
+
+**C. Artikelbeheer-autorisatie:** uitsluitend de vier reguliere werkgebieden voor bevoegde Frontteamleden binnen bestaande platformpermissies/guards, met volledige frontend/backend/securityregressie.
+
+**D. Historisch herstel:** bestaande idempotente repair/replay/writer, uitsluitend bewijsbaar veilige mutaties; originele bonnen en later handmatig werk behouden. Eerst synthetisch/geïsoleerd PostgreSQL-testbewijs; geen destructieve productie- of PO-datamutatie zonder afzonderlijke toestemming/controles.
+
+**E. Onafhankelijke kwaliteitscontrole:** bestaande PR #732/#745-diagnostiek uitbreiden; bronkwaliteit, financieel/fysiek, artikelidentiteit, voorraadkoppeling, Werkvoorraad, classificatie, boekingen, koopritme en Bijna op afzonderlijk rapporteren, met scheiding bewezen fout / nog niet bewezen.
+
+## 5. Codehygiëne en acceptatiebewijs
+
+Per gewijzigde module verplicht registreren: (1) behouden autoriteit, (2) feitelijk defect, (3) kleinste correctie, (4) geraakte callers/tests, (5) overbodige code veilig verwijderd of motivatie voor behoud. **Geen** nieuwe matchingmotor, Catalogusresolver, synoniemenmotor, classificatiesysteem, woordenlijst, historische voorraadschrijver, herkenningsworker, Werkvoorraad, retailer-onboardingmatcher of extra database/API zonder afzonderlijk aangetoonde noodzaak. Geen dubbele schrijfroutes, ongebruikte imports, bypasses of spookcode; behoud noodzakelijke compatibiliteitsadapters.
+
+Acceptatie moet aantonen: alle betrouwbare fysieke voorraadregels verwerkt; geen onterecht ontbrekende koppelingen, doublures of merges; juiste SKU-herhaalaankopen; gedeelde Werkvoorraadtaken; veilige Catalogus-/synoniemclassificaties inclusief 13B; correcte onbekend/expliciet Nee-afboeking, handmatige artikelafwijkingen, productdagen en gewichten; juiste koopritmes en Bijna op; idempotente herimport/herstel; geen schade aan handmatige of andere huishouddata; geteste Frontteam-/Superusergrenzen. **Nul fouten zonder voldoende onafhankelijke testdekking is geen groenbewijs.**
+
+Praktijkproeven: (A) 37 oorspronkelijke bonnen en 13 ontbrekende huishoudartikelrelaties in het bestaande testhuishouden, hercontrole voorraad/classificatie/cadans/Bijna op; (B) volledig nieuw huishouden met AH, Jumbo en Lidl, onafhankelijke automatische voorraad en Werkvoorraad. Eerst gerichte bestaande unit-/PostgreSQL-/authorization-/frontendcontracttests, daarna verplichte normale/preflightgates, definitieve versiesync en F7 Full **uitsluitend op de definitieve SHA**. PR blijft Draft tot de gates groen zijn. Merge en productieacties vereisen elk hun eigen expliciete PO-GO.
+
+**Normatieve samenhang:** [Artikelidentiteit](ARTICLE-IDENTITY-FUNCTIONAL-DESIGN-v2.md), [Artikelbeheer-Werkvoorraad](ARTIKELBEHEER-WERKPROCES-EN-WERKVOORRAAD-ONTWERP.md), [GPC/CBS/synoniemen](GPC-CBS-SYNONIEMEN-GECOMBINEERDE-CLASSIFICATIE.md), [PR732 autoriteitsmatrix](../architecture/pr732-article-catalog-authority-map.md), [huishoudartikel-SSOT](../architecture/household-article-single-source-contract.md), [post-commit-herkenning](../architecture/article-recognition-postcommit.md), [security-rollen](../security/ROLLEN-EN-ACCOUNTMODEL-v2.0.md).
