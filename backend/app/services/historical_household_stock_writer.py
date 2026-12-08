@@ -333,15 +333,14 @@ def _project_historical_purchase_cadences(conn, *, owner: str, calculated: dict,
         raise ValueError("Koopritme mist de canonieke bronfingerprint of datumgrens")
 
     # Include owned, real current purchase events even for a new household
-    # with *no* historical bonnen. Never count a baseline, correction, or
+    # with *no* historical bonnen. Only a source-proven purchase_date may
+    # establish an occasion; event created_at is a processing timestamp.
+    # Never count a baseline, correction, or
     # inferred article-name match as a purchase occasion. The matching key
     # is always the exact active private household article ID.
     live_events = conn.execute(text("""
         SELECT e.id, e.household_article_id,
-               COALESCE(
-                   NULLIF(TRIM(CAST(e.purchase_date AS TEXT)), '')::date,
-                   CAST(e.created_at AS DATE)
-               ) AS purchase_day
+               NULLIF(TRIM(CAST(e.purchase_date AS TEXT)), '')::date AS purchase_day
         FROM inventory_events e
         JOIN household_articles ha
           ON ha.id = e.household_article_id
@@ -350,10 +349,7 @@ def _project_historical_purchase_cadences(conn, *, owner: str, calculated: dict,
         WHERE e.household_id = :household_id
           AND e.event_type IN ('purchase', 'auto_repurchase')
           AND COALESCE(e.quantity, 0) > 0
-          AND COALESCE(
-              NULLIF(TRIM(CAST(e.purchase_date AS TEXT)), '')::date,
-              CAST(e.created_at AS DATE)
-          ) >= CAST(:cutover AS DATE)
+          AND NULLIF(TRIM(CAST(e.purchase_date AS TEXT)), '')::date >= CAST(:cutover AS DATE)
         ORDER BY e.id
         LIMIT 20001
     """), {
@@ -369,8 +365,12 @@ def _project_historical_purchase_cadences(conn, *, owner: str, calculated: dict,
         if str(event["id"]) in diagnostic_excluded_events:
             continue
         article_id = str(event["household_article_id"])
+        # A processing timestamp is not an original purchase date. Even a
+        # legacy event without date evidence may not establish a repeat.
+        if not article_id or event["purchase_day"] is None:
+            continue
         day = str(event["purchase_day"])[:10]
-        if not article_id or not day:
+        if not day:
             continue
         live_by_article.setdefault(article_id, set()).add(day)
         live_proof.append((str(event["id"]), article_id, day))
