@@ -47,8 +47,10 @@ persoonsgegevens in deze observatie.
 
 ## Lokale meetroute
 Gebruik scripts/po-tests/Inhuis_PR742_Kwaliteitsmeting.bat na de officiële start.
-Kies M0 vóór koppelen; voer de exacte unieke naam in. Latere metingen gebruiken
+Kies M0 vóór koppelen; selecteer het nummer van het nieuwe huishouden uit de actuele lijst. Latere metingen gebruiken
 hetzelfde household-ID uit de vorige snapshot. M1 mag worden overgeslagen.
-Rapporten worden niet overschreven. De vergelijking van opgeslagen digitale
+Rapporten worden per kandidaat-SHA opgeslagen en niet overschreven. De
+meetroute controleert versie en relevante backendbronbestanden in de draaiende
+container tegen de lokale kandidaat. De vergelijking van opgeslagen digitale
 bron en database is een conditionele replaycontrole; zij bewijst niet dat de
 bron zelf alle winkeltransacties bevat of dat een origineel PDF identiek is.

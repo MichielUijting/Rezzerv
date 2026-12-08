@@ -19,15 +19,18 @@ if exist ".env" set "COMPOSE_ENV=--env-file .env"
 set "COMPOSE_ARGS=-f docker-compose.yml -f docker-compose.postgresql.yml --profile postgresql"
 docker compose %COMPOSE_ENV% %COMPOSE_ARGS% ps --status running --services | findstr /X /C:"backend" >nul
 if errorlevel 1 goto FAIL
-rem Verify running backend code against the checked-out module, not just container name.
-set "LOCAL_HASH="
-set "RUN_HASH="
-for /f "delims=" %%A in ('git hash-object backend/app/maintenance/clean_household_import_quality.py') do set "LOCAL_HASH=%%A"
-for /f "delims=" %%A in ('docker compose %COMPOSE_ENV% %COMPOSE_ARGS% exec -T backend python -c "import hashlib,inspect,pathlib; from app.maintenance import clean_household_import_quality as m; b=pathlib.Path(inspect.getfile(m)).read_bytes(); print(hashlib.sha1(b'blob '+str(len(b)).encode()+bytes([0])+b).hexdigest())"') do set "RUN_HASH=%%A"
-if not defined LOCAL_HASH goto FAIL
-if /I not "%LOCAL_HASH%"=="%RUN_HASH%" goto FAIL
-set "OUT=%USERPROFILE%\Downloads\Inhuis_PR742_Kwaliteitsmetingen"
+rem Verify candidate and running backend files, not just container name.
+set "LOCAL_SHA="
+for /f "delims=" %%A in ('git rev-parse HEAD') do set "LOCAL_SHA=%%A"
+if not defined LOCAL_SHA goto FAIL
+if not "%~1"=="" if /I not "%LOCAL_SHA%"=="%~1" goto FAIL
+for %%F in (VERSION.txt app/maintenance/clean_household_import_quality.py app/services/retailer_import_quality.py app/services/receipt_service.py) do (
+    call :VERIFY_FILE %%F
+    if errorlevel 1 goto FAIL
+)
+set "OUT=%USERPROFILE%\Downloads\Inhuis_PR742_Kwaliteitsmetingen\%LOCAL_SHA%"
 if not exist "%OUT%" mkdir "%OUT%"
+if not exist "%OUT%" goto FAIL
 CLS
 echo INHUIS - KWALITEITSMETING SCHOON HUISHOUDEN
 echo 0 - Voor de eerste winkelkoppeling
@@ -49,11 +52,8 @@ goto NEXT
 :M0
 set "STAGE=M0"
 if exist "%OUT%\M0.json" goto EXISTS
-docker compose %COMPOSE_ENV% %COMPOSE_ARGS% exec -T backend python -m app.maintenance.clean_household_import_quality --list-households
-if errorlevel 1 goto FAIL
-echo Gebruik de exacte naam van het nieuwe huishouden.
-rem PowerShell passes the name as a native argument without cmd interpolation.
-powershell.exe -NoProfile -Command "$n=Read-Host 'Naam nieuw huishouden'; if(-not $n -or $n.Contains([char]34)){exit 2}; $a=@('compose'); if(Test-Path '.env'){$a+=@('--env-file','.env')}; $a+=@('-f','docker-compose.yml','-f','docker-compose.postgresql.yml','--profile','postgresql','exec','-T','backend','python','-m','app.maintenance.clean_household_import_quality','--stage','M0','--household-name',$n); & docker.exe @a; exit $LASTEXITCODE" > "%OUT%\M0.tmp"
+rem Resolve a numbered choice from the actual read-only list, never interpolate a name into cmd.
+powershell.exe -NoProfile -Command "$ErrorActionPreference='Stop'; $a=@('compose'); if(Test-Path '.env'){$a+=@('--env-file','.env')}; $a+=@('-f','docker-compose.yml','-f','docker-compose.postgresql.yml','--profile','postgresql','exec','-T','backend','python','-m','app.maintenance.clean_household_import_quality'); $raw=& docker.exe @a --list-households; if($LASTEXITCODE -ne 0){exit 2}; $homes=@(($raw -join [Environment]::NewLine | ConvertFrom-Json).households); if($homes.Count -eq 0){exit 2}; for($i=0;$i -lt $homes.Count;$i++){Write-Host ('{0}. {1}' -f ($i+1),$homes[$i].naam)}; $n=0; if(-not [int]::TryParse((Read-Host 'Nummer van het NIEUWE huishouden'),[ref]$n) -or $n -lt 1 -or $n -gt $homes.Count){exit 2}; $id=[string]$homes[$n-1].id; if($id -notmatch '^[A-Za-z0-9_-]+$' -or $id -eq '0'){exit 2}; $raw=& docker.exe @a --stage M0 --household-id $id; $code=$LASTEXITCODE; [IO.File]::WriteAllLines((Join-Path $env:OUT 'M0.tmp'),[string[]]$raw,[Text.Encoding]::ASCII); exit $code"
 if errorlevel 1 goto REPORTFAIL
 goto SAVE
 :NEXT
@@ -81,6 +81,15 @@ CLS
 echo Dit meetmoment bestaat al. Het eerdere bewijs wordt niet overschreven.
 pause
 exit /b 1
+:VERIFY_FILE
+set "LOCAL_HASH="
+set "RUN_HASH="
+for /f "delims=" %%A in ('git rev-parse HEAD:backend/%~1') do set "LOCAL_HASH=%%A"
+for /f "delims=" %%A in ('docker compose %COMPOSE_ENV% %COMPOSE_ARGS% exec -T backend python -c "import hashlib,pathlib,sys; b=pathlib.Path(sys.argv[1]).read_bytes().replace(bytes([13,10]),bytes([10])); print(hashlib.sha1(b'blob '+str(len(b)).encode()+bytes([0])+b).hexdigest())" "%~1"') do set "RUN_HASH=%%A"
+if not defined LOCAL_HASH exit /b 1
+if /I not "%LOCAL_HASH%"=="%RUN_HASH%" exit /b 1
+exit /b 0
+
 :FAIL
 CLS
 echo Veilig gestopt: controleer de officiele testversie, het draaiende backend
