@@ -57,12 +57,30 @@ def test_new_household_article_retains_classification_provenance(
         )
 
 
+def test_catalog_creation_can_keep_a_distinct_same_name_household_identity(monkeypatch):
+    def forbid_legacy_name_lookup(*_args):
+        pytest.fail("A proven Catalogus identity must never resolve by display name")
+
+    monkeypatch.setattr(legacy, "find_existing_household_article_name",
+                        forbid_legacy_name_lookup)
+    monkeypatch.setattr(legacy, "ensure_household_article_global_product_link",
+                        lambda conn, article_id: None)
+    conn = _Conn()
+    article_id = legacy.ensure_household_article(
+        conn, "house-1", "Melk", force_distinct_identity=True,
+    )
+    inserts = [args for sql, args in conn.writes if "INSERT INTO household_articles" in sql]
+    assert len(inserts) == 1
+    assert inserts[0]["id"] == article_id
+    assert inserts[0]["naam"] == "Melk"
+
+
 def test_unknown_existing_classification_is_not_persisted_as_manual_false(monkeypatch):
     monkeypatch.setattr(legacy, "infer_consumable_from_name", lambda name: False)
     conn = _Conn()
     assert legacy.get_article_consumable_state(
         conn, "house-1", "ha-1", "Onbekend huishoudartikel",
-    ) is False
+    ) is None  # Unknown must retain tri-state for household automation (14A).
     assert len(conn.writes) == 1
     assert conn.writes[0][0].lstrip().startswith("SELECT")
 
