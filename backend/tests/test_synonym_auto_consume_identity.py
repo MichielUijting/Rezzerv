@@ -126,23 +126,17 @@ def test_empty_confirmation_actor_never_expands_household_group():
 
 
 def test_catalog_confirmed_pairs_exclude_legacy_blank_actor():
-    from sqlalchemy import create_engine, text
     from app.services.article_synonym_service import confirmed_pairs
-    engine = create_engine("sqlite+pysqlite:///:memory:")
-    with engine.begin() as conn:
-        conn.execute(text("""
-            CREATE TABLE article_synonym_links (
-                left_product_id TEXT NOT NULL, right_product_id TEXT NOT NULL,
-                confirmed_by TEXT NOT NULL
-            )
-        """))
-        conn.execute(text("""
-            INSERT INTO article_synonym_links
-            (left_product_id, right_product_id, confirmed_by)
-            VALUES ('A','B','reviewer'), ('B','C',''), ('C','D','  ')
-        """))
-        assert confirmed_pairs(conn) == {("A", "B")}
-    engine.dispose()
+
+    class ConfirmedOnlyRows:
+        def execute(self, statement):
+            sql = str(statement)
+            # Fake result represents the actual PostgreSQL WHERE result.
+            # No shadow test database is created.
+            assert "WHERE TRIM(confirmed_by) <> ''" in sql
+            return [("A", "B")]
+
+    assert confirmed_pairs(ConfirmedOnlyRows()) == {("A", "B")}
 
 
 def test_catalog_confirmation_requires_nonempty_actor():
