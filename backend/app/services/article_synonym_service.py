@@ -396,13 +396,18 @@ def product_link_options(products, confirmed, product_id):
 
 def confirmed_pairs(conn):
     return set(tuple(row) for row in conn.execute(text(
-        'SELECT left_product_id, right_product_id FROM article_synonym_links'
+        "SELECT left_product_id, right_product_id FROM article_synonym_links "
+        "WHERE TRIM(confirmed_by) <> ''"
     )))
 
 
 def confirm_pairs(conn, selections, actor_id, decisions=()):
     """Atomic, idempotent bulk confirmation with current-candidate validation."""
     from fastapi import HTTPException
+    # The legacy table permits empty but non-NULL actors. Never create an
+    # "unconfirmed" link via the canonical confirmation authority.
+    if not str(actor_id or "").strip():
+        raise HTTPException(409, 'Een bevestigende gebruiker is vereist.')
     from app.services.synonym_classification_inheritance_service import propagate_confirmed_classifications
     from app.services.synonym_classification_review_service import review_pairs, apply_choices
     # Serialiseer bevestiging en classificatieovername van overlappende synoniemgroepen.
