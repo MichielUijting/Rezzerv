@@ -104,3 +104,29 @@ def test_financial_and_loyalty_rows_never_count_as_unlinked_articles():
     result = summarize_historical_repair_evidence([product, financial, loyalty], {})
     assert result["unlinked_digital_rows"] == 1
     assert result["repeated_sku_description_groups"] == 0
+
+
+def test_unlinked_digital_evidence_separates_parser_and_recorded_approval():
+    row = _row(day="2026-10-01", article=None)
+    parser_only = {**row, "receipt_parse_status": "approved"}
+    receipt_only = {**row, "source_provider": "ah",
+                    "receipt_parse_status": "parsed",
+                    "receipt_approved_at": "2026-10-01T10:00:00Z"}
+    both_invalid = {**parser_only, "source_provider": "jumbo",
+                    "matched_article_id": "not-owned",
+                    "receipt_approved_at": "2026-10-01T10:00:00Z"}
+    pending = {**row, "receipt_parse_status": "review_needed"}
+    owned = {**both_invalid, "matched_article_id": "owned"}
+    financial = {**both_invalid, "line_role": "financial", "inventory_eligible": False}
+    loyalty = {**both_invalid, "line_role": "loyalty", "inventory_eligible": False}
+    result = summarize_historical_repair_evidence(
+        [parser_only, receipt_only, both_invalid, pending, owned, financial, loyalty],
+        {"owned": {"naam": "Melk", "consumable": True}},
+    )
+    assert result["unlinked_digital_rows"] == 4
+    assert result["unlinked_digital_rows_by_provider"] == {"ah": 1, "jumbo": 1, "lidl": 2}
+    assert result["unlinked_digital_rows_parser_approved"] == 2
+    assert result["unlinked_digital_rows_receipt_approval_recorded"] == 2
+    assert result["unlinked_digital_rows_invalid_household_reference"] == 1
+    assert "not-owned" not in str(result)
+    assert result["physical_inventory_changed"] is False

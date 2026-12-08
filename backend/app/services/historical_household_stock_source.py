@@ -52,7 +52,8 @@ _HISTORICAL_AUTO_SOURCE_SQL = _HISTORICAL_PRODUCT_LINES_SQL.replace(
     "rt.store_name, rr.sha256_hash,",
     "rt.store_name, rr.sha256_hash, rs.type AS source_type, rs.source_path AS source_provider, "
     "rtl.raw_label, rtl.corrected_raw_label, rtl.external_article_code, rtl.barcode, "
-    "rt.approved_at AS receipt_approved_at, rtl.is_validated AS line_is_validated,",
+    "rt.approved_at AS receipt_approved_at, rt.parse_status AS receipt_parse_status, "
+    "rtl.is_validated AS line_is_validated,",
 ).replace(
     "JOIN raw_receipts rr ON rr.id = rt.raw_receipt_id",
     "JOIN raw_receipts rr ON rr.id = rt.raw_receipt_id AND rr.household_id = rt.household_id "

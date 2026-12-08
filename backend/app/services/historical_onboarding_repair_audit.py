@@ -24,6 +24,10 @@ def summarize_historical_repair_evidence(rows, articles: dict) -> dict:
     labels_by_code = defaultdict(set)
     observed_ids = set()
     unmatched = 0
+    unlinked_by_provider = dict.fromkeys(("ah", "jumbo", "lidl"), 0)
+    unlinked_parser_approved = 0
+    unlinked_receipt_approval_recorded = 0
+    invalid_household_reference = 0
 
     for record in rows:
         row = dict(record)
@@ -42,6 +46,13 @@ def summarize_historical_repair_evidence(rows, articles: dict) -> dict:
             observed_ids.add(article_id)
         else:
             unmatched += 1
+            unlinked_by_provider[store] += 1
+            if str(row.get("receipt_parse_status") or "").strip().lower() == "approved":
+                unlinked_parser_approved += 1
+            if row.get("receipt_approved_at") is not None:
+                unlinked_receipt_approval_recorded += 1
+            if article_id:
+                invalid_household_reference += 1
         sku = str(row.get("external_article_code") or "").strip()
         name = " ".join(str(
             row.get("corrected_raw_label") or row.get("raw_label") or ""
@@ -88,6 +99,12 @@ def summarize_historical_repair_evidence(rows, articles: dict) -> dict:
         ),
         "taxonomy_food_with_stored_nonconsumable": food_candidates,
         "unlinked_digital_rows": unmatched,
+        "unlinked_digital_rows_by_provider": unlinked_by_provider,
+        # Parser status and recorded receipt approval are independent facts;
+        # neither is evidence of a completed inventory mutation.
+        "unlinked_digital_rows_parser_approved": unlinked_parser_approved,
+        "unlinked_digital_rows_receipt_approval_recorded": unlinked_receipt_approval_recorded,
+        "unlinked_digital_rows_invalid_household_reference": invalid_household_reference,
         "physical_inventory_changed": False,
         "household_article_identities_changed": False,
         "requires_canonical_proof_before_merge": True,
