@@ -191,6 +191,42 @@ def test_pr745_numbered_receipt_must_not_reuse_name_only_store_memory(monkeypatc
     module.ensure_household_article.assert_not_called()
 
 
+def test_pr745_new_sku_creates_distinct_article_even_if_name_exists(monkeypatch):
+    monkeypatch.setattr(
+        "app.services.receipt_stock_review_service._confirmed_catalog_product_for_receipt",
+        lambda *args, **kwargs: None,
+    )
+    conn = FakeConn(existing=True)
+    module = main()
+    result = resolve_stock_household_article(
+        conn, main_module=module, household_id="house-1",
+        line={"article_name_raw": "MELK", "retailer_sku": "new-article-123"},
+        store_provider_code="lidl", allow_historical_bootstrap=True,
+    )
+    assert result == "article-new"
+    module.ensure_household_article.assert_called_once_with(
+        conn, "house-1", "MELK", force_distinct_identity=True,
+    )
+
+
+def test_pr745_conflicting_existing_sku_never_creates_name_duplicate(monkeypatch):
+    monkeypatch.setattr(
+        "app.services.receipt_stock_review_service._confirmed_catalog_product_for_receipt",
+        lambda *args, **kwargs: None,
+    )
+    conn = FakeConn(existing=True, receipt_lines=[
+        {"matched_article_id": "unrelated", "raw_label": "ANDER PRODUCT",
+         "barcode": None, "global_product_id": None},
+    ])
+    module = main()
+    assert resolve_stock_household_article(
+        conn, main_module=module, household_id="house-1",
+        line={"article_name_raw": "MELK", "external_article_code": "old-article-123"},
+        store_provider_code="lidl", allow_historical_bootstrap=True,
+    ) is None
+    module.ensure_household_article.assert_not_called()
+
+
 def test_genuinely_new_kassa_article_gets_canonical_id():
     conn = FakeConn(existing=False)
     module = main()

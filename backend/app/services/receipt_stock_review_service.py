@@ -70,6 +70,7 @@ def _checked_gtin_key(value) -> str | None:
 def find_proven_store_sku_household_article_id(
     conn, *, household_id: str, store_provider_code: str, retailer_sku: str,
     article_name: str, barcode: str | None = None,
+    evidence: dict | None = None,
 ) -> str | None:
     """Reuse an already linked exact retailer SKU only with consistent evidence.
 
@@ -109,6 +110,10 @@ def find_proven_store_sku_household_article_id(
         ORDER BY MAX(rt.purchase_at) DESC, MIN(rtl.id)
         LIMIT 101
     """), {"household_id": owner, "store": store, "retailer_sku": sku}).mappings().all()
+    if evidence is not None:
+        # Distinguish an entirely new SKU from a stale/contradictory one.
+        # Conflicting proof blocks creation rather than creating ghost IDs.
+        evidence["observed"] = bool(rows)
     if not rows or len(rows) > 100:
         return None
 
@@ -226,16 +231,31 @@ def resolve_stock_household_article(
     # receipt label; the existing canonical household resolver remains the
     # only authority to create or select the final article ID.
     retailer_sku = str(line.get("retailer_sku") or line.get("external_article_code") or "").strip()
+    store = str(store_provider_code or "").strip().lower()
     if retailer_sku:
+        if (allow_new_receipt_article or allow_historical_bootstrap) and (
+            getattr(getattr(conn, "dialect", None), "name", None) == "postgresql"
+        ):
+            # Same transaction and lock domain as all other canonically
+            # created household identities. No new writer or worker.
+            conn.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"), {
+                "key": f"household_store_sku:{household_id}:{store}:{retailer_sku}",
+            })
+        evidence = {}
         proven = find_proven_store_sku_household_article_id(
             conn, household_id=household_id,
-            store_provider_code=store_provider_code,
+            store_provider_code=store,
             retailer_sku=retailer_sku,
             article_name=line.get("article_name_raw"),
             barcode=line.get("barcode"),
+            evidence=evidence,
         )
         if proven:
             return proven
+        if evidence.get("observed"):
+            # Never create another article if already stored evidence for
+            # this SKU conflicts with the name, GTIN, or household identity.
+            return None
 
     # Store memory is keyed only by retailer/name/brand and does NOT prove a
     # retailer article number. A numbered source must resolve its own exact
@@ -254,11 +274,18 @@ def resolve_stock_household_article(
     if not (allow_new_receipt_article or allow_historical_bootstrap):
         return None
 
-    name = main_module.normalize_household_article_name(line.get("article_name_raw"))
+    name_hint = str(line.get("article_name_raw") or "")
+    if store == "lidl":
+        from app.integrations.retailer_receipts.normalizer import clean_lidl_transaction_label
+        name_hint = clean_lidl_transaction_label(name_hint)[0]
+    name = main_module.normalize_household_article_name(name_hint)
     if not name:
         return None
 
-    # An existing same-name item is not proof of identical article identity.
+    # An existing name alone cannot identify a retail article. For a trusted
+    # numbered store source with no conflicting historical proof, create a
+    # separate article using the already canonical write route, and preserve
+    # the source receipt's retailer SKU and original label.
     existing = conn.execute(text("""
         SELECT 1 FROM household_articles
         WHERE household_id = :household_id
@@ -266,5 +293,11 @@ def resolve_stock_household_article(
         LIMIT 1
     """), {"household_id": household_id, "name": name}).first()
     if existing:
+        if retailer_sku and store in {"ah", "jumbo", "lidl"}:
+            return main_module.ensure_household_article(
+                conn, household_id, name, force_distinct_identity=True,
+            )
+        # No retailer SKU: previously confirmed name+store memory may be
+        # reused above; otherwise an unproved collision remains for review.
         return None
     return main_module.ensure_household_article(conn, household_id, name)
