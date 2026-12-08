@@ -90,8 +90,9 @@ def _mode_for_article(article, household_mode):
     stored = article.get("consumable")
     if stored is False or stored == 0:
         return "none"
-    if stored is None:
-        return None
+    # Unknown is not explicit No: by PO #745 / 14A the household setting
+    # applies unless a separate article override exists. Overrides are still
+    # marked unverified by the caller, never silently assumed absent.
     return household_mode if household_mode in _MODES else None
 
 
@@ -689,6 +690,11 @@ def audit(conn, *, source_roots=(Path("/app/data"),)):
             "source_sha256": r.get("sha256_hash"), "source_file_check": files[rid],
             "household_article_id": aid or None,
             "linked_catalog_product": product or None,
+            "physical_stock_eligible": bool(
+                str(r.get("line_role") or "").lower() == "product"
+                and r.get("inventory_eligible")
+                and not (r.get("deleted_receipt") or r.get("deleted_raw") or r.get("is_deleted"))
+            ),
             "identity_proof": "persisted_match_not_independent_confirmation" if proven_identity else "unverified",
             "identity_evidence_reason": identity_reason,
             "quantity_original": str(r.get("quantity")), "unit_original": r.get("unit"),
@@ -842,6 +848,25 @@ def audit(conn, *, source_roots=(Path("/app/data"),)):
             {"provider": provider, "reason": reason, "lines": count}
             for (provider, reason), count in sorted(identity_counts.items())
         ],
+        # Independent, separate quality dimensions: Catalogus backlog is
+        # Artikelbeheer work, not a physical receipt import error (PO 29A).
+        "physical_source_lines_examined": sum(
+            bool(x["in_initial_historical_window"] and x["physical_stock_eligible"])
+            for x in outcomes
+        ),
+        "physical_lines_without_household_article": sum(
+            bool(x["in_initial_historical_window"] and x["physical_stock_eligible"]
+                 and not x["household_article_id"])
+            for x in outcomes
+        ),
+        "physical_lines_without_catalogus_link": sum(
+            bool(x["in_initial_historical_window"] and x["physical_stock_eligible"]
+                 and not x["linked_catalog_product"])
+            for x in outcomes
+        ),
+        "verified_original_source_files": sum(
+            proof == "source_sha256_verified" for proof in files.values()
+        ),
         "classification_uncertainty_line_counts": dict(sorted(classification_counts.items())),
         "conditional_baselines_unverified": sum(x["comparison_status"] == "NOT_INDEPENDENTLY_PROVEN" for x in comparisons),
         "conditional_current_stock_matches": sum(x["current_stock_reconciliation"] == "CONDITIONAL_MATCH_BASELINE_ONLY" for x in comparisons),

@@ -41,7 +41,7 @@ def test_independent_daily_replay_keeps_same_day_receipts_together():
     assert _simple_daily_projection(purchases, "unknown") is None
 
 
-def test_stored_consumable_false_never_overridden_by_food_name():
+def test_independent_stock_mode_distinguishes_explicit_no_from_unknown():
     assert _mode_for_article(
         {"consumable": False, "default_inventory_handling": "STOCK"},
         "consume_all_existing_before_purchase",
@@ -49,7 +49,7 @@ def test_stored_consumable_false_never_overridden_by_food_name():
     assert _mode_for_article(
         {"consumable": None, "default_inventory_handling": "STOCK"},
         "consume_all_existing_before_purchase",
-    ) is None
+    ) == "consume_all_existing_before_purchase"
     assert _mode_for_article(
         {"consumable": True, "default_inventory_handling": "DIRECT_CONSUMPTION"},
         "consume_all_existing_before_purchase",
