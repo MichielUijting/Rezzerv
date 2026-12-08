@@ -16,7 +16,7 @@ class _Rows:
 class _Fake:
     def __init__(self):
         self.products = {name: "active" for name in "ABCD"}
-        self.links = [("A", "B"), ("B", "C")]
+        self.links = [("A", "B", "reviewer"), ("B", "C", "reviewer")]
         self.articles = [
             {"id": "a", "household_id": "h1", "global_product_id": "A", "status": "active"},
             {"id": "b", "household_id": "h1", "global_product_id": "B", "status": "active"},
@@ -33,9 +33,13 @@ class _Fake:
                 and article["status"] == "active"
                 and self.products.get(article["global_product_id"]) == "active"])
         if "WITH RECURSIVE connected" in sql:
+            # Empty confirmed_by is allowed by the old NOT NULL schema, but
+            # must not propagate into the graph used for stock and cadence.
+            assert "TRIM(link.confirmed_by) <> ''" in sql
             component = {params["catalog_id"]}
             while True:
-                expanded = component | {other for a, b in self.links
+                expanded = component | {other for a, b, actor in self.links
+                    if str(actor or "").strip()
                     for x, other in ((a, b), (b, a)) if x in component}
                 if expanded == component:
                     break
@@ -59,7 +63,7 @@ def test_three_member_chain_resolves_for_each_purchased_member():
 
 def test_multiple_paths_and_cycles_do_not_duplicate_members():
     db = _Fake()
-    db.links += [("A", "C"), ("C", "A"), ("B", "A")]
+    db.links += [("A", "C", "reviewer"), ("C", "A", "reviewer"), ("B", "A", "reviewer")]
     assert confirmed_household_synonym_group(db, "h1", "b") == ("a", "b", "c")
 
 
@@ -105,3 +109,17 @@ def test_group_limit_fails_closed(monkeypatch):
     db = _Fake()
     monkeypatch.setattr(identity, "MAX_GROUP_PRODUCTS", 2)
     assert confirmed_household_synonym_group(db, "h1", "a") == ("a",)
+
+
+def test_empty_confirmation_actor_never_expands_household_group():
+    db = _Fake()
+    # Existing test pairs are confirmed. An unconfirmed historical edge to D
+    # must be filtered in SQL, before transitive graph expansion.
+    db.links += [("C", "D", "")]
+    db.products["D"] = "active"
+    db.articles.append({
+        "id": "d", "household_id": "h1",
+        "global_product_id": "D", "status": "active",
+    })
+    # The fake validates that the canonical SQL filters confirmed_by above.
+    assert confirmed_household_synonym_group(db, "h1", "a") == ("a", "b", "c")
