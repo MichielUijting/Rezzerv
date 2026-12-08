@@ -57,6 +57,9 @@ def list_consumable_review_candidates(conn, *, household_id: str,
         FROM household_articles ha
         LEFT JOIN household_article_settings hs
           ON hs.household_article_id = ha.id AND hs.setting_key = :origin_key
+        LEFT JOIN global_products gp
+          ON gp.id = ha.global_product_id
+         AND LOWER(COALESCE(gp.status, 'active')) = 'active'
         WHERE ha.household_id = :household_id
           AND COALESCE(ha.status, 'active') = 'active'
           AND (ha.consumable IS NULL OR ha.consumable = 0)
@@ -64,9 +67,11 @@ def list_consumable_review_candidates(conn, *, household_id: str,
     """
     count = conn.execute(text("SELECT COUNT(*) " + filter_sql), params).scalar_one()
     rows = conn.execute(text("""
-        SELECT ha.id, ha.naam, ha.consumable
+        SELECT ha.id, ha.naam, ha.consumable,
+               gp.id AS catalog_product_id, gp.name AS catalog_product_name
     """ + filter_sql + """
-        ORDER BY CASE WHEN ha.consumable = 0 THEN 0 ELSE 1 END,
+        ORDER BY CASE WHEN gp.id IS NOT NULL THEN 0 ELSE 1 END,
+                 CASE WHEN ha.consumable = 0 THEN 0 ELSE 1 END,
                  LOWER(TRIM(ha.naam)), ha.id
         LIMIT :limit OFFSET :offset
     """), params).mappings().all()
@@ -83,7 +88,13 @@ def list_consumable_review_candidates(conn, *, household_id: str,
                     else bool(row["consumable"])
                 ),
                 # Informational hint; neither proof of identity nor a write.
-                "food_hint": infer_food_consumable_from_seed(row.get("naam")) is True,
+                # A confirmed, active Catalogus identity provides the more
+                # reliable review hint. A hint never changes a stored False.
+                "catalog_linked": bool(row.get("catalog_product_id")),
+                "food_hint": infer_food_consumable_from_seed(
+                    row.get("catalog_product_name")
+                    if row.get("catalog_product_id") else row.get("naam")
+                ) is True,
                 "provenance": "unknown",
             }
             for row in rows

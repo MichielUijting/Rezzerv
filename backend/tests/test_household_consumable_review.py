@@ -220,3 +220,46 @@ def test_catalog_food_fills_unknown_only(monkeypatch):
     assert review.fill_unknown_catalog_consumables(conn, household_id="home") == 1
     assert conn.writes == [{"household_id": "home", "article_id": "food"}]
     assert origin[0]["kind"] == "automatic_positive"
+
+
+def test_catalog_linked_unknowns_are_prioritized_with_catalog_food_hints(monkeypatch):
+    from app.services import household_consumable_review as review
+
+    class PreviewConn:
+        def execute(self, statement, params):
+            sql = str(statement)
+            assert "ha.household_id = :household_id" in sql
+            assert "LEFT JOIN global_products gp" in sql
+            assert "gp.id = ha.global_product_id" in sql
+            assert "gp.status, 'active'" in sql
+            if "COUNT(*)" in sql:
+                return _Rows(scalar=2)
+            assert "CASE WHEN gp.id IS NOT NULL THEN 0 ELSE 1 END" in sql
+            return _Rows(many=[
+                {
+                    "id": "linked", "naam": "Oude prive naam",
+                    "consumable": False, "catalog_product_id": "gp-1",
+                    "catalog_product_name": "Halfvolle melk",
+                },
+                {
+                    "id": "unknown", "naam": "Onzekere omschrijving",
+                    "consumable": None, "catalog_product_id": None,
+                    "catalog_product_name": None,
+                },
+            ])
+
+    monkeypatch.setattr(
+        review, "infer_food_consumable_from_seed",
+        lambda name: True if name == "Halfvolle melk" else None,
+    )
+    result = review.list_consumable_review_candidates(
+        PreviewConn(), household_id="home-1", limit=10,
+    )
+    assert result["total"] == 2
+    assert result["items"][0]["id"] == "linked"
+    assert result["items"][0]["consumable"] is False
+    assert result["items"][0]["catalog_linked"] is True
+    assert result["items"][0]["food_hint"] is True
+    assert result["items"][1]["catalog_linked"] is False
+    assert result["items"][1]["food_hint"] is False
+    assert result["items"][1]["consumable"] is None
