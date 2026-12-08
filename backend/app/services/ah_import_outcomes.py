@@ -23,6 +23,15 @@ _SOURCE_DIAGNOSTIC_CODES = frozenset({
     "basic_query_identity_conflict", "missing_products_pdf_available", "missing_products_pdf_unavailable",
     "ah_pdf_fallback_review_required",
 })
+_PDF_RETRIEVAL_CODES = frozenset({
+    "retrieved", "query_failed", "query_graphql_rejected", "query_shape_unverified",
+    "document_unavailable", "document_url_missing", "url_rejected",
+    "download_http_rejected", "download_media_rejected", "download_size_rejected",
+    "download_content_rejected", "download_failed",
+})
+_SOURCE_DIAGNOSTIC_CODES = _SOURCE_DIAGNOSTIC_CODES | frozenset(
+    "pdf_retrieval_" + code for code in _PDF_RETRIEVAL_CODES
+)
 _PDF_CODES = frozenset({"pdf_stored", "pdf_unavailable", "pdf_storage_failed"})
 _BACKFILL_CODES = frozenset("backfill_" + code for code in _PDF_CODES)
 _SCAN_FIELDS = ("receipts_found", "receipts_skipped_known", "receipts_skipped_household_known")
@@ -77,6 +86,13 @@ def _reasons(result, failure):
         if isinstance(ingest, dict) and ingest.get("ah_pdf_fallback_review") is True:
             code = "ah_pdf_fallback_review_required"
             codes[code] = codes.get(code, 0) + 1
+    # Count transport observations independently of whether ingestion succeeded.
+    for collection in (errors, receipts):
+        for item in collection if isinstance(collection, list) else ():
+            observation = item.get("pdf_retrieval_observation") if isinstance(item, dict) else None
+            if isinstance(observation, str) and observation in _PDF_RETRIEVAL_CODES:
+                code = "pdf_retrieval_" + observation
+                codes[code] = codes.get(code, 0) + 1
     backfill = result.get("source_pdf_backfill") if isinstance(result, dict) else None
     if isinstance(backfill, dict):
         for status in ("stored", "unavailable", "storage_failed"):

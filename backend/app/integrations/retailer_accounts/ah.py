@@ -185,9 +185,13 @@ class AHReceiptClient:
         return data
 
     def _download_receipt_pdf(self, value: Any) -> str | None:
+        document, _ = self._download_receipt_pdf_observation(value)
+        return document
+
+    def _download_receipt_pdf_observation(self, value: Any) -> tuple[str | None, str]:
         url = _allowed_pdf_download_url(value)
         if url is None:
-            return None
+            return None, "url_rejected"
         # The provider returns a document URL, not a base64 scalar. Build the
         # request without inherited cookies or bearer credentials; do not
         # follow redirects or persist the URL. Bound the decoded response.
@@ -195,20 +199,20 @@ class AHReceiptClient:
         response = self._client.send(request, stream=True, auth=None, follow_redirects=False)
         try:
             if response.status_code != 200:
-                return None
+                return None, "download_http_rejected"
             if response.headers.get("content-type", "").split(";")[0].strip().lower() not in {
                 "application/pdf", "application/octet-stream",
             }:
-                return None
+                return None, "download_media_rejected"
             chunks = bytearray()
             for chunk in response.iter_bytes(chunk_size=65536):
                 if len(chunks) + len(chunk) > _MAX_RECEIPT_PDF_BYTES:
-                    return None
+                    return None, "download_size_rejected"
                 chunks.extend(chunk)
             pdf = bytes(chunks)
             if not pdf.startswith(b"%PDF-") or not pdf.rstrip().endswith(b"%%EOF"):
-                return None
-            return "data:application/pdf;base64," + base64.b64encode(pdf).decode("ascii")
+                return None, "download_content_rejected"
+            return "data:application/pdf;base64," + base64.b64encode(pdf).decode("ascii"), "retrieved"
         finally:
             response.close()
 
@@ -311,16 +315,34 @@ class AHReceiptClient:
 
     def get_original_receipt_pdf(self, session: AHAccountSession, receipt_id: str) -> str | None:
         """Retrieve optional evidence without rotating the caller's session."""
+        document, _ = self.get_original_receipt_pdf_observation(session, receipt_id)
+        return document
+
+    def get_original_receipt_pdf_observation(self, session: AHAccountSession, receipt_id: str) -> tuple[str | None, str]:
+        """Return document and fixed diagnostic code, never URL or error text."""
         try:
             response = self._post_json(
                 "/graphql", {"query": _RECEIPT_PDF_QUERY, "variables": {"id": receipt_id}},
                 access_token=session.access_token,
             )
-            data = response.get("data")
-            document = data.get("posReceiptPdf") if isinstance(data, dict) and not response.get("errors") else None
-            return self._download_receipt_pdf(document.get("url")) if isinstance(document, dict) else None
         except (httpx.HTTPError, httpx.InvalidURL, ValueError):
-            return None
+            return None, "query_failed"
+        if response.get("errors"):
+            return None, "query_graphql_rejected"
+        data = response.get("data")
+        if not isinstance(data, dict) or "posReceiptPdf" not in data:
+            return None, "query_shape_unverified"
+        document = data["posReceiptPdf"]
+        if document is None:
+            return None, "document_unavailable"
+        if not isinstance(document, dict):
+            return None, "query_shape_unverified"
+        if not document.get("url"):
+            return None, "document_url_missing"
+        try:
+            return self._download_receipt_pdf_observation(document["url"])
+        except (httpx.HTTPError, httpx.InvalidURL, ValueError):
+            return None, "download_failed"
 
     def get_receipt_envelope(
         self,
@@ -437,7 +459,9 @@ class AHReceiptClient:
         # Also investigate the original PDF when article details are absent.
         # Evidence only: no automatic OCR-to-stock fallback or synthetic lines.
         # Never retry with another account or refresh credentials here.
-        pdf_url = self.get_original_receipt_pdf(active, summary.receipt_id)
+        pdf_url, pdf_observation = self.get_original_receipt_pdf_observation(active, summary.receipt_id)
+        # Transport observation only; stripped before storing the source JSON.
+        receipt_payload["_ah_pdf_retrieval_observation"] = pdf_observation
         if empty_products_diagnostic is not None:
             empty_products_diagnostic["original_pdf_available"] = pdf_url is not None
         if pdf_url is not None:

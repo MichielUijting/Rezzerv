@@ -210,3 +210,24 @@ def test_original_scan_counts_include_zero_and_are_not_failures():
     assert outcome["scan_counts"] == {"receipts_found":5,"receipts_skipped_known":2,
                                      "receipts_skipped_household_known":0}
     assert outcome["reasons"] == []
+
+
+def test_pdf_retrieval_codes_are_separate_and_allowlisted():
+    db = FakeDB()
+    save_ah_outcome(FakeEngine(db), "house-a", "user-a", result={
+        "receipts_new": 3, "receipts_processed": 2, "receipts_failed": 1,
+        "receipts": [{"ingest": {"source_pdf_status": "unavailable"},
+                      "pdf_retrieval_observation": "url_rejected"},
+                     {"ingest": {"source_pdf_status": "unavailable"},
+                      "pdf_retrieval_observation": "private-unknown-value"}],
+        "errors": [{"reason_code": "ah_pdf_unavailable",
+                    "pdf_retrieval_observation": "query_graphql_rejected"}],
+    })
+    values = db.calls[0][1]
+    assert "private-unknown-value" not in repr(values)
+    db.row = {**values, "checked_at": datetime(2026, 12, 8, tzinfo=timezone.utc)}
+    outcome = read_ah_outcome(db, "house-a", "user-a")
+    assert outcome["reasons"] == [{"code": "ah_pdf_unavailable", "count": 1}]
+    assert {item["code"]: item["count"] for item in outcome["source_diagnostics"]} == {
+        "pdf_retrieval_query_graphql_rejected": 1, "pdf_retrieval_url_rejected": 1,
+    }

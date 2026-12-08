@@ -141,6 +141,8 @@ def _sanitize_envelope_and_snapshot(
     trusted_ah_pdf_fallback: bool = False,
 ) -> tuple[RetailerReceiptEnvelope, bytes | None]:
     receipt_payload = dict(envelope.receipt or {})
+    # Optional transport diagnostics do not belong to stable receipt identity.
+    receipt_payload.pop("_ah_pdf_retrieval_observation", None)
     # The PDF hash is derived only from actual authenticated document bytes.
     receipt_payload.pop("_ah_pdf_sha256", None)
     # External JSON cannot impersonate authenticated PDF recovery.

@@ -547,3 +547,31 @@ def test_ah_net_discount_needs_subtotal_evidence_and_consistent_discount_details
     assert not normalize().quality.requires_review
     source.receipt["discounts"][0]["amount"]["amount"] = "-2.00"
     assert normalize().quality.requires_review
+
+
+@pytest.mark.parametrize("response,expected", [
+    ({"errors": [{"message": "private provider detail"}]}, "query_graphql_rejected"),
+    ({"data": {}}, "query_shape_unverified"),
+    ({"data": {"posReceiptPdf": None}}, "document_unavailable"),
+    ({"data": {"posReceiptPdf": {}}}, "document_url_missing"),
+    ({"data": {"posReceiptPdf": {"url": "https://untrusted.invalid/private"}}}, "url_rejected"),
+])
+def test_ah_pdf_retrieval_observations_do_not_expose_provider_details(response, expected):
+    def handler(request):
+        assert request.method == "POST"
+        return httpx.Response(200, json=response)
+    client = AHReceiptClient(http_client=httpx.Client(transport=httpx.MockTransport(handler)))
+    session = AHAccountSession("synthetic-access", "synthetic-refresh")
+    assert client.get_original_receipt_pdf_observation(session, "synthetic") == (None, expected)
+    assert client.get_original_receipt_pdf(session, "synthetic") is None
+
+
+def test_ah_pdf_retrieval_observation_is_not_part_of_stored_source():
+    from app.integrations.retailer_receipts import RetailerReceiptEnvelope
+    from app.services.retailer_receipt_import_service import _sanitize_envelope_and_snapshot
+    envelope = RetailerReceiptEnvelope(provider="ah", external_receipt_id="synthetic",
+        receipt={"products": [{"name": "Synthetic"}],
+                 "_ah_pdf_retrieval_observation": "query_failed"})
+    sanitized, document = _sanitize_envelope_and_snapshot(envelope)
+    assert "_ah_pdf_retrieval_observation" not in sanitized.receipt
+    assert document is None

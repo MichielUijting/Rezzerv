@@ -382,6 +382,7 @@ def sync_ah_receipts(
                 session, envelope = active_client.get_receipt_envelope(session, summary)
                 save_ah_session(engine, household_id, session, **({'user_id': user_id} if user_id is not None else {}))
                 stage = "import"
+                pdf_observation = envelope.receipt.get("_ah_pdf_retrieval_observation")
                 needs_pdf = not (
                     isinstance(envelope.receipt.get("products"), list)
                     and any(isinstance(item, dict) for item in envelope.receipt["products"])
@@ -405,6 +406,7 @@ def sync_ah_receipts(
                         "date_time": summary.date_time,
                         "total_amount": summary.total_amount,
                         "ingest": result,
+                        "pdf_retrieval_observation": pdf_observation,
                     }
                 )
             except Exception as exc:
@@ -415,6 +417,10 @@ def sync_ah_receipts(
                         "transaction_type": None,  # AH does not supply a verified type in the current contract.
                         "error": str(exc),
                         "stage": stage,
+                        "pdf_retrieval_observation": (
+                            envelope.receipt.get("_ah_pdf_retrieval_observation")
+                            if envelope is not None else None
+                        ),
                         "error_type": type(exc).__name__,
                         "reason_code": _safe_ah_import_failure_reason(exc, stage),
                         "structure_diagnostic": (
