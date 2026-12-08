@@ -125,6 +125,53 @@ def _conditional_cadence(purchase_days, stored, *, blocked=False):
     return expected, matches
 
 
+def independent_baseline_replacement_forecast(
+    purchases, *, cadence_verified, current_stock, minimum_stock,
+    mode, horizon_days, today,
+):
+    """Conditional Bijna op projection from independent original purchase days.
+
+    This is deliberately separate from the runtime forecast service; it never
+    reads stored predicted values. Only an untouched replacement-policy opening
+    stock and independently verified purchase calendar can enter this proof.
+    A forecast here is NOT proof that the Bijna op API displays the same item.
+    """
+    if not cadence_verified or mode != "consume_all_existing_before_purchase":
+        return None
+    days = sorted({str(day)[:10] for day, _ in purchases})
+    if len(days) < 2:
+        return None
+    try:
+        horizon = int(horizon_days)
+        stock = Decimal(str(current_stock))
+        threshold = Decimal(str(minimum_stock))
+        latest = date.fromisoformat(days[-1])
+        first = date.fromisoformat(days[0])
+        now = today if isinstance(today, date) else date.fromisoformat(str(today)[:10])
+        interval = Decimal((latest - first).days) / Decimal(len(days) - 1)
+        latest_quantity = sum(
+            (Decimal(str(quantity)) for day, quantity in purchases
+             if str(day)[:10] == days[-1]),
+            Decimal(0),
+        )
+        if (horizon <= 0 or now < latest or interval <= 0
+                or not all(v.is_finite() for v in (stock, threshold, latest_quantity))
+                or stock < 0 or threshold < 0 or latest_quantity <= 0):
+            return None
+        elapsed = Decimal((now - latest).days)
+        daily = latest_quantity / interval
+        horizon_stock = stock - daily * (elapsed + horizon)
+        return {
+            "status": "CONDITIONAL_ORIGINAL_PURCHASE_FORECAST_NOT_UI_VERIFIED",
+            "predicted_quantity_at_horizon": str(round(horizon_stock, 3)),
+            "low_stock_at_horizon": horizon_stock <= threshold,
+            "source_purchase_days": len(days),
+            "latest_source_purchase_date": days[-1],
+        }
+    except (ValueError, TypeError, ArithmeticError, InvalidOperation, OverflowError):
+        return None
+
+
 def independent_confirmed_synonym_groups(conn, articles):
     """Independently read verified product edges, then scope to owned articles.
 
@@ -717,6 +764,21 @@ def audit(conn, *, source_roots=(Path("/app/data"),)):
             has_synonym_group=aid in synonym_articles,
             ledger_status=stock_verdict,
         )
+        prediction = None
+        if (str(settings.get("almost_out_prediction_enabled") or "").strip('"').lower()
+                in {"true", "1"}
+                and stock_verdict == "CONDITIONAL_MATCH_BASELINE_ONLY"
+                and aid not in synonym_articles and aid not in uncertainties
+                and not has_overrides and article):
+            prediction = independent_baseline_replacement_forecast(
+                purchases.get(aid, ()),
+                cadence_verified=cadence_matches is True,
+                current_stock=independently_expected_stock,
+                minimum_stock=article.get("min_stock"),
+                mode=mode,
+                horizon_days=settings.get("almost_out_prediction_days"),
+                today=date.today(),
+            )
         comparisons.append({
             "household_article_id": aid,
             "current_stock_snapshot": str(active_stock),
@@ -733,7 +795,10 @@ def audit(conn, *, source_roots=(Path("/app/data"),)):
             "current_stock_reconciliation": stock_verdict,
             "conditional_expected_current_stock": str(independently_expected_stock) if independently_expected_stock is not None else None,
             "minimum_threshold_evidence": minimum_evidence,
-            "predictive_bijna_op_evidence": "NOT_INDEPENDENTLY_PROVEN_WITHOUT_FORECAST_AND_GROUP_PROVENANCE",
+            "predictive_bijna_op_evidence": (
+                prediction if prediction is not None
+                else "NOT_INDEPENDENTLY_PROVEN_WITHOUT_FORECAST_AND_GROUP_PROVENANCE"
+            ),
             "conditional_expected_baseline": expected,
             "stored_baseline": recorded,
             "baseline_event_integrity": baseline_event_consistent if stored else None,
@@ -786,6 +851,10 @@ def audit(conn, *, source_roots=(Path("/app/data"),)):
         "conditional_minimum_threshold_matches": sum(x["minimum_threshold_evidence"]["comparison"] == "CONDITIONAL_MINIMUM_THRESHOLD_MATCH" for x in comparisons),
         "conditional_minimum_threshold_mismatches": sum(x["minimum_threshold_evidence"]["comparison"] == "CONDITIONAL_MINIMUM_THRESHOLD_MISMATCH" for x in comparisons),
         "current_stock_not_independently_proven": sum(x["current_stock_reconciliation"].startswith("NOT_PROVEN") for x in comparisons),
+        "conditional_source_forecasts_not_ui_verified": sum(
+            isinstance(x["predictive_bijna_op_evidence"], dict)
+            for x in comparisons
+        ),
         "explicit_prediction_enabled": settings.get("almost_out_prediction_enabled", ""),
         "prediction_window_days": settings.get("almost_out_prediction_days", ""),
         "limitations": [
