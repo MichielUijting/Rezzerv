@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import DataTable from '../../ui/DataTable'
 import Button from '../../ui/Button'
-import { fetchJsonWithAuth, readStoredAuthContext } from '../../lib/authSession'
+import { fetchJsonWithAuth, readStoredAuthContext, canCurrentUserPerform } from '../../lib/authSession'
 import { useAppFeedback } from '../../ui/AppFeedbackProvider.jsx'
 import Ed2CuratedMatchingBatch from './Ed2CuratedMatchingBatch'
 import Ed2CourgetteFamilyPanel from './Ed2CourgetteFamilyPanel'
@@ -62,6 +62,7 @@ export default function Ed2MatchPage({ initialReceiptItemId = '', forceNewCheckO
   const { showFeedback } = useAppFeedback()
   const actor = readStoredAuthContext()
   const canMatch = Boolean(actor?.is_platform_superuser || actor?.is_frontteam)
+    && canCurrentUserPerform('platform.external_products.link_existing', actor)
   const mountedRef = useRef(false)
   const inFlightRef = useRef(false)
   const [items, setItems] = useState([])

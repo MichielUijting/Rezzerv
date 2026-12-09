@@ -4,7 +4,7 @@ import AppShell from '../../app/AppShell'
 import ScreenCard from '../../ui/ScreenCard'
 import DataTable from '../../ui/DataTable'
 import Button from '../../ui/Button'
-import { fetchJsonWithAuth, readStoredAuthContext } from '../../lib/authSession'
+import { fetchJsonWithAuth, readStoredAuthContext, canCurrentUserPerform } from '../../lib/authSession'
 import { useAppFeedback } from '../../ui/AppFeedbackProvider.jsx'
 import { useMobileAppViewport } from '../../app/mobileViewport'
 import OffCandidatePanel from './OffCandidatePanel'
@@ -99,6 +99,7 @@ export default function ExternalDatabases2Page() {
   const actor = readStoredAuthContext()
   const isPlatformSuperuser = Boolean(actor?.is_platform_superuser)
   const canMatch = Boolean(isPlatformSuperuser || actor?.is_frontteam)
+    && canCurrentUserPerform('platform.external_products.link_existing', actor)
   const restored = location.state?.ed2TableState
   const [items, setItems] = useState([])
   const [previewItems, setPreviewItems] = useState([])
