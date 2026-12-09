@@ -65,7 +65,10 @@ export function projectArticleWorkQueue(receiptItems, products, classificationTa
       && !hasClaim && Boolean(String(source.automatic_match_review_reason || '').trim())
     let type = 'identify'
     let reason = 'Er is nog geen betrouwbaar bevestigd Catalogusproduct.'
-    if (differentCatalogOwners) {
+    if (status === 'review' && source.workqueue_review_reason) {
+      type = 'review'
+      reason = String(source.workqueue_review_reason)
+    } else if (differentCatalogOwners) {
       type = 'review'
       reason = 'De bewaarde koppeling en de Cataloguskoppeling verwijzen naar verschillende Catalogusproducten.'
     } else if (differentBarcodes) {

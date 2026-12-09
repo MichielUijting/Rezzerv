@@ -29,8 +29,8 @@ Status: Draft. Normatieve bron: [dertig PO-besluiten](PR745-KASSABON-ARTIKEL-VOO
 | 21A | almost_out_query_prefetch, almost_out_group_service, huishoudelijke voorraadidentiteit | Zonder Catalogus-ID toch Bijna op conform regels |
 | 22A | Bestaande historische cadans en bevestigde identiteits-/synoniemroutes | Herberekening na bevestiging over volledige betrouwbare geschiedenis |
 | 23A | Bestaande platformpermissies en Frontteam-route; geen verruiming conflictcorrectie | Vier reguliere functies voor bevoegde rollen; negatieve rechtenchecks |
-| 24A | Bestaande article_recognition_background_worker uitgebreid met bevestigde Cataloguswaarde | Triggers na nieuwe bron en bevestigde relatie; begrenzing bij meer dan 200 betrokken huishoudens nog open |
-| 25A | article_workqueue_service, external_unlinked_articles_service: centrale projectie van bronidentiteiten | Eén taak over huishoudens; technische schrijfvarianten en conflicterend bewijs nog apart te verifiëren |
+| 24A | Bestaande article_recognition_background_worker, begrensde classificatiepagina's van 200 | Nieuwe bron/relatie, sweep bij 405 huishoudens en foutenisolatie; gerichte CI nog vereist |
+| 25A | article_workqueue_service: centrale read-only bronprojectie, gedeelde technische bonnaamnormalisatie; Werkvoorraad gebruikt bestaande identification-workqueue-route | Tests van tien technische varianten, verschillende SKU's/winkels, verpakking/variant en tegenstrijdige claims; gerichte CI en werkelijke huishoudenproef nog vereist |
 | 26A | Canonieke voorraadroute zonder verplichte Catalogusmatch; nieuwe nummerloze digitale route | Werkvoorraad mag fysieke voorraad niet blokkeren; onzekere/mengidentiteiten en foto-/handmatige routes nog open |
 | 27A | Bestaande historische reparatie-/auditroute, originele bron ongemoeid | Read-only actuele Driel-diagnose; onafhankelijke berekening; veilige idempotente herstelproef |
 | 28A | Bestaande historische correctiebescherming, classificatiehistorie voor 13B | Behoud correcties en latere acties bij echte gegevens; conflicten afzonderlijk |

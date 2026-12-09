@@ -214,3 +214,14 @@ assert.match(classificationService, /len\(set\(product_ids\)\) != len\(product_i
 assert.match(classificationService, /bindparam\("product_ids", expanding=True\)/)
 
 console.log('ARTICLE_MANAGEMENT_WORKQUEUE_MODEL_GREEN')
+
+
+const groupedReview = projectArticleWorkQueue([{
+  id: 'group-representative', retailer_code: 'lidl', receipt_line_text: 'VERSE MELK',
+  receipt_article_number: '213', identity_status: 'review', workqueue_variant_count: 10,
+  workqueue_review_reason: 'Technische bronvarianten bevatten tegenstrijdige koppelgegevens.',
+}], [], [])
+assert.equal(groupedReview.tasks.length, 1)
+assert.equal(groupedReview.counts.review, 1)
+assert.match(groupedReview.tasks[0].reason, /Technische bronvarianten/)
+assert.equal(groupedReview.tasks[0].sourceId, 'group-representative')

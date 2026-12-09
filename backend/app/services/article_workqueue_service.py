@@ -115,34 +115,90 @@ def load_classification_workqueue(conn, *, offset=0, limit=100):
             "limit": limit, "offset": offset}
 
 
-def project_identification_tasks(source_rows):
-    """An unconfirmed receipt identity is not a canonical Catalogus product.
+def group_workqueue_sources(source_rows):
+    """One read-only task source per technical retailer/name/number tuple.
 
-    The authoritative ED2 server projection already excludes removed receipts,
-    filters non-products and deduplicates exact source identities. Never merge
-    items on barcode, name similarity, synonym suggestions or classification.
+    Do not merge physical articles or invent Catalogus links. ED2 retains
+    its exact presentation rows and original source IDs. Only the work queue
+    groups case/whitespace and the verified Lidl transaction tail.
     """
-    items = []
-    seen = set()
+    from app.integrations.retailer_receipts.normalizer import normalized_receipt_identity_label
+    from app.services.catalog_retailer_identity_keys import canonical_catalog_retailer
+    from app.services.barcode_identity_service import strict_receipt_gtin_key
+
+    groups = {}
+    seen_ids, seen_exact = set(), set()
+    priority = {"review": 0, "saved_only": 1, "not_identified": 2, "catalog_linked": 3}
     for source in source_rows:
-        if source.get("link_status") != "unlinked":
-            continue
+        source_id = str(source.get("id") or "").strip()
         retailer = str(source.get("retailer_code") or "")
         label = str(source.get("receipt_line_text") or "")
         article_code = str(source.get("receipt_article_number") or "")
-        source_id = str(source.get("id") or "")
-        if not retailer or not label or not source_id:
+        canonical_store = canonical_catalog_retailer(retailer)
+        normalized_label = normalized_receipt_identity_label(canonical_store, label)
+        exact = (retailer, label, article_code)
+        if not source_id or not canonical_store or not normalized_label:
             raise ValueError("Bronartikelidentiteit ontbreekt; geen fictieve taak aanmaken.")
-        identity = (retailer, label, article_code)
-        if identity in seen:
+        if source_id in seen_ids or exact in seen_exact:
             raise ValueError("Dubbele bonartikelbronidentiteit in de werkvoorraad.")
-        seen.add(identity)
+        seen_ids.add(source_id)
+        seen_exact.add(exact)
+        state = source.get("identity_status")
+        if state is not None and state not in priority:
+            raise ValueError("Onbekende identificatiestatus in de werkvoorraad.")
+        if source.get("link_status") not in {"unlinked", "linked", "classification_pending"}:
+            raise ValueError("Onbekende koppelstatus in de werkvoorraad.")
+        identity = (canonical_store, normalized_label, article_code.strip())
+        groups.setdefault(identity, []).append(source)
+
+    result = []
+    for identity, variants in groups.items():
+        def rank(row):
+            state = row.get("identity_status") or (
+                "not_identified" if row["link_status"] == "unlinked" else "catalog_linked"
+            )
+            return (priority[state], not bool(row.get("automatic_match_review_reason")),
+                    row["link_status"] != "unlinked", str(row["id"]))
+
+        representative = dict(min(variants, key=rank))
+        representative["workqueue_source_key"] = json.dumps(identity, ensure_ascii=False)
+        representative["workqueue_variant_count"] = len(variants)
+        if len(variants) > 1:
+            products = {str(row[field]).strip() for row in variants
+                        for field in ("catalog_product_id", "identity_catalog_product_id",
+                                      "pending_global_product_id") if row.get(field)}
+            barcodes = {strict_receipt_gtin_key(row[field]) or str(row[field]).strip()
+                        for row in variants for field in ("manual_barcode", "article_code")
+                        if row.get(field)}
+            states = {row.get("identity_status") or (
+                "not_identified" if row["link_status"] == "unlinked" else "catalog_linked"
+            ) for row in variants}
+            # A different owner, barcode or confirmed/unconfirmed projection
+            # is unresolved evidence, never authority to close the task.
+            if len(products) > 1 or len(barcodes) > 1 or (
+                "catalog_linked" in states and len(states) > 1
+            ):
+                representative["identity_status"] = "review"
+                representative["identity_repairable"] = False
+                representative["workqueue_review_reason"] = (
+                    "Technische bronvarianten bevatten tegenstrijdige of "
+                    "onvolledige koppelgegevens; beoordeel de bronartikelen."
+                )
+        result.append(representative)
+    return result
+
+
+def _identification_tasks_from_grouped_sources(source_rows):
+    items = []
+    for source in source_rows:
+        if source.get("link_status") != "unlinked":
+            continue
         items.append({
-            "key": json.dumps(identity, ensure_ascii=False),
-            "source_receipt_id": source_id,
-            "retailer_code": retailer,
-            "receipt_line_text": label,
-            "receipt_article_number": article_code,
+            "key": source["workqueue_source_key"],
+            "source_receipt_id": str(source["id"]),
+            "retailer_code": str(source["retailer_code"]),
+            "receipt_line_text": str(source["receipt_line_text"]),
+            "receipt_article_number": str(source.get("receipt_article_number") or ""),
             "manual_barcode": str(source.get("manual_barcode") or ""),
             "status": "needs_identification",
             "global_product_id": None,
@@ -150,14 +206,22 @@ def project_identification_tasks(source_rows):
     return items
 
 
+def project_identification_tasks(source_rows):
+    """Keep the original identification-task contract, sharing the grouping."""
+    return _identification_tasks_from_grouped_sources(group_workqueue_sources(source_rows))
+
+
 def load_identification_workqueue(conn):
     """Reuse the proven, read-only ED2 identity authority; never write a link."""
     from app.services.external_unlinked_articles_service import list_all_external_articles
 
     source = list_all_external_articles(conn=conn)
-    items = project_identification_tasks(source["items"])
+    grouped = group_workqueue_sources(source["items"])
+    items = _identification_tasks_from_grouped_sources(grouped)
     return {
         "items": items,
+        "source_items": grouped,
+        "source_total": len(grouped),
         "total": len(items),
         "count_scope": "verified_source_identities",
         "classification_task_count": None,

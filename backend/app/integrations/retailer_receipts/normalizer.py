@@ -84,6 +84,14 @@ def clean_lidl_transaction_label(
     return name, count, unit, total
 
 
+def normalized_receipt_identity_label(store: str, value: str | None) -> str:
+    """Technical source-name comparison only, not a Catalogus identity."""
+    raw = " ".join(str(value or "").split())
+    if store == "lidl":
+        raw = clean_lidl_transaction_label(raw)[0]
+    return " ".join(raw.split()).casefold()
+
+
 _LINE_KEYS = ("items", "products", "lines", "entries", "receiptLines", "basketItems")
 _WRAPPER_KEYS = ("receipt", "data", "ticket", "order")
 _CONTEXT_KEYS = _WRAPPER_KEYS + ("transaction",)

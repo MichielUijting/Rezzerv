@@ -13,6 +13,7 @@ from app.services.receipt_weight_party import (
 
 from app.services.barcode_identity_service import strict_receipt_gtin_key
 from app.services.barcode_scope_service import classify_barcode_scope
+from app.integrations.retailer_receipts.normalizer import normalized_receipt_identity_label as _receipt_label_key
 
 def checked_stock_quantity(quantity_raw, unit_raw) -> int:
     """Canonieke fysieke aantallen: een bewezen gewichtsaankoop is een partij."""
@@ -66,14 +67,6 @@ def _checked_gtin_key(value) -> str | None:
     """Compatibility alias for the shared Catalogus receipt-GTIN evidence rule."""
     return strict_receipt_gtin_key(value)
 
-
-def _receipt_label_key(store, value):
-    """Technical cleanup only; preserve product variant and packaging text."""
-    from app.integrations.retailer_receipts.normalizer import clean_lidl_transaction_label
-    raw = " ".join(str(value or "").split())
-    if store == "lidl":
-        raw = clean_lidl_transaction_label(raw)[0]
-    return " ".join(raw.split()).casefold()
 
 
 def find_proven_store_sku_household_article_id(

@@ -74,7 +74,7 @@ export default function ArticleManagementWorkQueue({ canMatch = false, onOpenTas
         // Both existing GETs enforce canonical platform permissions server-side.
         // Opening this page never invokes the matching POST.
         const [sourceResponse, classification, synonymResponse] = await Promise.all([
-          fetchJsonWithAuth('/api/external-databases/articles-overview', {
+          fetchJsonWithAuth('/api/cbs-classifications/identification-workqueue', {
             method: 'GET', signal: controller.signal,
           }),
           readFullClassificationWorkQueue(controller.signal),
@@ -86,13 +86,13 @@ export default function ArticleManagementWorkQueue({ canMatch = false, onOpenTas
         if (!synonymResponse.ok) throw new Error('De synoniemtaken konden niet worden opgehaald.')
         const synonymAnalysis = await synonymResponse.json().catch(() => ({}))
         const source = await sourceResponse.json().catch(() => ({}))
-        if (!Array.isArray(source.items) || !Number.isSafeInteger(source.total)
-            || source.total !== source.items.length) {
+        if (!Array.isArray(source.source_items) || !Number.isSafeInteger(source.source_total)
+            || source.source_total !== source.source_items.length) {
           throw new Error('Het bonartikeloverzicht is onvolledig.')
         }
         const actor = readStoredAuthContext()
         const queue = projectArticleWorkQueue(
-          source.items, classification.products, classification.tasks,
+          source.source_items, classification.products, classification.tasks,
           {
             canMatch,
             canClassifyGpc: canCurrentUserPerform('gpc.update', actor),

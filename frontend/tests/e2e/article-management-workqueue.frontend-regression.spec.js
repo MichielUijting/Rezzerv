@@ -33,6 +33,9 @@ function mountMockBackend(page, { frontteam = false, matchPermission = true, inv
         'gpc.update': !frontteam, 'platform.gpc.update': !frontteam },
     } })
     if (path === '/api/maintenance/status') return route.fulfill({ json: { state: 'normal' } })
+    if (path === '/api/cbs-classifications/identification-workqueue') return route.fulfill({ json: {
+      source_items: sources, source_total: sources.length,
+    } })
     if (path === '/api/external-databases/articles-overview') return route.fulfill({ json: {
       items: sources, total: sources.length, counts: { unlinked: 3, classification_pending: 0, linked: 1 },
     } })
