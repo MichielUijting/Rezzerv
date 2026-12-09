@@ -72,9 +72,14 @@ def expected_profile(entry, shared):
 
 def ready_only(text):
     section = "\n".join(trigger_section(text, "pull_request"))
-    match = re.search(r"(?m)^    types:\s*\n((?:      - [^\n]+\n?)+)", section)
-    return bool(match and [line.strip()[2:].strip("'\"") for line in match[1].splitlines()]
-                == ["ready_for_review"])
+    if len(re.findall(r"(?m)^    types:", section)) != 1:
+        return False
+    inline = re.search(r"""(?m)^    types:[ \t]*\[[ \t]*(?:ready_for_review|'ready_for_review'|"ready_for_review")[ \t]*\][ \t]*(?:#.*)?$""", section)
+    if inline:
+        return True
+    block = re.search(r"(?m)^    types:[ \t]*(?:#[^\n]*)?\n((?:      - [^\n]+\n?)+)", section)
+    return bool(block and [line.strip()[2:].split("#", 1)[0].strip().strip("'\"")
+                           for line in block[1].splitlines()] == ["ready_for_review"])
 
 
 def review_record(value):
@@ -140,6 +145,9 @@ def git_text(*args):
 def self_test():
     sample = "on:\n  pull_request:\n    types:\n      - ready_for_review\n    paths:\n      - 'frontend/**'\n  workflow_dispatch:\njobs:\n  test:\n"
     assert ready_only(sample)
+    assert ready_only(sample.replace("types:\n      - ready_for_review", "types: [ready_for_review]"))
+    assert ready_only(sample.replace("types:\n      - ready_for_review", "types: ['ready_for_review'] # existing inline YAML"))
+    assert not ready_only(sample.replace("types:\n      - ready_for_review", "types: [ready_for_review, synchronize]"))
     assert not ready_only(sample.replace("- ready_for_review", "- ready_for_review\n      - synchronize"))
     generic = {"file": "example.yml", "category": "already_routed", "execution_profile": "routed_workflow",
                "reason": "router", "optimization_review": "Independent jobs and exact evidence reviewed; no safe carry yet"}
@@ -182,6 +190,17 @@ def validate(manifest_path: Path, base_sha: str = "") -> dict[str, int]:
     actual = {path.name for path in WORKFLOW_DIR.glob("*.yml")}
     actual.update(path.name for path in WORKFLOW_DIR.glob("*.yaml"))
     names = [entry.get("file") for entry in entries]
+    if base_sha:
+        retired = data.get("retired_workflows", [])
+        if not isinstance(retired, list) or any(not isinstance(x, dict) for x in retired):
+            raise ValueError("invalid retired-workflow review records")
+        retirement_by_name = {x.get("file"): x for x in retired}
+        if len(retirement_by_name) != len(retired):
+            raise ValueError("duplicate retired-workflow records")
+        for name in set(old_entries) - set(names):
+            record = retirement_by_name.get(name, {})
+            if not exception_record(record.get("review")) or not review_record(record.get("replacement_or_reason")):
+                raise ValueError(f"{name}: removed workflow requires reviewed retirement and replacement/reason")
     if len(names) != len(set(names)) or set(names) != actual:
         raise ValueError(f"inventory coverage mismatch: missing={sorted(actual - set(names))}, extra={sorted(set(names) - actual)}")
     if data.get("workflow_count") != len(actual):

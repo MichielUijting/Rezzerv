@@ -142,14 +142,14 @@ Tijdens Draft worden geselecteerde goedkopere authorities eerst ingepland. Pas n
 
 ### Repositorybrede CI-borging (PR #746)
 Iedere bestaande en nieuwe workflow staat in de centrale inventaris
-\`quality/ci/draft_ci_workflow_inventory.json\` met uitvoeringsprofiel en
+`quality/ci/draft_ci_workflow_inventory.json` met uitvoeringsprofiel en
 reden. De onafhankelijke Incremental CI carry-forward gate valideert de
 volledige inventaris per PR-kandidaat (ook Ready), naast de routercontrole.
 Gerouteerde workflows starten rechtstreeks uitsluitend bij Ready; Draft
 verloopt via schedule-first. Nieuwe/gewijzigde workflow-level YAML vereist
 een concrete optimalisatiereview (kleinste veilige testeenheden, hergebruik,
 fail-first en resterende beperkingen). Nieuwe of gewijzigde directe
-uitzonderingen, wegvallende Ready-paden of extra triggers vereisen een nieuw
+uitzonderingen, verwijderde workflows, wegvallende Ready-paden of extra triggers vereisen een nieuw
 traceerbaar PO-reviewrecord; de validator toetst aanwezigheid/verschil met
 de base, niet de authenticiteit van de menselijke toestemming. Bescherm de
 bestaande verplichte gates en wijzig de policy niet om een fout te omzeilen.

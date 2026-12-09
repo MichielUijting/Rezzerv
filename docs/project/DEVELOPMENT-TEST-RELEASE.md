@@ -282,14 +282,14 @@ op workflowniveau, geen onbewezen claim van deeltest-carry. Directe gates
 en expliciete uitzonderingen behouden hun bestaande dekking. Nieuwe of
 gewijzigde generieke workflow-YAML moet een concrete optimalisatiereview
 vastleggen; wijzigingen aan directe uitzonderingen, Ready-padvernauwing of
-extra triggers vereisen een nieuw PO-reviewrecord. De onafhankelijke
+extra triggers en verwijderde workflows vereisen een nieuw PO-reviewrecord. De onafhankelijke
 plannercheck en de router vergelijken met de PR-base. Dit is een
 structurele review- en schema-controle, geen bewijs dat alle bestaande
 tests intern optimaal zijn. De workflow-inventaris is de enige registratie.
 
 De router publiceert de beslissing voor iedere gerouteerde workflow en
 onderscheidt geplande dispatch van bevestigde dispatch. Uitstel of niet
-geselecteerd is geen groen bewijs. \`report_pr_ci_cycle.py\` leest GitHub
+geselecteerd is geen groen bewijs. `report_pr_ci_cycle.py` leest GitHub
 Actions-metadata alleen read-only; de bestaande onafhankelijke check maakt
 automatisch een momentopname van de vorige en huidige head (handmatige
 dispatch kan de huidige head verversen), en F7 Full publiceert een actuele
