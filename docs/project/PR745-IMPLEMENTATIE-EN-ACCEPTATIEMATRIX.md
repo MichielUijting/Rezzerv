@@ -1,0 +1,63 @@
+# PR745 — implementatie- en acceptatiematrix
+
+Status: Draft. Normatieve bron: [dertig PO-besluiten](PR745-KASSABON-ARTIKEL-VOORRAAD-PO-BESLUITEN.md). Deze matrix is een technisch controlepunt, geen verklaring van volledige acceptatie. Code aanwezig betekent niet dat alle routes op de definitieve kandidaat bewezen zijn. Geen wijzigingen aan echte gebruikersdata of productie uitgevoerd.
+
+## Besluiten en bewijs
+
+| Besluit | Bestaande autoriteit / implementatie | Nog aan te tonen / open |
+|---|---|---|
+| 1B | receipt_stock_review_service: bewezen winkel + technisch opgeschoonde naam bij ontbrekend nummer; aparte identiteit zonder bewijs; bestaande aanmaakroute | Meerdere echte bonnen; foto-/handmatige bronroutes afzonderlijk |
+| 2B | Exacte winkel-SKU en conflictcontrole; ontbrekend nummer is geen bewijs van bekend nummer | Geen samensmelting bij re-import; gemengde historische conflicten blijven geblokkeerd |
+| 3B | Bestaande Lidl-transactienormalisatie plus witruimte/case; bronregels niet overschreven | Prijs-/hoeveelheidvarianten bij alle relevante bronformaten; behoud betekenisvolle variant |
+| 4A | Canonieke household article-aanmaak voor betrouwbare digitale bron en voorraadketen | Foto/manual en locatieplichtige Uitpakken-route; fysieke bronbewijscontrole; geen verlies van regels bij conflict |
+| 5A | catalog_identity_resolution_service, proven_exact_receipt_name_service en bevestigde familie-identiteit | Verschillende winkels, gelijke naam, uitsluitend bewezen Catalogus-ID; regressie op definitieve SHA |
+| 6A | historical_household_duplicate_repair en bestaande canonieke identiteit | Samenvoeging van twee werkelijk bewezen identiteiten met behoud van voorraad, correcties en instellingen; geen mutatie zonder databesluit |
+| 7B | synonym_auto_consume_identity/service, article_synonym_service, almost_out_group_service | Verschillende globale IDs, bewezen omrekenfactoren, voorraad en ritme in praktijk |
+| 8A | Bestaande synonym_product_family_rules en bevestigingsroute | Geen automatische bevestiging buiten goedgekeurde veilige regels |
+| 9C | Bestaande GS1/GPC- en CBS-classificatieautoriteiten | Onafhankelijke per-systeemkeuze en annulering |
+| 10A | Nieuwe catalog_consumable_classification_service, bestaande household_consumable_review en synoniemovername; actor/bewijs/historie | Exacte match, bestaande en nieuwe synoniemrelaties; directe/historische/achtergrondketen; geen onbedoelde overname |
+| 11B | Uitgebreide bestaande synonym_classification_review_service en classificatie-overlay | Ja/Nee-conflict afzonderlijk van GS1 en CBS; annuleren zonder wijzigingen; mobiele/desktoptest |
+| 12B | Bestaande product_taxonomy_store.infer_food_consumable_from_seed | Geen uitbreiding tot onbewezen centrale bevestiging |
+| 13B | Bevestigde Cataloguswaarde heeft voorrang via bestaande huishoudelijke service; eerdere waarde in historie | Handmatig Ja/Nee, onbekende Cataloguswaarde, behoud minimum/afboekafwijking; alle aanroepers en historische praktijk |
+| 14A | product_day_auto_consume_service.resolve_auto_consume_effective_mode | Onbekend volgt huishouden tenzij afwijking; aankoopherhaling |
+| 15A | Bestaande huishoudautomatisering en productdagafboeking | Werkelijke standaard bij aanmaken nieuw huishouden: oude voorraad nul, nieuwe erbij |
+| 16A | Expliciet False/0 blokkeert automatische afboeking behalve expliciete positieve artikelafwijking | Herhaalaankoop en afzonderlijke override |
+| 17A | Bestaande product_day_auto_consume_service en historische replay | Meerdere bonnen/winkels op dezelfde dag tellen één productdag |
+| 18A | Bestaande receipt_weight_party en fysieke hoeveelheidverwerking | Los gewogen versus verpakt; originele hoeveelheid/gewicht behouden |
+| 19A | historical_household_purchase_cadence | Eerste herhaalaankoop op andere dag geeft interval |
+| 20A | Bestaande historische bron/replay en cadansservice | Alle betrouwbare historische en actuele aankopen, matches/synoniemen; maximaal één aankoopdag |
+| 21A | almost_out_query_prefetch, almost_out_group_service, huishoudelijke voorraadidentiteit | Zonder Catalogus-ID toch Bijna op conform regels |
+| 22A | Bestaande historische cadans en bevestigde identiteits-/synoniemroutes | Herberekening na bevestiging over volledige betrouwbare geschiedenis |
+| 23A | Bestaande platformpermissies en Frontteam-route; geen verruiming conflictcorrectie | Vier reguliere functies voor bevoegde rollen; negatieve rechtenchecks |
+| 24A | Bestaande article_recognition_background_worker uitgebreid met bevestigde Cataloguswaarde | Triggers na nieuwe bron en bevestigde relatie; begrenzing bij meer dan 200 betrokken huishoudens nog open |
+| 25A | article_workqueue_service, external_unlinked_articles_service: centrale projectie van bronidentiteiten | Eén taak over huishoudens; technische schrijfvarianten en conflicterend bewijs nog apart te verifiëren |
+| 26A | Canonieke voorraadroute zonder verplichte Catalogusmatch; nieuwe nummerloze digitale route | Werkvoorraad mag fysieke voorraad niet blokkeren; onzekere/mengidentiteiten en foto-/handmatige routes nog open |
+| 27A | Bestaande historische reparatie-/auditroute, originele bron ongemoeid | Read-only actuele Driel-diagnose; onafhankelijke berekening; veilige idempotente herstelproef |
+| 28A | Bestaande historische correctiebescherming, classificatiehistorie voor 13B | Behoud correcties en latere acties bij echte gegevens; conflicten afzonderlijk |
+| 29A | Bestaande onafhankelijke PR745-audit onderscheidt fysieke verwerking en Catalogusachterstand | Aantallen in beide praktijkproeven objectief vaststellen |
+| 30A | Praktijkproef A Driel en B nieuw huishouden | Beide nog uit te voeren; geen historische aantallen als actueel bewijs |
+
+## Gecontroleerd CI-bewijs op a0e5f9cb8c29de1caa89e0a4c36b2d2579b99989
+
+- Receipt inventory chain merge gate: geslaagd (48292098118).
+- PR732 historical household repair PostgreSQL contract: geslaagd (48292098085), inclusief gerepareerd testcontract en nieuwe nummerloze identiteitsproeven.
+- CBS classification authority contracts: geslaagd (48292097937).
+- Article synonyms A-B-C (48292098028): PostgreSQL-job geslaagd; browserjob 3 geslaagd, 1 gefaald. Desktop paginering 52 px verschoven door extra actieknop. Gerichte CSS-correctie in dezelfde commit als deze matrix; resultaat nog te bewijzen, testcriterium ongewijzigd.
+- F7 Full overgeslagen wegens Draft. Andere CI-resultaten niet als finaal bewijs overgenomen. Iedere nieuwe head vereist eigen kandidaatbewijs.
+
+## Praktijkacceptatie
+
+A: identificeer actuele Driel-runtime en database read-only; verifieer originele bonnen, fysieke regels, voorraadboekingen, dagritme, verbruiksclassificaties, handmatige correcties, Bijna op en centrale werkvoorraad onafhankelijk. De historische diagnose (37 bonnen, 13 ontbrekende relaties) is geen actuele nulmeting. Eerst rapport, pas na afzonderlijke benodigde toestemming eventuele echte gegevensreparatie.
+
+B:
+- M0: leeg nieuw huishouden en beheerder, nulmeting.
+- M1: meting na AH-koppeling; geen nieuwe verplichte tussenstap of overlay in onboarding.
+- M2: beheerder koppelt AH, Jumbo, Lidl; historie, voorraad, ritme, Bijna op en centrale werkvoorraad.
+- M3: uitnodiging van tweede lid; eigen onboarding en winkelaccounts; gezamenlijke huishoudvoorraad zonder dubbele artikelidentiteiten; afzonderlijke persoonlijke koppelingen.
+- M4: opnieuw synchroniseren zonder nieuwe aankopen; geen dubbelen of voorraad-/ritmeverandering zonder nieuwe bron of expliciete correctie.
+
+De echte Windows-/Docker-runtime, winkelaccounts en oorspronkelijke bonnen zijn niet vanuit de GitHub-connector toegankelijk. Gebruik de canonieke PO-testscriptgenerator en het bij de actuele kandidaat behorende Windows-uitgiftebewijs; geen handgemaakt onbewezen script. Normale start uitsluitend via start.bat. Geen alternatieve container-/databaseorchestratie.
+
+## Gates
+
+Scope en resterende beslispunten sluiten; patchversie en versiesync definitief; normale/preflightchecks groen; Ready conform regels; F7 Full uitsluitend op definitieve kandidaat. Geen merge zonder expliciete PO-GO voor PR en SHA; geen release/deployment zonder eigen GO.

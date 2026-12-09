@@ -114,3 +114,10 @@
   color: var(--color-text-secondary, #52606b);
 }
 .rz-synonym-status-explanation { display: block; }
+
+/* Shared desktop rows: a wrapped action bar must not shift one pagination
+   row independently of the other. Mobile retains the stacked flex layout. */
+@media (min-width: 901px) {
+  .rz-synonym-side-by-side { grid-template-rows: auto 1fr auto; row-gap: 10px; }
+  .rz-synonym-side { display: grid; grid-row: 1 / span 3; grid-template-rows: subgrid; }
+}
