@@ -727,6 +727,19 @@ def wait_for_platform_prerequisites(repo, token, sha, branch, number, names):
     return False
 
 
+# Only planners that explicitly accept the verified context receive it.
+def incremental_dispatch_inputs(file_name, args, draft):
+    from draft_incremental_context import encode_context
+    if not (draft and args.action == "synchronize" and args.pr_number):
+        return {}
+    if not (file_name == "pr253-full-frontend-regression.yml"
+            or re.fullmatch(r"tp-ci-0[23457]-.+-shared-stack-postgresql-validation\.yml", file_name)):
+        return {}
+    value = encode_context(args.pr_number, args.base_sha, args.before_sha,
+                           args.head_sha, os.getenv("GITHUB_RUN_ID", ""))
+    return {"router_context": value} if value else {}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -793,12 +806,14 @@ def main() -> int:
             print(f"ROUTER_REUSE_LIVE={item['file']}")
             continue
         file_name = str(item["file"])
+        inputs = incremental_dispatch_inputs(file_name, args, draft)
+        if file_name == "ios-inhuis-feasibility.yml" and draft and args.pr_number:
+            inputs = {"router_draft": "true", "router_pr": str(args.pr_number)}
         api_post(
             args.repo,
             f"actions/workflows/{urllib.parse.quote(file_name)}/dispatches",
             token,
-            {"ref": args.head_ref, **({"inputs": {"router_draft": "true", "router_pr": str(args.pr_number)}}
-                if file_name == "ios-inhuis-feasibility.yml" and draft and args.pr_number else {})},
+            {"ref": args.head_ref, **({"inputs": inputs} if inputs else {})},
         )
         print(f"ROUTER_DISPATCHED={file_name}")
 

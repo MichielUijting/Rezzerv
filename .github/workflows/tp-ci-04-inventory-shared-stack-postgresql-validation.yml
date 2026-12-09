@@ -1,4 +1,5 @@
 name: TP-CI-04 Inventory shared full-stack PostgreSQL validation
+run-name: ${{ inputs.router_context && format('Draft incremental {0}', inputs.router_context) || 'TP-CI-04 Inventory shared full-stack PostgreSQL validation' }}
 # draft-ci-router: routed
 
 on:
@@ -27,6 +28,7 @@ on:
       - 'quality/acceptance/p0_residual_closure.json'
       - 'quality/acceptance/f6_failure_recovery_gap_audit.json'
       - 'scripts/ci/shared_fullstack_plan.py'
+      - 'scripts/ci/draft_incremental_context.py'
       - 'scripts/ci/version_only_carry_forward.py'
       - 'quality/ci/tp_ci_04_inventory_shared_stack_paths.json'
       - 'docker-compose.yml'
@@ -38,6 +40,11 @@ on:
       - '.github/workflows/tp-ci-04-inventory-shared-stack-postgresql-validation.yml'
   workflow_dispatch:
     inputs:
+      router_context:
+        description: Internal Draft router context (validated against GitHub; empty for full/manual proof)
+        required: false
+        default: ''
+        type: string
       authority:
         description: Authority to run on the shared Inventory stack
         required: true
@@ -52,6 +59,7 @@ on:
 permissions:
   contents: read
   actions: read
+  pull-requests: read
 
 concurrency:
   group: tp-ci-04-inventory-${{ github.event.pull_request.number || github.ref }}
