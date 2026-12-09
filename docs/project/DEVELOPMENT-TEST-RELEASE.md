@@ -234,6 +234,20 @@ De vijf shared workflows worden tevens op hun daadwerkelijke
 step-ID/uitkomstalias en het red-resultaatpad getest. Een echte
 gerichte herstelrun op een rode shared kandidaat blijft apart te bewijzen.
 
+Praktijkdiagnose PR746: run 48354367527 reproduceerde op de historische
+rode Kassa-run 48337408918 de HTTP 401 na een cross-origin redirect met
+autorisatieheader (synthetisch token); zonder die header bleef P0-bron
+48332429204 behouden en was alleen F6 verplicht. De gedeelde jobloglezer
+gebruikt HTTPS, geeft geen credentials door naar externe opslag en meldt
+een gesaneerde foutcode; ontbrekend bewijs blijft fail-closed. PR253 en de
+native Draft-router sluiten uitsluitend bestaande, expliciet in één
+shared-stack manifest opgenomen zelfstandige fullstack-specs buiten de
+werkelijke PR253-Playwrightlijst uit. Bij onbekende paden of onleesbare
+lijsten blijft de brede selectie behouden. Ready-contracten blijven gelijk.
+Een rode PR253-run mag alleen gericht worden herhaald als de volledige
+laatste delta uitsluitend de gefaalde specs of aantoonbaar irrelevante
+paden raakt; gedeelde runtimewijzigingen vereisen een volledige run.
+
 Een wijziging uitsluitend aan de centrale Draft-router of zijn inventaris
 activeert tijdens Draft geen nieuwe native build; de verplichte goedkope
 router- en plannerchecks blijven per SHA draaien. De volledige native

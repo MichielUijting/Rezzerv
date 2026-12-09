@@ -188,6 +188,7 @@ def cumulative_group_proof(repo, workflow_file, base, before, head, pr, branch,
         runs = source_runs(repo, workflow_file, sha, pr, base, branch, token,
                            include_unfinished=True)
         if runs is None:
+            print(f"SHARED_FULLSTACK_SOURCE_REJECTED={sha}:source_inventory_unavailable")
             force.update(pending)
             break  # API failure is not proof of no runs.
         if not runs:
@@ -195,6 +196,7 @@ def cumulative_group_proof(repo, workflow_file, base, before, head, pr, branch,
         run = runs[0]  # never hide a newer red or unfinished attempt
         results = shared_authority_results(repo, run, token, workflow_file, patterns)
         if not results:
+            print(f"SHARED_FULLSTACK_SOURCE_REJECTED={sha}:{run['id']}:group_evidence_unavailable")
             force.update(pending)
             break
         delta = _changed_files(sha, head)

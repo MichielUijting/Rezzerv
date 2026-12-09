@@ -2,12 +2,15 @@
 """Pure fail-closed self-tests for incremental CI carry-forward planning."""
 from __future__ import annotations
 
-from frontend_regression_plan import classify_incremental_files, failed_spec_summary
+from frontend_regression_plan import classify_incremental_files, failed_spec_summary, isolated_shared_spec, pr253_spec_paths, safe_failed_spec_repair
 from shared_fullstack_plan import select_authority_plan, cumulative_group_proof
 from unittest.mock import patch
 from types import SimpleNamespace
 import os
 import json
+import urllib.request
+import urllib.error
+from email.message import Message
 from pathlib import Path
 import draft_incremental_context as context
 import shared_fullstack_plan as shared
@@ -23,6 +26,49 @@ def main() -> int:
     assert classify_incremental_files(["docs/readme.md"], workflow_patterns)[0] == "reuse"
     assert classify_incremental_files(["frontend/src/App.jsx"], workflow_patterns)[0] == "full"
     assert classify_incremental_files(["frontend/tests/not-a-contract.txt"], workflow_patterns)[0] == "full"
+
+    # Real dependency maps: unrelated fullstack entrypoint is not PR253.
+    kassa_spec = "frontend/tests/e2e/f6-kassa-review-controlled-5xx.fullstack.spec.js"
+    pr253_spec = "frontend/tests/e2e/store-import-progress.frontend-regression.spec.js"
+    assert isolated_shared_spec(kassa_spec)
+    assert not isolated_shared_spec(pr253_spec)
+    assert not isolated_shared_spec("frontend/tests/e2e/unknown.fullstack.spec.js")
+    assert pr253_spec in pr253_spec_paths()
+    assert classify_incremental_files([kassa_spec], workflow_patterns)[0] == "reuse"
+    assert classify_incremental_files([pr253_spec], workflow_patterns)[0] == "full"
+    assert safe_failed_spec_repair([pr253_spec], [pr253_spec.removeprefix("frontend/")])
+    assert not safe_failed_spec_repair(["frontend/src/App.jsx"], [pr253_spec.removeprefix("frontend/")])
+    assert not safe_failed_spec_repair([kassa_spec], [kassa_spec.removeprefix("frontend/")])
+    with patch("frontend_regression_plan.pr253_spec_paths", return_value=None):
+        assert not isolated_shared_spec(kassa_spec)
+        assert classify_incremental_files([kassa_spec], workflow_patterns)[0] == "full"
+
+    # Python redirect handling with real Request objects and synthetic signed URL.
+    # No live credential is ever sent to the storage host.
+    handler = context.EvidenceLogRedirect()
+    request = urllib.request.Request("https://api.github.com/repos/owner/repo/actions/jobs/42/logs",
+                                    headers={"Authorization": "Bearer synthetic", "Cookie": "fake"})
+    request.add_unredirected_header("Proxy-Authorization", "synthetic")
+    redirected = handler.redirect_request(request, None, 302, "Found", Message(),
+                                          "https://example.blob.core.windows.net/signed?sig=fake")
+    assert not {"authorization", "cookie", "proxy-authorization"} & {
+        name.lower() for name, _ in redirected.header_items()}
+    try:
+        handler.redirect_request(request, None, 302, "Found", Message(), "http://example.test/log")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("insecure log redirect accepted")
+    opener = SimpleNamespace(open=lambda req, **kwargs: (_ for _ in ()).throw(
+        urllib.error.HTTPError(req.full_url, 401, "synthetic", {}, None)))
+    with patch.object(urllib.request, "build_opener", return_value=opener), patch("builtins.print") as log:
+        try:
+            context._job_log("owner/repo", 42, "synthetic")
+        except urllib.error.HTTPError:
+            pass
+        else:
+            raise AssertionError("HTTP failure did not fail closed")
+        log.assert_called_with("DRAFT_INCREMENTAL_JOB_LOG_FALLBACK=42:HTTP_401")
 
     authorities = {
         "alpha": {"paths": ["frontend/src/alpha/**", "scripts/ci/shared_fullstack_plan.py"]},

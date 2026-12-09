@@ -20,6 +20,8 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+from frontend_regression_plan import isolated_shared_spec
+
 ROUTED_MARKER = "# draft-ci-router: routed"
 WORKFLOW_DIR = Path(".github/workflows")
 CANONICAL_VERSION_FILES = {
@@ -385,6 +387,10 @@ IOS_DRAFT_EXCLUDED = (
 def platform_path_matches(workflow, path, *, draft):
     if not path_matches(path, list(workflow["paths"])):
         return False
+    if draft and workflow["file"] in {"pr253-full-frontend-regression.yml",
+                                      "ios-inhuis-feasibility.yml", "android-inhuis-testapp.yml"}:
+        if isolated_shared_spec(path):
+            return False
     if draft and workflow["file"] in {"ios-inhuis-feasibility.yml", "android-inhuis-testapp.yml"}:
         if path in NATIVE_DRAFT_ORCHESTRATION_ONLY:
             return False
@@ -678,6 +684,13 @@ jobs:
     for path in ("frontend/src/features/unknown/New.jsx", "backend/app/api/router.py",
                  "packaging/ios-inhuis-probe/app.mjs"):
         assert platform_path_matches(ios, path, draft=True)
+    kassa_spec = "frontend/tests/e2e/f6-kassa-review-controlled-5xx.fullstack.spec.js"
+    pr253 = fixture("pr253-full-frontend-regression", ["frontend/tests/e2e/**"])
+    for workflow in (ios, pr253, dict(android, paths=["frontend/**"])):
+        assert not platform_path_matches(workflow, kassa_spec, draft=True)
+        assert platform_path_matches(workflow, kassa_spec, draft=False)
+        assert platform_path_matches(workflow, "frontend/tests/e2e/unknown.fullstack.spec.js", draft=True)
+        assert platform_path_matches(workflow, "frontend/tests/e2e/store-import-progress.frontend-regression.spec.js", draft=True)
     assert not platform_path_matches(android, "packaging/ios-inhuis-probe/app.mjs", draft=True)
     assert platform_path_matches(android, "frontend/src/features/storeConnections/StoreConnectionsPage.jsx", draft=True)
     for workflow in (ios, android):

@@ -22,11 +22,10 @@ import json
 import os
 import re
 import subprocess
-import urllib.error
-import urllib.request
+import shlex
 from pathlib import Path
 
-from draft_incremental_context import verified_event, source_runs, jobs_for_run, full_frontend_source
+from draft_incremental_context import verified_event, source_runs, jobs_for_run, full_frontend_source, _job_log, evidence_error
 
 ROOT = Path(__file__).resolve().parents[2]
 CONTRACT_PATTERN = "frontend/tests/*.contract.mjs"
@@ -97,11 +96,67 @@ def _is_top_level_contract(path: str) -> bool:
     return "/" not in relative and relative.endswith(".contract.mjs")
 
 
+def pr253_spec_paths():
+    """Read the actual explicit Playwright command, not a second file list."""
+    try:
+        package = json.loads((ROOT / "frontend/package.json").read_text(encoding="utf-8"))
+        command = package["scripts"]["test:e2e:frontend-regression"]
+        segments = [shlex.split(part) for part in command.split("&&")]
+        playwright = [part for part in segments if part[:2] == ["playwright", "test"]]
+        if len(playwright) != 1 or not playwright[0][2:]:
+            return None
+        specs = playwright[0][2:]
+        if any(not re.fullmatch(r"tests/e2e/[A-Za-z0-9_.-]+\.spec\.js", spec) for spec in specs):
+            return None
+        if any(not (ROOT / "frontend" / spec).is_file() for spec in specs):
+            return None
+        return {"frontend/" + spec for spec in specs}
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+
+
+def isolated_shared_spec(path):
+    """Only existing, explicitly owned shared-stack specs outside PR253.
+    
+    Native probes run their own drivers/contracts, not these Playwright
+    fullstack entrypoints. Unknown/deleted files or unreadable maps stay broad.
+    """
+    if not re.fullmatch(r"frontend/tests/e2e/[A-Za-z0-9_.-]+\.fullstack\.spec\.js", path):
+        return False
+    if not (ROOT / path).is_file():
+        return False
+    specs = pr253_spec_paths()
+    if specs is None or path in specs:
+        return False
+    try:
+        policy = json.loads((ROOT / "quality/ci/f7_pr_fast_regression_gate.json").read_text(encoding="utf-8"))
+        owners = set()
+        for cluster in policy["clusters"]:
+            manifest = json.loads((ROOT / cluster["manifest"]).read_text(encoding="utf-8"))
+            for group in manifest["authorities"].values():
+                if path in group["paths"]:
+                    owners.add(cluster["id"])
+        return len(owners) == 1
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
+
+
+def safe_failed_spec_repair(changed, failed_specs):
+    """Runtime/shared dependency changes must never be reduced to failed specs."""
+    suite = pr253_spec_paths()
+    failed = {"frontend/" + spec for spec in failed_specs}
+    return bool(suite and failed and failed <= suite and all(
+        path in failed or isolated_shared_spec(path)
+        or any(_matches(path, pattern) for pattern in SAFE_IRRELEVANT_PATTERNS)
+        for path in changed
+    ))
+
+
 def classify_incremental_files(changed: list[str], workflow_patterns: list[str]) -> tuple[str, list[str], str]:
     contracts = sorted(path for path in changed if _is_top_level_contract(path))
     full_matches = [
         path for path in changed
-        if not _is_top_level_contract(path)
+        if not _is_top_level_contract(path) and not isolated_shared_spec(path)
         and any(_matches(path, pattern) for pattern in workflow_patterns)
     ]
     if full_matches:
@@ -109,7 +164,7 @@ def classify_incremental_files(changed: list[str], workflow_patterns: list[str])
 
     unknown = [
         path for path in changed
-        if path not in contracts
+        if path not in contracts and not isolated_shared_spec(path)
         and not any(_matches(path, pattern) for pattern in SAFE_IRRELEVANT_PATTERNS)
     ]
     if unknown:
@@ -117,32 +172,6 @@ def classify_incremental_files(changed: list[str], workflow_patterns: list[str])
     if contracts:
         return "contracts", contracts, "changed_contract_tests_only"
     return "reuse", [], "incremental_delta_irrelevant_to_pr253"
-
-
-def _github_json(url: str, token: str) -> object:
-    request = urllib.request.Request(
-        url,
-        headers={
-            "Accept": "application/vnd.github+json",
-            "Authorization": f"Bearer {token}",
-            "X-GitHub-Api-Version": "2022-11-28",
-        },
-    )
-    with urllib.request.urlopen(request, timeout=30) as response:
-        return json.loads(response.read().decode("utf-8"))
-
-
-def _github_text(url: str, token: str) -> str:
-    request = urllib.request.Request(
-        url,
-        headers={
-            "Accept": "application/vnd.github+json",
-            "Authorization": f"Bearer {token}",
-            "X-GitHub-Api-Version": "2022-11-28",
-        },
-    )
-    with urllib.request.urlopen(request, timeout=30) as response:
-        return response.read().decode("utf-8", errors="replace")
 
 
 def failed_spec_summary(log):
@@ -197,8 +226,9 @@ def prior_failed_e2e_specs(repo: str, workflow_file: str, sha: str, pr_number: s
             }:
                 continue
             try:
-                log = _github_text(f"https://api.github.com/repos/{repo}/actions/jobs/{job['id']}/logs", token)
-            except (urllib.error.URLError, TimeoutError, UnicodeError):
+                log = _job_log(repo, job["id"], token)
+            except Exception as exc:
+                print(f"FRONTEND_INCREMENTAL_LOG_FALLBACK={job['id']}:{evidence_error(exc)}")
                 continue
             specs.update(failed_spec_summary(log))
         if specs:
@@ -285,7 +315,7 @@ def cmd_workflow(args: argparse.Namespace) -> int:
         args.repo, args.workflow_file, before, pr_number, token,
         base_sha=base_sha, branch=branch, verified_runs=runs,
     ) if token and pr_number else (None, [])
-    if failed_run and failed_e2e and all((ROOT / "frontend" / f).is_file() for f in failed_e2e):
+    if failed_run and safe_failed_spec_repair(changed, failed_e2e):
         mode, contracts, reason = "e2e", [], "rerun_previous_failed_e2e_specs"
         source_run = failed_run
     else:

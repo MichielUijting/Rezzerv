@@ -5,6 +5,7 @@ import json
 import os
 import re
 import subprocess
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -151,7 +152,8 @@ def jobs_for_run(repo, run, token):
         ):
             return []
         return jobs
-    except Exception:
+    except Exception as exc:
+        print(f"DRAFT_INCREMENTAL_JOBS_FALLBACK={evidence_error(exc)}")
         return []
 
 
@@ -219,13 +221,45 @@ def shared_outcome_keys(workflow_file, names):
     return aliases
 
 
+class EvidenceLogRedirect(urllib.request.HTTPRedirectHandler):
+    """Signed storage URLs need no GitHub credentials; never forward them."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urlsplit(newurl)
+        if target.scheme != "https" or not target.hostname or target.username or target.password:
+            raise ValueError("unsafe_evidence_log_redirect")
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected is not None:
+            origin = urllib.parse.urlsplit(req.full_url)
+            if (origin.scheme, origin.netloc) != (target.scheme, target.netloc):
+                for key in list(redirected.headers) + list(redirected.unredirected_hdrs):
+                    if key.lower() in {"authorization", "proxy-authorization", "cookie"}:
+                        redirected.remove_header(key)
+        return redirected
+
+
+def evidence_error(exc):
+    # Never print a signed storage URL, authorization header or exception body.
+    if isinstance(exc, urllib.error.HTTPError):
+        return f"HTTP_{exc.code}"
+    return type(exc).__name__
+
+
 def _job_log(repo, job_id, token):
     request = urllib.request.Request(
         f"https://api.github.com/repos/{repo}/actions/jobs/{int(job_id)}/logs",
-        headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"},
+        headers={"Accept": "application/vnd.github+json",
+                 "X-GitHub-Api-Version": "2022-11-28"},
     )
-    with urllib.request.urlopen(request, timeout=30) as response:
-        return response.read().decode("utf-8", errors="replace")
+    # unredirected header is defense in depth; the handler also strips cookies
+    # and credentials on every cross-origin hop and rejects non-HTTPS targets.
+    request.add_unredirected_header("Authorization", f"Bearer {token}")
+    opener = urllib.request.build_opener(EvidenceLogRedirect())
+    try:
+        with opener.open(request, timeout=30) as response:
+            return response.read().decode("utf-8", errors="replace")
+    except Exception as exc:
+        print(f"DRAFT_INCREMENTAL_JOB_LOG_FALLBACK={int(job_id)}:{evidence_error(exc)}")
+        raise
 
 
 def _timestamp(value):
@@ -307,6 +341,7 @@ def shared_authority_results(repo, run, token, workflow_file, authorities):
     except Exception:
         return {}
     if not outcomes or "failure" not in outcomes.values():
+        print(f"DRAFT_INCREMENTAL_GROUP_FALLBACK={run['id']}:missing_or_invalid_enforcement_outcomes")
         return {}
     result = {}
     for key, (name, step_id) in names.items():
