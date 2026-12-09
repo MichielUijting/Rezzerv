@@ -217,10 +217,28 @@ def runs_for_sha(repo: str, sha: str, token: str) -> list[dict]:
     raise RuntimeError("workflow run inventory exceeds safe pagination limit")
 
 
+def run_matches_workflow(run: dict, workflow: dict) -> bool:
+    if run.get("path") != workflow["path"]:
+        return False
+    if run.get("name") == workflow["name"]:
+        return True
+    # GitHub may expose run-name as the run's name, not the YAML name.
+    from draft_incremental_context import PREFIX, parse_context, is_iterative_dispatch
+    title = str(run.get("display_title") or "")
+    ctx = parse_context(title[len(PREFIX):]) if is_iterative_dispatch(run) else None
+    return bool(ctx and ctx["head"] == run.get("head_sha")
+                and (run.get("actor") or {}).get("login") == "github-actions[bot]")
+
+
 def latest_runs_by_name(repo: str, sha: str, token: str) -> dict[str, dict]:
     latest: dict[str, dict] = {}
+    by_path = {str(w["path"]): w for w in routed_workflows()}
     for run in runs_for_sha(repo, sha, token):
-        name = str(run.get("name") or "")
+        workflow = by_path.get(str(run.get("path") or ""))
+        if workflow and run_matches_workflow(run, workflow):
+            name = str(workflow["name"])
+        else:
+            name = str(run.get("name") or "")
         if name and name not in latest:
             latest[name] = run
     return latest
@@ -238,8 +256,7 @@ def is_obsolete_router_run(run: dict, *, repo: str, branch: str, old_sha: str,
         and run.get("event") == "workflow_dispatch"
         and (run.get("actor") or {}).get("login") == "github-actions[bot]"
         and run.get("status") in ACTIVE_STATUSES
-        and run.get("path") == workflow["path"]
-        and run.get("name") == workflow["name"]
+        and run_matches_workflow(run, workflow)
         and isinstance(run.get("id"), int)
     )
 
@@ -265,9 +282,9 @@ def cancel_superseded(repo: str, token: str, number: int, branch: str, old_sha: 
     open_prs = api_json(repo, f"pulls?{query}", token)
     if not isinstance(open_prs, list) or len(open_prs) != 1 or open_prs[0].get("number") != number:
         return []
-    candidates = {str(item["name"]): item for item in routed_workflows()}
+    candidates = {str(item["path"]): item for item in routed_workflows()}
     old_runs = [run for run in runs_for_sha(repo, old_sha, token)
-                if (workflow := candidates.get(str(run.get("name") or "")))
+                if (workflow := candidates.get(str(run.get("path") or "")))
                 and is_obsolete_router_run(run, repo=repo, branch=branch,
                     old_sha=old_sha, new_sha=new_sha, workflow=workflow)]
     if not old_runs:
@@ -275,7 +292,7 @@ def cancel_superseded(repo: str, token: str, number: int, branch: str, old_sha: 
     # GitHub dispatch is asynchronous. Wait only for replacement evidence for
     # eligible obsolete runs; timeout preserves the old run, never cancels blind.
     replacements = {}
-    wanted = {str(run["name"]) for run in old_runs}
+    wanted = {str(candidates[run["path"]]["name"]) for run in old_runs}
     for attempt in range(7):
         if not current_draft(repo, token, number, branch, new_sha):
             return []
@@ -285,8 +302,8 @@ def cancel_superseded(repo: str, token: str, number: int, branch: str, old_sha: 
         time.sleep(5)
     cancelled = []
     for run in old_runs:
-        name = str(run.get("name") or "")
-        workflow = candidates.get(name)
+        workflow = candidates.get(str(run.get("path") or ""))
+        name = str(workflow["name"]) if workflow else ""
         replacement = replacements.get(name, {})
         if not workflow or not is_obsolete_router_run(run, repo=repo, branch=branch,
                 old_sha=old_sha, new_sha=new_sha, workflow=workflow):
@@ -311,8 +328,7 @@ def cancel_superseded(repo: str, token: str, number: int, branch: str, old_sha: 
         live = api_json(repo, f"actions/runs/{replacement_id}", token)
         if (live.get("head_sha") != new_sha or live.get("head_branch") != branch
                 or (live.get("head_repository") or {}).get("full_name") != repo
-                or live.get("path") != workflow["path"]
-                or live.get("name") != name
+                or not run_matches_workflow(live, workflow)
                 or not (live.get("status") in ACTIVE_STATUSES
                         or (live.get("status") == "completed" and live.get("conclusion") == "success"))):
             continue
@@ -550,6 +566,17 @@ jobs:
     assert plan["comparison_mode"] == "latest-delta"
     assert set(plan["selected_workflows"]) == {"changed", "red", "active"}, plan
     assert [item["name"] for item in plan["skipped_existing"]] == ["duplicate"], plan
+    # Real API returns the dynamic run title in both name and display_title.
+    from draft_incremental_context import PREFIX, encode_context
+    sha = "a" * 40
+    marker = PREFIX + encode_context(746, "b" * 40, "c" * 40, sha, 123)
+    marked = dict(run, name=marker, display_title=marker, head_sha=sha)
+    assert run_matches_workflow(marked, workflow)
+    assert not run_matches_workflow(dict(marked, path="other"), workflow)
+    assert not run_matches_workflow(dict(marked, actor={"login": "human"}), workflow)
+    with patch.object(module, "routed_workflows", return_value=[workflow]), \
+         patch.object(module, "runs_for_sha", return_value=[marked]):
+        assert latest_runs_by_name("owner/repo", sha, "test") == {"Demo": marked}
     replacement = dict(run, head_sha="new", id=456)
     with patch.object(module, "current_draft", return_value=True), \
          patch.object(module, "routed_workflows", return_value=[workflow]), \

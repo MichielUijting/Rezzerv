@@ -139,6 +139,14 @@ def main() -> int:
          patch.object(shared, "_changed_files", return_value=["docs/note.md"]):
         proven, forced = cumulative_group_proof("owner/repo","workflow",a,newer,head,"123","task","token",authorities)
     assert proven == {"alpha":{"sha":old,"run_id":1}} and forced == {"beta"}
+    with patch.object(shared, "_run", return_value=SimpleNamespace(returncode=0,stdout=newer+"\n")), \
+         patch.object(shared, "source_runs", return_value=[{"id":2,"conclusion":"success"}]), \
+         patch.object(shared, "shared_authority_results", return_value={"alpha":"success","beta":"success"}), \
+         patch.object(shared, "_changed_files", return_value=["frontend/package.json"]):
+        proven_version, forced_version = cumulative_group_proof("owner/repo","workflow",a,newer,head,"123","task","token",authorities,canonical_version_only=True)
+        assert set(proven_version) == {"alpha","beta"} and not forced_version
+        proven_unsafe, forced_unsafe = cumulative_group_proof("owner/repo","workflow",a,newer,head,"123","task","token",authorities)
+        assert not proven_unsafe and forced_unsafe == {"alpha","beta"}
     plan, carried, _ = select_authority_plan(authorities, complete, ["docs/note.md"],
                                            prior_green=True, proven_authorities=set(proven),
                                            forced_authorities=forced)
@@ -155,6 +163,8 @@ def main() -> int:
                    "2026-12-09T12:00:01.100Z run_p0=true outcome_p0=success\n"
                    "2026-12-09T12:00:01.200Z run_f6=true outcome_f6=failure\n")
     assert context.enforcement_outcomes(outcome_log,gate,{"p0","f6"}) == {"p0":"success","f6":"failure"}
+    assert context.enforcement_outcomes(outcome_log.replace("run_p0=true outcome_p0=success","run_p0=true outcome_p0=skipped"),gate,{"p0","f6"}) == {"p0":"unknown","f6":"failure"}
+    assert context.enforcement_outcomes(outcome_log.replace("run_p0=true outcome_p0=success","run_p0=false outcome_p0=skipped"),gate,{"p0","f6"}) == {"p0":"skipped","f6":"failure"}
     assert not context.enforcement_outcomes(outcome_log,gate,{"p0","f6","third"})
     assert not context.enforcement_outcomes(outcome_log+"2026-12-09T12:00:01.500Z run_f6=true outcome_f6=success\n",
                                             gate,{"p0","f6"})

@@ -227,7 +227,7 @@ def enforcement_outcomes(log, step, expected_ids):
             return {}
         if selected == "false" and outcome != "skipped":
             return {}
-        observed[key] = outcome if selected == "true" else "skipped"
+        observed[key] = ("unknown" if outcome in {"skipped", "cancelled"} else outcome) if selected == "true" else "skipped"
     return observed if set(observed) == set(expected_ids) else {}
 
 

@@ -168,7 +168,7 @@ def select_authority_plan(
 
 
 def cumulative_group_proof(repo, workflow_file, base, before, head, pr, branch,
-                           token, authorities_cfg):
+                           token, authorities_cfg, *, canonical_version_only=False):
     """Bounded ancestor scan. A newer red/unknown result blocks older proof.
 
     An explicitly skipped group may use its own earlier actual success if the
@@ -198,6 +198,10 @@ def cumulative_group_proof(repo, workflow_file, base, before, head, pr, branch,
             force.update(pending)
             break
         delta = _changed_files(sha, head)
+        if canonical_version_only and sha == before and run.get("conclusion") == "success" and delta is not None:
+            # The existing canonical validator proved the exact previous->head
+            # version-only commit; do not treat package.json as a code change.
+            delta = []
         if delta is None or any(_matches_any(path, SENSITIVE_INCREMENTAL_PATTERNS)
                                 and not _matches_any(path, all_patterns) for path in delta):
             force.update(pending)
@@ -316,14 +320,6 @@ def main() -> int:
     repo = os.getenv("GITHUB_REPOSITORY", "").strip()
     token = os.getenv("GITHUB_TOKEN", "").strip()
     workflow_file = _workflow_file_from_ref(repo)
-    proofs, forced = {}, set(authorities)
-    if repo and token and workflow_file and pr_number and branch:
-        proofs, forced = cumulative_group_proof(repo, workflow_file, base_sha, previous_sha,
-                                               head_sha, pr_number, branch, token, authorities_cfg)
-    for name in forced:
-        complete_plan[name] = True
-    proven = set(proofs)
-
     # Preserve the stricter canonical version-only proof as the fastest special case.
     try:
         carry = canonical_version_only_delta(
@@ -335,8 +331,18 @@ def main() -> int:
     except Exception as exc:
         print(f"SHARED_FULLSTACK_VERSION_CARRY_FAIL_OPEN={type(exc).__name__}:{exc}")
         carry = {"safe": False}
+    proofs, forced = {}, set(authorities)
+    if repo and token and workflow_file and pr_number and branch:
+        proofs, forced = cumulative_group_proof(repo, workflow_file, base_sha, previous_sha,
+                                               head_sha, pr_number, branch, token, authorities_cfg,
+                                               canonical_version_only=carry.get("safe") is True)
+    for name in forced:
+        complete_plan[name] = True
+    proven = set(proofs)
+
     if carry.get("safe") and proven and all(
-        name in proven for name, required in complete_plan.items() if required
+        name in proven and proofs[name]["sha"] == previous_sha
+        for name, required in complete_plan.items() if required
     ):
         for name, proof in sorted(proofs.items()):
             print(f"SHARED_FULLSTACK_GROUP_PROOF={name}:{proof['sha']}:{proof['run_id']}")
