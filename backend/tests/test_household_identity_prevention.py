@@ -27,9 +27,14 @@ def production_function(name: str, **dependencies):
     assert len(matches) == 1, name
     node = copy.deepcopy(matches[0])
     node.decorator_list = []
+    helpers = []
+    if name in {"ensure_household_article_for_global_product", "set_household_article_global_product_id"}:
+        helper = next(n for n in source.body if isinstance(n, ast.FunctionDef)
+                      and n.name == "_apply_owned_catalog_consumable")
+        helpers.append(copy.deepcopy(helper))
     module = ast.fix_missing_locations(ast.Module(
         body=[ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")],
-                             level=0), node],
+                             level=0), *helpers, node],
         type_ignores=[],
     ))
     env = {
@@ -305,8 +310,10 @@ def test_existing_product_is_reused_before_another_household_article_is_created(
         find_household_article_for_global_product=lambda *_: {"id": "canonical-id"},
     )
     assert fn(conn, "household-1", "catalog-1") == "canonical-id"
-    assert len(calls) == 1
+    assert len(calls) == 2
     assert "pg_advisory_xact_lock" in calls[0]
+    assert "global_product_consumable_decisions" in calls[1]
+    assert not any("INSERT INTO" in sql or "UPDATE household_articles" in sql for sql in calls)
 
 
 def test_canonical_product_barcode_mismatch_rejected_before_insert():
@@ -371,7 +378,13 @@ def test_import_create_article_reuses_a_valid_existing_source_and_never_recreate
     assert "resolve_household_article_selection_to_id(" in route
     assert "create_if_missing=False" in route
     assert 'if not article_option_id:' in route
-    assert "find_household_article_for_global_product(" in route
+    # The canonical ensure authority itself acquires the identity lock and
+    # reuses an existing product before allocating another household ID.
+    assert "ensure_household_article_for_global_product(" in route
+    ensure_start = source.index("def ensure_household_article_for_global_product(")
+    ensure_end = source.index("\n\ndef ", ensure_start + 1)
+    ensure = source[ensure_start:ensure_end]
+    assert ensure.index("find_household_article_for_global_product(") < ensure.index("ensure_household_article(")
     assert "Het bronartikel bestaat niet meer" in route
     assert route.index("if stored_article_id:") < route.index("ensure_household_article(")
 

@@ -25,7 +25,7 @@ from app.alembic_head_authority import repository_head_revision
 
 HEAD_REVISION = repository_head_revision()
 BASELINE_REVISION = "20260827_01"
-EXPECTED_APPLICATION_TABLES = 120  # Include migration-owned AH import outcomes.
+EXPECTED_APPLICATION_TABLES = 121  # Includes migration-owned Catalogus consumable decisions.
 REQUIRED_HISTORY_TABLES = frozenset({
     "household_jumbo_import_runs",
     "personal_retailer_account_credentials",
@@ -44,6 +44,7 @@ REQUIRED_CBS_TABLES = frozenset({
 REQUIRED_CLASSIFICATION_TABLES = frozenset({
     "global_product_shopify_classifications",
     "global_product_shopify_history",
+    "global_product_consumable_decisions",
 })
 SYSTEM_TABLES = frozenset({"alembic_version", "sqlite_sequence"})
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
