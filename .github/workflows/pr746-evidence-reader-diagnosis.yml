@@ -1,5 +1,4 @@
 # TEST_LEVEL_PROVISIONAL: L — isolated read-only diagnostic, never merge
-# No PR, application start, database, Docker, credentials in logs, or formal gate changes.
 name: PR746 isolated evidence-reader diagnosis
 on:
   push:
@@ -18,108 +17,59 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: '6af59fb40b819fed2a2c836292fbe2a3dab69394'
+          ref: '221bd39b2dfe7ba45adea8a4f9c636467497eeb1'
           fetch-depth: 0
-      - name: Replay original planner against historical GitHub evidence
+      - name: Run existing cheap planner tests on repaired code
+        run: |
+          set -euo pipefail
+          python -m py_compile scripts/ci/draft_incremental_context.py scripts/ci/frontend_regression_plan.py scripts/ci/draft_workflow_router.py scripts/ci/shared_fullstack_plan.py scripts/ci/incremental_carry_forward_selftest.py
+          python scripts/ci/frontend_regression_plan.py self-test
+          python scripts/ci/incremental_carry_forward_selftest.py
+          python scripts/ci/draft_workflow_router.py self-test
+          python scripts/ci/test_f7_full_regression_reuse.py
+      - name: Replay real historical failure using repaired code
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           python - <<'PY'
-          import json, os, sys, subprocess, urllib.request, urllib.error, urllib.parse
+          import json, os, sys, subprocess
           from pathlib import Path
-          from unittest.mock import patch
           sys.path.insert(0, "scripts/ci")
           import draft_incremental_context as context
           import shared_fullstack_plan as shared
+          import frontend_regression_plan as frontend
+          import draft_workflow_router as router
           
+          candidate = "221bd39b2dfe7ba45adea8a4f9c636467497eeb1"
+          assert subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == candidate
           repo = os.environ["GITHUB_REPOSITORY"]
           token = os.environ["GITHUB_TOKEN"]
           base = "0263d2fb5bbd656fbbc24ab80a0f716fe0c2ee31"
           before = "afe7d43342ef58ea49b4685ccfa1bc5e58a4f386"
-          head = "6af59fb40b819fed2a2c836292fbe2a3dab69394"
+          historical_head = "6af59fb40b819fed2a2c836292fbe2a3dab69394"
           branch = "codex/ci-router-incremental-repair-20261209"
           workflow = ".github/workflows/tp-ci-02-kassa-shared-stack-postgresql-validation.yml"
           manifest = json.loads(Path("quality/ci/tp_ci_02_kassa_shared_stack_paths.json").read_text())["authorities"]
-          assert subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == head
-          assert subprocess.check_output(["git", "rev-parse", "HEAD:scripts/ci/draft_incremental_context.py"], text=True).strip() == "d00ae851a5e64dd11f3a854ca0ad30cf6e76ef4f"
-          print("DIAG_PYTHON=" + sys.version.split()[0], flush=True)
-          
-          class Redirect(urllib.request.HTTPRedirectHandler):
-              def __init__(self, mode):
-                  self.mode = mode
-              def redirect_request(self, req, fp, code, msg, headers, newurl):
-                  result = super().redirect_request(req, fp, code, msg, headers, newurl)
-                  if result is None:
-                      return None
-                  old, new = urllib.parse.urlsplit(req.full_url), urllib.parse.urlsplit(result.full_url)
-                  if new.scheme != "https":
-                      raise ValueError("non-HTTPS redirect refused")
-                  if (old.scheme, old.netloc) != (new.scheme, new.netloc):
-                      auth = [k for k in result.headers if k.lower() == "authorization"]
-                      print("DIAG_REDIRECT mode=%s status=%s default_auth_forwarded=%s target_host=%s" %
-                            (self.mode, code, bool(auth), new.hostname), flush=True)
-                      for key in auth:
-                          result.remove_header(key)
-                      if self.mode == "dummy" and auth:
-                          result.add_header("Authorization", "Bearer pr746-diagnostic-non-secret")
-                  return result
-          
-          safe_opener = urllib.request.build_opener(Redirect("safe"))
-          original_api = context.api
-          original_log = context._job_log
-          original_source = shared.source_runs
-          original_results = shared.shared_authority_results
-          original_delta = shared._changed_files
-          
-          def error_summary(exc):
-              return type(exc).__name__ + (":HTTP_" + str(exc.code) if isinstance(exc, urllib.error.HTTPError) else "")
-          
-          def trace_api(repo, endpoint, token):
-              try:
-                  data = original_api(repo, endpoint, token)
-                  if "workflow_runs" in data:
-                      print("DIAG_API_RUNS count=%s rows=%s" % (data.get("total_count"), len(data["workflow_runs"])), flush=True)
-                  if "jobs" in data:
-                      print("DIAG_API_JOBS count=%s rows=%s" % (data.get("total_count"), len(data["jobs"])), flush=True)
-                  return data
-              except Exception as exc:
-                  print("DIAG_METADATA_ERROR=" + error_summary(exc), flush=True)
-                  raise
-          
-          def trace_source(*args, **kwargs):
-              rows = original_source(*args, **kwargs)
-              print("DIAG_SOURCE sha=%s rows=%s" % (args[2], None if rows is None else [(x["id"], x.get("conclusion")) for x in rows]), flush=True)
-              return rows
-          
-          def trace_results(*args, **kwargs):
-              result = original_results(*args, **kwargs)
-              print("DIAG_GROUP_RESULTS run=%s results=%s" % (args[1]["id"], json.dumps(result, sort_keys=True)), flush=True)
-              return result
-          
-          def trace_delta(*args, **kwargs):
-              result = original_delta(*args, **kwargs)
-              print("DIAG_DELTA %s->%s paths=%s" % (args[0], args[1], json.dumps(result)), flush=True)
-              return result
-          
-          for mode in ("safe", "dummy"):
-              opener = urllib.request.build_opener(Redirect(mode))
-              def trace_log(repo, job_id, token):
-                  try:
-                      with patch.object(urllib.request, "urlopen", opener.open):
-                          log = original_log(repo, job_id, token)
-                      print("DIAG_JOB_LOG mode=%s id=%s chars=%s" % (mode, job_id, len(log)), flush=True)
-                      return log
-                  except Exception as exc:
-                      print("DIAG_JOB_LOG_ERROR mode=%s id=%s error=%s" % (mode, job_id, error_summary(exc)), flush=True)
-                      raise
-              print("DIAG_MODE=" + mode, flush=True)
-              with patch.object(urllib.request, "urlopen", safe_opener.open), patch.object(context, "api", trace_api), patch.object(context, "_job_log", trace_log), patch.object(shared, "source_runs", trace_source), patch.object(shared, "shared_authority_results", trace_results), patch.object(shared, "_changed_files", trace_delta):
-                  proven, forced = shared.cumulative_group_proof(repo, workflow, base, before, head, "746", branch, token, manifest)
-              print("DIAG_FINAL mode=%s proven=%s forced=%s" % (mode, json.dumps(proven, sort_keys=True), sorted(forced)), flush=True)
-              try:
-                  trace_log(repo, 148422400350, token)
-              except Exception:
-                  pass
+          # Replay historical comparison with the repaired production evidence reader.
+          # This is a read-only diagnosis, never candidate carry-forward/merge evidence.
+          proven, forced = shared.cumulative_group_proof(repo, workflow, base, before, historical_head, "746", branch, token, manifest)
+          assert proven == {"p0_kassa": {"sha": "35bf57dd4d9154caa4a8869e72be7826204e4cc3", "run_id": 48332429204}}, proven
+          assert forced == {"f6_kassa"}, forced
+          print("DIAG_REPAIRED_LIVE_PROOF_GREEN", json.dumps(proven), sorted(forced), flush=True)
+          path = "frontend/tests/e2e/f6-kassa-review-controlled-5xx.fullstack.spec.js"
+          complete = subprocess.check_output(["git", "diff", "--name-only", base, historical_head], text=True).splitlines()
+          plan, carried, _ = shared.select_authority_plan(manifest, complete, [path], prior_green=True, proven_authorities=set(proven), forced_authorities=forced)
+          assert plan == {"p0_kassa": False, "f6_kassa": True}, plan
+          print("DIAG_REPAIRED_SELECTIVE_PLAN_GREEN", json.dumps(plan), flush=True)
+          workflows = router.routed_workflows()
+          selected = sorted(w["file"] for w in workflows if router.platform_path_matches(w, path, draft=True))
+          ready = sorted(w["file"] for w in workflows if router.platform_path_matches(w, path, draft=False))
+          assert "tp-ci-02-kassa-shared-stack-postgresql-validation.yml" in selected
+          assert "pr253-full-frontend-regression.yml" not in selected
+          assert "ios-inhuis-feasibility.yml" not in selected
+          assert "pr253-full-frontend-regression.yml" in ready and "ios-inhuis-feasibility.yml" in ready
+          print("DIAG_DRAFT_SELECTION_GREEN", selected, flush=True)
+          print("DIAG_READY_SELECTION_UNCHANGED", ready, flush=True)
           print("DIAG_COMPLETE (not candidate or release proof)", flush=True)
           PY
