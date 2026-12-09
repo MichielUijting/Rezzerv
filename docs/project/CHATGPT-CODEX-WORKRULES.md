@@ -140,6 +140,28 @@ Native Android en iOS worden tijdens Draft via de centrale schedule-first router
 Tijdens Draft worden geselecteerde goedkopere authorities eerst ingepland. Pas na functionele PO-acceptatie op dezelfde head-SHA en groen technisch bewijs op die SHA worden de geselecteerde native authorities vrijgegeven, eerst Android en daarna iOS wanneer beide relevant zijn. Handmatige gerichte native diagnose blijft mogelijk bij expliciete technische noodzaak; dit is geen functionele acceptatie of finale proof. Rood, annulering, ontbrekend bewijs of timeout blokkeren de vrijgave; geen groenverklaring of omzeiling. De native preflight controleert ook gedeelde onboarding-/kleurcontracten en Android/iOS dependency-audits vóór macOS. De Android-build blijft achter eigen contracttests en securityaudit. Definitieve Ready/F7-dekking blijft verplicht.
 
 
+### Repositorybrede CI-borging (PR #746)
+Iedere bestaande en nieuwe workflow staat in de centrale inventaris
+\`quality/ci/draft_ci_workflow_inventory.json\` met uitvoeringsprofiel en
+reden. De onafhankelijke Incremental CI carry-forward gate valideert de
+volledige inventaris per PR-kandidaat (ook Ready), naast de routercontrole.
+Gerouteerde workflows starten rechtstreeks uitsluitend bij Ready; Draft
+verloopt via schedule-first. Nieuwe/gewijzigde workflow-level YAML vereist
+een concrete optimalisatiereview (kleinste veilige testeenheden, hergebruik,
+fail-first en resterende beperkingen). Nieuwe of gewijzigde directe
+uitzonderingen, wegvallende Ready-paden of extra triggers vereisen een nieuw
+traceerbaar PO-reviewrecord; de validator toetst aanwezigheid/verschil met
+de base, niet de authenticiteit van de menselijke toestemming. Bescherm de
+bestaande verplichte gates en wijzig de policy niet om een fout te omzeilen.
+Geen onbewezen carry: workflow-level is geen claim van interne deeltestreuse.
+De router rapporteert alle beslissingen, inclusief niet-geselecteerd,
+uitgesteld, werkelijk gedispatcht en bestaande runs. CI-rapportage gebruikt
+werkelijke jobtijden per SHA, inclusief afzonderlijke rerunpogingen zonder
+dubbel getelde gekopieerde jobs; momentopnamen kunnen onvolledig zijn.
+Nieuwe PR's gebruiken deze centrale regels vanaf main; bij bestaande branches
+moet main eerst veilig worden geïntegreerd. Handmatige gerichte herstelroutes
+en finale exact-candidate-gates blijven intact.
+
 ### Cumulatief bewijs bij infrastructuuruitval (Draft)
 Voor iedere onafhankelijke testgroep mag een nieuwere, geverifieerde groene
 bronattestatie uit dezelfde branch en een compatibele voorouderconfiguratie

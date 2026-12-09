@@ -272,6 +272,33 @@ iOS als beide relevant zijn. Handmatige native diagnose blijft apart
 mogelijk. Ready, handmatige finale platformvalidatie, F7 en merge/release
 voorwaarden zijn niet gewijzigd.
 
+### Repositorybrede CI-testprincipes en meetrapportage
+
+De bestaande inventaris (194 workflows bij PR746) bevat nu één expliciet
+uitvoeringsprofiel per workflow. De vijf shared clusters (16 authorities),
+PR253 en iOS hebben eigen granulariteit; Android behoudt een ondeelbare
+APK-/securityketen. Overige gerouteerde workflows hebben veilige selectie
+op workflowniveau, geen onbewezen claim van deeltest-carry. Directe gates
+en expliciete uitzonderingen behouden hun bestaande dekking. Nieuwe of
+gewijzigde generieke workflow-YAML moet een concrete optimalisatiereview
+vastleggen; wijzigingen aan directe uitzonderingen, Ready-padvernauwing of
+extra triggers vereisen een nieuw PO-reviewrecord. De onafhankelijke
+plannercheck en de router vergelijken met de PR-base. Dit is een
+structurele review- en schema-controle, geen bewijs dat alle bestaande
+tests intern optimaal zijn. De workflow-inventaris is de enige registratie.
+
+De router publiceert de beslissing voor iedere gerouteerde workflow en
+onderscheidt geplande dispatch van bevestigde dispatch. Uitstel of niet
+geselecteerd is geen groen bewijs. \`report_pr_ci_cycle.py\` leest GitHub
+Actions-metadata alleen read-only; de bestaande onafhankelijke check maakt
+automatisch een momentopname van de vorige en huidige head (handmatige
+dispatch kan de huidige head verversen), en F7 Full publiceert een actuele
+momentopname na zijn aggregatie. Geen polling op afronding of extra
+functionele workflows voor rapportage. Gemeten wall-clock en runnerseconden
+zijn expliciet gescheiden; jobkopieën bij reruns worden ontdubbeld, actieve
+of ontbrekende metingen zijn onvolledig, niet nul. Geen fictieve besparing
+zonder vergelijkbare baselines. Meetrapporten vervangen geen testbewijs.
+
 Router-dispatches dragen herkenbaar de titel `Draft incremental`; F7-02 en
 F7-03 accepteren die niet als eindbewijs. PR253 vereist bovendien expliciete
 success-evidence voor de volledige frontendregressiestap. Ready en gewone

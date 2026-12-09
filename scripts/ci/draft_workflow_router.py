@@ -137,7 +137,7 @@ def path_matches(path: str, patterns: list[str]) -> bool:
 
 def routed_workflows() -> list[dict[str, object]]:
     workflows: list[dict[str, object]] = []
-    for path in sorted(WORKFLOW_DIR.glob("*.yml")):
+    for path in sorted([*WORKFLOW_DIR.glob("*.yml"), *WORKFLOW_DIR.glob("*.yaml")]):
         text = path.read_text(encoding="utf-8")
         if ROUTED_MARKER not in text:
             continue
@@ -530,8 +530,34 @@ def build_plan(
             continue
         dispatch_targets.append(workflow)
 
+    # A decision is not green evidence. Record every centrally routed workflow,
+    # including nonselected ones and the actual reason for a retry.
+    deferred = {item["name"]: item for item in deferred_native}
+    reused = {item["name"]: item for item in skipped_existing}
+    decisions = []
+    for workflow in sorted(workflows, key=lambda x: x["file"]):
+        name = str(workflow["name"])
+        if name in deferred:
+            decision, reason = "deferred", deferred[name]["reason"]
+        elif name in reused:
+            decision, reason = "existing", "exact_head_run_" + str(reused[name]["status"])
+        elif name in selected:
+            decision = "planned"
+            reason = ("previous_failed_or_active" if name in previous_failed else
+                      "platform_acceptance_full_pr" if accepted_platform and workflow["file"] in NATIVE_WORKFLOWS
+                      else "matching_dependency")
+        else:
+            decision = "not_selected"
+            reason = ("canonical_version_only" if version_only_delta else
+                      "no_matching_latest_dependency_or_previous_failure")
+        decisions.append({"file": workflow["file"], "name": name, "decision": decision, "reason": reason,
+                          "previous_run_id": (previous_runs.get(name) or {}).get("id"),
+                          "previous_conclusion": (previous_runs.get(name) or {}).get("conclusion")})
     return {
         "schema_version": 1,
+        "workflow_decisions": decisions,
+        "dispatch_confirmed": [],
+        "live_reuse_confirmed": [],
         "action": action,
         "draft": draft,
         "comparison_mode": comparison_mode,
@@ -991,6 +1017,9 @@ def main() -> int:
             raise RuntimeError("Draft candidate changed before dispatch")
         existing = latest_runs_by_name(args.repo, args.head_sha, token).get(str(item["name"]), {})
         if existing.get("status") in ACTIVE_STATUSES or existing.get("conclusion") == "success":
+            plan["live_reuse_confirmed"].append({"file": item["file"], "run_id": existing.get("id"),
+                                                 "status": existing.get("status"), "conclusion": existing.get("conclusion")})
+            Path(args.evidence).write_text(json.dumps(plan, indent=2, sort_keys=True) + "\n", encoding="utf-8")
             print(f"ROUTER_REUSE_LIVE={item['file']}")
             continue
         file_name = str(item["file"])
@@ -1003,6 +1032,8 @@ def main() -> int:
             token,
             {"ref": args.head_ref, **({"inputs": inputs} if inputs else {})},
         )
+        plan["dispatch_confirmed"].append(file_name)
+        Path(args.evidence).write_text(json.dumps(plan, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         print(f"ROUTER_DISPATCHED={file_name}")
 
     if draft and args.action == "synchronize" and args.pr_number:
