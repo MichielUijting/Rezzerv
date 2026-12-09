@@ -53,6 +53,12 @@ Voor nieuwe reguliere accounts toont **Account maken** uitsluitend de invoerveld
 
 De bestaande gecentreerde Inhuis-invoerkaart, centrale invoer- en knopcomponenten, kleur- en focusregels blijven leidend. Geen nieuw component voor de algemene vormgevingsbasis. Uitnodigingsregistratie en reeds begonnen profieltrajecten behouden hun eigen afhandeling.
 
+## Artikelbeheer: verbruiksclassificatie en synoniemuitlijning — 9 december 2026
+
+In Classificeren toont het geselecteerde Catalogusartikel de afzonderlijke bevestigde verbruikswaarde Ja, Nee of Onbekend, met onderbouwing. Bevestiging gebruikt de centrale feedback-overlay. Bij Synoniemen kan een bevoegde medewerker ook reeds bevestigde relaties selecteren voor **Classificaties beoordelen**. De keuze voor een conflicterende verbruiksclassificatie staat afzonderlijk van GS1 en CBS; annuleren verandert niets.
+
+De twee bestaande DataTables in Synoniemen behouden op desktop gezamenlijk uitgelijnde koppen, tabelgebieden en paginering, ook wanneer de actieknoppen onder een tabel over twee regels lopen. Op mobiel blijven beide tabelpanelen onder elkaar staan, met acties na de paginering. De bestaande Button, DataTable, selecties, centrale meldingen, kleur- en typografietokens blijven leidend.
+
 ## Artikelbeheer: centrale classificatie- en synoniemacties — 19 november 2026
 
 Catalogus heeft op desktop én mobiel geen aparte bulkknoppen meer voor **Artikelclassificaties toekennen** en **Synoniemenanalyse**. De Cataloguslijst en detailnavigatie blijven ongewijzigd; beveiligde diepe links blijven bereikbaar voor bestaande verwijzingen.
