@@ -73,7 +73,6 @@ function ConsumableClassification({ product }) {
   const { showFeedback } = useAppFeedback()
   const [snapshot, setSnapshot] = useState(null)
   const [proof, setProof] = useState('')
-  const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const pending = useRef(false)
   const mayWrite = canCurrentUserPerform('platform.external_products.link_existing', readStoredAuthContext())
@@ -81,7 +80,6 @@ function ConsumableClassification({ product }) {
 
   async function load() {
     setBusy(true)
-    setError('')
     try {
       const response = await fetchJsonWithAuth('/api/cbs-classifications/consumable/' + encodeURIComponent(product.id))
       const data = await response.json()
@@ -89,7 +87,7 @@ function ConsumableClassification({ product }) {
       setSnapshot(data)
     } catch (err) {
       setSnapshot(null)
-      setError(err.message)
+      showFeedback({ variant: 'error', message: err?.message || 'Classificatie ophalen mislukt.' })
     } finally { setBusy(false) }
   }
 
@@ -122,8 +120,7 @@ function ConsumableClassification({ product }) {
           showFeedback(data.conflicts?.length ? { variant: 'warning', message: 'Verbruiksclassificatie opgeslagen. Afwijkende bevestigde synoniemwaarden zijn behouden; beoordeel deze afzonderlijk.' } : { variant: 'success', message: 'Catalogus-verbruiksclassificatie opgeslagen.' })
         } catch (err) {
           setSnapshot(null)
-          setError(err.message)
-          throw err
+          showFeedback({ variant: 'error', message: err?.message || 'Bevestiging mislukt.' })
         } finally {
           pending.current = false
           setBusy(false)
@@ -148,7 +145,6 @@ function ConsumableClassification({ product }) {
           onClick={() => confirm(false)}>Nee</Button>
       </> : null}
     </>}
-    {error ? <p role="alert">{error}</p> : null}
   </section>
 }
 
