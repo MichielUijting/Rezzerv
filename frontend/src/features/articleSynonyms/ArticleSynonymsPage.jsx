@@ -225,12 +225,14 @@ export default function ArticleSynonymsPage({ embedded = false, initialArticleId
 
   async function changeLinks(action) {
     if (savingRef.current || loadingOptions || !activeArticle) return
-    const targets = action === 'unlink' ? selectedUnlinks : selectedLinks
+    const reviewExisting = action === 'review'
+    const targets = action === 'unlink' || reviewExisting ? selectedUnlinks : selectedLinks
+    if (reviewExisting) action = 'link'
     if (!targets.length) return
     if (action === 'link') {
       // Identical GTIN/retailer identities remain forbidden. GPC mismatch is
       // eligible ONLY for an explicit classified choice at confirmation.
-      const identityBlocks = targets.filter((item) => !item.linkable && item.conflict_type !== 'gpc_mismatch')
+      const identityBlocks = targets.filter((item) => item.status !== 'linked' && !item.linkable && item.conflict_type !== 'gpc_mismatch')
       if (identityBlocks.length) {
         showConflict(identityBlocks[0], identityBlocks.length)
         return
@@ -328,6 +330,10 @@ export default function ArticleSynonymsPage({ embedded = false, initialArticleId
         })
         return
       }
+    }
+    if (reviewExisting) {
+      showFeedback({ variant: 'success', message: 'Geen conflicterende bevestigde classificaties gevonden voor de geselecteerde synoniemen.' })
+      return
     }
     await submitChange(action, selections)
   }
@@ -452,6 +458,8 @@ export default function ArticleSynonymsPage({ embedded = false, initialArticleId
               onClick={selectStrongSuggestions}>Sterke voorstellen selecteren</Button>
             <Button disabled={loading || loadingOptions || saving || !selectedLinks.length}
               onClick={() => changeLinks('link')}>Koppelen</Button>
+            <Button disabled={loading || loadingOptions || saving || !selectedUnlinks.length}
+              onClick={() => changeLinks('review')}>Classificaties beoordelen</Button>
             <Button disabled={loading || loadingOptions || saving || !selectedUnlinks.length}
               onClick={() => changeLinks('unlink')}>Ontkoppelen</Button>
           </div>

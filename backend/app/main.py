@@ -2259,7 +2259,7 @@ def get_household_article_row_by_name(conn, household_id: str, article_name: str
     normalized_name = normalize_household_article_name(article_name)
     if not normalized_name:
         return None
-    return conn.execute(
+    rows = conn.execute(
         text(
             """
             SELECT id, household_id, naam, consumable, barcode, article_number, external_source, custom_name, article_type, category,
@@ -2267,11 +2267,15 @@ def get_household_article_row_by_name(conn, household_id: str, article_name: str
                    created_at, updated_at, global_product_id
             FROM household_articles
             WHERE household_id = :household_id AND lower(trim(naam)) = lower(trim(:naam))
-            LIMIT 1
+            ORDER BY id
+            LIMIT 2
             """
         ),
         {'household_id': str(household_id), 'naam': normalized_name},
-    ).mappings().first()
+    ).mappings().all()
+    if len(rows) > 1:
+        raise HTTPException(status_code=409, detail='Meerdere artikelen hebben deze naam; selecteer het juiste artikel op ID')
+    return rows[0] if rows else None
 
 
 def get_household_article_row_by_id(conn, household_id: str, article_id: str | None):
@@ -4868,7 +4872,7 @@ def update_household_article_external_link(conn, household_id: str, article_name
     normalized_name = normalize_household_article_name(article_name)
     if not normalized_name:
         raise HTTPException(status_code=400, detail='Artikelnaam is verplicht')
-    ensure_household_article(conn, household_id, normalized_name)
+    article_id = ensure_household_article(conn, household_id, normalized_name)
     normalized_barcode = None
     if barcode is not None and str(barcode).strip() != '':
         normalized_barcode = normalize_barcode_value(barcode)
@@ -4876,7 +4880,7 @@ def update_household_article_external_link(conn, household_id: str, article_name
     normalized_source = normalize_optional_text_field(source) or ('manual' if (normalized_barcode or normalized_article_number) else None)
     if normalized_barcode:
         existing_barcode_row = get_household_article_by_barcode(conn, household_id, normalized_barcode)
-        if existing_barcode_row and str(existing_barcode_row.get('naam') or '').strip().lower() != normalized_name.lower():
+        if existing_barcode_row and str(existing_barcode_row.get('id') or '') != article_id:
             raise HTTPException(status_code=409, detail='Barcode is al gekoppeld aan een ander artikel')
     conn.execute(
         text(
@@ -4886,7 +4890,7 @@ def update_household_article_external_link(conn, household_id: str, article_name
                 article_number = :article_number,
                 external_source = :external_source,
                 updated_at = CURRENT_TIMESTAMP
-            WHERE household_id = :household_id AND lower(trim(naam)) = lower(trim(:naam))
+            WHERE household_id = :household_id AND id = :article_id
             """
         ),
         {
@@ -4894,10 +4898,10 @@ def update_household_article_external_link(conn, household_id: str, article_name
             'article_number': normalized_article_number,
             'external_source': normalized_source,
             'household_id': str(household_id),
-            'naam': normalized_name,
+            'article_id': article_id,
         },
     )
-    row = get_household_article_row_by_name(conn, household_id, normalized_name)
+    row = get_household_article_row_by_id(conn, household_id, article_id)
     if row:
         if normalized_barcode:
             upsert_product_identity(conn, str(row.get('id')), 'gtin', normalized_barcode, normalized_source or 'manual', confidence_score=1.0, is_primary=True)
@@ -4905,7 +4909,7 @@ def update_household_article_external_link(conn, household_id: str, article_name
             ensure_article_product_enrichment(conn, str(row.get('id')), normalized_barcode, force_refresh=True)
         else:
             ensure_household_article_global_product_link(conn, str(row.get('id')))
-    return get_household_article_details(conn, household_id, normalized_name)
+    return get_household_article_details(conn, household_id, article_id=article_id)
 
 
 def update_household_article_details_by_id(conn, household_id: str, household_article_id: str, payload: ArticleHouseholdDetailsUpdateRequest) -> dict:
@@ -4922,7 +4926,7 @@ def update_household_article_details_by_id(conn, household_id: str, household_ar
         names = ', '.join(sorted(unsupported_fields))
         raise HTTPException(status_code=400, detail=f'Veld(en) niet muteerbaar via huishoud-artikeldetails: {names}')
     if not provided_fields:
-        return get_household_article_details(conn, household_id, str(article_row.get('naam') or '').strip())
+        return get_household_article_details(conn, household_id, article_id=resolved_article_id)
 
     custom_name = normalize_optional_text_field(payload.custom_name) if 'custom_name' in provided_fields else None
     article_type = normalize_optional_text_field(payload.article_type) if 'article_type' in provided_fields else None
@@ -18410,15 +18414,17 @@ def create_article_from_purchase_import_line(line_id: str, payload: CreateArticl
         else:
             product_id = str(line.get("matched_global_product_id") or "").strip()
             if product_id:
-                existing = find_household_article_for_global_product(conn, household_id, product_id)
-                if existing and existing.get("id"):
-                    article_option_id = str(existing["id"])
+                article_option_id = ensure_household_article_for_global_product(
+                    conn, household_id, product_id, article_name_hint=payload.article_name,
+                )
+                if not article_option_id:
+                    raise HTTPException(status_code=409, detail="Bevestigd Catalogusartikel niet beschikbaar")
         if not article_option_id:
             # Explicit user creation remains available when no canonical
             # identity is known; name-only input is never a product proof.
             article_option_id = ensure_household_article(
                 conn, household_id, payload.article_name,
-                consumable=infer_consumable_from_name(payload.article_name),
+                force_distinct_identity=bool(source_info and source_info.get('source_type') == 'receipt'),
             )
         conn.execute(
             text(

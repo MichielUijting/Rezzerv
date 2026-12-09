@@ -142,6 +142,10 @@ def _find_proven_store_receipt_article(
         ORDER BY MAX(rt.purchase_at) DESC, MIN(rtl.id)
         LIMIT 101
     """), {"household_id": owner, "store": store, "retailer_sku": sku, "label_key": expected}).mappings().all()
+    if len(rows) > 100:
+        if evidence is not None:
+            evidence["observed"] = True
+        return None  # The bounded prefilter is incomplete; never infer uniqueness.
     if not sku:
         # SQL's Lidl prefix is only a bounded prefilter, never identity proof.
         rows = [row for row in rows if _receipt_label_key(store,
@@ -249,7 +253,7 @@ def resolve_stock_household_article(
 
     global_id = str(line.get("matched_global_product_id") or "").strip()
     confirmed_sku = line.get("retailer_sku") or (line.get("external_article_code") if not global_id else None)
-    if not global_id and (confirmed_sku or str(store_provider_code or "").strip().lower() in {"ah", "jumbo", "lidl"}):
+    if not global_id and (confirmed_sku or (household_id != "0" and str(store_provider_code or "").strip().lower() in {"ah", "jumbo", "lidl"})):
         global_id = _confirmed_catalog_product_for_receipt(
             conn, store=str(store_provider_code or "").strip().lower(),
             sku=confirmed_sku, name=line.get("article_name_raw") or "",
@@ -337,7 +341,8 @@ def resolve_stock_household_article(
     # retailer article number. A numbered source must resolve its own exact
     # SKU (or a confirmed Catalogus identity) before any household reuse.
     # Otherwise two distinct SKUs with the same label silently merge (2B).
-    # Preserve the legacy explicitly confirmed memory route for absent SKU.
+    # For digital receipts the exact persisted blank-code tuple is required.
+    # Preserve explicit memory only for legacy non-retailer/manual sources.
     if not retailer_sku and not digital_identity:
         remembered = find_confirmed_household_article_id(
             conn, household_id=household_id,
