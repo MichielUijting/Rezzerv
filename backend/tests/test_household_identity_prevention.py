@@ -250,30 +250,49 @@ def test_deleted_live_alias_cannot_be_recreated():
 
 def test_existing_household_article_with_different_product_is_not_reassigned_by_name():
     calls = []
-    def execute(sql, _values):
-        calls.append(sql)
+    created = []
+    linked = []
+    old_article = {"id": "article-old", "global_product_id": "catalog-OTHER"}
+    def execute(sql, values):
+        calls.append((sql, values))
         if "FROM global_products" in sql:
             return Mapping({
-                "id": "catalog-1", "name": "Broccoli", "primary_gtin": "8712345678906",
+                "id": "catalog-1", "name": "Broccoli", "primary_gtin": None,
                 "brand": None, "category": None,
             })
-        raise AssertionError("No other database command should run after a name collision")
+        assert "UPDATE household_articles" in sql
+        assert values["id"] == "article-new"
+        return Mapping()
     conn = FakeConn(execute)
+    def create(_conn, household, name, **kwargs):
+        assert household == "household-1"
+        assert name == "Broccoli"
+        assert kwargs["force_distinct_identity"] is True
+        created.append("article-new")
+        return "article-new"
+    def link(_conn, article, product):
+        linked.append((article, product))
+        return product
     fn = production_function(
         "ensure_household_article_for_global_product",
         find_household_article_for_global_product=lambda *_: None,
         normalize_household_article_name=_same_name,
         normalize_barcode_value=_same_name,
-        get_household_article_row_by_name=lambda *_: {
-            "id": "article-old", "global_product_id": "catalog-OTHER",
-            "barcode": None,
-        },
+        get_household_article_row_by_name=lambda *_: old_article,
+        ensure_household_article=create,
+        infer_consumable_from_name=lambda *_: True,
+        get_household_article_row_by_id=lambda _conn, household, article: (
+            {"id": article, "global_product_id": None} if
+            household == "household-1" and article == "article-new" else None
+        ),
+        set_household_article_global_product_id=link,
+        normalize_optional_text_field=lambda value: value,
     )
-    with pytest.raises(HTTPException) as error:
-        fn(conn, "household-1", "catalog-1")
-    assert error.value.status_code == 409
-    assert not any("UPDATE" in sql or "INSERT" in sql for sql in calls)
-
+    assert fn(conn, "household-1", "catalog-1") == "article-new"
+    assert created == ["article-new"]
+    assert linked == [("article-new", "catalog-1")]
+    assert old_article["global_product_id"] == "catalog-OTHER"
+    assert len(calls) == 2
 
 def test_existing_product_is_reused_before_another_household_article_is_created():
     calls = []

@@ -26,7 +26,7 @@ function bootstrap(route, rows, manualRows, onSave) {
   if (path === '/api/session') return route.fulfill({ json: {
     user_id: 'test-ed2-keeper', active_household_id: '0', context_type: 'system',
     role: 'owner', is_platform_superuser: true,
-    permissions: { 'platform.system_household.access': true },
+    permissions: { 'platform.system_household.access': true, 'platform.external_products.link_existing': true },
   } })
   if (path === '/api/maintenance/status') return route.fulfill({ json: { state: 'normal' } })
   if (path === '/api/onboarding') return route.fulfill({ json: { onboarding_status: 'completed' } })
