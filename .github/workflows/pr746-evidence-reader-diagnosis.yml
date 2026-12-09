@@ -1,4 +1,4 @@
-# TEST_LEVEL_PROVISIONAL: L — isolated read-only diagnostic, never merge
+# TEST_LEVEL_PROVISIONAL: L — isolated read-only static inventory audit, never merge
 name: PR746 isolated evidence-reader diagnosis
 on:
   push:
@@ -8,8 +8,6 @@ on:
       - '.github/workflows/pr746-evidence-reader-diagnosis.yml'
 permissions:
   contents: read
-  actions: read
-  pull-requests: read
 jobs:
   diagnose:
     runs-on: ubuntu-latest
@@ -17,59 +15,40 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: '221bd39b2dfe7ba45adea8a4f9c636467497eeb1'
+          ref: '73894fc8fdc3cb162b2e8fd44ed51074d8691819'
           fetch-depth: 0
-      - name: Run existing cheap planner tests on repaired code
-        run: |
-          set -euo pipefail
-          python -m py_compile scripts/ci/draft_incremental_context.py scripts/ci/frontend_regression_plan.py scripts/ci/draft_workflow_router.py scripts/ci/shared_fullstack_plan.py scripts/ci/incremental_carry_forward_selftest.py
-          python scripts/ci/frontend_regression_plan.py self-test
-          python scripts/ci/incremental_carry_forward_selftest.py
-          python scripts/ci/draft_workflow_router.py self-test
-          python scripts/ci/test_f7_full_regression_reuse.py
-      - name: Replay real historical failure using repaired code
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
+      - name: Enumerate actual trigger drift and other inventory rule issues
         run: |
           set -euo pipefail
           python - <<'PY'
-          import json, os, sys, subprocess
+          import json, sys, subprocess
           from pathlib import Path
-          sys.path.insert(0, "scripts/ci")
-          import draft_incremental_context as context
-          import shared_fullstack_plan as shared
-          import frontend_regression_plan as frontend
-          import draft_workflow_router as router
+          from unittest.mock import patch
+          sys.path.insert(0,"scripts/ci")
+          import validate_draft_ci_workflow_inventory as v
+          manifest=Path("quality/ci/draft_ci_workflow_inventory.json")
+          data=json.loads(manifest.read_text())
+          assert subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip()=="73894fc8fdc3cb162b2e8fd44ed51074d8691819"
+          bad=[]
+          for e in data["workflows"]:
+              if e["category"] not in v.ROUTED_CATEGORIES:
+                  continue
+              path=Path(".github/workflows")/e["file"]
+              text=path.read_text()
+              if not v.ready_only(text):
+                  bad.append(e["file"])
+                  print("STATIC_TRIGGER_DRIFT="+json.dumps({"file":e["file"],"section":v.trigger_section(text,"pull_request")[:8],"profile":e["execution_profile"]}),flush=True)
+          print("STATIC_TRIGGER_DRIFT_TOTAL="+str(len(bad)),flush=True)
+          # Check all other rules, temporarily ignoring only the enumerated trigger drift
+          # in memory; this is not candidate proof and cannot authorize a merge.
+          original=v.ready_only
+          with patch.object(v,"ready_only",return_value=True):
+              try:
+                  v.validate(manifest,"0263d2fb5bbd656fbbc24ab80a0f716fe0c2ee31")
+              except Exception as exc:
+                  print("STATIC_OTHER_VALIDATOR_ERROR="+str(exc),flush=True)
+              else:
+                  print("STATIC_OTHER_RULES_PASS_WITH_TRIGGER_CHECK_MASKED",flush=True)
+          print("STATIC_AUDIT_COMPLETE",flush=True)
           
-          candidate = "221bd39b2dfe7ba45adea8a4f9c636467497eeb1"
-          assert subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == candidate
-          repo = os.environ["GITHUB_REPOSITORY"]
-          token = os.environ["GITHUB_TOKEN"]
-          base = "0263d2fb5bbd656fbbc24ab80a0f716fe0c2ee31"
-          before = "afe7d43342ef58ea49b4685ccfa1bc5e58a4f386"
-          historical_head = "6af59fb40b819fed2a2c836292fbe2a3dab69394"
-          branch = "codex/ci-router-incremental-repair-20261209"
-          workflow = ".github/workflows/tp-ci-02-kassa-shared-stack-postgresql-validation.yml"
-          manifest = json.loads(Path("quality/ci/tp_ci_02_kassa_shared_stack_paths.json").read_text())["authorities"]
-          # Replay historical comparison with the repaired production evidence reader.
-          # This is a read-only diagnosis, never candidate carry-forward/merge evidence.
-          proven, forced = shared.cumulative_group_proof(repo, workflow, base, before, historical_head, "746", branch, token, manifest)
-          assert proven == {"p0_kassa": {"sha": "35bf57dd4d9154caa4a8869e72be7826204e4cc3", "run_id": 48332429204}}, proven
-          assert forced == {"f6_kassa"}, forced
-          print("DIAG_REPAIRED_LIVE_PROOF_GREEN", json.dumps(proven), sorted(forced), flush=True)
-          path = "frontend/tests/e2e/f6-kassa-review-controlled-5xx.fullstack.spec.js"
-          complete = subprocess.check_output(["git", "diff", "--name-only", base, historical_head], text=True).splitlines()
-          plan, carried, _ = shared.select_authority_plan(manifest, complete, [path], prior_green=True, proven_authorities=set(proven), forced_authorities=forced)
-          assert plan == {"p0_kassa": False, "f6_kassa": True}, plan
-          print("DIAG_REPAIRED_SELECTIVE_PLAN_GREEN", json.dumps(plan), flush=True)
-          workflows = router.routed_workflows()
-          selected = sorted(w["file"] for w in workflows if router.platform_path_matches(w, path, draft=True))
-          ready = sorted(w["file"] for w in workflows if router.platform_path_matches(w, path, draft=False))
-          assert "tp-ci-02-kassa-shared-stack-postgresql-validation.yml" in selected
-          assert "pr253-full-frontend-regression.yml" not in selected
-          assert "ios-inhuis-feasibility.yml" not in selected
-          assert "pr253-full-frontend-regression.yml" in ready and "ios-inhuis-feasibility.yml" in ready
-          print("DIAG_DRAFT_SELECTION_GREEN", selected, flush=True)
-          print("DIAG_READY_SELECTION_UNCHANGED", ready, flush=True)
-          print("DIAG_COMPLETE (not candidate or release proof)", flush=True)
           PY
