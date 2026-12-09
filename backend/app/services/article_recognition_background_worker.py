@@ -116,9 +116,38 @@ def perform_recognition_pass(conn) -> dict:
                 # Never log receipt content or household identifiers.
                 LOG.warning("Automatische historische voorraad niet afgerond (%s)", type(error).__name__)
 
+    # Catalogus classification changes also apply to already linked legacy
+    # households without a cutover. The private worker derives ownership from
+    # persisted links and invokes the same household-scoped classification writer.
+    from app.services.household_consumable_review import sync_confirmed_catalog_consumables
+    classification_households = conn.execute(text("""
+        SELECT DISTINCT ha.household_id
+        FROM household_articles ha
+        JOIN global_product_consumable_decisions d ON d.global_product_id = ha.global_product_id
+        WHERE ha.household_id IS NOT NULL AND ha.household_id <> '0'
+          AND COALESCE(ha.status, 'active') = 'active'
+        ORDER BY ha.household_id LIMIT 201
+    """)).scalars().all()
+    classifications = {"processed": 0, "updated": 0, "failed": 0}
+    if len(classification_households) > 200:
+        classifications["status"] = "household_limit_reached"
+    else:
+        classifications["status"] = "checked"
+        for household_id in classification_households:
+            savepoint = conn.begin_nested()
+            try:
+                count = sync_confirmed_catalog_consumables(conn, household_id=str(household_id))
+                savepoint.commit()
+                classifications["processed"] += 1
+                classifications["updated"] += count
+            except Exception as error:
+                savepoint.rollback()
+                classifications["failed"] += 1
+                LOG.warning("Catalogus-verbruiksclassificatie niet afgerond (%s)", type(error).__name__)
     return {"status": "applied", "linked": linked,
             "limit_reached": bool(family.get("limit_reached") or names.get("limit_reached")),
-            "historical_auto_stock": historical}
+            "historical_auto_stock": historical,
+            "catalog_consumable_sync": classifications}
 
 
 def run_one_recognition_pass(engine: Engine) -> dict:

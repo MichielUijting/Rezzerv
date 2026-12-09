@@ -613,7 +613,9 @@ def refresh_automatic_historical_stock(conn, *, household_id: str) -> dict:
     )
     ensure_store_onboarding_prediction_defaults_if_missing(conn, owner)
     _prepare_historical_article_links(conn, owner, cutoff)
-    from app.services.household_consumable_review import fill_unknown_catalog_consumables
+    from app.services.household_consumable_review import (
+        fill_unknown_catalog_consumables, sync_confirmed_catalog_consumables,
+    )
     calculated = load_automatic_historical_stock(conn, household_id=owner)
     if calculated.get("status") != "calculated":
         # Repairs above may already have written within this transaction.
@@ -630,7 +632,8 @@ def refresh_automatic_historical_stock(conn, *, household_id: str) -> dict:
     )
     if recovered["merged"] or recovered.get("linked", 0):
         _prepare_historical_article_links(conn, owner, cutoff)
-    classified = fill_unknown_catalog_consumables(conn, household_id=owner)
+    classified = sync_confirmed_catalog_consumables(conn, household_id=owner)
+    classified += fill_unknown_catalog_consumables(conn, household_id=owner)
     if recovered["merged"] or recovered.get("linked", 0) or classified:
         # Rebuild from original receipts after all safe identity links changed.
         # A failed replay aborts the same outer maintenance transaction.

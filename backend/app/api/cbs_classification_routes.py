@@ -406,13 +406,18 @@ def confirm_consumable(payload: ConsumableConfirmation):
     )
     try:
         with engine.begin() as conn:
-            return confirm_catalog_consumable(
+            result = confirm_catalog_consumable(
                 conn, product_id=payload.global_product_id,
                 expected_name=payload.expected_product_name,
                 expected_version=payload.expected_version,
                 consumable=payload.consumable, actor_id=str(actor.user_id),
                 evidence=payload.evidence,
             )
+        # The existing server-owned worker reuses the scoped household writer.
+        # No caller-supplied household or product identity is sent to the worker.
+        from app.services.article_recognition_background_worker import signal_receipt_committed
+        signal_receipt_committed()
+        return result
     except CatalogConsumableConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:

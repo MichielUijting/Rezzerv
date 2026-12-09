@@ -46,6 +46,8 @@ class Conn:
         if "FROM household_receipt_history_cutovers" in query:
             assert "WHERE EXISTS" in query and "inventory_events" in query
             return Result([])
+        if "JOIN global_product_consumable_decisions" in query:
+            return Result([])
         raise AssertionError("Unexpected database query")
 
 
@@ -107,6 +109,9 @@ def test_matching_uses_only_private_service_actor_and_existing_authorities(monke
         "historical_auto_stock": {
             "processed": 0, "created": 0, "revised": 0,
             "skipped": 0, "failed": 0, "status": "checked",
+        },
+        "catalog_consumable_sync": {
+            "processed": 0, "updated": 0, "failed": 0, "status": "checked",
         },
     }
     assert calls == [

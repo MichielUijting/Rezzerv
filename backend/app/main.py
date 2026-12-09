@@ -1661,6 +1661,14 @@ def apply_enrichment_defaults_to_linked_household_articles(conn, global_product_
         apply_household_article_defaults_from_enrichment(conn, household_article_id, enrichment)
 
 
+def _apply_owned_catalog_consumable(conn, household_id, article_id):
+    """The runtime is PostgreSQL; legacy SQLite migration paths do not write review history."""
+    owner = str(household_id or '').strip()
+    if owner and owner != '0' and getattr(getattr(conn, 'dialect', None), 'name', None) == 'postgresql':
+        from app.services.household_consumable_review import apply_confirmed_catalog_consumable
+        apply_confirmed_catalog_consumable(conn, household_id=owner, article_id=str(article_id))
+
+
 def set_household_article_global_product_id(conn, household_article_id: str | None, global_product_id: str | None) -> str | None:
     normalized_article_id = str(household_article_id or '').strip()
     normalized_global_product_id = str(global_product_id or '').strip()
@@ -1671,6 +1679,7 @@ def set_household_article_global_product_id(conn, household_article_id: str | No
         return None
     current_global_product_id = str(existing.get('global_product_id') or '').strip()
     if current_global_product_id == normalized_global_product_id:
+        _apply_owned_catalog_consumable(conn, existing.get('household_id'), normalized_article_id)
         return normalized_global_product_id
     # All automatic writers share the household + Catalogus identity lock,
     # not only the barcode purchase path. This closes concurrent creation
@@ -1704,6 +1713,7 @@ def set_household_article_global_product_id(conn, household_article_id: str | No
         WHERE id = :household_article_id
         """
     ), {'global_product_id': normalized_global_product_id, 'household_article_id': normalized_article_id})
+    _apply_owned_catalog_consumable(conn, existing.get('household_id'), normalized_article_id)
     return normalized_global_product_id
 
 
@@ -5770,6 +5780,7 @@ def ensure_household_article_for_global_product(conn, household_id: str, global_
             if (not catalog_gtin or source_gtin != catalog_gtin
                     or (existing_gtin and source_gtin != existing_gtin)):
                 raise HTTPException(status_code=409, detail="Bonbarcode wijkt af van de bestaande Catalogusidentiteit")
+        _apply_owned_catalog_consumable(conn, normalized_household_id, existing.get('id'))
         return str(existing.get('id'))
     product_row = conn.execute(
         text(

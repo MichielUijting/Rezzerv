@@ -181,11 +181,19 @@ def resolve_stock_household_article(
     household_id = str(household_id or "").strip()
     if not household_id:
         return None
+    def selected_article(article_id):
+        # The existing canonical resolver has already established ownership.
+        # Apply the central classification before live or historical booking.
+        if getattr(getattr(conn, "dialect", None), "name", None) == "postgresql":
+            from app.services.household_consumable_review import apply_confirmed_catalog_consumable
+            apply_confirmed_catalog_consumable(conn, household_id=household_id, article_id=str(article_id))
+        return str(article_id)
+
     article_id = str(line.get("matched_household_article_id") or "").strip()
     if article_id:
         selected = main_module.resolve_review_article_option(conn, article_id, household_id)
         if selected:
-            return article_id
+            return selected_article(article_id)
         return None  # Do not overwrite an invalid/cross-household explicit selection.
 
     global_id = str(line.get("matched_global_product_id") or "").strip()
@@ -201,7 +209,7 @@ def resolve_stock_household_article(
             conn, household_id, global_id,
         )
         if linked:
-            return str(linked["id"])
+            return selected_article(linked["id"])
         # A catalog link is not permission to merge a different household
         # article that merely shares its name. Create/reuse by Catalogus ID.
         global_row = conn.execute(text(
@@ -251,7 +259,7 @@ def resolve_stock_household_article(
             evidence=evidence,
         )
         if proven:
-            return proven
+            return selected_article(proven)
         if evidence.get("observed"):
             # Never create another article if already stored evidence for
             # this SKU conflicts with the name, GTIN, or household identity.
@@ -270,7 +278,7 @@ def resolve_stock_household_article(
             brand=line.get("brand_raw"),
         )
         if remembered:
-            return remembered
+            return selected_article(remembered)
     if not (allow_new_receipt_article or allow_historical_bootstrap):
         return None
 

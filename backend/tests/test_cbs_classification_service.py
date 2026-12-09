@@ -233,3 +233,52 @@ def test_catalog_consumable_rejects_missing_proof_stale_name_and_inactive_produc
         with pytest.raises(CatalogConsumableConflict):
             confirm_catalog_consumable(conn, **kwargs)
         assert conn.execute(text("SELECT COUNT(*) FROM global_product_consumable_decisions")).scalar_one() == 0
+
+
+def test_catalog_consumable_overrides_only_exact_owned_classification_and_audits(database):
+    import json
+    from app.services.catalog_consumable_classification_service import confirm_catalog_consumable
+    from app.services.household_consumable_review import (
+        apply_confirmed_catalog_consumable, record_explicit_consumable_review,
+        sync_confirmed_catalog_consumables,
+    )
+    with database.begin() as conn:
+        conn.exec_driver_sql("""CREATE TABLE household_articles (
+            id TEXT PRIMARY KEY, household_id TEXT, global_product_id TEXT,
+            consumable INTEGER, status TEXT, min_stock INTEGER, updated_at TIMESTAMPTZ)""")
+        conn.exec_driver_sql("""CREATE TABLE household_article_settings (
+            id TEXT PRIMARY KEY, household_article_id TEXT, setting_key TEXT,
+            setting_value TEXT, created_at TIMESTAMPTZ, updated_at TIMESTAMPTZ,
+            UNIQUE(household_article_id, setting_key))""")
+        conn.exec_driver_sql("""INSERT INTO household_articles VALUES
+            ('a1','home1','p1',1,'active',7,NULL),
+            ('a2','home2','p1',1,'active',4,NULL),
+            ('a3','home1','p2',1,'active',3,NULL),
+            ('a4','home1',NULL,0,'active',2,NULL)""")
+        conn.exec_driver_sql("""INSERT INTO household_article_settings
+            (id,household_article_id,setting_key,setting_value)
+            VALUES ('override','a1','auto_consume_override','preserve')""")
+        record_explicit_consumable_review(
+            conn, household_id="home1", article_id="a1", actor_id="member",
+            consumable=True, expected_state="true",
+        )
+        confirm_catalog_consumable(
+            conn, product_id="p1", expected_name="Halfvolle melk", expected_version=0,
+            consumable=False, actor_id="platform-reviewer", evidence="Verifieerbare productinformatie",
+        )
+        assert not apply_confirmed_catalog_consumable(conn, household_id="home1", article_id="a2")
+        assert sync_confirmed_catalog_consumables(conn, household_id="home1") == 1
+        assert sync_confirmed_catalog_consumables(conn, household_id="home1") == 0
+        assert conn.execute(text("SELECT id,consumable,min_stock FROM household_articles ORDER BY id")).all() == [
+            ("a1",0,7), ("a2",1,4), ("a3",1,3), ("a4",0,2),
+        ]
+        settings = dict(conn.execute(text(
+            "SELECT setting_key,setting_value FROM household_article_settings WHERE household_article_id='a1'"
+        )).all())
+        assert settings["auto_consume_override"] == "preserve"
+        history = json.loads(settings["consumable_review_history"])
+        assert len(history) == 2 and history[0]["actor_id"] == "member"
+        assert history[1]["old"] is True and history[1]["new"] is False
+        assert history[1]["previous_provenance"] == "explicit_user"
+        assert history[1]["catalog_source"]["global_product_id"] == "p1"
+        assert json.loads(settings["consumable_origin"])["actor_id"] == "platform-reviewer"
