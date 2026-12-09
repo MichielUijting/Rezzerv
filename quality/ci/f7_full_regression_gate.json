@@ -158,7 +158,7 @@
       "workflow_file": ".github/workflows/pr253-full-frontend-regression.yml",
       "inputs": {},
       "role": "full_frontend",
-      "reuse_required_success_steps": []
+      "reuse_required_success_steps": ["Run complete frontend regression set"]
     }
   ],
   "p0_scenario_authorities": {

@@ -13,1004 +13,1221 @@
     {
       "file": "aldi-unavailable-contract.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "almost-out-api-projection-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "android-inhuis-testapp.yml",
       "category": "already_routed",
-      "reason": "PR #736: centrale schedule-first Draft-router; relevante platformpaden, eerdere rode authority, directe Ready en handmatige volledige kandidaatcontrole."
+      "reason": "PR #736: centrale schedule-first Draft-router; relevante platformpaden, eerdere rode authority, directe Ready en handmatige volledige kandidaatcontrole. PR746: exact volledige kandidaatdelta bepaalt native toepasselijkheid vóór de zware jobs; bekende governance-only delta krijgt uitsluitend goedkope contractcontrole.",
+      "execution_profile": "native_atomic",
+      "coverage_review": "PO-opdracht correctie Ready-impact; behoud alle oorspronkelijke native jobs en handmatige uitvoering, uitsluitend aantoonbare governance-only delta niet van toepassing. https://github.com/MichielUijting/Rezzerv/pull/746#issuecomment-7563563709"
     },
     {
       "file": "archived-receipt-purge-platform-authorization.yml",
       "category": "migrated_in_pr734",
-      "reason": "Draft-planning via centrale router; bestaande pull_request.paths, jobs, permissions en overige triggers behouden."
+      "reason": "Draft-planning via centrale router; bestaande pull_request.paths, jobs, permissions en overige triggers behouden.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "article-detail-write-guard.yml",
       "category": "other_exception",
       "exception_kind": "manual_dispatch_only",
-      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen."
+      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen.",
+      "execution_profile": "registered_exception"
     },
     {
       "file": "article-group-household-isolation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "article-synonyms-abc-every-pr.yml",
       "category": "mandatory_direct",
-      "reason": "Bindend A-B-C-contract: verplicht voor iedere PR ongeacht gewijzigde paden; geen padfilter."
+      "reason": "Bindend A-B-C-contract: verplicht voor iedere PR ongeacht gewijzigde paden; geen padfilter.",
+      "execution_profile": "mandatory_gate"
     },
     {
       "file": "article-synonyms-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "authorization-disabled-ui-validation.yml",
       "category": "migrated_in_pr734",
-      "reason": "Draft-planning via centrale router; bestaande pull_request.paths, jobs, permissions en overige triggers behouden."
+      "reason": "Draft-planning via centrale router; bestaande pull_request.paths, jobs, permissions en overige triggers behouden.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "authorization-foundation-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "authorization-matrix-acceptance.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "authorization-membership-api-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "authorization-membership-guards-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "authorization-membership-ui-validation.yml",
       "category": "migrated_in_pr734",
-      "reason": "Draft-planning via centrale router; bestaande pull_request.paths, jobs, permissions en overige triggers behouden."
+      "reason": "Draft-planning via centrale router; bestaande pull_request.paths, jobs, permissions en overige triggers behouden.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "canonical-acceptance-foundation-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "catalog-shared-barcode-validation.yml",
       "category": "migrated_in_pr734",
-      "reason": "Draft-planning via centrale router; bestaande pull_request.paths, jobs, permissions en overige triggers behouden."
+      "reason": "Draft-planning via centrale router; bestaande pull_request.paths, jobs, permissions en overige triggers behouden.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "catalog-synonym-photo-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "cbs-classification-authority.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Centrale Draft-router; volledige bestaande Ready-paden en handmatige dispatch blijven behouden. PR746 verwijdert aangetroffen dubbele directe Draft-trigger.",
+      "execution_profile": "routed_workflow",
+      "optimization_review": "PR746: twee onafhankelijke jobs (isolated PostgreSQL-contracts en vier gekoppelde frontend Playwright-specs) behouden hun eigen uitvoering en volledige dekking. Eerst concrete gefaalde job herstellen via bestaande GitHub-rerun; geen intern groen hergebruik over nieuwe SHA zonder bewezen jobafhankelijkheidsmap. Centrale router voorkomt dubbele Draft-scheduling; kleinste veilig bewezen eenheid over nieuwe SHA blijft de workflow."
     },
     {
       "file": "cbs-official-appendix-import.yml",
       "category": "migrated_in_pr734",
-      "reason": "Draft-planning via centrale router; bestaande pull_request.paths, jobs, permissions en overige triggers behouden."
+      "reason": "Draft-planning via centrale router; bestaande pull_request.paths, jobs, permissions en overige triggers behouden.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "change-risk-classification.yml",
       "category": "mandatory_direct",
-      "reason": "Fail-closed S/M/L-risicobepaling op de volledige kandidaatdelta, per PR/SHA vereist."
+      "reason": "Fail-closed S/M/L-risicobepaling op de volledige kandidaatdelta, per PR/SHA vereist.",
+      "execution_profile": "mandatory_gate"
     },
     {
       "file": "circular-capability-expansion-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "day-article-direct-consumption-no-stock.yml",
       "category": "other_exception",
       "exception_kind": "manual_dispatch_only",
-      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen."
+      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen.",
+      "execution_profile": "registered_exception"
     },
     {
       "file": "draft-ci-targeted-router.yml",
       "category": "mandatory_direct",
-      "reason": "Centrale Draft-orchestrator zelf; moet rechtstreeks op Draft-PR-events starten."
+      "reason": "Centrale Draft-orchestrator zelf; moet rechtstreeks op Draft-PR-events starten.",
+      "execution_profile": "mandatory_gate"
     },
     {
       "file": "dynamic-home-navigation-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "dynamic-settings-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "external-recognition-confirmation-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "external-relation-batch-decision-platform-authorization.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "f5-conditional-locations-tab-regression.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "f5-postgresql-boolean-runtime-portability-regression.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "f5-postgresql-historical-quantity-restoration-regression.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "f5-postgresql-history-null-sorting-regression.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "f5-postgresql-household-article-canonical-identity-regression.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "f5-postgresql-household-location-policy-regression.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "f5-postgresql-json-serialization-regression.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "f5-postgresql-locationless-history-events-regression.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "f5-postgresql-locationless-unpacking-regression.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "f5-postgresql-quantity-unbounded-decimals-regression.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "f5-postgresql-receipt-source-runtime-wiring-regression.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "f5-postgresql-receipt-worker-fail-closed-regression.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "f5-postgresql-unclassified-unpacking-choice-regression.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "f5-standard-api-error-feedback-regression.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "f6-02-temporary-failure-safe-retry-postgresql-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "f6-03-invalid-import-fail-closed-postgresql-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "f6-04-interrupted-mutation-safe-resume-postgresql-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "f6-05-authorization-functional-4xx-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "f6-failure-recovery-gap-audit-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "f6-final-formal-closure-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "f6-inventory-controlled-5xx-postgresql-validation.yml",
       "category": "other_exception",
       "exception_kind": "manual_dispatch_only",
-      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen."
+      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen.",
+      "execution_profile": "registered_exception"
     },
     {
       "file": "f6-receipt-controlled-5xx-postgresql-validation.yml",
       "category": "other_exception",
       "exception_kind": "manual_dispatch_only",
-      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen."
+      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen.",
+      "execution_profile": "registered_exception"
     },
     {
       "file": "f7-ci-orchestration-audit-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "f7-deep-nightly-gate.yml",
       "category": "mandatory_direct",
-      "reason": "Zelfstandige geplande/exact-candidate F7-gate; schedule en niet-Draft kandidaatbewaking behouden."
+      "reason": "Zelfstandige geplande/exact-candidate F7-gate; schedule en niet-Draft kandidaatbewaking behouden.",
+      "execution_profile": "mandatory_gate"
     },
     {
       "file": "f7-full-regression-gate.yml",
       "category": "mandatory_direct",
-      "reason": "Verplichte 21-authority exact-SHA F7 Full Regression bij niveau L, niet routerbaar."
+      "reason": "Verplichte 21-authority exact-SHA F7 Full Regression bij niveau L, niet routerbaar.",
+      "execution_profile": "mandatory_gate"
     },
     {
       "file": "f7-pr-fast-regression-gate.yml",
       "category": "mandatory_direct",
-      "reason": "Verplichte F7-02 risicoselectie en aggregatie per kandidaat, niet routerbaar."
+      "reason": "Verplichte F7-02 risicoselectie en aggregatie per kandidaat, niet routerbaar.",
+      "execution_profile": "mandatory_gate"
     },
     {
       "file": "f7-rel-03-backup-restore-postgresql-authority.yml",
       "category": "mandatory_direct",
-      "reason": "F7 REL-03 backup/restore exact-candidate gate; zelfstandige release-acceptatie."
+      "reason": "F7 REL-03 backup/restore exact-candidate gate; zelfstandige release-acceptatie.",
+      "execution_profile": "mandatory_gate"
     },
     {
       "file": "f7-release-acceptance-gate.yml",
       "category": "mandatory_direct",
-      "reason": "F7 REL-01 exacte releasekandidaat en workflow_call-keten, zelfstandige gate."
+      "reason": "F7 REL-01 exacte releasekandidaat en workflow_call-keten, zelfstandige gate.",
+      "execution_profile": "mandatory_gate"
     },
     {
       "file": "f7-release-package-authority.yml",
       "category": "other_exception",
       "exception_kind": "reusable_release_authority",
-      "reason": "workflow_call vanuit F7 REL-01 plus handmatige dispatch; geen zelfstandige PR-padselectie."
+      "reason": "workflow_call vanuit F7 REL-01 plus handmatige dispatch; geen zelfstandige PR-padselectie.",
+      "execution_profile": "registered_exception"
     },
     {
       "file": "f8-po-acceptance-pack-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "fixture-lifecycle-platform-authorization.yml",
       "category": "migrated_in_pr734",
-      "reason": "Draft-planning via centrale router; bestaande pull_request.paths, jobs, permissions en overige triggers behouden."
+      "reason": "Draft-planning via centrale router; bestaande pull_request.paths, jobs, permissions en overige triggers behouden.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "frontend-cookie-session.yml",
       "category": "migrated_in_pr734",
-      "reason": "Draft-planning via centrale router; bestaande pull_request.paths, jobs, permissions en overige triggers behouden."
+      "reason": "Draft-planning via centrale router; bestaande pull_request.paths, jobs, permissions en overige triggers behouden.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "frontteam-personal-household-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "functional-acceptance-matrix-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "gpc-article-assignment-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "gpc-catalog-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "gpc-live-language-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "gpc-nl-import-platform-authorization.yml",
       "category": "migrated_in_pr734",
-      "reason": "Draft-planning via centrale router; bestaande pull_request.paths, jobs, permissions en overige triggers behouden."
+      "reason": "Draft-planning via centrale router; bestaande pull_request.paths, jobs, permissions en overige triggers behouden.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "gpc-translation-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "household-article-identity-slice2b2.yml",
       "category": "other_exception",
       "exception_kind": "manual_dispatch_only",
-      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen."
+      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen.",
+      "execution_profile": "registered_exception"
     },
     {
       "file": "household-article-identity-slice2b3.yml",
       "category": "other_exception",
       "exception_kind": "manual_dispatch_only",
-      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen."
+      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen.",
+      "execution_profile": "registered_exception"
     },
     {
       "file": "household-article-identity-slice2b4.yml",
       "category": "other_exception",
       "exception_kind": "manual_dispatch_only",
-      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen."
+      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen.",
+      "execution_profile": "registered_exception"
     },
     {
       "file": "household-invitation-acceptance-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "household-invitation-delivery-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "household-invitation-foundation-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "household-invitation-ui-closure-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "household-viewer-role-regression.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "hybrid-regression-platform-authorization.yml",
       "category": "migrated_in_pr734",
-      "reason": "Draft-planning via centrale router; bestaande pull_request.paths, jobs, permissions en overige triggers behouden."
+      "reason": "Draft-planning via centrale router; bestaande pull_request.paths, jobs, permissions en overige triggers behouden.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "incremental-ci-carry-forward-validation.yml",
       "category": "mandatory_direct",
-      "reason": "Onafhankelijke fail-closed controle van CI-planning en bewijsoverdracht; bij routerwijziging niet afhankelijk maken van de router zelf."
+      "reason": "Onafhankelijke fail-closed controle van CI-planning en bewijsoverdracht; bij routerwijziging niet afhankelijk maken van de router zelf.",
+      "execution_profile": "mandatory_gate"
     },
     {
       "file": "inventory-location-household-isolation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "ios-inhuis-feasibility.yml",
       "category": "already_routed",
-      "reason": "PR #736: centrale schedule-first Draft-router; relevante platformpaden, eerdere rode authority, directe Ready en handmatige volledige kandidaatcontrole."
+      "reason": "PR #736: centrale schedule-first Draft-router; relevante platformpaden, eerdere rode authority, directe Ready en handmatige volledige kandidaatcontrole. PR746: exact volledige kandidaatdelta bepaalt native toepasselijkheid vóór de zware jobs; bekende governance-only delta krijgt uitsluitend goedkope contractcontrole.",
+      "execution_profile": "native_groups",
+      "coverage_review": "PO-opdracht correctie Ready-impact; behoud alle oorspronkelijke native jobs en handmatige uitvoering, uitsluitend aantoonbare governance-only delta niet van toepassing. https://github.com/MichielUijting/Rezzerv/pull/746#issuecomment-7563563709"
     },
     {
       "file": "jumbo-phase1-contract-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "kassa-diagnostic-platform-authorization.yml",
       "category": "migrated_in_pr734",
-      "reason": "Draft-planning via centrale router; bestaande pull_request.paths, jobs, permissions en overige triggers behouden."
+      "reason": "Draft-planning via centrale router; bestaande pull_request.paths, jobs, permissions en overige triggers behouden.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "kassa-review-api-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "kassa-supermarket-baseline-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "loyalty-stamp-read-api.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "m2c2n-final-closure.yml",
       "category": "other_exception",
       "exception_kind": "manual_dispatch_only",
-      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen."
+      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen.",
+      "execution_profile": "registered_exception"
     },
     {
       "file": "m2c2n-forecast-purchase-route-audit.yml",
       "category": "other_exception",
       "exception_kind": "manual_dispatch_only",
-      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen."
+      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen.",
+      "execution_profile": "registered_exception"
     },
     {
       "file": "m2c2n-household-fallback-audit.yml",
       "category": "other_exception",
       "exception_kind": "manual_dispatch_only",
-      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen."
+      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen.",
+      "execution_profile": "registered_exception"
     },
     {
       "file": "m2c2n-notification-route-audit.yml",
       "category": "other_exception",
       "exception_kind": "manual_dispatch_only",
-      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen."
+      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen.",
+      "execution_profile": "registered_exception"
     },
     {
       "file": "m2c2n-product-route-audit.yml",
       "category": "other_exception",
       "exception_kind": "manual_dispatch_only",
-      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen."
+      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen.",
+      "execution_profile": "registered_exception"
     },
     {
       "file": "m2c2n-product-route-guard.yml",
       "category": "other_exception",
       "exception_kind": "manual_dispatch_only",
-      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen."
+      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen.",
+      "execution_profile": "registered_exception"
     },
     {
       "file": "m2c2n-route-catalog.yml",
       "category": "other_exception",
       "exception_kind": "manual_dispatch_only",
-      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen."
+      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen.",
+      "execution_profile": "registered_exception"
     },
     {
       "file": "maintenance-recompute-platform-authorization.yml",
       "category": "migrated_in_pr734",
-      "reason": "Draft-planning via centrale router; bestaande pull_request.paths, jobs, permissions en overige triggers behouden."
+      "reason": "Draft-planning via centrale router; bestaande pull_request.paths, jobs, permissions en overige triggers behouden.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "onboarding-household-membership-api-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "onboarding-v2-acceptance-closure-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "p0-account-session-fullstack-postgresql-validation.yml",
       "category": "other_exception",
       "exception_kind": "manual_dispatch_only",
-      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen."
+      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen.",
+      "execution_profile": "registered_exception"
     },
     {
       "file": "p0-almost-out-recalculation-fullstack-postgresql-validation.yml",
       "category": "other_exception",
       "exception_kind": "manual_dispatch_only",
-      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen."
+      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen.",
+      "execution_profile": "registered_exception"
     },
     {
       "file": "p0-article-identity-history-fullstack-postgresql-validation.yml",
       "category": "other_exception",
       "exception_kind": "manual_dispatch_only",
-      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen."
+      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen.",
+      "execution_profile": "registered_exception"
     },
     {
       "file": "p0-authorization-isolation-fullstack-postgresql-validation.yml",
       "category": "other_exception",
       "exception_kind": "manual_dispatch_only",
-      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen."
+      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen.",
+      "execution_profile": "registered_exception"
     },
     {
       "file": "p0-household-membership-fullstack-postgresql-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "p0-inventory-correction-fullstack-postgresql-validation.yml",
       "category": "other_exception",
       "exception_kind": "manual_dispatch_only",
-      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen."
+      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen.",
+      "execution_profile": "registered_exception"
     },
     {
       "file": "p0-l4-03-detail-diagnostic.yml",
       "category": "other_exception",
       "exception_kind": "self_change_diagnostic",
-      "reason": "Diagnostische workflow; enige PR-pad is het eigen workflowbestand. Heeft al minimale directe selectie, geen nuttige Draft-routerwinst."
+      "reason": "Diagnostische workflow; enige PR-pad is het eigen workflowbestand. Heeft al minimale directe selectie, geen nuttige Draft-routerwinst.",
+      "execution_profile": "registered_exception"
     },
     {
       "file": "p0-onboarding-fullstack-postgresql-validation.yml",
       "category": "other_exception",
       "exception_kind": "manual_dispatch_only",
-      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen."
+      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen.",
+      "execution_profile": "registered_exception"
     },
     {
       "file": "p0-platform-authority-fullstack-postgresql-validation.yml",
       "category": "other_exception",
       "exception_kind": "manual_dispatch_only",
-      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen."
+      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen.",
+      "execution_profile": "registered_exception"
     },
     {
       "file": "p0-receipt-inventory-fullstack-postgresql-validation.yml",
       "category": "other_exception",
       "exception_kind": "manual_dispatch_only",
-      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen."
+      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen.",
+      "execution_profile": "registered_exception"
     },
     {
       "file": "p0-receipt-inventory-idempotency-fullstack-postgresql-validation.yml",
       "category": "other_exception",
       "exception_kind": "manual_dispatch_only",
-      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen."
+      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen.",
+      "execution_profile": "registered_exception"
     },
     {
       "file": "p0-receipt-inventory-locations-off-fullstack-postgresql-validation.yml",
       "category": "other_exception",
       "exception_kind": "manual_dispatch_only",
-      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen."
+      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen.",
+      "execution_profile": "registered_exception"
     },
     {
       "file": "p0-receipt-nonphysical-fullstack-postgresql-validation.yml",
       "category": "other_exception",
       "exception_kind": "manual_dispatch_only",
-      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen."
+      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen.",
+      "execution_profile": "registered_exception"
     },
     {
       "file": "p0-residual-matrix-closure.yml",
       "category": "mandatory_direct",
-      "reason": "Centrale P0-governance-acceptatie over brede test- en workflowpaden; zelfstandig kandidaatbewijs."
+      "reason": "Centrale P0-governance-acceptatie over brede test- en workflowpaden; zelfstandig kandidaatbewijs.",
+      "execution_profile": "mandatory_gate"
     },
     {
       "file": "p0-unpacking-fullstack-postgresql-validation.yml",
       "category": "other_exception",
       "exception_kind": "manual_dispatch_only",
-      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen."
+      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen.",
+      "execution_profile": "registered_exception"
     },
     {
       "file": "picnic-postgresql-chain.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "picnic-readonly-protocol.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "platform-admin-acceptance-closure-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "platform-audit-authorization.yml",
       "category": "other_exception",
       "reason": "Bestaande directe PR-authority met SQLite-in-memory tests in workflow-YAML. Wijziging van deze YAML raakt de fail-closed PostgreSQL-testinfrastructuurgrens (locked-base audit); zonder wijzigingen aan tests of compatibiliteitsallowlist niet veilig te migreren.",
-      "exception_kind": "legacy_sqlite_direct"
+      "exception_kind": "legacy_sqlite_direct",
+      "execution_profile": "registered_exception"
     },
     {
       "file": "platform-authority-api-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "platform-authorizations-authorization.yml",
       "category": "migrated_in_pr734",
-      "reason": "Draft-planning via centrale router; bestaande pull_request.paths, jobs, permissions en overige triggers behouden."
+      "reason": "Draft-planning via centrale router; bestaande pull_request.paths, jobs, permissions en overige triggers behouden.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "platform-background-jobs-authorization.yml",
       "category": "migrated_in_pr734",
-      "reason": "Draft-planning via centrale router; bestaande pull_request.paths, jobs, permissions en overige triggers behouden."
+      "reason": "Draft-planning via centrale router; bestaande pull_request.paths, jobs, permissions en overige triggers behouden.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "platform-feature-flags-authorization.yml",
       "category": "migrated_in_pr734",
-      "reason": "Draft-planning via centrale router; bestaande pull_request.paths, jobs, permissions en overige triggers behouden."
+      "reason": "Draft-planning via centrale router; bestaande pull_request.paths, jobs, permissions en overige triggers behouden.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "platform-integrations-authorization.yml",
       "category": "other_exception",
       "reason": "Bestaande directe PR-authority met SQLite-in-memory tests in workflow-YAML. Wijziging van deze YAML raakt de fail-closed PostgreSQL-testinfrastructuurgrens (locked-base audit); zonder wijzigingen aan tests of compatibiliteitsallowlist niet veilig te migreren.",
-      "exception_kind": "legacy_sqlite_direct"
+      "exception_kind": "legacy_sqlite_direct",
+      "execution_profile": "registered_exception"
     },
     {
       "file": "platform-logs-authorization.yml",
       "category": "other_exception",
       "reason": "Bestaande directe PR-authority met SQLite-in-memory tests in workflow-YAML. Wijziging van deze YAML raakt de fail-closed PostgreSQL-testinfrastructuurgrens (locked-base audit); zonder wijzigingen aan tests of compatibiliteitsallowlist niet veilig te migreren.",
-      "exception_kind": "legacy_sqlite_direct"
+      "exception_kind": "legacy_sqlite_direct",
+      "execution_profile": "registered_exception"
     },
     {
       "file": "platform-sessions-authorization.yml",
       "category": "migrated_in_pr734",
-      "reason": "Draft-planning via centrale router; bestaande pull_request.paths, jobs, permissions en overige triggers behouden."
+      "reason": "Draft-planning via centrale router; bestaande pull_request.paths, jobs, permissions en overige triggers behouden.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "platform-users-authorization.yml",
       "category": "migrated_in_pr734",
-      "reason": "Draft-planning via centrale router; bestaande pull_request.paths, jobs, permissions en overige triggers behouden."
+      "reason": "Draft-planning via centrale router; bestaande pull_request.paths, jobs, permissions en overige triggers behouden.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "po-beta-superuser-provisioning-validation.yml",
       "category": "migrated_in_pr734",
-      "reason": "Draft-planning via centrale router; bestaande pull_request.paths, jobs, permissions en overige triggers behouden."
+      "reason": "Draft-planning via centrale router; bestaande pull_request.paths, jobs, permissions en overige triggers behouden.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "po-test-script-validation.yml",
       "category": "mandatory_direct",
-      "reason": "Algemene PO-scriptautoriteit zonder PR-pathfilter; directe eventselectie vereist."
+      "reason": "Algemene PO-scriptautoriteit zonder PR-pathfilter; directe eventselectie vereist.",
+      "execution_profile": "mandatory_gate"
     },
     {
       "file": "postgresql-catalog-off-request-portability.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "postgresql-data-migration-validation.yml",
       "category": "migrated_in_pr734",
-      "reason": "Draft-planning via centrale router; bestaande pull_request.paths, jobs, permissions en overige triggers behouden."
+      "reason": "Draft-planning via centrale router; bestaande pull_request.paths, jobs, permissions en overige triggers behouden.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "postgresql-day-article-direct-authority.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "postgresql-foundation-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "postgresql-gpc-residual-authority.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "postgresql-household-invitation-authority.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "postgresql-main-legacy-schema-retirement.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "postgresql-migration-foundation-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "postgresql-onboarding-use-case-portability.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "postgresql-operational-startup-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "postgresql-platform-feature-support-authority.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "postgresql-receipt-residual-portability.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "postgresql-runtime-startup-schema-authority.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "postgresql-test-infrastructure-boundary.yml",
       "category": "mandatory_direct",
-      "reason": "Algemene PostgreSQL-testinfrastructuurgrens zonder PR-pathfilter; directe gate."
+      "reason": "Algemene PostgreSQL-testinfrastructuurgrens zonder PR-pathfilter; directe gate.",
+      "execution_profile": "mandatory_gate"
     },
     {
       "file": "postgresql-zero-residual-gate.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "pr253-full-frontend-regression.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "frontend_specs"
     },
     {
       "file": "pr253-v0112109-release-package.yml",
       "category": "mandatory_direct",
-      "reason": "Releasepackage-/version-/buildcontract; zelfstandig preflightbewijs vóór Ready."
+      "reason": "Releasepackage-/version-/buildcontract; zelfstandig preflightbewijs vóór Ready.",
+      "execution_profile": "mandatory_gate"
     },
     {
       "file": "pr671-catalog-identity-postgresql.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "pr732-historical-repair-postgresql-validation.yml",
       "category": "mandatory_direct",
-      "reason": "PR #732: zelfstandige historische herstelketen op echte PostgreSQL met DML-only runtime; behoud directe PR-trigger en bestaande testdekking."
+      "reason": "PR #732: zelfstandige historische herstelketen op echte PostgreSQL met DML-only runtime; behoud directe PR-trigger en bestaande testdekking.",
+      "execution_profile": "mandatory_gate"
     },
     {
       "file": "product-day-auto-consume-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "product-enrichment-write-guard.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "receipt-admin-household-guard.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "receipt-export-fixture-platform-authorization.yml",
       "category": "migrated_in_pr734",
-      "reason": "Draft-planning via centrale router; bestaande pull_request.paths, jobs, permissions en overige triggers behouden."
+      "reason": "Draft-planning via centrale router; bestaande pull_request.paths, jobs, permissions en overige triggers behouden.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "receipt-gmail-oauth-household-guard.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "receipt-inventory-chain-post-merge.yml",
       "category": "mandatory_direct",
-      "reason": "Verplicht kassabon-voorraadketenbewijs als PR-mergegate én afzonderlijke main-push-gate."
+      "reason": "Verplicht kassabon-voorraadketenbewijs als PR-mergegate én afzonderlijke main-push-gate.",
+      "execution_profile": "mandatory_gate"
     },
     {
       "file": "receipt-inventory-chain-validation.yml",
       "category": "other_exception",
       "exception_kind": "manual_dispatch_only",
-      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen."
+      "reason": "Uitsluitend handmatige workflow_dispatch/exact-authority, geen pull_request.paths-dependency-map; automatisch routeren zou nieuwe onbedoelde PR-dekking toevoegen.",
+      "execution_profile": "registered_exception"
     },
     {
       "file": "receipt-inventory-lifecycle.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "receipt-lifecycle-foundation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "receipt-lifecycle-release-b-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "receipt-resend-inbound-source-household-guard.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "receipt-resend-webhook-guard.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "receipt-scanner-boundary-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "receipt-share-import-household-guard.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "receipt-status-baseline-platform-authorization.yml",
       "category": "migrated_in_pr734",
-      "reason": "Draft-planning via centrale router; bestaande pull_request.paths, jobs, permissions en overige triggers behouden."
+      "reason": "Draft-planning via centrale router; bestaande pull_request.paths, jobs, permissions en overige triggers behouden.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "receipt-status-loyalty-local-runner-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "release-version-sync-validation.yml",
       "category": "mandatory_direct",
-      "reason": "Exacte versie- en versiesynchronisatie per PR/push; geen Draft-router skip."
+      "reason": "Exacte versie- en versiesynchronisatie per PR/push; geen Draft-router skip.",
+      "execution_profile": "mandatory_gate"
     },
     {
       "file": "resend-webhook-deployment-config.yml",
       "category": "mandatory_direct",
-      "reason": "Beveiligingsgevoelige deploymentconfiguratiecontrole; direct bij iedere relevante PR."
+      "reason": "Beveiligingsgevoelige deploymentconfiguratiecontrole; direct bij iedere relevante PR.",
+      "execution_profile": "mandatory_gate"
     },
     {
       "file": "roles-v2-acceptance-closure.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "server-maintenance-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "server-side-session-security.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "settings-help-about.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "settings-my-account.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "settings-v2-information-architecture.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "store-connection-onboarding-contract.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "superuser-foundation-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "superuser-household-readonly-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "superuser-platform-admin-stacking-cutover.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "superuser-v2-permission-cutover.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "support-message-api-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "support-message-broadcast.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "support-message-documentation-contract.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "support-message-foundation-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "support-message-improvements.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "support-message-role-routing.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "support-messages-reintegration.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "synonym-auto-consume-postgresql-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "technical-schema-platform-authorization.yml",
       "category": "migrated_in_pr734",
-      "reason": "Draft-planning via centrale router; bestaande pull_request.paths, jobs, permissions en overige triggers behouden."
+      "reason": "Draft-planning via centrale router; bestaande pull_request.paths, jobs, permissions en overige triggers behouden.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "temporal-inventory-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "test-orchestration-platform-authorization.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "tp-ci-02-kassa-shared-stack-postgresql-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "shared_groups"
     },
     {
       "file": "tp-ci-03-account-authorization-shared-stack-postgresql-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "shared_groups"
     },
     {
       "file": "tp-ci-04-inventory-shared-stack-postgresql-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "shared_groups"
     },
     {
       "file": "tp-ci-05-receipt-shared-stack-postgresql-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "shared_groups"
     },
     {
       "file": "tp-ci-07-core-p0-shared-stack-postgresql-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "shared_groups"
     },
     {
       "file": "ui-styleguide-validation.yml",
       "category": "mandatory_direct",
-      "reason": "Onafhankelijke styleguide-autoriteit zonder PR-pathfilter; per kandidaat rechtstreeks."
+      "reason": "Onafhankelijke styleguide-autoriteit zonder PR-pathfilter; per kandidaat rechtstreeks.",
+      "execution_profile": "mandatory_gate"
     },
     {
       "file": "uitpakken-admin-location-create-validation.yml",
       "category": "migrated_in_pr734",
-      "reason": "Draft-planning via centrale router; bestaande pull_request.paths, jobs, permissions en overige triggers behouden."
+      "reason": "Draft-planning via centrale router; bestaande pull_request.paths, jobs, permissions en overige triggers behouden.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "uitpakken-dagartikelen-release-a.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "unpacking-household-location-isolation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "unpacking-household-object-guard.yml",
       "category": "migrated_in_pr734",
-      "reason": "Draft-planning via centrale router; bestaande pull_request.paths, jobs, permissions en overige triggers behouden."
+      "reason": "Draft-planning via centrale router; bestaande pull_request.paths, jobs, permissions en overige triggers behouden.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "unpacking-inventory-article-identity-api-validation.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "unpacking-readiness-article-model-validation.yml",
       "category": "migrated_in_pr734",
-      "reason": "Draft-planning via centrale router; bestaande pull_request.paths, jobs, permissions en overige triggers behouden."
+      "reason": "Draft-planning via centrale router; bestaande pull_request.paths, jobs, permissions en overige triggers behouden.",
+      "execution_profile": "routed_workflow"
     },
     {
       "file": "winkelen-frontend-regression.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch."
+      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
+      "execution_profile": "routed_workflow"
     }
-  ]
+  ],
+  "test_policy_version": 1,
+  "execution_profiles": {
+    "shared_groups": "Geverifieerde group-evidence en gerichte heruitvoering via de bestaande shared planner; Ready volledig.",
+    "frontend_specs": "Geverifieerde PR253-contract/spec-heruitvoering; geen selectieve runtimewijziging; Ready volledig.",
+    "native_groups": "Fasegebonden native vrijgave en bestaande onafhankelijke groepsbewijzen; Ready volledig.",
+    "native_atomic": "Fasegebonden Android; bestaande ondeelbare APK-/securityketen volledig uitvoeren.",
+    "routed_workflow": "Schedule-first en fail-first op workflowniveau; geen universeel bewezen interne carry-forward. Volledige workflow bij selectie; nieuwe of gewijzigde YAML vereist optimalisatiereview.",
+    "mandatory_gate": "Directe verplichte kandidaat-/releasecontrole; geen generieke Draft-carry of afschaling.",
+    "registered_exception": "Uitsluitend de geregistreerde trigger-/compatibiliteitsreden; geen impliciete nieuwe Draft-bypass."
+  },
+  "execution_profile_counts": {
+    "routed_workflow": 136,
+    "native_atomic": 1,
+    "registered_exception": 32,
+    "mandatory_gate": 18,
+    "native_groups": 1,
+    "frontend_specs": 1,
+    "shared_groups": 5
+  },
+  "retired_workflows": []
 }

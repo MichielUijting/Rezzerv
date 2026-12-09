@@ -1,4 +1,5 @@
 name: TP-CI-05 Receipt shared full-stack PostgreSQL validation
+run-name: ${{ inputs.router_context && format('Draft incremental {0}', inputs.router_context) || 'TP-CI-05 Receipt shared full-stack PostgreSQL validation' }}
 # draft-ci-router: routed
 
 on:
@@ -32,6 +33,7 @@ on:
       - 'frontend/tests/e2e/f6-receipt-controlled-5xx.fullstack.spec.js'
       - 'frontend/playwright.fullstack.config.js'
       - 'scripts/ci/shared_fullstack_plan.py'
+      - 'scripts/ci/draft_incremental_context.py'
       - 'scripts/ci/version_only_carry_forward.py'
       - 'quality/ci/tp_ci_05_receipt_shared_stack_paths.json'
       - 'docker-compose.yml'
@@ -45,6 +47,11 @@ on:
       - '.github/workflows/tp-ci-05-receipt-shared-stack-postgresql-validation.yml'
   workflow_dispatch:
     inputs:
+      router_context:
+        description: Internal Draft router context (validated against GitHub; empty for full/manual proof)
+        required: false
+        default: ''
+        type: string
       authority:
         description: Receipt authority to run on the shared stack
         required: true
@@ -61,6 +68,7 @@ on:
 permissions:
   contents: read
   actions: read
+  pull-requests: read
 
 concurrency:
   group: tp-ci-05-receipt-${{ github.event.pull_request.number || github.ref }}
@@ -82,7 +90,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          fetch-depth: 1
+          fetch-depth: 0
 
       - name: Select Receipt authorities with incremental carry-forward
         id: plan

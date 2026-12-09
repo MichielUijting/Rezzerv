@@ -133,12 +133,53 @@ lopen zelfstandig parallel na de goedkope preflight.
 
 
 ### Platformspecifieke CI (PR #736)
-Native Android en iOS worden tijdens Draft via de centrale schedule-first router ingepland. Alleen aantoonbaar niet-relevante platformpaden mogen worden uitgesloten; onbekende gedeelde runtime-impact blijft fail-closed. Eerdere rode of nog actieve authorities worden opnieuw geselecteerd; de iOS-groepsplanner hergebruikt uitsluitend gecontroleerde bronbewijzen en herhaalt getroffen of mislukte groepen. Android behoudt alle protocol-, beveiligings- en APK-controles. Ready en handmatige finale platformvalidatie behouden de volledige toepasselijke padcontracten, zonder Draft-carry als finale F7-proof. Een andere of geparkeerde PR mag nooit als blokkade voor deze kandidaat worden gebruikt. Geen automatische release of merge. Meet werkelijk bespaarde tijd en runnercapaciteit.
+Native Android en iOS worden tijdens Draft via de centrale schedule-first router ingepland in twee fasen. Functionele ontwikkeling is de standaard: zware native authorities worden uitgesteld (ook eerder rood/actief), expliciet als openstaand en nooit als groen geregistreerd. Na expliciete functionele PO-acceptatie voor dezelfde kandidaat legt ChatGPT/Codex `DRAFT_PLATFORM_ACCEPTED_SHA: <volledige head-SHA>` vast in de PR-body; een body-edit activeert de platformfase op die exacte SHA. Elke nieuwe head maakt de vrijgave ongeldig. In de platformfase geldt de volledige toepasselijke PR-padselectie, eerdere rode/actieve authorities en de bestaande fail-closed impactselectie; de iOS-groepsplanner hergebruikt uitsluitend gecontroleerde bronbewijzen en herhaalt getroffen of mislukte groepen. Android behoudt alle protocol-, beveiligings- en APK-controles. Ready behoudt volledige toepasselijke platformdekking na de fail-closed native impactbeslissing; handmatige finale validatie blijft volledig, zonder Draft-carry als finale F7-proof. Een andere of geparkeerde PR mag nooit als blokkade voor deze kandidaat worden gebruikt. Geen automatische release of merge. Meet werkelijk bespaarde tijd en runnercapaciteit.
 
 
 ### Fail-first vrijgave native platformtests
-Tijdens Draft worden geselecteerde goedkopere authorities eerst ingepland. De kostbare iOS-authority wordt pas vrijgegeven na groen bewijs op dezelfde head-SHA voor alle geselecteerde voorafgaande authorities. Rood, annulering, ontbrekend bewijs of timeout blokkeren de vrijgave; geen groenverklaring of omzeiling. De native preflight controleert ook gedeelde onboarding-/kleurcontracten en Android/iOS dependency-audits vóór macOS. De Android-build blijft achter eigen contracttests en securityaudit. Definitieve Ready/F7-dekking blijft verplicht.
+Tijdens Draft worden geselecteerde goedkopere authorities eerst ingepland. Pas na functionele PO-acceptatie op dezelfde head-SHA en groen technisch bewijs op die SHA worden de geselecteerde native authorities vrijgegeven, eerst Android en daarna iOS wanneer beide relevant zijn. Handmatige gerichte native diagnose blijft mogelijk bij expliciete technische noodzaak; dit is geen functionele acceptatie of finale proof. Rood, annulering, ontbrekend bewijs of timeout blokkeren de vrijgave; geen groenverklaring of omzeiling. De native preflight controleert ook gedeelde onboarding-/kleurcontracten en Android/iOS dependency-audits vóór macOS. De Android-build blijft achter eigen contracttests en securityaudit. Definitieve Ready/F7-dekking blijft verplicht.
 
+
+### Native impact bij Ready en Draft (PO-correctie PR746)
+Een wijziging aan uitsluitend bekende CI-governance-/planningsbestanden is
+geen native runtimewijziging. De gedeelde `scripts/ci/native_ci_impact.py`
+beslist op de volledige, exacte base/head-delta (ook bij Ready). De
+oorspronkelijke native workflowtriggers blijven veiligheidsnet; een goedkope
+impactjob en uitvoerbare architectuurcontrole gaan vooraf aan dure jobs.
+Alleen expliciet geregistreerde governancepaden en de exact herkenbare
+mechanische invoeging van de impactadapter (zonder verandering aan de
+oorspronkelijke native uitvoering) kunnen niet van toepassing zijn.
+Onbekende, gemengde of native uitvoerings-/runtimewijzigingen behouden
+volledige toepasselijke Ready-dekking. Handmatige dispatch blijft volledig;
+Draft-dispatch behoudt zijn eigen bewezen selectieve groepsroute. Een
+governance-only kandidaat herstart geen oude, niet-toepasselijke native
+fout; uitstel bij echte platformimpact blijft openstaand. Niet van toepassing
+is nooit groen native testbewijs of een APK. F7-02 valideert de adapter en
+de bestaande native bronarchitectuur onafhankelijk, F7 Full blijft ongewijzigd.
+
+### Repositorybrede CI-borging (PR #746)
+Iedere bestaande en nieuwe workflow staat in de centrale inventaris
+`quality/ci/draft_ci_workflow_inventory.json` met uitvoeringsprofiel en
+reden. De onafhankelijke Incremental CI carry-forward gate valideert de
+volledige inventaris per PR-kandidaat (ook Ready), naast de routercontrole.
+De bestaande door de actieve main-ruleset vereiste F7-02 kandidaatgate
+voert dezelfde validator verplicht uit vóór kandidaatacceptatie.
+Gerouteerde workflows starten rechtstreeks uitsluitend bij Ready; Draft
+verloopt via schedule-first. Nieuwe/gewijzigde workflow-level YAML vereist
+een concrete optimalisatiereview (kleinste veilige testeenheden, hergebruik,
+fail-first en resterende beperkingen). Nieuwe of gewijzigde directe
+uitzonderingen, verwijderde workflows, wegvallende Ready-paden of extra triggers vereisen een nieuw
+traceerbaar PO-reviewrecord; de validator toetst aanwezigheid/verschil met
+de base, niet de authenticiteit van de menselijke toestemming. Bescherm de
+bestaande verplichte gates en wijzig de policy niet om een fout te omzeilen.
+Geen onbewezen carry: workflow-level is geen claim van interne deeltestreuse.
+De router rapporteert alle beslissingen, inclusief niet-geselecteerd,
+uitgesteld, werkelijk gedispatcht en bestaande runs. CI-rapportage gebruikt
+werkelijke jobtijden per SHA, inclusief afzonderlijke rerunpogingen zonder
+dubbel getelde gekopieerde jobs; momentopnamen kunnen onvolledig zijn.
+Nieuwe PR's gebruiken deze centrale regels vanaf main; bij bestaande branches
+moet main eerst veilig worden geïntegreerd. Handmatige gerichte herstelroutes
+en finale exact-candidate-gates blijven intact.
 
 ### Cumulatief bewijs bij infrastructuuruitval (Draft)
 Voor iedere onafhankelijke testgroep mag een nieuwere, geverifieerde groene

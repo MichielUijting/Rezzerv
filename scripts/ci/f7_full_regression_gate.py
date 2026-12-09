@@ -11,6 +11,8 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from draft_incremental_context import is_iterative_dispatch
+
 ROOT = Path(__file__).resolve().parents[2]
 EXPECTED_P0 = {
     "P0-ACCOUNT-SESSION",
@@ -205,7 +207,7 @@ def run_matches_pr_context(run: dict, pr_number: str, base_sha: str) -> bool:
 
 
 def run_matches_reuse_identity(run: dict, ref: str, sha: str, pr_number: str, base_sha: str) -> bool:
-    if run.get("head_sha") != sha:
+    if run.get("head_sha") != sha or is_iterative_dispatch(run):
         return False
     event = str(run.get("event") or "")
     if event not in REUSE_EVENTS:
@@ -432,9 +434,9 @@ def latest_dispatched_run(repo: str, workflow_file: str, ref: str, sha: str, not
     data = api_request("GET", endpoint + "?" + query, token) or {}
     candidates = []
     for run in data.get("workflow_runs", []):
-        if run.get("event") != "workflow_dispatch":
+        if run.get("event") != "workflow_dispatch" or is_iterative_dispatch(run):
             continue
-        if run.get("head_sha") != sha:
+        if run.get("head_sha") != sha or run.get("head_branch") != ref:
             continue
         created = str(run.get("created_at") or "")
         if not created:
