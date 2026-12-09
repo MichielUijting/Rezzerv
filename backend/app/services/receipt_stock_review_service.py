@@ -184,7 +184,7 @@ def resolve_stock_household_article(
     def selected_article(article_id):
         # The existing canonical resolver has already established ownership.
         # Apply the central classification before live or historical booking.
-        if getattr(getattr(conn, "dialect", None), "name", None) == "postgresql":
+        if household_id != "0" and getattr(getattr(conn, "dialect", None), "name", None) == "postgresql":
             from app.services.household_consumable_review import apply_confirmed_catalog_consumable
             apply_confirmed_catalog_consumable(conn, household_id=household_id, article_id=str(article_id))
         return str(article_id)
