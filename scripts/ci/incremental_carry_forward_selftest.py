@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from frontend_regression_plan import classify_incremental_files
 from shared_fullstack_plan import select_authority_plan
+from draft_incremental_context import encode_context, parse_context, source_matches, is_iterative_dispatch, PREFIX
 
 
 def main() -> int:
@@ -71,6 +72,23 @@ def main() -> int:
     assert carried == []
     assert unmapped == ["frontend/src/unmapped/file.jsx"]
 
+    # Only actually proven authority groups may be carried forward.
+    plan, carried, _ = select_authority_plan(authorities, complete, ["docs/note.md"],
+                                           prior_green=True, proven_authorities={"alpha"})
+    assert plan == {"alpha": False, "beta": True} and carried == ["alpha"]
+    a, b, c = "a"*40, "b"*40, "c"*40
+    ctx = encode_context(123, a, b, c, 1234)
+    assert parse_context(ctx)["before"] == b
+    assert not encode_context(123, a, c, c, 1234)
+    run = {"event": "workflow_dispatch", "display_title": PREFIX + ctx,
+           "head_sha": c, "head_branch": "task", "head_repository": {"full_name": "owner/repo"},
+           "actor": {"login": "github-actions[bot]"}, "status": "completed"}
+    identity = dict(repo="owner/repo", pr="123", base=a, branch="task", sha=c)
+    assert is_iterative_dispatch(run) and source_matches(run, **identity)
+    for field, value in (("pr","124"), ("base",b), ("branch","other"), ("sha",b), ("repo","other/repo")):
+        assert not source_matches(run, **dict(identity, **{field:value}))
+    assert not source_matches(dict(run, actor={"login":"human"}), **identity)
+    assert not source_matches(dict(run, display_title="Manual"), **identity)
     print("INCREMENTAL_CI_CARRY_FORWARD_SELF_TEST_GREEN")
     return 0
 

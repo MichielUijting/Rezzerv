@@ -195,6 +195,22 @@ De machineleesbare policy staat in
 `scripts/ci/shared_fullstack_plan.py` en
 `scripts/ci/frontend_regression_plan.py`.
 
+### Gecontroleerde overdracht van Draft-router naar bestaande planners
+
+De Draft-router draagt op synchronize voor PR253 en de vijf TP-CI shared
+workflows een expliciete kandidaatcontext over. De planner controleert de
+live Draft-PR, repository, branch, base/head-SHA, checkout, GitHub Actions-actor
+en oorspronkelijke routerrun. De vorige SHA moet een ancestor zijn.
+Ontbrekende, handmatige, gewijzigde of ongeldige context draait breed.
+De eerdere planners blijven de enige impactautoriteiten. Een groen
+workflowresultaat is niet automatisch bewijs voor een overgeslagen deeltest:
+uitsluitend werkelijk uitgevoerde geslaagde deeltests tellen als bronbewijs.
+Router-dispatches dragen herkenbaar de titel `Draft incremental`; F7-02 en
+F7-03 accepteren die niet als eindbewijs. PR253 vereist bovendien expliciete
+success-evidence voor de volledige frontendregressiestap. Ready en gewone
+handmatige dispatch blijven breed; onafhankelijke verplichte gates blijven
+ongewijzigd.
+
 ## Centrale CI-dependencies en Alembic-head authority
 
 Backend acceptance- en API-selftests gebruiken de centrale backend dependencyset uit `backend/requirements.txt`; de FastAPI/Starlette `TestClient`-dependency `httpx` wordt daar expliciet gepind zodat workflows geen lokale installatiestap hoeven te onderhouden.

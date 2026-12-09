@@ -27,6 +27,7 @@ import urllib.request
 from pathlib import Path
 
 from version_only_carry_forward import prior_success_run
+from draft_incremental_context import verified_event, source_runs, jobs_for_run, full_frontend_source
 
 ROOT = Path(__file__).resolve().parents[2]
 CONTRACT_PATTERN = "frontend/tests/*.contract.mjs"
@@ -145,7 +146,7 @@ def _github_text(url: str, token: str) -> str:
         return response.read().decode("utf-8", errors="replace")
 
 
-def prior_failed_e2e_specs(repo: str, workflow_file: str, sha: str, pr_number: str, token: str) -> tuple[dict | None, list[str]]:
+def prior_failed_e2e_specs(repo: str, workflow_file: str, sha: str, pr_number: str, token: str, *, base_sha='', branch='', verified_runs=None) -> tuple[dict | None, list[str]]:
     """Return failed PR253 run plus exact failed Playwright spec paths, or no evidence."""
     workflow_name = workflow_file.rsplit("/", 1)[-1]
     url = f"https://api.github.com/repos/{repo}/actions/workflows/{workflow_name}/runs?event=pull_request&head_sha={sha}&per_page=20"
@@ -154,12 +155,15 @@ def prior_failed_e2e_specs(repo: str, workflow_file: str, sha: str, pr_number: s
     except (urllib.error.URLError, TimeoutError, ValueError):
         return None, []
     runs = payload.get("workflow_runs", []) if isinstance(payload, dict) else []
+    if verified_runs is not None:
+        runs = verified_runs
     for run in runs:
-        if run.get("status") != "completed" or run.get("conclusion") != "failure":
+        if run.get("head_sha") != sha or run.get("status") != "completed" or run.get("conclusion") != "failure":
             continue
-        prs = run.get("pull_requests") or []
-        if pr_number and prs and str(prs[0].get("number") or "") != str(pr_number):
-            continue
+        if verified_runs is None:
+            from version_only_carry_forward import _same_pr_base_branch
+            if not _same_pr_base_branch(run, pr_number, base_sha, branch):
+                continue
         run_id = run.get("id")
         if not run_id:
             continue
@@ -170,6 +174,13 @@ def prior_failed_e2e_specs(repo: str, workflow_file: str, sha: str, pr_number: s
         specs: set[str] = set()
         for job in jobs_payload.get("jobs", []) if isinstance(jobs_payload, dict) else []:
             if job.get("conclusion") != "failure" or not job.get("id"):
+                continue
+            failed_steps = [step.get("name") for step in job.get("steps") or []
+                            if step.get("conclusion") == "failure"]
+            if not failed_steps or not set(failed_steps) <= {
+                "Run complete frontend regression set",
+                "Rerun only previously failed Playwright specs",
+            }:
                 continue
             try:
                 log = _github_text(f"https://api.github.com/repos/{repo}/actions/jobs/{job['id']}/logs", token)
@@ -211,7 +222,7 @@ def _full(reason: str, evidence_path: str = "") -> int:
 def cmd_workflow(args: argparse.Namespace) -> int:
     event_name = os.getenv("GITHUB_EVENT_NAME", "").strip()
     event_path = Path(args.event)
-    if event_name != "pull_request" or not event_path.is_file():
+    if event_name not in {"pull_request", "workflow_dispatch"} or not event_path.is_file():
         return _full("non_pull_request_or_missing_event", args.evidence)
 
     try:
@@ -219,8 +230,14 @@ def cmd_workflow(args: argparse.Namespace) -> int:
     except Exception as exc:
         return _full(f"event_invalid:{type(exc).__name__}", args.evidence)
 
+    token = os.getenv("GITHUB_TOKEN", "").strip()
+    routed = event_name == "workflow_dispatch"
+    if routed:
+        event = verified_event(args.repo, event, token)
+        if event is None:
+            return _full("unverified_or_manual_dispatch", args.evidence)
     action = str(event.get("action") or "").strip()
-    if action != "synchronize":
+    if action != "synchronize" or (event.get("pull_request") or {}).get("draft") is not True:
         return _full(f"action_{action or 'unknown'}_must_run", args.evidence)
 
     pr = event.get("pull_request") or {}
@@ -251,23 +268,16 @@ def cmd_workflow(args: argparse.Namespace) -> int:
     for path in changed:
         print(f"FRONTEND_INCREMENTAL_CHANGED={path}")
 
-    token = os.getenv("GITHUB_TOKEN", "").strip()
+    runs = source_runs(args.repo, args.workflow_file, before, pr_number, base_sha, branch, token)
     failed_run, failed_e2e = prior_failed_e2e_specs(
-        args.repo, args.workflow_file, before, pr_number, token
+        args.repo, args.workflow_file, before, pr_number, token,
+        base_sha=base_sha, branch=branch, verified_runs=runs,
     ) if token and pr_number else (None, [])
     if failed_run and failed_e2e:
         mode, contracts, reason = "e2e", [], "rerun_previous_failed_e2e_specs"
         source_run = failed_run
     else:
-        source_run = prior_success_run(
-            args.repo,
-            args.workflow_file,
-            before,
-            pr_number,
-            base_sha,
-            branch,
-            token,
-        ) if token and pr_number and base_sha and branch else None
+        source_run = full_frontend_source(args.repo, runs, token)
         if not source_run:
             return _full("prior_green_or_targetable_failure_missing", args.evidence)
         mode, contracts, reason = classify_incremental_files(changed, patterns)

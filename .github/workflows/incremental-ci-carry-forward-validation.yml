@@ -22,6 +22,7 @@ jobs:
       - name: Compile planners
         run: |
           python -m py_compile \
+            scripts/ci/draft_incremental_context.py \
             scripts/ci/shared_fullstack_plan.py \
             scripts/ci/frontend_regression_plan.py \
             scripts/ci/incremental_carry_forward_selftest.py \
@@ -33,3 +34,4 @@ jobs:
           python scripts/ci/frontend_regression_plan.py self-test
           python scripts/ci/incremental_carry_forward_selftest.py
           python scripts/ci/draft_workflow_router.py self-test
+          python scripts/ci/test_f7_full_regression_reuse.py
