@@ -348,6 +348,14 @@ def cancel_superseded(repo: str, token: str, number: int, branch: str, old_sha: 
 # Native iOS probe does not use Android retailer bridges or desktop-only
 # article administration. These reviewed paths remain covered by their own
 # frontend/backend authorities and by the full Ready path contract.
+# A router implementation change is exercised by the mandatory router and
+# incremental-planner contracts. It changes neither native binary nor runtime.
+# Preserve native Ready triggers; never exclude unknown application paths.
+NATIVE_DRAFT_ORCHESTRATION_ONLY = (
+    "scripts/ci/draft_workflow_router.py",
+    "quality/ci/draft_ci_workflow_inventory.json",
+)
+
 IOS_DRAFT_EXCLUDED = (
     "frontend/src/features/storeConnections/**",
     "frontend/tests/*lidl*contract.mjs",
@@ -361,6 +369,9 @@ IOS_DRAFT_EXCLUDED = (
 def platform_path_matches(workflow, path, *, draft):
     if not path_matches(path, list(workflow["paths"])):
         return False
+    if draft and workflow["file"] in {"ios-inhuis-feasibility.yml", "android-inhuis-testapp.yml"}:
+        if path in NATIVE_DRAFT_ORCHESTRATION_ONLY:
+            return False
     if draft and workflow["file"] == "ios-inhuis-feasibility.yml":
         return not any(path_matches(path, [pattern]) for pattern in IOS_DRAFT_EXCLUDED)
     return True
@@ -642,6 +653,22 @@ jobs:
         assert platform_path_matches(ios, path, draft=True)
     assert not platform_path_matches(android, "packaging/ios-inhuis-probe/app.mjs", draft=True)
     assert platform_path_matches(android, "frontend/src/features/storeConnections/StoreConnectionsPage.jsx", draft=True)
+    for workflow in (ios, android):
+        platform_ci = dict(workflow, paths=[*workflow["paths"], *NATIVE_DRAFT_ORCHESTRATION_ONLY])
+        for path in NATIVE_DRAFT_ORCHESTRATION_ONLY:
+            assert not platform_path_matches(platform_ci, path, draft=True)
+            assert platform_path_matches(platform_ci, path, draft=False)
+    from types import SimpleNamespace
+    args = SimpleNamespace(action="synchronize", pr_number=123, base_sha="a"*40,
+                           before_sha="b"*40, head_sha="c"*40)
+    with patch.dict(os.environ, {"GITHUB_RUN_ID": "42"}):
+        context = incremental_dispatch_inputs("pr253-full-frontend-regression.yml", args, True)
+        assert context.get("router_context", "").split(":") == ["123", "a"*40, "b"*40, "c"*40, "42"]
+        assert incremental_dispatch_inputs("tp-ci-04-inventory-shared-stack-postgresql-validation.yml", args, True) == context
+        assert incremental_dispatch_inputs("pr253-full-frontend-regression.yml", args, False) == {}
+        assert incremental_dispatch_inputs("ios-inhuis-feasibility.yml", args, True) == {}
+        args.action = "opened"
+        assert incremental_dispatch_inputs("pr253-full-frontend-regression.yml", args, True)["router_context"].split(":")[2] == "a"*40
     exact = {"head_sha": "new", "head_branch": "task", "status": "completed", "conclusion": "success"}
     native = {"file": "ios-inhuis-feasibility.yml", "name": "Inhuis iOS isolated feasibility"}
     native_only = {"dispatch_targets": [native], "skipped_existing": []}
@@ -730,12 +757,13 @@ def wait_for_platform_prerequisites(repo, token, sha, branch, number, names):
 # Only planners that explicitly accept the verified context receive it.
 def incremental_dispatch_inputs(file_name, args, draft):
     from draft_incremental_context import encode_context
-    if not (draft and args.action == "synchronize" and args.pr_number):
+    if not (draft and args.pr_number and args.action in {"synchronize", "opened", "reopened"}):
         return {}
     if not (file_name == "pr253-full-frontend-regression.yml"
             or re.fullmatch(r"tp-ci-0[23457]-.+-shared-stack-postgresql-validation\.yml", file_name)):
         return {}
-    value = encode_context(args.pr_number, args.base_sha, args.before_sha,
+    before = args.before_sha if args.action == "synchronize" else args.base_sha
+    value = encode_context(args.pr_number, args.base_sha, before,
                            args.head_sha, os.getenv("GITHUB_RUN_ID", ""))
     return {"router_context": value} if value else {}
 

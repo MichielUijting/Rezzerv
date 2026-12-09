@@ -140,6 +140,7 @@ jobs:
           {
             "action": "synchronize",
             "pull_request": {
+              "draft": true,
               "base": {"sha": "$BASE_SHA"},
               "head": {"sha": "$CANDIDATE_SHA"}
             }
