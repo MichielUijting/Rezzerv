@@ -388,7 +388,9 @@ def _process_locationless_ready_only_batch(
                         str(batch["household_id"]),
                         matched_global_product_id,
                         article_name_hint=line.get("article_name_raw"),
-                        barcode=line.get("external_article_code"),
+                        # The confirmed Catalogus ID is the authority here.
+                        # The projected retailer SKU is not a physical EAN.
+                        barcode=None,
                         brand=line.get("brand_raw"),
                     )
                     if article_id:
