@@ -325,7 +325,7 @@ def create_household_onboarding_router(engine: Engine) -> APIRouter:
                 state, configuration = complete_default_wat_inhuis_onboarding(
                     conn,
                     household_id=str(context.active_household_id),
-                    household_name=payload.household_name,
+                    household_name=payload.household_name, user_id=context.user_id,
                 )
             except ValueError as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
