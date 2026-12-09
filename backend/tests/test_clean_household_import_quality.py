@@ -54,8 +54,49 @@ def test_repeat_requires_stock_and_receipt_facts_not_just_counts():
     new["receipt_fingerprints"]=["changed"]
     assert compare(old,new)["repeat_unchanged"] is False
 
-def test_m1_is_optional_when_automatic_onboarding_continues():
-    assert compare(evidence("M0"),evidence("M2"))["m1_not_separately_observed"] is True
+def chained_evidence(previous, stage, counts=None):
+    current = evidence(stage, counts)
+    current["comparison"] = compare(previous, current)
+    current["snapshot_sha256"] = digest({k:v for k,v in current.items() if k != "snapshot_sha256"})
+    return current
+
+
+def test_missing_m1_remains_unproven_through_m4():
+    # Keep collecting observations without interrupting the automatic browser
+    # transition. Missing required evidence is never silently accepted later.
+    m0 = evidence("M0")
+    m2 = chained_evidence(m0, "M2")
+    m3 = chained_evidence(m2, "M3")
+    m4 = chained_evidence(m3, "M4")
+    assert m2["comparison"]["m1_not_separately_observed"] is True
+    assert m4["comparison"]["missing_required_stages"] == ["M1"]
+    assert m4["comparison"]["all_required_measurements_observed"] is False
+    assert m4["comparison"]["repeat_business_facts_unchanged"] is True
+
+
+def test_all_five_observations_are_traced_to_previous_snapshot():
+    previous = evidence("M0")
+    for stage in ("M1", "M2", "M3", "M4"):
+        current = chained_evidence(previous, stage)
+        assert current["comparison"]["previous_snapshot_sha256"] == previous["snapshot_sha256"]
+        assert current["comparison"]["missing_required_stages"] == []
+        previous = current
+    assert previous["comparison"]["observed_stages"] == ["M0", "M1", "M2", "M3", "M4"]
+    assert previous["comparison"]["all_required_measurements_observed"] is True
+
+
+def test_resync_bookkeeping_is_not_a_physical_change():
+    old = evidence("M3", {"receipts": 2, "articles": 3, "queue_items": 2, "personal_runs": 1})
+    new = evidence("M4", {"receipts": 2, "articles": 3, "queue_items": 4, "personal_runs": 2})
+    result = compare(old, new)
+    assert result["repeat_unchanged"] is False
+    assert result["repeat_business_facts_unchanged"] is True
+    assert result["sync_bookkeeping_count_delta"] == {"queue_items": 2, "personal_runs": 1}
+    new["counts"]["articles"] += 1
+    assert compare(old, new)["repeat_business_facts_unchanged"] is False
+    new["counts"]["articles"] -= 1
+    new["stock_fingerprint"] = "changed"
+    assert compare(old, new)["repeat_business_facts_unchanged"] is False
 
 def test_source_replay_detects_missing_product_and_total():
     import hashlib,json

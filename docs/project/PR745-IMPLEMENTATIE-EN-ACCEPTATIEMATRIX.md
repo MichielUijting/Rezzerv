@@ -56,6 +56,8 @@ B:
 - M3: uitnodiging van tweede lid; eigen onboarding en winkelaccounts; gezamenlijke huishoudvoorraad zonder dubbele artikelidentiteiten; afzonderlijke persoonlijke koppelingen.
 - M4: opnieuw synchroniseren zonder nieuwe aankopen; geen dubbelen of voorraad-/ritmeverandering zonder nieuwe bron of expliciete correctie.
 
+Alle vijf meetmomenten zijn verplicht voor praktijkacceptatie. De bestaande read-only kwaliteitsmeting blijft observaties bewaren wanneer de automatische overgang een afzonderlijke M1-meting onmogelijk maakte; ontbrekende meetmomenten blijven cumulatief zichtbaar en blokkeren volledige praktijkacceptatie. De M4-vergelijking rapporteert technische synchronisatieboekhouding afzonderlijk van persisterende bon-, artikel- en voorraadfeiten. Een onveranderde fingerprint of complete meetreeks is nog geen onafhankelijke fysieke juistheidsverklaring. De nieuwe gerichte regressietests zijn nog niet op de nieuwe kandidaat bewezen.
+
 De echte Windows-/Docker-runtime, winkelaccounts en oorspronkelijke bonnen zijn niet vanuit de GitHub-connector toegankelijk. Gebruik de canonieke PO-testscriptgenerator en het bij de actuele kandidaat behorende Windows-uitgiftebewijs; geen handgemaakt onbewezen script. Normale start uitsluitend via start.bat. Geen alternatieve container-/databaseorchestratie.
 
 ## Gates

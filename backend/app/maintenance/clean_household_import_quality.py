@@ -14,6 +14,14 @@ STAGES = ("M0", "M1", "M2", "M3", "M4")
 MAX_RECEIPTS = 5000
 MAX_LINES = 100000
 
+# A successful no-purchase resync may legitimately create or update transport
+# bookkeeping. Keep those count deltas visible, but distinguish them from
+# persistent receipt, purchase, article and stock facts.
+_SYNC_BOOKKEEPING_COUNTS = frozenset({
+    "queue_items", "personal_runs", "ah_outcomes",
+    "household_jumbo_runs", "household_lidl_runs",
+})
+
 _COUNTS = """
 SELECT
  (SELECT COUNT(*) FROM raw_receipts WHERE household_id=:owner) AS raw_receipts,
@@ -120,15 +128,41 @@ def compare(previous, current):
         raise ValueError("M0 was not clean")
     if set(previous["counts"]) != set(current["counts"]):
         raise ValueError("different count coverage")
+    # A missing M1 must not block continued observations or be converted into
+    # a pass by later checkpoints. Carry the actual observed sequence forward.
+    prior_stages = previous.get("comparison", {}).get("observed_stages")
+    if prior_stages is None:
+        prior_stages = [previous["stage"]]
+    if (not isinstance(prior_stages, list) or not prior_stages
+            or any(stage not in STAGES for stage in prior_stages)
+            or prior_stages != [stage for stage in STAGES if stage in prior_stages]
+            or prior_stages[-1] != previous["stage"]):
+        raise ValueError("invalid observed measurement sequence")
+    observed_stages = [*prior_stages, current["stage"]]
+    missing_stages = [stage for stage in STAGES[:STAGES.index(current["stage"]) + 1]
+                      if stage not in observed_stages]
+    count_delta = {k: current["counts"][k] - previous["counts"][k] for k in current["counts"]}
+    business_counts_unchanged = all(delta == 0 for key, delta in count_delta.items()
+                                    if key not in _SYNC_BOOKKEEPING_COUNTS)
+    persisted_facts_unchanged = (current["receipt_fingerprints"] == previous["receipt_fingerprints"]
+                                 and current["stock_fingerprint"] == previous["stock_fingerprint"])
+    repeat = current["stage"] == "M4"
     return {
         "previous_stage": previous["stage"],
-        "m1_not_separately_observed": optional_m1,
-        "count_delta": {k: current["counts"][k] - previous["counts"][k] for k in current["counts"]},
+        "previous_snapshot_sha256": previous["snapshot_sha256"],
+        "observed_stages": observed_stages,
+        "missing_required_stages": missing_stages,
+        "all_required_measurements_observed": repeat and not missing_stages,
+        "m1_not_separately_observed": "M1" in missing_stages,
+        "count_delta": count_delta,
+        "sync_bookkeeping_count_delta": {key: delta for key, delta in count_delta.items()
+                                         if key in _SYNC_BOOKKEEPING_COUNTS},
         "receipt_records_added": len(set(current["receipt_fingerprints"]) - set(previous["receipt_fingerprints"])),
         "receipt_records_removed": len(set(previous["receipt_fingerprints"]) - set(current["receipt_fingerprints"])),
-        "repeat_unchanged": (current["counts"] == previous["counts"]
-                             and current["receipt_fingerprints"] == previous["receipt_fingerprints"]
-                             and current["stock_fingerprint"] == previous["stock_fingerprint"]) if current["stage"] == "M4" else None,
+        "repeat_unchanged": (all(delta == 0 for delta in count_delta.values())
+                             and persisted_facts_unchanged) if repeat else None,
+        "repeat_business_facts_unchanged": (business_counts_unchanged
+                                           and persisted_facts_unchanged) if repeat else None,
     }
 
 
