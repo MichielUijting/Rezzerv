@@ -80,6 +80,9 @@ test('F6-01 Kassa approval controlled 500 shows standard feedback and rolls appr
   await expect(page.getByTestId(`kassa-row-${targetReceiptId}`)).toBeVisible({ timeout: 30_000 })
   console.log('F6_KASSA_BROWSER_ROLLBACK_GREEN')
 
+  // PR746 TEMPORARY NEGATIVE PRACTICE PROBE: restore original blob before Ready.
+  expect(approvalResponse.status(), 'PR746 controlled negative recovery probe after redirect repair').toBe(599)
+
   writeFileSync('f6-kassa-review-controlled-5xx-browser-proof.json', JSON.stringify({
     email: accountEmail,
     receiptId: targetReceiptId,
