@@ -119,7 +119,7 @@ function ConsumableClassification({ product }) {
           if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Bevestiging mislukt.')
           setSnapshot(data)
           setProof('')
-          showFeedback({ variant: 'success', message: 'Catalogus-verbruiksclassificatie opgeslagen.' })
+          showFeedback(data.conflicts?.length ? { variant: 'warning', message: 'Verbruiksclassificatie opgeslagen. Afwijkende bevestigde synoniemwaarden zijn behouden; beoordeel deze afzonderlijk.' } : { variant: 'success', message: 'Catalogus-verbruiksclassificatie opgeslagen.' })
         } catch (err) {
           setSnapshot(null)
           setError(err.message)

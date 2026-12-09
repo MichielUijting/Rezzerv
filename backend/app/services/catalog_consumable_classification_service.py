@@ -50,10 +50,45 @@ def confirm_catalog_consumable(conn, *, product_id: str, expected_name: str,
         raise CatalogConsumableConflict("Artikel of classificatie is gewijzigd; laad opnieuw.")
     if current["consumable"] is consumable:
         return current
+    _append_decision(conn, product_id, expected_version, consumable, actor, proof)
+    from app.services.article_synonym_service import confirmed_pairs
+    from app.services.synonym_classification_inheritance_service import propagate_consumable_for_groups
+    report = propagate_consumable_for_groups(conn, confirmed_pairs(conn), {product_id}, actor)
+    result = read_catalog_consumable(conn, product_id)
+    if report["conflicts"]:
+        result["conflicts"] = report["conflicts"]
+    return result
+
+
+def _append_decision(conn, product_id, expected_version, consumable, actor, proof):
     conn.execute(text("""
         INSERT INTO global_product_consumable_decisions
             (global_product_id, version, consumable, confirmed_by, evidence)
         VALUES (:id, :version, :value, :actor, :evidence)
     """), {"id": product_id, "version": expected_version + 1,
            "value": consumable, "actor": actor, "evidence": proof})
-    return read_catalog_consumable(conn, product_id)
+
+def copy_catalog_consumable(conn, *, source_id, target_id, source_version,
+                            target_version, actor_id, explicit=False,
+                            related_event_id=None):
+    """Reuse the same append-only writer, under the synonym transaction lock."""
+    from app.services.article_classification_sync_monitor import record_sync_event
+    source = read_catalog_consumable(conn, source_id)
+    target = read_catalog_consumable(conn, target_id)
+    if (source_id == target_id or source["consumable"] is None
+            or source["version"] != source_version or target["version"] != target_version
+            or not str(actor_id or "").strip()):
+        raise CatalogConsumableConflict("Verbruiksclassificatie gewijzigd; beoordeel opnieuw.")
+    if target["consumable"] is source["consumable"]:
+        return 0
+    if target["consumable"] is not None and not explicit:
+        raise CatalogConsumableConflict("Afwijkende bevestigde waarde vereist een expliciete keuze.")
+    operation = "explicit_synonym_review" if explicit else "synonym_inheritance"
+    _append_decision(conn, target_id, target_version, source["consumable"], str(actor_id),
+                     f"{operation}: Catalogusartikel {source_id}, beslisversie {source_version}")
+    record_sync_event(conn, source_id=source_id, target_id=target_id, system="CON",
+                      code="yes" if source["consumable"] else "no",
+                      reference=str(source_version), decision_version=target_version + 1,
+                      status="processed", reason="Bevestigde verbruiksclassificatie overgenomen.",
+                      actor_id=actor_id, operation=operation, related_event_id=related_event_id)
+    return 1

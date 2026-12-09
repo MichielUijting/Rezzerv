@@ -188,6 +188,8 @@ export default function ArticleSynonymsPage({ embedded = false, initialArticleId
       const cbsCount = Number(inheritance.cbs_inherited || 0)
       const gpcChosen = Number(inheritance.gpc_resolved || 0)
       const cbsChosen = Number(inheritance.cbs_resolved || 0)
+      const consumableCount = Number(inheritance.consumable_inherited || 0)
+      const consumableChosen = Number(inheritance.consumable_resolved || 0)
       if (conflicts.length) {
         const systems = [...new Set(conflicts.map((conflict) => conflict.system))].join(', ')
         const route = conflicts.some((conflict) => conflict.system === 'GPC')
@@ -199,7 +201,7 @@ export default function ArticleSynonymsPage({ embedded = false, initialArticleId
           message: `${number} synoniemkoppeling(en) bevestigd.`,
           detail: `${gpcChosen} GS1 GPC- en ${cbsChosen} CBS-keuzes bevestigd. ${gpcCount} GS1 GPC en ${cbsCount} CBS overgenomen. Voor ${conflicts.length} overig(e) classificatieverschil(len) (${systems}) zijn bestaande waarden behouden.`,
           dismissMode: 'ok-only',
-          primaryActionLabel: conflicts.some((conflict) => conflict.system === 'GPC') ? 'Naar GS1 GPC' : 'Naar CBS',
+          primaryActionLabel: conflicts.some((conflict) => conflict.system === 'GPC') ? 'Naar GS1 GPC' : conflicts.some((conflict) => conflict.system === 'CON') ? 'Naar Classificeren' : 'Naar CBS',
           secondaryActionLabel: 'Sluiten',
           onPrimaryAction: () => navigate(route),
           testId: 'article-synonyms-inheritance-conflict',
@@ -209,7 +211,7 @@ export default function ArticleSynonymsPage({ embedded = false, initialArticleId
           variant: 'success',
           message: action === 'unlink'
             ? `${number} synoniemkoppeling(en) verwijderd.`
-            : `${number} synoniemkoppeling(en) bevestigd. ${gpcCount} GS1 GPC en ${cbsCount} CBS automatisch overgenomen. ${gpcChosen} GS1 GPC- en ${cbsChosen} CBS-keuzes verwerkt.`,
+            : `${number} synoniemkoppeling(en) bevestigd. ${gpcCount} GS1 GPC en ${cbsCount} CBS automatisch overgenomen. ${gpcChosen} GS1 GPC- en ${cbsChosen} CBS-keuzes verwerkt.${consumableCount || consumableChosen ? ` ${consumableCount} verbruikswaarden overgenomen; ${consumableChosen} keuzes verwerkt.` : ''}`,
         })
       }
     } catch (err) {
@@ -282,7 +284,7 @@ export default function ArticleSynonymsPage({ embedded = false, initialArticleId
           right: clash.left.id === activeArticle ? clash.right : clash.left,
         }))
         const comparisonRows = orientedPairs.map(({ clash, left, right }) => ({
-          system: clash.system === 'GPC' ? 'GS1 GPC — producttype' : 'CBS ECOICOPv2 — bestedingsdoel',
+          system: clash.system === 'CON' ? 'Verbruiksartikel' : clash.system === 'GPC' ? 'GS1 GPC — producttype' : 'CBS ECOICOPv2 — bestedingsdoel',
           leftName: left.name,
           rightName: right.name,
           leftValue: `${left.code}${left.reference ? ' (' + left.reference + ')' : ''} — ${left.label}`,
@@ -290,7 +292,7 @@ export default function ArticleSynonymsPage({ embedded = false, initialArticleId
         }))
         const inputFields = orientedPairs.map(({ clash, fieldName, left, right }) => ({
           name: fieldName,
-          label: `${clash.system === 'GPC' ? 'GS1 GPC' : 'CBS'}: welke classificatie moet gelden voor beide artikelen?`,
+          label: `${clash.system === 'CON' ? 'Verbruiksartikel' : clash.system === 'GPC' ? 'GS1 GPC' : 'CBS'}: welke classificatie moet gelden voor beide artikelen?`,
           type: 'select',
           required: true,
           options: [
@@ -315,7 +317,7 @@ export default function ArticleSynonymsPage({ embedded = false, initialArticleId
               right_product_id: review.right_id,
               snapshot: review.snapshot,
               ...Object.fromEntries(review.clashes.map((clash) => [
-                clash.system === 'GPC' ? 'gpc_source_id' : 'cbs_source_id',
+                clash.system === 'CON' ? 'consumable_source_id' : clash.system === 'GPC' ? 'gpc_source_id' : 'cbs_source_id',
                 values[`choice_${i}_${clash.system}`],
               ])),
             }))

@@ -423,6 +423,8 @@ class StoreTest(unittest.TestCase):
                 maintenance.upgrade()
                 module.upgrade()
                 sync_audit.upgrade()
+                migration_module('20261209_01_catalog_consumable_decisions').upgrade()
+                migration_module('20261209_02_consumable_synonym_audit').upgrade()
             for pid, gtin in [('a','8719587325926'), ('b','8718452513666'), ('c','')]:
                 conn.execute(text("INSERT INTO global_products (id,name,brand,variant,primary_gtin,size_value,size_unit,status,image_url,source) VALUES (:id,'Halfvolle melk','','',:gtin,1,'l','active','', 'catalog')"), dict(id=pid, gtin=gtin))
             conn.execute(text("INSERT INTO external_article_product_links VALUES ('a','ah','823326','confirmed'),('b','jumbo','394270','confirmed')"))
@@ -435,6 +437,42 @@ class StoreTest(unittest.TestCase):
     def selection(self, conn):
         p = service.suggest_pairs(service.load_products(conn))[0]
         return dict(left_product_id=p['left']['id'], right_product_id=p['right']['id'], fingerprint=p['fingerprint'])
+
+    def test_consumable_inheritance_and_explicit_conflict_choice(self):
+        from app.services.catalog_consumable_classification_service import (
+            confirm_catalog_consumable, read_catalog_consumable,
+        )
+        from app.services.synonym_classification_review_service import review_pairs
+        with self.engine.begin() as conn:
+            def confirm(pid, value, version=0):
+                return confirm_catalog_consumable(conn, product_id=pid,
+                    expected_name='Halfvolle melk', expected_version=version,
+                    consumable=value, actor_id='reviewer', evidence='Productinformatie')
+            confirm('a', False)
+            selection = self.selection(conn)
+            result = service.confirm_pairs(conn, [selection], 'reviewer')
+            self.assertEqual(result['classification_inheritance']['consumable_inherited'], 1)
+            self.assertIs(read_catalog_consumable(conn, 'b')['consumable'], False)
+            self.assertEqual(read_catalog_consumable(conn, 'b')['version'], 1)
+            service.confirm_pairs(conn, [selection], 'reviewer')
+            self.assertEqual(read_catalog_consumable(conn, 'b')['version'], 1)
+            result = confirm('b', True, 1)
+            self.assertEqual(result['conflicts'][0]['system'], 'CON')
+            self.assertIs(read_catalog_consumable(conn, 'a')['consumable'], False)
+            review = review_pairs(conn, [selection], {p['id']: p for p in service.load_products(conn)})[0]
+            self.assertEqual([x['system'] for x in review['clashes']], ['CON'])
+            with self.assertRaises(HTTPException):
+                service.confirm_pairs(conn, [selection], 'reviewer')
+            decision = dict(left_product_id=selection['left_product_id'],
+                            right_product_id=selection['right_product_id'],
+                            snapshot=review['snapshot'], consumable_source_id='a')
+            result = service.confirm_pairs(conn, [selection], 'reviewer', decisions=[decision])
+            self.assertEqual(result['classification_inheritance']['consumable_resolved'], 1)
+            self.assertIs(read_catalog_consumable(conn, 'b')['consumable'], False)
+            self.assertEqual(read_catalog_consumable(conn, 'b')['version'], 3)
+            self.assertEqual(conn.execute(text(
+                "SELECT COUNT(*) FROM article_classification_sync_events WHERE classification_system='CON' AND status='processed'"
+            )).scalar_one(), 2)
 
     def _set_cbs(self, conn, product_id, code='011420'):
         conn.execute(text("""

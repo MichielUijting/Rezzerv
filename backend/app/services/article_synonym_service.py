@@ -520,7 +520,8 @@ def confirm_pairs(conn, selections, actor_id, decisions=()):
                 len({(s['left_product_id'], s['right_product_id']) for s in selections} & existing)}
     report.update(choice_report)
     if (report['gpc_inherited'] or report['cbs_inherited'] or report['conflicts']
-            or report['gpc_resolved'] or report['cbs_resolved']):
+            or report['gpc_resolved'] or report['cbs_resolved']
+            or report.get('consumable_inherited') or report.get('consumable_resolved')):
         response['classification_inheritance'] = report
     return response
 

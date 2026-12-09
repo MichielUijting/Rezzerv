@@ -50,6 +50,7 @@ def database():
                 reference_version TEXT NOT NULL, version INTEGER NOT NULL, action TEXT NOT NULL,
                 confirmed_by TEXT NOT NULL, confirmation_source TEXT NOT NULL,
                 confirmed_at TEXT DEFAULT CURRENT_TIMESTAMP)""")
+            conn.exec_driver_sql("CREATE TABLE article_synonym_links (left_product_id TEXT, right_product_id TEXT, confirmed_by TEXT)")
             conn.exec_driver_sql("""CREATE TABLE global_product_consumable_decisions (
                 global_product_id TEXT NOT NULL, version INTEGER NOT NULL,
                 consumable BOOLEAN NOT NULL, confirmed_by TEXT NOT NULL,
