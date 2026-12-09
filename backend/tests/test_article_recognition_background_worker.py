@@ -32,9 +32,19 @@ class Result:
 class Conn:
     dialect = SimpleNamespace(name="postgresql")
 
-    def __init__(self, state="normal", locked=True):
+    def __init__(self, state="normal", locked=True, households=()):
         self.state, self.locked = state, locked
+        self.households = sorted(households)
         self.statements = []
+        self.commits = 0
+        self.rollbacks = 0
+
+    def begin_nested(self):
+        def commit():
+            self.commits += 1
+        def rollback():
+            self.rollbacks += 1
+        return SimpleNamespace(commit=commit, rollback=rollback)
 
     def execute(self, sql, params=None):
         query = str(sql)
@@ -47,7 +57,8 @@ class Conn:
             assert "WHERE EXISTS" in query and "inventory_events" in query
             return Result([])
         if "JOIN global_product_consumable_decisions" in query:
-            return Result([])
+            assert "ha.household_id > :after" in query
+            return Result([h for h in self.households if h > params["after"]][:params["limit"]])
         raise AssertionError("Unexpected database query")
 
 
@@ -211,3 +222,64 @@ def test_catalog_identity_confirmation_only_wakes_after_successful_write():
         assert transactions, name
         for signal in signals:
             assert not any(t.lineno < signal.lineno < t.end_lineno for t in transactions), name
+
+
+def test_catalog_classification_keyset_sweep_reaches_later_households_after_failure(monkeypatch):
+    from app.services import automatic_curated_identity_matching_service as curated
+    from app.services import proven_exact_receipt_name_service as exact
+    from app.services import household_consumable_review as classification
+    for module, name in ((curated, "automatically_match_curated_receipts"),
+                         (exact, "automatically_match_proven_exact_names")):
+        monkeypatch.setattr(module, name, lambda *a, **kw: {
+            "ok": True, "linked": 0, "barcode_written": False,
+            "synonyms_created": 0, "limit_reached": False,
+        })
+    owners = [f"h{i:04d}" for i in range(405)]
+    attempted = []
+    def sync(conn, *, household_id):
+        attempted.append(household_id)
+        if household_id == owners[0]:
+            raise ValueError("Unsafe existing history")
+        return 1
+    monkeypatch.setattr(classification, "sync_confirmed_catalog_consumables", sync)
+    conn = Conn(households=owners)
+    cursor = ""
+    reports = []
+    for _ in range(3):
+        report = worker.perform_recognition_pass(conn, classification_after=cursor)["catalog_consumable_sync"]
+        reports.append(report)
+        cursor = report.get("next_after", "")
+    assert attempted == owners
+    assert [r["processed"] for r in reports] == [199, 200, 5]
+    assert [r["failed"] for r in reports] == [1, 0, 0]
+    assert [r["status"] for r in reports] == ["page_remaining", "page_remaining", "checked"]
+    assert conn.commits == 404 and conn.rollbacks == 1
+    assert not cursor
+    # A fresh sweep rechecks previously failed households and any new evidence.
+    worker.perform_recognition_pass(conn)
+    assert attempted[405] == owners[0]
+
+
+def test_catalog_classification_continues_worker_without_new_matches(monkeypatch):
+    import asyncio
+    after = []
+    def run(engine, *, classification_after=""):
+        after.append(classification_after)
+        return {"status": "applied", "linked": 0, "catalog_consumable_sync":
+                {"next_after": "h0199"} if len(after) == 1 else {}}
+
+    async def scenario():
+        stop = asyncio.Event()
+        async def thread_call(fn, *args, **kwargs):
+            if fn == worker._RECEIPT_COMMITTED.wait:
+                if len(after) >= 2:
+                    stop.set()
+                return True
+            return fn(*args, **kwargs)
+        monkeypatch.setattr(worker, "_STARTUP_DELAY_SECONDS", 0)
+        monkeypatch.setattr(worker.asyncio, "to_thread", thread_call)
+        monkeypatch.setattr(worker, "run_one_recognition_pass", run)
+        await worker._recognition_worker(object(), stop)
+        worker._RECEIPT_COMMITTED.clear()
+    asyncio.run(scenario())
+    assert after == ["", "h0199"]

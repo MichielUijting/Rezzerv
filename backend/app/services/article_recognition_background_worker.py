@@ -23,6 +23,7 @@ _GLOBAL_AUTO_WORKER_LOCK = 753909141
 _STARTUP_DELAY_SECONDS = 20
 _RETRY_INTERVAL_SECONDS = 15 * 60
 _MAX_PASSES_PER_WAKE = 8
+_HOUSEHOLD_PAGE_SIZE = 200
 
 
 def signal_receipt_committed() -> None:
@@ -30,8 +31,8 @@ def signal_receipt_committed() -> None:
     _RECEIPT_COMMITTED.set()
 
 
-def perform_recognition_pass(conn) -> dict:
-    """One serialized transaction. Never accepts any caller-supplied identity."""
+def perform_recognition_pass(conn, *, classification_after: str = "") -> dict:
+    """One serialized transaction; private cursor only advances a server-owned scan."""
     if getattr(getattr(conn, "dialect", None), "name", "") != "postgresql":
         return {"status": "unavailable", "linked": 0, "limit_reached": False}
     status = conn.execute(text("SELECT state FROM maintenance_control WHERE id=1")).scalar_one_or_none()
@@ -125,32 +126,37 @@ def perform_recognition_pass(conn) -> dict:
         FROM household_articles ha
         JOIN global_product_consumable_decisions d ON d.global_product_id = ha.global_product_id
         WHERE ha.household_id IS NOT NULL AND ha.household_id <> '0'
+          AND ha.household_id > :after
           AND COALESCE(ha.status, 'active') = 'active'
-        ORDER BY ha.household_id LIMIT 201
-    """)).scalars().all()
-    classifications = {"processed": 0, "updated": 0, "failed": 0}
-    if len(classification_households) > 200:
-        classifications["status"] = "household_limit_reached"
-    else:
-        classifications["status"] = "checked"
-        for household_id in classification_households:
-            savepoint = conn.begin_nested()
-            try:
-                count = sync_confirmed_catalog_consumables(conn, household_id=str(household_id))
-                savepoint.commit()
-                classifications["processed"] += 1
-                classifications["updated"] += count
-            except Exception as error:
-                savepoint.rollback()
-                classifications["failed"] += 1
-                LOG.warning("Catalogus-verbruiksclassificatie niet afgerond (%s)", type(error).__name__)
+        ORDER BY ha.household_id LIMIT :limit
+    """), {"after": classification_after,
+           "limit": _HOUSEHOLD_PAGE_SIZE + 1}).scalars().all()
+    classifications = {"processed": 0, "updated": 0, "failed": 0, "status": "checked"}
+    # A private keyset cursor is held only by the existing worker lifecycle.
+    # Advance across failed households too, so one bad history cannot starve
+    # later households. Retry failures and new rows on the next periodic sweep.
+    page = classification_households[:_HOUSEHOLD_PAGE_SIZE]
+    if len(classification_households) > _HOUSEHOLD_PAGE_SIZE:
+        classifications["status"] = "page_remaining"
+        classifications["next_after"] = str(page[-1])
+    for household_id in page:
+        savepoint = conn.begin_nested()
+        try:
+            count = sync_confirmed_catalog_consumables(conn, household_id=str(household_id))
+            savepoint.commit()
+            classifications["processed"] += 1
+            classifications["updated"] += count
+        except Exception as error:
+            savepoint.rollback()
+            classifications["failed"] += 1
+            LOG.warning("Catalogus-verbruiksclassificatie niet afgerond (%s)", type(error).__name__)
     return {"status": "applied", "linked": linked,
             "limit_reached": bool(family.get("limit_reached") or names.get("limit_reached")),
             "historical_auto_stock": historical,
             "catalog_consumable_sync": classifications}
 
 
-def run_one_recognition_pass(engine: Engine) -> dict:
+def run_one_recognition_pass(engine: Engine, *, classification_after: str = "") -> dict:
     """Maintenance-admitted private call; no household session or API actor."""
     if engine.dialect.name != "postgresql":
         return {"status": "unavailable", "linked": 0, "limit_reached": False}
@@ -162,7 +168,7 @@ def run_one_recognition_pass(engine: Engine) -> dict:
     @writer_operation
     def admitted_pass():
         with engine.begin() as conn:
-            return perform_recognition_pass(conn)
+            return perform_recognition_pass(conn, classification_after=classification_after)
 
     return admitted_pass()
 
@@ -175,6 +181,7 @@ async def _recognition_worker(engine: Engine, stop: asyncio.Event) -> None:
         return
     except asyncio.TimeoutError:
         _RECEIPT_COMMITTED.set()
+    classification_after = ""
     while not stop.is_set():
         await asyncio.to_thread(_RECEIPT_COMMITTED.wait, _RETRY_INTERVAL_SECONDS)
         _RECEIPT_COMMITTED.clear()
@@ -185,12 +192,22 @@ async def _recognition_worker(engine: Engine, stop: asyncio.Event) -> None:
             for _ in range(_MAX_PASSES_PER_WAKE):
                 if stop.is_set():
                     break
-                last = await asyncio.to_thread(run_one_recognition_pass, engine)
-                if last.get("status") != "applied" or last.get("linked", 0) == 0:
+                last = await asyncio.to_thread(
+                    run_one_recognition_pass, engine,
+                    classification_after=classification_after,
+                )
+                if last.get("status") != "applied":
                     break
-            # Bounded work per wake, but continue after any genuinely new
-            # evidence; no infinite busy-loop on persistent conflicts.
-            if last and last.get("status") == "applied" and last.get("linked", 0) > 0:
+                # Only advance after the owning transaction has committed.
+                classification_after = last.get("catalog_consumable_sync", {}).get("next_after", "")
+                if not classification_after and last.get("linked", 0) == 0:
+                    break
+            # Continue a finite keyset sweep or genuine new identity work.
+            # Maintenance/busy/failure is retried at the normal periodic interval,
+            # never in a tight loop.
+            if last and last.get("status") == "applied" and (
+                classification_after or last.get("linked", 0) > 0
+            ):
                 _RECEIPT_COMMITTED.set()
         except Exception as exc:
             # Raw receipts, account IDs, product names and connection details

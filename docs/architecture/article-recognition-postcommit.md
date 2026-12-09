@@ -26,6 +26,10 @@ TEST_LEVEL_PROVISIONAL: L (backend, autorisatie/audit en kassabonketen).
 - Voor een hele bon geeft de huidige Kassa-keten niet automatisch een definitieve matching-teller: de achtergrondcontrole is asynchroon. De definitieve taakstatus is in Artikelbeheer inzichtelijk.
 - Databasebehoud: geen migratie, geen bestaande bon-/Catalogus-ID-mutatie buiten reeds bestaande bewezen centrale koppelroutes, geen database- of Docker-opstartalternatief.
 
+## Bevestigde Catalogus-verbruiksclassificatie (PR #745 / 10A, 13B, 24A)
+
+De bestaande interne worker past bevestigde Ja/Nee-besluiten toe via `household_consumable_review`, uitsluitend op reeds bewezen, actieve Catalogusrelaties binnen het server-side vastgestelde huishouden. Er wordt geen voorraad geschreven door de classificatieservice. Per transactie worden maximaal 200 betrokken huishoudens gecontroleerd met een keysetcursor; de 201e rij dient uitsluitend als bewijs dat een volgende pagina bestaat. De cursor is tijdelijk binnen de private workerlifecycle, geen onderdeel van een signaal of HTTP-API. Pas na succesvolle commit wordt hij verplaatst. Ook zonder nieuwe matches volgt een volgende pagina; na maximaal acht passes volgt de bestaande wake-upgrens. Een foutieve historie blokkeert uitsluitend het betreffende savepoint en wordt bij de volgende periodieke sweep opnieuw gecontroleerd. Een herstart begint veilig opnieuw; alle writes zijn idempotent. De aparte historische voorraadlimiet blijft ongewijzigd.
+
 ## Regresseeisen
 
 - Exact bewezen identiteit van AH/Jumbo/Lidl mag worden overgenomen wanneer één bewezen Catalogus-ID bestaat.
