@@ -7,6 +7,7 @@ on:
       - reopened
       - synchronize
       - converted_to_draft
+      - edited
 
 permissions:
   contents: read
@@ -51,10 +52,13 @@ jobs:
 
       - name: Validate full Draft workflow inventory
         shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
           python -m py_compile scripts/ci/validate_draft_ci_workflow_inventory.py
-          python scripts/ci/validate_draft_ci_workflow_inventory.py --manifest quality/ci/draft_ci_workflow_inventory.json | tee draft-ci-router-inventory.log
+          python scripts/ci/validate_draft_ci_workflow_inventory.py --manifest quality/ci/draft_ci_workflow_inventory.json --base-sha "$BASE_SHA" --self-test | tee draft-ci-router-inventory.log
+          grep -Fx 'CI_TEST_POLICY_GREEN' draft-ci-router-inventory.log
           grep -Fx 'DRAFT_CI_WORKFLOW_INVENTORY_GREEN' draft-ci-router-inventory.log
 
       - name: Plan and dispatch targeted Draft workflows
@@ -89,16 +93,30 @@ jobs:
           print(f"- Comparison: **{plan['comparison_mode']}**")
           print(f"- Latest changed files: **{len(plan['changed_files'])}**")
           print(f"- Routed workflow inventory: **{plan['routed_workflow_count']}**")
-          print(f"- Newly dispatched workflows: **{len(plan['dispatch_targets'])}**")
+          print(f"- Planned workflows: **{len(plan['dispatch_targets'])}**")
+          print(f"- Confirmed dispatches: **{len(plan['dispatch_confirmed'])}**")
           print(f"- Reused already-running/green workflows: **{len(plan['skipped_existing'])}**")
+          print(f"- Draft phase: **{plan['draft_phase']}**")
+          if plan["deferred_native"]:
+              print("- Native validation deferred pending exact-candidate functional PO acceptance (NOT passed):")
+              for item in plan["deferred_native"]:
+                  print(f"  - {item['name']} (previous result: {item['previous_conclusion']})")
           if plan['previous_failed_workflows']:
               print("- Previous red workflows forced into this repair cycle:")
               for name in plan['previous_failed_workflows']:
                   print(f"  - {name}")
-          if plan['dispatch_targets']:
-              print("- Dispatched:")
-              for item in plan['dispatch_targets']:
-                  print(f"  - {item['name']}")
+          if plan['dispatch_confirmed']:
+              print("- Confirmed dispatches:")
+              for file in plan['dispatch_confirmed']:
+                  print(f"  - {file}")
+          print("<details><summary>All routed workflow decisions (not test proof)</summary>")
+          print("")
+          print("| Workflow | Decision | Reason |")
+          print("|---|---|---|")
+          for item in plan["workflow_decisions"]:
+              print(f"| {item['file']} | {item['decision']} | {item['reason']} |")
+          print("")
+          print("</details>")
           PY
             else
               echo '- Router plan was not produced.'

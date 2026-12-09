@@ -13,6 +13,7 @@ import urllib.request
 from pathlib import Path
 
 from version_only_carry_forward import canonical_version_only_delta, load_policy
+from draft_incremental_context import is_iterative_dispatch
 
 ROOT = Path(__file__).resolve().parents[2]
 CLUSTERS = ["TP-CI-02", "TP-CI-03", "TP-CI-04", "TP-CI-05", "TP-CI-07"]
@@ -223,6 +224,8 @@ def api(
             if pr_number and not run_matches_pr_context(run, pr_number, base_sha):
                 continue
         elif event == "workflow_dispatch":
+            if is_iterative_dispatch(run):
+                continue  # Draft evidence is never a final aggregate result.
             if candidate_ref and str(run.get("head_branch") or "") != candidate_ref:
                 continue
         else:

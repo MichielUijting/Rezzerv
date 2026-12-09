@@ -19,7 +19,8 @@ import os
 import subprocess
 from pathlib import Path
 
-from version_only_carry_forward import canonical_version_only_delta, load_policy, prior_success_run
+from version_only_carry_forward import canonical_version_only_delta, load_policy
+from draft_incremental_context import verified_event, source_runs, shared_authority_results
 
 SENSITIVE_INCREMENTAL_PATTERNS = (
     "backend/**",
@@ -115,6 +116,8 @@ def select_authority_plan(
     complete_changed: list[str],
     incremental_changed: list[str] | None = None,
     prior_green: bool = False,
+    proven_authorities: set[str] | None = None,
+    forced_authorities: set[str] | None = None,
 ) -> tuple[dict[str, bool], list[str], list[str]]:
     """Return (plan, carried_authorities, unmapped_sensitive_paths)."""
     patterns_by_authority = _authority_patterns(authorities_cfg)
@@ -129,11 +132,17 @@ def select_authority_plan(
         if _matches_any(path, SENSITIVE_INCREMENTAL_PATTERNS)
         and not _matches_any(path, all_patterns)
     ]
+    for name in forced_authorities or ():
+        if name not in complete_plan:
+            raise ValueError(f"unknown_forced_authority:{name}")
+        complete_plan[name] = True
     if complete_unmapped_sensitive:
-        return {name: True for name in authorities_cfg}, [], complete_unmapped_sensitive
+        # Unknown changes make every group relevant to this PR, but they
+        # do not invalidate actual evidence recorded AFTER those changes.
+        complete_plan = {name: True for name in authorities_cfg}
 
     if not prior_green or incremental_changed is None:
-        return complete_plan, [], []
+        return complete_plan, [], complete_unmapped_sensitive
 
     unmapped_sensitive = [
         path
@@ -151,10 +160,65 @@ def select_authority_plan(
             plan[name] = False
             continue
         incremental_match = any(_matches_any(path, patterns) for path in incremental_changed)
-        plan[name] = incremental_match
-        if not incremental_match:
+        proven = proven_authorities is None or name in proven_authorities
+        plan[name] = incremental_match or not proven
+        if not plan[name]:
             carried.append(name)
     return plan, carried, []
+
+
+def cumulative_group_proof(repo, workflow_file, base, before, head, pr, branch,
+                           token, authorities_cfg, *, canonical_version_only=False):
+    """Bounded ancestor scan. A newer red/unknown result blocks older proof.
+
+    An explicitly skipped group may use its own earlier actual success if the
+    complete source->candidate delta leaves its dependency map untouched.
+    """
+    patterns = _authority_patterns(authorities_cfg)
+    all_patterns = [p for values in patterns.values() for p in values]
+    history = _run(["git", "rev-list", "--first-parent", "--max-count=8", before, "^" + base])
+    if history.returncode != 0:
+        return {}, set(patterns)
+    pending = set(patterns)
+    proven = {}
+    force = set()
+    for sha in history.stdout.splitlines():
+        if not pending:
+            break
+        runs = source_runs(repo, workflow_file, sha, pr, base, branch, token,
+                           include_unfinished=True)
+        if runs is None:
+            print(f"SHARED_FULLSTACK_SOURCE_REJECTED={sha}:source_inventory_unavailable")
+            force.update(pending)
+            break  # API failure is not proof of no runs.
+        if not runs:
+            continue
+        run = runs[0]  # never hide a newer red or unfinished attempt
+        results = shared_authority_results(repo, run, token, workflow_file, patterns)
+        if not results:
+            print(f"SHARED_FULLSTACK_SOURCE_REJECTED={sha}:{run['id']}:group_evidence_unavailable")
+            force.update(pending)
+            break
+        delta = _changed_files(sha, head)
+        if canonical_version_only and sha == before and run.get("conclusion") == "success" and delta is not None:
+            # The existing canonical validator proved the exact previous->head
+            # version-only commit; do not treat package.json as a code change.
+            delta = []
+        if delta is None or any(_matches_any(path, SENSITIVE_INCREMENTAL_PATTERNS)
+                                and not _matches_any(path, all_patterns) for path in delta):
+            force.update(pending)
+            break
+        for key in sorted(pending):
+            outcome = results.get(key)
+            if outcome == "skipped":
+                continue
+            if outcome == "success" and not any(_matches_any(path, patterns[key]) for path in delta):
+                proven[key] = {"sha": sha, "run_id": run["id"]}
+            else:
+                force.add(key)
+            # Failure, unknown, or a changed dependency requires fresh proof.
+            pending.remove(key)
+    return proven, force
 
 
 def _workflow_file_from_ref(repo: str) -> str:
@@ -186,7 +250,17 @@ def main() -> int:
         return _fail_open(fallback, f"manifest_invalid:{type(exc).__name__}")
 
     event_name = os.getenv("GITHUB_EVENT_NAME", "").strip()
-    if event_name == "workflow_dispatch":
+    routed = False
+    event = None
+    if event_name == "workflow_dispatch" and args.event and Path(args.event).is_file():
+        try:
+            event = verified_event(os.getenv("GITHUB_REPOSITORY", "").strip(),
+                                   json.loads(Path(args.event).read_text(encoding="utf-8")),
+                                   os.getenv("GITHUB_TOKEN", "").strip())
+            routed = event is not None
+        except Exception:
+            pass
+    if event_name == "workflow_dispatch" and not routed:
         requested = (args.manual_authority or "both").strip().lower()
         if requested == "both":
             return _emit_plan({name: True for name in authorities}, "manual_both")
@@ -195,18 +269,19 @@ def main() -> int:
             return _fail_open(authorities, f"manual_unknown:{requested}")
         return _emit_plan({name: name == selected for name in authorities}, f"manual_{selected}")
 
-    if event_name != "pull_request":
+    if event_name != "pull_request" and not routed:
         return _fail_open(authorities, f"event_{event_name or 'unknown'}")
     if not args.event or not Path(args.event).is_file():
         return _fail_open(authorities, "event_payload_missing")
     try:
-        event = json.loads(Path(args.event).read_text(encoding="utf-8"))
+        if not routed:
+            event = json.loads(Path(args.event).read_text(encoding="utf-8"))
     except Exception as exc:
         return _fail_open(authorities, f"event_payload_invalid:{type(exc).__name__}")
 
     action = str(event.get("action") or "").strip()
     print(f"SHARED_FULLSTACK_ACTION={action or 'unknown'}")
-    if action != "synchronize":
+    if action != "synchronize" or (event.get("pull_request") or {}).get("draft") is not True:
         return _fail_open(authorities, f"action_{action or 'unknown'}_must_run")
 
     pull_request = event.get("pull_request") or {}
@@ -236,7 +311,7 @@ def main() -> int:
         return _emit_plan(complete_plan, "synchronize_complete_candidate_no_previous_head")
 
     incremental_changed = _changed_files(previous_sha, head_sha)
-    if incremental_changed is None:
+    if incremental_changed is None or _run(["git", "merge-base", "--is-ancestor", previous_sha, head_sha]).returncode != 0:
         return _emit_plan(complete_plan, "synchronize_complete_candidate_incremental_diff_unavailable")
     print(f"SHARED_FULLSTACK_INCREMENTAL_BEFORE={previous_sha}")
     print(f"SHARED_FULLSTACK_INCREMENTAL_AFTER={head_sha}")
@@ -247,18 +322,6 @@ def main() -> int:
     repo = os.getenv("GITHUB_REPOSITORY", "").strip()
     token = os.getenv("GITHUB_TOKEN", "").strip()
     workflow_file = _workflow_file_from_ref(repo)
-    prior = None
-    if repo and token and workflow_file and pr_number and branch:
-        prior = prior_success_run(
-            repo,
-            workflow_file,
-            previous_sha,
-            pr_number,
-            base_sha,
-            branch,
-            token,
-        )
-
     # Preserve the stricter canonical version-only proof as the fastest special case.
     try:
         carry = canonical_version_only_delta(
@@ -270,17 +333,30 @@ def main() -> int:
     except Exception as exc:
         print(f"SHARED_FULLSTACK_VERSION_CARRY_FAIL_OPEN={type(exc).__name__}:{exc}")
         carry = {"safe": False}
-    if carry.get("safe") and prior:
-        print(f"SHARED_FULLSTACK_CARRY_FORWARD_SOURCE={previous_sha}")
-        print(f"SHARED_FULLSTACK_CARRY_FORWARD_RUN={prior.get('id')}")
+    proofs, forced = {}, set(authorities)
+    if repo and token and workflow_file and pr_number and branch:
+        proofs, forced = cumulative_group_proof(repo, workflow_file, base_sha, previous_sha,
+                                               head_sha, pr_number, branch, token, authorities_cfg,
+                                               canonical_version_only=carry.get("safe") is True)
+    for name in forced:
+        complete_plan[name] = True
+    proven = set(proofs)
+
+    if carry.get("safe") and proven and all(
+        name in proven and proofs[name]["sha"] == previous_sha
+        for name, required in complete_plan.items() if required
+    ):
+        for name, proof in sorted(proofs.items()):
+            print(f"SHARED_FULLSTACK_GROUP_PROOF={name}:{proof['sha']}:{proof['run_id']}")
         for name, required in complete_plan.items():
             if required:
                 print(f"SHARED_FULLSTACK_CARRIED_AUTHORITY={name}")
         return _emit_plan({name: False for name in authorities}, "canonical_version_only_carry_forward")
 
-    if not prior:
+    if not proven:
         print("SHARED_FULLSTACK_INCREMENTAL_CARRY_FORWARD=false")
-        return _emit_plan(complete_plan, "synchronize_complete_candidate_prior_green_missing")
+        return _emit_plan({name: True for name in authorities},
+                          "synchronize_complete_candidate_prior_green_missing")
 
     try:
         plan, carried, unmapped = select_authority_plan(
@@ -288,6 +364,8 @@ def main() -> int:
             complete_changed,
             incremental_changed,
             prior_green=True,
+            proven_authorities=proven,
+            forced_authorities=forced,
         )
     except Exception as exc:
         return _emit_plan(complete_plan, f"synchronize_complete_candidate_incremental_error_{type(exc).__name__}")
@@ -298,8 +376,9 @@ def main() -> int:
         return _emit_plan(complete_plan, "synchronize_complete_candidate_unmapped_sensitive_delta")
 
     print("SHARED_FULLSTACK_INCREMENTAL_CARRY_FORWARD=true")
-    print(f"SHARED_FULLSTACK_CARRY_FORWARD_SOURCE={previous_sha}")
-    print(f"SHARED_FULLSTACK_CARRY_FORWARD_RUN={prior.get('id')}")
+    for name in carried:
+        proof = proofs[name]
+        print(f"SHARED_FULLSTACK_GROUP_PROOF={name}:{proof['sha']}:{proof['run_id']}")
     for name in carried:
         print(f"SHARED_FULLSTACK_CARRIED_AUTHORITY={name}")
     for name, run in plan.items():

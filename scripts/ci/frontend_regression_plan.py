@@ -22,11 +22,10 @@ import json
 import os
 import re
 import subprocess
-import urllib.error
-import urllib.request
+import shlex
 from pathlib import Path
 
-from version_only_carry_forward import prior_success_run
+from draft_incremental_context import verified_event, source_runs, jobs_for_run, full_frontend_source, _job_log, evidence_error
 
 ROOT = Path(__file__).resolve().parents[2]
 CONTRACT_PATTERN = "frontend/tests/*.contract.mjs"
@@ -97,11 +96,67 @@ def _is_top_level_contract(path: str) -> bool:
     return "/" not in relative and relative.endswith(".contract.mjs")
 
 
+def pr253_spec_paths():
+    """Read the actual explicit Playwright command, not a second file list."""
+    try:
+        package = json.loads((ROOT / "frontend/package.json").read_text(encoding="utf-8"))
+        command = package["scripts"]["test:e2e:frontend-regression"]
+        segments = [shlex.split(part) for part in command.split("&&")]
+        playwright = [part for part in segments if part[:2] == ["playwright", "test"]]
+        if len(playwright) != 1 or not playwright[0][2:]:
+            return None
+        specs = playwright[0][2:]
+        if any(not re.fullmatch(r"tests/e2e/[A-Za-z0-9_.-]+\.spec\.js", spec) for spec in specs):
+            return None
+        if any(not (ROOT / "frontend" / spec).is_file() for spec in specs):
+            return None
+        return {"frontend/" + spec for spec in specs}
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+
+
+def isolated_shared_spec(path):
+    """Only existing, explicitly owned shared-stack specs outside PR253.
+    
+    Native probes run their own drivers/contracts, not these Playwright
+    fullstack entrypoints. Unknown/deleted files or unreadable maps stay broad.
+    """
+    if not re.fullmatch(r"frontend/tests/e2e/[A-Za-z0-9_.-]+\.fullstack\.spec\.js", path):
+        return False
+    if not (ROOT / path).is_file():
+        return False
+    specs = pr253_spec_paths()
+    if specs is None or path in specs:
+        return False
+    try:
+        policy = json.loads((ROOT / "quality/ci/f7_pr_fast_regression_gate.json").read_text(encoding="utf-8"))
+        owners = set()
+        for cluster in policy["clusters"]:
+            manifest = json.loads((ROOT / cluster["manifest"]).read_text(encoding="utf-8"))
+            for group in manifest["authorities"].values():
+                if path in group["paths"]:
+                    owners.add(cluster["id"])
+        return len(owners) == 1
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
+
+
+def safe_failed_spec_repair(changed, failed_specs):
+    """Runtime/shared dependency changes must never be reduced to failed specs."""
+    suite = pr253_spec_paths()
+    failed = {"frontend/" + spec for spec in failed_specs}
+    return bool(suite and failed and failed <= suite and all(
+        path in failed or isolated_shared_spec(path)
+        or any(_matches(path, pattern) for pattern in SAFE_IRRELEVANT_PATTERNS)
+        for path in changed
+    ))
+
+
 def classify_incremental_files(changed: list[str], workflow_patterns: list[str]) -> tuple[str, list[str], str]:
     contracts = sorted(path for path in changed if _is_top_level_contract(path))
     full_matches = [
         path for path in changed
-        if not _is_top_level_contract(path)
+        if not _is_top_level_contract(path) and not isolated_shared_spec(path)
         and any(_matches(path, pattern) for pattern in workflow_patterns)
     ]
     if full_matches:
@@ -109,7 +164,7 @@ def classify_incremental_files(changed: list[str], workflow_patterns: list[str])
 
     unknown = [
         path for path in changed
-        if path not in contracts
+        if path not in contracts and not isolated_shared_spec(path)
         and not any(_matches(path, pattern) for pattern in SAFE_IRRELEVANT_PATTERNS)
     ]
     if unknown:
@@ -119,66 +174,63 @@ def classify_incremental_files(changed: list[str], workflow_patterns: list[str])
     return "reuse", [], "incremental_delta_irrelevant_to_pr253"
 
 
-def _github_json(url: str, token: str) -> object:
-    request = urllib.request.Request(
-        url,
-        headers={
-            "Accept": "application/vnd.github+json",
-            "Authorization": f"Bearer {token}",
-            "X-GitHub-Api-Version": "2022-11-28",
-        },
-    )
-    with urllib.request.urlopen(request, timeout=30) as response:
-        return json.loads(response.read().decode("utf-8"))
+def failed_spec_summary(log):
+    """Only Playwright's final complete failure list, not arbitrary log paths."""
+    lines = []
+    for line in log.splitlines():
+        line = re.sub(r"^\d{4}-\d{2}-\d{2}T\S+Z\s+", "", line)
+        # Playwright's line reporter also emits cursor movement and erase-line
+        # CSI sequences (e.g. ESC[1A ESC[2K), not just SGR colors.
+        lines.append(re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", line).strip())
+    summaries = [(i, int(m.group(1))) for i, line in enumerate(lines)
+                 if (m := re.fullmatch(r"(\d+) failed", line))]
+    if len(summaries) != 1 or any(re.fullmatch(r"\d+ did not run", line) for line in lines):
+        return []
+    i, count = summaries[0]
+    if count <= 0:
+        return []
+    entries = []
+    for line in lines[i+1:]:
+        match = re.match(r"^\[[^]]+\]\s+›\s+(tests/e2e/[A-Za-z0-9_.-]+\.spec\.js):\d+:\d+\s+›", line)
+        if match:
+            entries.append(match.group(1))
+        elif entries and not line:
+            break
+        elif entries:
+            break
+    if len(entries) != count:
+        return []
+    return sorted(set(entries))
 
 
-def _github_text(url: str, token: str) -> str:
-    request = urllib.request.Request(
-        url,
-        headers={
-            "Accept": "application/vnd.github+json",
-            "Authorization": f"Bearer {token}",
-            "X-GitHub-Api-Version": "2022-11-28",
-        },
-    )
-    with urllib.request.urlopen(request, timeout=30) as response:
-        return response.read().decode("utf-8", errors="replace")
-
-
-def prior_failed_e2e_specs(repo: str, workflow_file: str, sha: str, pr_number: str, token: str) -> tuple[dict | None, list[str]]:
+def prior_failed_e2e_specs(repo: str, workflow_file: str, sha: str, pr_number: str, token: str, *, base_sha='', branch='', verified_runs=None) -> tuple[dict | None, list[str]]:
     """Return failed PR253 run plus exact failed Playwright spec paths, or no evidence."""
-    workflow_name = workflow_file.rsplit("/", 1)[-1]
-    url = f"https://api.github.com/repos/{repo}/actions/workflows/{workflow_name}/runs?event=pull_request&head_sha={sha}&per_page=20"
-    try:
-        payload = _github_json(url, token)
-    except (urllib.error.URLError, TimeoutError, ValueError):
-        return None, []
-    runs = payload.get("workflow_runs", []) if isinstance(payload, dict) else []
-    for run in runs:
-        if run.get("status") != "completed" or run.get("conclusion") != "failure":
+    runs = verified_runs if verified_runs is not None else source_runs(
+        repo, workflow_file, sha, pr_number, base_sha, branch, token)
+    for run in (runs or [])[:1]:
+        if run.get("head_sha") != sha or run.get("status") != "completed" or run.get("conclusion") != "failure":
             continue
-        prs = run.get("pull_requests") or []
-        if pr_number and prs and str(prs[0].get("number") or "") != str(pr_number):
-            continue
-        run_id = run.get("id")
-        if not run_id:
-            continue
-        try:
-            jobs_payload = _github_json(f"https://api.github.com/repos/{repo}/actions/runs/{run_id}/jobs?per_page=100", token)
-        except (urllib.error.URLError, TimeoutError, ValueError):
+        jobs = jobs_for_run(repo, run, token)
+        failed_jobs = [job for job in jobs if job.get("conclusion") == "failure"]
+        if len(failed_jobs) != 1:
             continue
         specs: set[str] = set()
-        for job in jobs_payload.get("jobs", []) if isinstance(jobs_payload, dict) else []:
+        for job in failed_jobs:
             if job.get("conclusion") != "failure" or not job.get("id"):
                 continue
-            try:
-                log = _github_text(f"https://api.github.com/repos/{repo}/actions/jobs/{job['id']}/logs", token)
-            except (urllib.error.URLError, TimeoutError, UnicodeError):
+            failed_steps = [step.get("name") for step in job.get("steps") or []
+                            if step.get("conclusion") == "failure"]
+            if not failed_steps or not set(failed_steps) <= {
+                "Run complete frontend regression set",
+                "Rerun only previously failed Playwright specs",
+            }:
                 continue
-            for match in E2E_SPEC_PATTERN.finditer(log):
-                relative = match.group(1)
-                if relative.startswith("tests/e2e/"):
-                    specs.add(relative)
+            try:
+                log = _job_log(repo, job["id"], token)
+            except Exception as exc:
+                print(f"FRONTEND_INCREMENTAL_LOG_FALLBACK={job['id']}:{evidence_error(exc)}")
+                continue
+            specs.update(failed_spec_summary(log))
         if specs:
             return run, sorted(specs)
     return None, []
@@ -211,7 +263,7 @@ def _full(reason: str, evidence_path: str = "") -> int:
 def cmd_workflow(args: argparse.Namespace) -> int:
     event_name = os.getenv("GITHUB_EVENT_NAME", "").strip()
     event_path = Path(args.event)
-    if event_name != "pull_request" or not event_path.is_file():
+    if event_name not in {"pull_request", "workflow_dispatch"} or not event_path.is_file():
         return _full("non_pull_request_or_missing_event", args.evidence)
 
     try:
@@ -219,8 +271,14 @@ def cmd_workflow(args: argparse.Namespace) -> int:
     except Exception as exc:
         return _full(f"event_invalid:{type(exc).__name__}", args.evidence)
 
+    token = os.getenv("GITHUB_TOKEN", "").strip()
+    routed = event_name == "workflow_dispatch"
+    if routed:
+        event = verified_event(args.repo, event, token)
+        if event is None:
+            return _full("unverified_or_manual_dispatch", args.evidence)
     action = str(event.get("action") or "").strip()
-    if action != "synchronize":
+    if action != "synchronize" or (event.get("pull_request") or {}).get("draft") is not True:
         return _full(f"action_{action or 'unknown'}_must_run", args.evidence)
 
     pr = event.get("pull_request") or {}
@@ -251,23 +309,17 @@ def cmd_workflow(args: argparse.Namespace) -> int:
     for path in changed:
         print(f"FRONTEND_INCREMENTAL_CHANGED={path}")
 
-    token = os.getenv("GITHUB_TOKEN", "").strip()
+    runs = source_runs(args.repo, args.workflow_file, before, pr_number, base_sha, branch, token,
+                       include_unfinished=True) or []
     failed_run, failed_e2e = prior_failed_e2e_specs(
-        args.repo, args.workflow_file, before, pr_number, token
+        args.repo, args.workflow_file, before, pr_number, token,
+        base_sha=base_sha, branch=branch, verified_runs=runs,
     ) if token and pr_number else (None, [])
-    if failed_run and failed_e2e:
+    if failed_run and safe_failed_spec_repair(changed, failed_e2e):
         mode, contracts, reason = "e2e", [], "rerun_previous_failed_e2e_specs"
         source_run = failed_run
     else:
-        source_run = prior_success_run(
-            args.repo,
-            args.workflow_file,
-            before,
-            pr_number,
-            base_sha,
-            branch,
-            token,
-        ) if token and pr_number and base_sha and branch else None
+        source_run = full_frontend_source(args.repo, runs[:1], token)
         if not source_run:
             return _full("prior_green_or_targetable_failure_missing", args.evidence)
         mode, contracts, reason = classify_incremental_files(changed, patterns)

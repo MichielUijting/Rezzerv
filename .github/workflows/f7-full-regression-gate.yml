@@ -215,6 +215,15 @@ jobs:
           python scripts/ci/validate_f7_ci_orchestration_gate_map.py | tee f7-gate-map.log
           grep -Fx 'F7_CI_ORCHESTRATION_GATE_MAP_GREEN' f7-gate-map.log
 
+      - name: Report measured candidate CI usage (not an acceptance gate)
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python scripts/ci/report_pr_ci_cycle.py --repo "$GITHUB_REPOSITORY" --branch "$CANDIDATE_REF" --head "$CANDIDATE_SHA" --output ci-cycle-metrics.json
+
       - name: Upload Full Regression aggregate evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -239,5 +248,6 @@ jobs:
             f7-full-bypass.log
             f7-full-regression-evidence.json
             f7-gate-map.log
+            ci-cycle-metrics.json
           if-no-files-found: warn
           retention-days: 14

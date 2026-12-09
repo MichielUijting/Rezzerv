@@ -1,4 +1,5 @@
 name: PR253 full frontend regression
+run-name: ${{ inputs.router_context && format('Draft incremental {0}', inputs.router_context) || 'PR253 full frontend regression' }}
 # draft-ci-router: routed
 
 on:
@@ -14,6 +15,7 @@ on:
       - 'frontend/package-lock.json'
       - 'scripts/ci/version_only_carry_forward.py'
       - 'scripts/ci/frontend_regression_plan.py'
+      - 'scripts/ci/draft_incremental_context.py'
       - 'quality/ci/change_risk_policy.json'
       - 'backend/app/api/**'
       - 'backend/app/services/**'
@@ -24,10 +26,17 @@ on:
       - 'docker-compose.postgresql.yml'
       - '.github/workflows/pr253-full-frontend-regression.yml'
   workflow_dispatch:
+    inputs:
+      router_context:
+        description: Internal Draft router context (validated against GitHub; empty for full/manual proof)
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read
   actions: read
+  pull-requests: read
 
 concurrency:
   group: pr253-full-frontend-regression-${{ github.event.pull_request.number || github.ref }}

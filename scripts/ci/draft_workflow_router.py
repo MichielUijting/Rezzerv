@@ -20,6 +20,9 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+from frontend_regression_plan import isolated_shared_spec
+from native_ci_impact import governance_only
+
 ROUTED_MARKER = "# draft-ci-router: routed"
 WORKFLOW_DIR = Path(".github/workflows")
 CANONICAL_VERSION_FILES = {
@@ -135,7 +138,7 @@ def path_matches(path: str, patterns: list[str]) -> bool:
 
 def routed_workflows() -> list[dict[str, object]]:
     workflows: list[dict[str, object]] = []
-    for path in sorted(WORKFLOW_DIR.glob("*.yml")):
+    for path in sorted([*WORKFLOW_DIR.glob("*.yml"), *WORKFLOW_DIR.glob("*.yaml")]):
         text = path.read_text(encoding="utf-8")
         if ROUTED_MARKER not in text:
             continue
@@ -217,10 +220,28 @@ def runs_for_sha(repo: str, sha: str, token: str) -> list[dict]:
     raise RuntimeError("workflow run inventory exceeds safe pagination limit")
 
 
+def run_matches_workflow(run: dict, workflow: dict) -> bool:
+    if run.get("path") != workflow["path"]:
+        return False
+    if run.get("name") == workflow["name"]:
+        return True
+    # GitHub may expose run-name as the run's name, not the YAML name.
+    from draft_incremental_context import PREFIX, parse_context, is_iterative_dispatch
+    title = str(run.get("display_title") or "")
+    ctx = parse_context(title[len(PREFIX):]) if is_iterative_dispatch(run) else None
+    return bool(ctx and ctx["head"] == run.get("head_sha")
+                and (run.get("actor") or {}).get("login") == "github-actions[bot]")
+
+
 def latest_runs_by_name(repo: str, sha: str, token: str) -> dict[str, dict]:
     latest: dict[str, dict] = {}
+    by_path = {str(w["path"]): w for w in routed_workflows()}
     for run in runs_for_sha(repo, sha, token):
-        name = str(run.get("name") or "")
+        workflow = by_path.get(str(run.get("path") or ""))
+        if workflow and run_matches_workflow(run, workflow):
+            name = str(workflow["name"])
+        else:
+            name = str(run.get("name") or "")
         if name and name not in latest:
             latest[name] = run
     return latest
@@ -238,8 +259,7 @@ def is_obsolete_router_run(run: dict, *, repo: str, branch: str, old_sha: str,
         and run.get("event") == "workflow_dispatch"
         and (run.get("actor") or {}).get("login") == "github-actions[bot]"
         and run.get("status") in ACTIVE_STATUSES
-        and run.get("path") == workflow["path"]
-        and run.get("name") == workflow["name"]
+        and run_matches_workflow(run, workflow)
         and isinstance(run.get("id"), int)
     )
 
@@ -265,9 +285,9 @@ def cancel_superseded(repo: str, token: str, number: int, branch: str, old_sha: 
     open_prs = api_json(repo, f"pulls?{query}", token)
     if not isinstance(open_prs, list) or len(open_prs) != 1 or open_prs[0].get("number") != number:
         return []
-    candidates = {str(item["name"]): item for item in routed_workflows()}
+    candidates = {str(item["path"]): item for item in routed_workflows()}
     old_runs = [run for run in runs_for_sha(repo, old_sha, token)
-                if (workflow := candidates.get(str(run.get("name") or "")))
+                if (workflow := candidates.get(str(run.get("path") or "")))
                 and is_obsolete_router_run(run, repo=repo, branch=branch,
                     old_sha=old_sha, new_sha=new_sha, workflow=workflow)]
     if not old_runs:
@@ -275,7 +295,7 @@ def cancel_superseded(repo: str, token: str, number: int, branch: str, old_sha: 
     # GitHub dispatch is asynchronous. Wait only for replacement evidence for
     # eligible obsolete runs; timeout preserves the old run, never cancels blind.
     replacements = {}
-    wanted = {str(run["name"]) for run in old_runs}
+    wanted = {str(candidates[run["path"]]["name"]) for run in old_runs}
     for attempt in range(7):
         if not current_draft(repo, token, number, branch, new_sha):
             return []
@@ -285,8 +305,8 @@ def cancel_superseded(repo: str, token: str, number: int, branch: str, old_sha: 
         time.sleep(5)
     cancelled = []
     for run in old_runs:
-        name = str(run.get("name") or "")
-        workflow = candidates.get(name)
+        workflow = candidates.get(str(run.get("path") or ""))
+        name = str(workflow["name"]) if workflow else ""
         replacement = replacements.get(name, {})
         if not workflow or not is_obsolete_router_run(run, repo=repo, branch=branch,
                 old_sha=old_sha, new_sha=new_sha, workflow=workflow):
@@ -311,8 +331,7 @@ def cancel_superseded(repo: str, token: str, number: int, branch: str, old_sha: 
         live = api_json(repo, f"actions/runs/{replacement_id}", token)
         if (live.get("head_sha") != new_sha or live.get("head_branch") != branch
                 or (live.get("head_repository") or {}).get("full_name") != repo
-                or live.get("path") != workflow["path"]
-                or live.get("name") != name
+                or not run_matches_workflow(live, workflow)
                 or not (live.get("status") in ACTIVE_STATUSES
                         or (live.get("status") == "completed" and live.get("conclusion") == "success"))):
             continue
@@ -348,6 +367,41 @@ def cancel_superseded(repo: str, token: str, number: int, branch: str, old_sha: 
 # Native iOS probe does not use Android retailer bridges or desktop-only
 # article administration. These reviewed paths remain covered by their own
 # frontend/backend authorities and by the full Ready path contract.
+# A router implementation change is exercised by the mandatory router and
+# incremental-planner contracts. It changes neither native binary nor runtime.
+# Preserve native Ready triggers; never exclude unknown application paths.
+NATIVE_WORKFLOWS = frozenset({"ios-inhuis-feasibility.yml", "android-inhuis-testapp.yml"})
+PLATFORM_ACCEPTANCE_MARKER = "DRAFT_PLATFORM_ACCEPTED_SHA"
+
+
+def platform_accepted(body, head):
+    """Functional PO acceptance is an explicit, exact-candidate PR record."""
+    if not re.fullmatch(r"[0-9a-f]{40}", head or ""):
+        return False
+    markers = re.findall(r"(?m)^[ \t]*DRAFT_PLATFORM_ACCEPTED_SHA:[^\n]*", body or "")
+    return len(markers) == 1 and markers[0].strip() == f"{PLATFORM_ACCEPTANCE_MARKER}: {head}"
+
+
+def current_platform_acceptance(repo, token, number, branch, base, head):
+    if not number:
+        return False
+    pr = api_json(repo, f"pulls/{number}", token)
+    return bool(pr.get("state") == "open" and pr.get("draft") is True
+                and pr.get("number") == number
+                and (pr.get("head") or {}).get("sha") == head
+                and (pr.get("head") or {}).get("ref") == branch
+                and ((pr.get("head") or {}).get("repo") or {}).get("full_name") == repo
+                and (pr.get("base") or {}).get("sha") == base
+                and (pr.get("base") or {}).get("ref") == "main"
+                and ((pr.get("base") or {}).get("repo") or {}).get("full_name") == repo
+                and platform_accepted(pr.get("body"), head))
+
+
+NATIVE_ORCHESTRATION_ONLY = (
+    "scripts/ci/draft_workflow_router.py",
+    "quality/ci/draft_ci_workflow_inventory.json",
+)
+
 IOS_DRAFT_EXCLUDED = (
     "frontend/src/features/storeConnections/**",
     "frontend/tests/*lidl*contract.mjs",
@@ -361,6 +415,13 @@ IOS_DRAFT_EXCLUDED = (
 def platform_path_matches(workflow, path, *, draft):
     if not path_matches(path, list(workflow["paths"])):
         return False
+    if draft and workflow["file"] in {"pr253-full-frontend-regression.yml",
+                                      "ios-inhuis-feasibility.yml", "android-inhuis-testapp.yml"}:
+        if isolated_shared_spec(path):
+            return False
+    if workflow["file"] in NATIVE_WORKFLOWS:
+        if path in NATIVE_ORCHESTRATION_ONLY:
+            return False
     if draft and workflow["file"] == "ios-inhuis-feasibility.yml":
         return not any(path_matches(path, [pattern]) for pattern in IOS_DRAFT_EXCLUDED)
     return True
@@ -375,11 +436,15 @@ def build_plan(
     base_sha: str,
     before_sha: str,
     head_sha: str,
+    accepted_platform: bool = False,
 ) -> dict:
     workflows = routed_workflows()
     by_name = {str(item["name"]): item for item in workflows}
 
-    if action == "synchronize" and draft and before_sha and before_sha != "0" * 40:
+    if action == "edited" and not (draft and accepted_platform):
+        comparison_base = head_sha
+        comparison_mode = "no-delta"
+    elif action == "synchronize" and draft and before_sha and before_sha != "0" * 40:
         comparison_base = before_sha
         comparison_mode = "latest-delta"
     elif action == "converted_to_draft":
@@ -399,6 +464,7 @@ def build_plan(
                 selected[str(workflow["name"])] = workflow
 
     previous_failed: list[str] = []
+    previous_runs = {}
     if action == "synchronize" and before_sha and before_sha != "0" * 40:
         previous_runs = latest_runs_by_name(repo, before_sha, token)
         for name, run in previous_runs.items():
@@ -421,6 +487,37 @@ def build_plan(
                 ):
                     selected[str(workflow["name"])] = workflow
 
+    # Functional Draft is a scheduling phase, never a successful native test.
+    # On phase release use the full PR path contract, not just the last repair.
+    deferred_native = []
+    native_not_applicable = set()
+    full_delta = changed_files(base_sha, head_sha)
+    if governance_only(full_delta, base_sha, head_sha):
+        for workflow in workflows:
+            if workflow["file"] in NATIVE_WORKFLOWS:
+                name = str(workflow["name"])
+                native_not_applicable.add(name)
+                selected.pop(name, None)
+    if draft and (action != "edited" or accepted_platform):
+        for workflow in workflows:
+            if workflow["file"] not in NATIVE_WORKFLOWS:
+                continue
+            name = str(workflow["name"])
+            if name in native_not_applicable:
+                continue
+            applicable = name in selected or any(
+                platform_path_matches(workflow, path, draft=False) for path in full_delta
+            )
+            if applicable and accepted_platform:
+                selected[name] = workflow
+            elif applicable:
+                prior = previous_runs.get(name, {})
+                deferred_native.append({"name": name, "file": workflow["file"],
+                                        "reason": "functional_po_acceptance_pending",
+                                        "previous_run_id": prior.get("id"),
+                                        "previous_conclusion": prior.get("conclusion")})
+                selected.pop(name, None)
+
     current_runs = latest_runs_by_name(repo, head_sha, token)
     dispatch_targets: list[dict] = []
     skipped_existing: list[dict] = []
@@ -434,6 +531,7 @@ def build_plan(
             skipped_existing.append(
                 {
                     "name": name,
+                    "file": workflow["file"],
                     "run_id": existing.get("id"),
                     "status": existing.get("status"),
                     "conclusion": existing.get("conclusion"),
@@ -442,8 +540,36 @@ def build_plan(
             continue
         dispatch_targets.append(workflow)
 
+    # A decision is not green evidence. Record every centrally routed workflow,
+    # including nonselected ones and the actual reason for a retry.
+    deferred = {item["name"]: item for item in deferred_native}
+    reused = {item["name"]: item for item in skipped_existing}
+    decisions = []
+    for workflow in sorted(workflows, key=lambda x: x["file"]):
+        name = str(workflow["name"])
+        if name in native_not_applicable:
+            decision, reason = "not_applicable", "complete_delta_reviewed_ci_governance_only"
+        elif name in deferred:
+            decision, reason = "deferred", deferred[name]["reason"]
+        elif name in reused:
+            decision, reason = "existing", "exact_head_run_" + str(reused[name]["status"])
+        elif name in selected:
+            decision = "planned"
+            reason = ("previous_failed_or_active" if name in previous_failed else
+                      "platform_acceptance_full_pr" if accepted_platform and workflow["file"] in NATIVE_WORKFLOWS
+                      else "matching_dependency")
+        else:
+            decision = "not_selected"
+            reason = ("canonical_version_only" if version_only_delta else
+                      "no_matching_latest_dependency_or_previous_failure")
+        decisions.append({"file": workflow["file"], "name": name, "decision": decision, "reason": reason,
+                          "previous_run_id": (previous_runs.get(name) or {}).get("id"),
+                          "previous_conclusion": (previous_runs.get(name) or {}).get("conclusion")})
     return {
         "schema_version": 1,
+        "workflow_decisions": decisions,
+        "dispatch_confirmed": [],
+        "live_reuse_confirmed": [],
         "action": action,
         "draft": draft,
         "comparison_mode": comparison_mode,
@@ -451,7 +577,9 @@ def build_plan(
         "head_sha": head_sha,
         "changed_files": files,
         "canonical_version_only_delta": version_only_delta,
-        "previous_failed_workflows": sorted(previous_failed),
+        "previous_failed_workflows": sorted(name for name in previous_failed if name in selected),
+        "draft_phase": ("platform" if accepted_platform else "functional") if draft else "final",
+        "deferred_native": deferred_native,
         "selected_workflows": [str(item["name"]) for item in dispatch_targets],
         "dispatch_targets": dispatch_targets,
         "skipped_existing": skipped_existing,
@@ -539,6 +667,17 @@ jobs:
     assert plan["comparison_mode"] == "latest-delta"
     assert set(plan["selected_workflows"]) == {"changed", "red", "active"}, plan
     assert [item["name"] for item in plan["skipped_existing"]] == ["duplicate"], plan
+    # Real API returns the dynamic run title in both name and display_title.
+    from draft_incremental_context import PREFIX, encode_context
+    sha = "a" * 40
+    marker = PREFIX + encode_context(746, "b" * 40, "c" * 40, sha, 123)
+    marked = dict(run, name=marker, display_title=marker, head_sha=sha)
+    assert run_matches_workflow(marked, workflow)
+    assert not run_matches_workflow(dict(marked, path="other"), workflow)
+    assert not run_matches_workflow(dict(marked, actor={"login": "human"}), workflow)
+    with patch.object(module, "routed_workflows", return_value=[workflow]), \
+         patch.object(module, "runs_for_sha", return_value=[marked]):
+        assert latest_runs_by_name("owner/repo", sha, "test") == {"Demo": marked}
     replacement = dict(run, head_sha="new", id=456)
     with patch.object(module, "current_draft", return_value=True), \
          patch.object(module, "routed_workflows", return_value=[workflow]), \
@@ -640,8 +779,83 @@ jobs:
     for path in ("frontend/src/features/unknown/New.jsx", "backend/app/api/router.py",
                  "packaging/ios-inhuis-probe/app.mjs"):
         assert platform_path_matches(ios, path, draft=True)
+    kassa_spec = "frontend/tests/e2e/f6-kassa-review-controlled-5xx.fullstack.spec.js"
+    pr253 = fixture("pr253-full-frontend-regression", ["frontend/tests/e2e/**"])
+    for workflow in (ios, pr253, dict(android, paths=["frontend/**"])):
+        assert not platform_path_matches(workflow, kassa_spec, draft=True)
+        assert platform_path_matches(workflow, kassa_spec, draft=False)
+        assert platform_path_matches(workflow, "frontend/tests/e2e/unknown.fullstack.spec.js", draft=True)
+        assert platform_path_matches(workflow, "frontend/tests/e2e/store-import-progress.frontend-regression.spec.js", draft=True)
     assert not platform_path_matches(android, "packaging/ios-inhuis-probe/app.mjs", draft=True)
     assert platform_path_matches(android, "frontend/src/features/storeConnections/StoreConnectionsPage.jsx", draft=True)
+    for workflow in (ios, android):
+        platform_ci = dict(workflow, paths=[*workflow["paths"], *NATIVE_ORCHESTRATION_ONLY])
+        for path in NATIVE_ORCHESTRATION_ONLY:
+            assert not platform_path_matches(platform_ci, path, draft=True)
+            assert not platform_path_matches(platform_ci, path, draft=False)
+    # Exact phase marker: no wildcard or carry after a push.
+    approved_sha = "e" * 40
+    marker = f"DRAFT_PLATFORM_ACCEPTED_SHA: {approved_sha}"
+    assert platform_accepted(marker, approved_sha)
+    assert not platform_accepted(marker, "f" * 40)
+    assert not platform_accepted(marker + "\n" + marker, approved_sha)
+    assert not platform_accepted("prefix " + marker, approved_sha)
+    assert not platform_accepted("", approved_sha)
+    live = {"number": 123, "state": "open", "draft": True, "body": marker,
+            "head": {"sha": approved_sha, "ref": "task", "repo": {"full_name": "owner/repo"}},
+            "base": {"sha": "a"*40, "ref": "main", "repo": {"full_name": "owner/repo"}}}
+    with patch.object(module, "api_json", return_value=live):
+        assert current_platform_acceptance("owner/repo", "test", 123, "task", "a"*40, approved_sha)
+        assert not current_platform_acceptance("owner/repo", "test", 123, "task", "b"*40, approved_sha)
+        assert not current_platform_acceptance("owner/repo", "test", 123, "task", "a"*40, "f"*40)
+
+    functional = fixture("functional", ["backend/**"])
+    native_inventory = [functional, dict(ios, paths=["backend/**"]), dict(android, paths=["backend/**"])]
+    old_native = {ios["name"]: {"status": "completed", "conclusion": "failure", "id": 41},
+                  android["name"]: {"status": "in_progress", "id": 42}}
+    for approval in (False, True):
+        with patch.object(module, "routed_workflows", return_value=native_inventory), \
+             patch.object(module, "changed_files", return_value=["backend/app/api/router.py"]), \
+             patch.object(module, "latest_runs_by_name", side_effect=[old_native, {}]):
+            phase = build_plan(repo="owner/repo", token="test", action="synchronize",
+                               draft=True, base_sha="base", before_sha="old", head_sha="new",
+                               accepted_platform=approval)
+        expected = {functional["name"], ios["name"], android["name"]} if approval else {functional["name"]}
+        assert set(phase["selected_workflows"]) == expected, phase
+        assert set(x["name"] for x in phase["deferred_native"]) == (
+            set() if approval else {ios["name"], android["name"]})
+        if not approval:
+            assert {x["previous_run_id"] for x in phase["deferred_native"]} == {41, 42}
+    # Governance-only candidates do not resurrect unrelated native failure.
+    with patch.object(module, "routed_workflows", return_value=native_inventory), \
+         patch.object(module, "changed_files", return_value=["scripts/ci/draft_workflow_router.py"]), \
+         patch.object(module, "latest_runs_by_name", side_effect=[old_native, {}]):
+        phase = build_plan(repo="owner/repo", token="test", action="synchronize",
+                           draft=True, base_sha="base", before_sha="old", head_sha="new")
+        assert not phase["deferred_native"] and not phase["selected_workflows"]
+        assert sum(d["decision"] == "not_applicable" for d in phase["workflow_decisions"]) == 2
+    # Approval after several commits, and unchanged non-Draft coverage.
+    for draft, approval, action in ((True, True, "edited"), (False, False, "synchronize"),
+                                    (True, False, "edited")):
+        with patch.object(module, "routed_workflows", return_value=native_inventory), \
+             patch.object(module, "changed_files", side_effect=lambda before, after: [] if before == after else ["backend/app/api/router.py"]), \
+             patch.object(module, "latest_runs_by_name", return_value={}):
+            phase = build_plan(repo="owner/repo", token="test", action=action,
+                               draft=draft, base_sha="base", before_sha="old", head_sha="new",
+                               accepted_platform=approval)
+        assert set(phase["selected_workflows"]) == (
+            {functional["name"], ios["name"], android["name"]} if approval or not draft else set())
+    from types import SimpleNamespace
+    args = SimpleNamespace(action="synchronize", pr_number=123, base_sha="a"*40,
+                           before_sha="b"*40, head_sha="c"*40)
+    with patch.dict(os.environ, {"GITHUB_RUN_ID": "42"}):
+        context = incremental_dispatch_inputs("pr253-full-frontend-regression.yml", args, True)
+        assert context.get("router_context", "").split(":") == ["123", "a"*40, "b"*40, "c"*40, "42"]
+        assert incremental_dispatch_inputs("tp-ci-04-inventory-shared-stack-postgresql-validation.yml", args, True) == context
+        assert incremental_dispatch_inputs("pr253-full-frontend-regression.yml", args, False) == {}
+        assert incremental_dispatch_inputs("ios-inhuis-feasibility.yml", args, True) == {}
+        args.action = "opened"
+        assert incremental_dispatch_inputs("pr253-full-frontend-regression.yml", args, True)["router_context"].split(":")[2] == "a"*40
     exact = {"head_sha": "new", "head_branch": "task", "status": "completed", "conclusion": "success"}
     native = {"file": "ios-inhuis-feasibility.yml", "name": "Inhuis iOS isolated feasibility"}
     native_only = {"dispatch_targets": [native], "skipped_existing": []}
@@ -698,9 +912,11 @@ NATIVE_DIRECT_PREREQUISITES = (
 def platform_prerequisite_names(plan, native):
     names = set(NATIVE_DIRECT_PREREQUISITES)
     names.update(str(x["name"]) for x in plan["dispatch_targets"]
-                 if x["file"] != native["file"])
+                 if x["file"] != native["file"] and not (
+                     native["file"] == "android-inhuis-testapp.yml" and x["file"] in NATIVE_WORKFLOWS))
     names.update(str(x["name"]) for x in plan["skipped_existing"]
-                 if x["name"] != native["name"])
+                 if x["name"] != native["name"] and not (
+                     native["file"] == "android-inhuis-testapp.yml" and x.get("file") in NATIVE_WORKFLOWS))
     return sorted(names)
 
 
@@ -725,6 +941,20 @@ def wait_for_platform_prerequisites(repo, token, sha, branch, number, names):
         if attempt != 89:
             time.sleep(10)
     return False
+
+
+# Only planners that explicitly accept the verified context receive it.
+def incremental_dispatch_inputs(file_name, args, draft):
+    from draft_incremental_context import encode_context
+    if not (draft and args.pr_number and args.action in {"synchronize", "opened", "reopened"}):
+        return {}
+    if not (file_name == "pr253-full-frontend-regression.yml"
+            or re.fullmatch(r"tp-ci-0[23457]-.+-shared-stack-postgresql-validation\.yml", file_name)):
+        return {}
+    before = args.before_sha if args.action == "synchronize" else args.base_sha
+    value = encode_context(args.pr_number, args.base_sha, before,
+                           args.head_sha, os.getenv("GITHUB_RUN_ID", ""))
+    return {"router_context": value} if value else {}
 
 
 def main() -> int:
@@ -753,6 +983,12 @@ def main() -> int:
         raise RuntimeError("GITHUB_TOKEN ontbreekt")
 
     draft = str(args.draft).strip().lower() == "true"
+    accepted = draft and current_platform_acceptance(args.repo, token, args.pr_number,
+                                                      args.head_ref, args.base_sha, args.head_sha)
+    if args.action == "edited" and not accepted:
+        print("ROUTER_PLATFORM_RELEASE_NOT_REQUESTED")
+        print("DRAFT_CI_ROUTER_GREEN")
+        return 0
     plan = build_plan(
         repo=args.repo,
         token=token,
@@ -761,6 +997,7 @@ def main() -> int:
         base_sha=args.base_sha,
         before_sha=args.before_sha,
         head_sha=args.head_sha,
+        accepted_platform=accepted,
     )
     Path(args.evidence).write_text(json.dumps(plan, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
@@ -768,38 +1005,55 @@ def main() -> int:
     print(f"ROUTER_CHANGED_FILE_COUNT={len(plan['changed_files'])}")
     print(f"ROUTER_CANONICAL_VERSION_ONLY_DELTA={'true' if plan['canonical_version_only_delta'] else 'false'}")
     print(f"ROUTER_ROUTED_WORKFLOW_COUNT={plan['routed_workflow_count']}")
+    print(f"ROUTER_DRAFT_PHASE={plan['draft_phase']}")
+    for item in plan["deferred_native"]:
+        print(f"ROUTER_NATIVE_DEFERRED={item['file']}:{item['reason']}:prior={item['previous_conclusion']}")
     print(f"ROUTER_TARGET_COUNT={len(plan['dispatch_targets'])}")
     for item in plan["dispatch_targets"]:
         print(f"ROUTER_TARGET={item['file']}")
     for item in plan["skipped_existing"]:
         print(f"ROUTER_REUSE_EXISTING={item['name']}:{item['status']}:{item.get('conclusion')}")
 
-    # Dispatch cheap/relevant authorities first. Native iOS is released only
-    # after the exact same candidate has passed all selected prerequisites.
-    # No waiting on another branch or PR. A blocked candidate remains red.
-    targets = sorted(plan["dispatch_targets"], key=lambda item: item["file"] == "ios-inhuis-feasibility.yml")
+    # Dispatch functional authorities first, then Android, then iOS.
+    # Both native platforms require PO acceptance and same-SHA prerequisites.
+    targets = sorted(plan["dispatch_targets"], key=lambda item: {
+        "android-inhuis-testapp.yml": 1, "ios-inhuis-feasibility.yml": 2
+    }.get(item["file"], 0))
     for item in targets:
-        if draft and item["file"] == "ios-inhuis-feasibility.yml":
+        if draft and item["file"] in NATIVE_WORKFLOWS:
+            if not current_platform_acceptance(args.repo, token, args.pr_number,
+                    args.head_ref, args.base_sha, args.head_sha):
+                raise RuntimeError("Native platform withheld: exact-candidate PO acceptance missing")
             prerequisites = platform_prerequisite_names(plan, item)
             print("ROUTER_NATIVE_PREREQUISITES=" + ",".join(prerequisites))
             if not wait_for_platform_prerequisites(args.repo, token, args.head_sha,
                     args.head_ref, args.pr_number, prerequisites):
-                print("ROUTER_NATIVE_BLOCKED=ios-inhuis-feasibility.yml")
-                raise RuntimeError("Native iOS withheld: relevant exact-candidate prerequisite failed or remains unproven")
+                print("ROUTER_NATIVE_BLOCKED=" + item["file"])
+                raise RuntimeError("Native platform withheld: relevant exact-candidate prerequisite failed or remains unproven")
+            if not current_platform_acceptance(args.repo, token, args.pr_number,
+                    args.head_ref, args.base_sha, args.head_sha):
+                raise RuntimeError("Native platform withheld: PO acceptance changed while waiting")
         if draft and args.pr_number and not current_draft(args.repo, token, args.pr_number, args.head_ref, args.head_sha):
             raise RuntimeError("Draft candidate changed before dispatch")
         existing = latest_runs_by_name(args.repo, args.head_sha, token).get(str(item["name"]), {})
         if existing.get("status") in ACTIVE_STATUSES or existing.get("conclusion") == "success":
+            plan["live_reuse_confirmed"].append({"file": item["file"], "run_id": existing.get("id"),
+                                                 "status": existing.get("status"), "conclusion": existing.get("conclusion")})
+            Path(args.evidence).write_text(json.dumps(plan, indent=2, sort_keys=True) + "\n", encoding="utf-8")
             print(f"ROUTER_REUSE_LIVE={item['file']}")
             continue
         file_name = str(item["file"])
+        inputs = incremental_dispatch_inputs(file_name, args, draft)
+        if file_name == "ios-inhuis-feasibility.yml" and draft and args.pr_number:
+            inputs = {"router_draft": "true", "router_pr": str(args.pr_number)}
         api_post(
             args.repo,
             f"actions/workflows/{urllib.parse.quote(file_name)}/dispatches",
             token,
-            {"ref": args.head_ref, **({"inputs": {"router_draft": "true", "router_pr": str(args.pr_number)}}
-                if file_name == "ios-inhuis-feasibility.yml" and draft and args.pr_number else {})},
+            {"ref": args.head_ref, **({"inputs": inputs} if inputs else {})},
         )
+        plan["dispatch_confirmed"].append(file_name)
+        Path(args.evidence).write_text(json.dumps(plan, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         print(f"ROUTER_DISPATCHED={file_name}")
 
     if draft and args.action == "synchronize" and args.pr_number:

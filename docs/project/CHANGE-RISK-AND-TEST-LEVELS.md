@@ -31,6 +31,11 @@ definitieve niveau is altijd het hoogste van:
 
 **Automatisch afschalen is verboden.** Onbekende paden classificeren als L.
 
+Fasegebonden native planning tijdens Draft (functionele ontwikkeling, daarna
+expliciete kandidaatgebonden functionele PO-acceptatie en platformvalidatie)
+verandert het risiconiveau of de definitieve verplichte gates niet. Een
+uitgestelde native authority is openstaand/onbewezen, nooit groen.
+
 ## S — Small/Fast
 
 Voor documentatie en aantoonbaar laag-risico metadata.
@@ -95,7 +100,7 @@ Voor workflows die expliciet door de centrale Draft-router zijn gemarkeerd geldt
 - het bestaande `pull_request.paths`-contract van de workflow is de dependency-map;
 - een eerdere rode run wordt in de eerstvolgende repair-cyclus opnieuw geselecteerd;
 - dezelfde SHA krijgt geen dubbele run wanneer geldige queued/running/groene evidence al bestaat;
-- Ready/finale kandidaat valt terug op de volledige bestaande PR-pathselectie;
+- Ready/finale kandidaat valt terug op de volledige toepasselijke PR-pathselectie; de native impactjob sluit uitsluitend aantoonbaar governance-only delta uit van dure native uitvoering, zonder testbewijs te claimen; handmatige platformvalidatie blijft volledig;
 - deze schedulingoptimalisatie kan het definitieve S/M/L-niveau nooit verlagen en kan F7 Full exact-candidate nooit vervangen.
 
 Niet-gerouteerde onafhankelijke CI blijft rechtstreeks gelden. Het systeem optimaliseert daarmee scheduling zonder een authority stil te verwijderen.

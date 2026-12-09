@@ -195,6 +195,134 @@ De machineleesbare policy staat in
 `scripts/ci/shared_fullstack_plan.py` en
 `scripts/ci/frontend_regression_plan.py`.
 
+### Gecontroleerde overdracht van Draft-router naar bestaande planners
+
+De Draft-router draagt voor PR253 en de vijf TP-CI shared workflows
+een expliciete kandidaatcontext over, ook bij het openen van een Draft.
+Bij de eerste run ontbreekt eerder bewijs en wordt breed getest. De planner controleert de
+live Draft-PR, repository, branch, base/head-SHA, checkout, GitHub Actions-actor
+en oorspronkelijke routerrun. De vorige SHA moet een ancestor zijn.
+Ontbrekende, handmatige, gewijzigde of ongeldige context draait breed.
+De eerdere planners blijven de enige impactautoriteiten. Een groen
+workflowresultaat is niet automatisch bewijs voor een overgeslagen deeltest:
+uitsluitend werkelijk uitgevoerde geslaagde deeltests tellen als bronbewijs.
+Bij een rode shared-stack-run is de bestaande eindcontrole met de werkelijke
+step-outcomes leidend (niet de door continue-on-error gewijzigde conclusie).
+De vijf planners vergelijken maximaal acht voorgaande commits op dezelfde
+PR/base/branch met de actuele kandidaat. Een nieuwer rood/onbewezen resultaat
+blokkeert ouder bewijs; een expliciet overgeslagen groep mag een eerder
+werkelijk groen resultaat behouden mits geen afhankelijkheid is veranderd.
+Ontbrekende of tegenstrijdige logregels laten de betreffende groepen opnieuw
+draaien. PR253 herhaalt alleen specs uit een complete, eenduidige Playwright
+foutsummary; ontbrekende bestanden, onvolledige lijsten of infrastructuurfouten
+vallen terug op volledige uitvoering. Deze optimalisaties zijn uitsluitend
+iteratief; de bestaande F7-drempels en testinhoud worden niet aangepast.
+
+Praktijkmeting PR746 (9 december 2026): de volledige TP-CI-04-run
+48305357473 op 03d84e6 gebruikte 460 s functionele runner plus 16 s
+planner. De gerichte run 48325459869 op a3b76a1 gebruikte 241 s
+runner plus 20 s planner; beide P0-groepen aantoonbaar overgeslagen,
+F6 Voorraad opnieuw groen. De historische auditproef is daarna exact
+hersteld op 4e590f7; de formele F6-controle 48328935134 is groen.
+De bron- en proefkandidaten verschilden in wijzigingsomvang; geen algemene
+tijdsgarantie. TP-CI-07 draaide bij deze proef volledig vanwege de
+onbekende impact van het historische auditbestand. Die veilige fallback
+blijft behouden. De echte Playwright-foutsummary uit PR745 run
+48188539182 is als regressiefixture opgenomen, uitsluitend om de
+parser te valideren; bewijs uit een andere PR is nooit carry-forwardbewijs.
+De vijf shared workflows worden tevens op hun daadwerkelijke
+step-ID/uitkomstalias en het red-resultaatpad getest. Een echte
+gerichte herstelrun op een rode shared kandidaat blijft apart te bewijzen.
+
+Praktijkdiagnose PR746: run 48354367527 reproduceerde op de historische
+rode Kassa-run 48337408918 de HTTP 401 na een cross-origin redirect met
+autorisatieheader (synthetisch token); zonder die header bleef P0-bron
+48332429204 behouden en was alleen F6 verplicht. De gedeelde jobloglezer
+gebruikt HTTPS, geeft geen credentials door naar externe opslag en meldt
+een gesaneerde foutcode; ontbrekend bewijs blijft fail-closed. PR253 en de
+native Draft-router sluiten uitsluitend bestaande, expliciet in één
+shared-stack manifest opgenomen zelfstandige fullstack-specs buiten de
+werkelijke PR253-Playwrightlijst uit. Bij onbekende paden of onleesbare
+lijsten blijft de brede selectie behouden. Ready-contracten blijven gelijk.
+Een rode PR253-run mag alleen gericht worden herhaald als de volledige
+laatste delta uitsluitend de gefaalde specs of aantoonbaar irrelevante
+paden raakt; gedeelde runtimewijzigingen vereisen een volledige run.
+
+Een wijziging uitsluitend aan de centrale Draft-router of zijn inventaris
+activeert tijdens Draft geen nieuwe native build; de verplichte goedkope
+router- en plannerchecks blijven per SHA draaien. De volledige native
+Ready-pathcontracten en eerder rode/actieve native authorities blijven intact.
+Onbekende gedeelde frontend-/backend-runtime-impact blijft fail-closed.
+
+### Fasegebonden native validatie (PO-besluit PR746)
+
+Standaard is een Draft-PR in de functionele fase: bonimport, huishoudflow,
+artikelidentiteit, voorraad en andere functionele tests worden eerst
+ontwikkeld en praktisch geaccepteerd. De router stelt Android/iOS uit,
+ook als een vorige native run rood of actief was, en vermeldt uitstel
+expliciet in het routerbewijs. Uitstel is geen groen bewijs. Na expliciete
+functionele PO-acceptatie wordt in de PR-body exact één regel
+`DRAFT_PLATFORM_ACCEPTED_SHA: <volledige head-SHA>` vastgelegd. De router
+reageert op de body-edit, controleert de live Draft/PR/base/branch/head en
+selecteert toepasselijke platformen op de volledige PR-delta. Een nieuwe
+commit trekt deze vrijgave in; vóór daadwerkelijke native dispatch wordt
+dezelfde acceptatie opnieuw gecontroleerd. De geselecteerde goedkope
+authorities moeten op dezelfde SHA groen zijn; Android gaat vooraf aan
+iOS als beide relevant zijn. Handmatige native diagnose blijft apart
+mogelijk. Ready, handmatige finale platformvalidatie, F7 en merge/release
+voorwaarden zijn niet gewijzigd.
+
+### Native impact bij Ready en Draft (PO-correctie PR746)
+Een wijziging aan uitsluitend bekende CI-governance-/planningsbestanden is
+geen native runtimewijziging. De gedeelde `scripts/ci/native_ci_impact.py`
+beslist op de volledige, exacte base/head-delta (ook bij Ready). De
+oorspronkelijke native workflowtriggers blijven veiligheidsnet; een goedkope
+impactjob en uitvoerbare architectuurcontrole gaan vooraf aan dure jobs.
+Alleen expliciet geregistreerde governancepaden en de exact herkenbare
+mechanische invoeging van de impactadapter (zonder verandering aan de
+oorspronkelijke native uitvoering) kunnen niet van toepassing zijn.
+Onbekende, gemengde of native uitvoerings-/runtimewijzigingen behouden
+volledige toepasselijke Ready-dekking. Handmatige dispatch blijft volledig;
+Draft-dispatch behoudt zijn eigen bewezen selectieve groepsroute. Een
+governance-only kandidaat herstart geen oude, niet-toepasselijke native
+fout; uitstel bij echte platformimpact blijft openstaand. Niet van toepassing
+is nooit groen native testbewijs of een APK. F7-02 valideert de adapter en
+de bestaande native bronarchitectuur onafhankelijk, F7 Full blijft ongewijzigd.
+
+### Repositorybrede CI-testprincipes en meetrapportage
+
+De bestaande inventaris (194 workflows bij PR746) bevat nu één expliciet
+uitvoeringsprofiel per workflow. De vijf shared clusters (16 authorities),
+PR253 en iOS hebben eigen granulariteit; Android behoudt een ondeelbare
+APK-/securityketen. Overige gerouteerde workflows hebben veilige selectie
+op workflowniveau, geen onbewezen claim van deeltest-carry. Directe gates
+en expliciete uitzonderingen behouden hun bestaande dekking. Nieuwe of
+gewijzigde generieke workflow-YAML moet een concrete optimalisatiereview
+vastleggen; wijzigingen aan directe uitzonderingen, Ready-padvernauwing of
+extra triggers en verwijderde workflows vereisen een nieuw PO-reviewrecord. De onafhankelijke
+plannercheck, de router en de door de actieve main-ruleset verplichte
+F7-02-kandidaatgate vergelijken met de PR-base. Dit is een
+structurele review- en schema-controle, geen bewijs dat alle bestaande
+tests intern optimaal zijn. De workflow-inventaris is de enige registratie.
+
+De router publiceert de beslissing voor iedere gerouteerde workflow en
+onderscheidt geplande dispatch van bevestigde dispatch. Uitstel of niet
+geselecteerd is geen groen bewijs. `report_pr_ci_cycle.py` leest GitHub
+Actions-metadata alleen read-only; de bestaande onafhankelijke check maakt
+automatisch een momentopname van de vorige en huidige head (handmatige
+dispatch kan de huidige head verversen), en F7 Full publiceert een actuele
+momentopname na zijn aggregatie. Geen polling op afronding of extra
+functionele workflows voor rapportage. Gemeten wall-clock en runnerseconden
+zijn expliciet gescheiden; jobkopieën bij reruns worden ontdubbeld, actieve
+of ontbrekende metingen zijn onvolledig, niet nul. Geen fictieve besparing
+zonder vergelijkbare baselines. Meetrapporten vervangen geen testbewijs.
+
+Router-dispatches dragen herkenbaar de titel `Draft incremental`; F7-02 en
+F7-03 accepteren die niet als eindbewijs. PR253 vereist bovendien expliciete
+success-evidence voor de volledige frontendregressiestap. Ready en gewone
+handmatige dispatch blijven breed; onafhankelijke verplichte gates blijven
+ongewijzigd.
+
 ## Centrale CI-dependencies en Alembic-head authority
 
 Backend acceptance- en API-selftests gebruiken de centrale backend dependencyset uit `backend/requirements.txt`; de FastAPI/Starlette `TestClient`-dependency `httpx` wordt daar expliciet gepind zodat workflows geen lokale installatiestap hoeven te onderhouden.

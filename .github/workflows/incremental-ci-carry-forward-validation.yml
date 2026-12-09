@@ -2,11 +2,13 @@ name: Incremental CI carry-forward validation
 
 on:
   pull_request:
-    # Required exact-candidate prerequisite for native iOS; must run on every PR head.
+    # Required exact-candidate prerequisite; every PR head and Ready.
+    types: [opened, reopened, synchronize, ready_for_review]
   workflow_dispatch:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   validate:
@@ -22,6 +24,7 @@ jobs:
       - name: Compile planners
         run: |
           python -m py_compile \
+            scripts/ci/draft_incremental_context.py \
             scripts/ci/shared_fullstack_plan.py \
             scripts/ci/frontend_regression_plan.py \
             scripts/ci/incremental_carry_forward_selftest.py \
@@ -33,3 +36,34 @@ jobs:
           python scripts/ci/frontend_regression_plan.py self-test
           python scripts/ci/incremental_carry_forward_selftest.py
           python scripts/ci/draft_workflow_router.py self-test
+          python scripts/ci/test_f7_full_regression_reuse.py
+
+      - name: Enforce repository-wide CI test policy independently of router
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
+        run: |
+          set -euo pipefail
+          python scripts/ci/validate_draft_ci_workflow_inventory.py --base-sha "$BASE_SHA" --self-test
+          python scripts/ci/report_pr_ci_cycle.py --self-test
+          python scripts/ci/native_ci_impact.py --self-test
+
+      - name: Report measured current and previous candidate CI usage
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          HEAD_REF: ${{ github.head_ref || github.ref_name }}
+          BEFORE_SHA: ${{ github.event.before || '' }}
+        run: |
+          python scripts/ci/report_pr_ci_cycle.py --repo "$GITHUB_REPOSITORY" --branch "$HEAD_REF" --head "$HEAD_SHA" --before "$BEFORE_SHA" --output ci-cycle-metrics.json
+
+      - name: Upload CI measurement snapshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-cycle-metrics-${{ github.run_id }}
+          path: ci-cycle-metrics.json
+          if-no-files-found: warn
+          retention-days: 30

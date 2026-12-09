@@ -31,7 +31,43 @@ on:
 permissions:
   contents: read
 jobs:
+  impact:
+    name: Decide native execution from exact candidate impact
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      required: ${{ steps.impact.outputs.required }}
+    steps:
+      - name: Reject stale owner-command candidate before checkout
+        working-directory: .
+        env:
+          REQUESTED_SHA: ${{ inputs.candidate_sha }}
+          EVENT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$REQUESTED_SHA" ]]; then
+            [[ "$REQUESTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+            test "$REQUESTED_SHA" = "$EVENT_SHA"
+          fi
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+      - name: Validate native impact contract and candidate
+        id: impact
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          python scripts/ci/native_ci_impact.py --self-test
+          python scripts/ci/native_ci_impact.py --event "$GITHUB_EVENT_NAME" --base "$BASE_SHA" --head "$HEAD_SHA" --emit
+      - name: Validate native source architecture when no runtime impact
+        if: steps.impact.outputs.required == 'false'
+        run: python quality/ci/validate_long_running_test_contracts.py
   build-apk:
+    needs: impact
+    if: needs.impact.outputs.required != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 35
     defaults:
