@@ -117,6 +117,7 @@ def select_authority_plan(
     incremental_changed: list[str] | None = None,
     prior_green: bool = False,
     proven_authorities: set[str] | None = None,
+    forced_authorities: set[str] | None = None,
 ) -> tuple[dict[str, bool], list[str], list[str]]:
     """Return (plan, carried_authorities, unmapped_sensitive_paths)."""
     patterns_by_authority = _authority_patterns(authorities_cfg)
@@ -131,6 +132,10 @@ def select_authority_plan(
         if _matches_any(path, SENSITIVE_INCREMENTAL_PATTERNS)
         and not _matches_any(path, all_patterns)
     ]
+    for name in forced_authorities or ():
+        if name not in complete_plan:
+            raise ValueError(f"unknown_forced_authority:{name}")
+        complete_plan[name] = True
     if complete_unmapped_sensitive:
         # Unknown changes make every group relevant to this PR, but they
         # do not invalidate actual evidence recorded AFTER those changes.
@@ -173,25 +178,29 @@ def cumulative_group_proof(repo, workflow_file, base, before, head, pr, branch,
     all_patterns = [p for values in patterns.values() for p in values]
     history = _run(["git", "rev-list", "--first-parent", "--max-count=8", before, "^" + base])
     if history.returncode != 0:
-        return {}
+        return {}, set(patterns)
     pending = set(patterns)
     proven = {}
+    force = set()
     for sha in history.stdout.splitlines():
         if not pending:
             break
         runs = source_runs(repo, workflow_file, sha, pr, base, branch, token,
                            include_unfinished=True)
         if runs is None:
+            force.update(pending)
             break  # API failure is not proof of no runs.
         if not runs:
             continue
         run = runs[0]  # never hide a newer red or unfinished attempt
         results = shared_authority_results(repo, run, token, workflow_file, patterns)
         if not results:
+            force.update(pending)
             break
         delta = _changed_files(sha, head)
         if delta is None or any(_matches_any(path, SENSITIVE_INCREMENTAL_PATTERNS)
                                 and not _matches_any(path, all_patterns) for path in delta):
+            force.update(pending)
             break
         for key in sorted(pending):
             outcome = results.get(key)
@@ -199,9 +208,11 @@ def cumulative_group_proof(repo, workflow_file, base, before, head, pr, branch,
                 continue
             if outcome == "success" and not any(_matches_any(path, patterns[key]) for path in delta):
                 proven[key] = {"sha": sha, "run_id": run["id"]}
+            else:
+                force.add(key)
             # Failure, unknown, or a changed dependency requires fresh proof.
             pending.remove(key)
-    return proven
+    return proven, force
 
 
 def _workflow_file_from_ref(repo: str) -> str:
@@ -305,10 +316,12 @@ def main() -> int:
     repo = os.getenv("GITHUB_REPOSITORY", "").strip()
     token = os.getenv("GITHUB_TOKEN", "").strip()
     workflow_file = _workflow_file_from_ref(repo)
-    proofs = {}
+    proofs, forced = {}, set(authorities)
     if repo and token and workflow_file and pr_number and branch:
-        proofs = cumulative_group_proof(repo, workflow_file, base_sha, previous_sha,
-                                       head_sha, pr_number, branch, token, authorities_cfg)
+        proofs, forced = cumulative_group_proof(repo, workflow_file, base_sha, previous_sha,
+                                               head_sha, pr_number, branch, token, authorities_cfg)
+    for name in forced:
+        complete_plan[name] = True
     proven = set(proofs)
 
     # Preserve the stricter canonical version-only proof as the fastest special case.
@@ -334,7 +347,8 @@ def main() -> int:
 
     if not proven:
         print("SHARED_FULLSTACK_INCREMENTAL_CARRY_FORWARD=false")
-        return _emit_plan(complete_plan, "synchronize_complete_candidate_prior_green_missing")
+        return _emit_plan({name: True for name in authorities},
+                          "synchronize_complete_candidate_prior_green_missing")
 
     try:
         plan, carried, unmapped = select_authority_plan(
@@ -343,6 +357,7 @@ def main() -> int:
             incremental_changed,
             prior_green=True,
             proven_authorities=proven,
+            forced_authorities=forced,
         )
     except Exception as exc:
         return _emit_plan(complete_plan, f"synchronize_complete_candidate_incremental_error_{type(exc).__name__}")

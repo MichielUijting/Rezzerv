@@ -2,8 +2,15 @@
 """Pure fail-closed self-tests for incremental CI carry-forward planning."""
 from __future__ import annotations
 
-from frontend_regression_plan import classify_incremental_files
-from shared_fullstack_plan import select_authority_plan
+from frontend_regression_plan import classify_incremental_files, failed_spec_summary
+from shared_fullstack_plan import select_authority_plan, cumulative_group_proof
+from unittest.mock import patch
+from types import SimpleNamespace
+import os
+import json
+from pathlib import Path
+import draft_incremental_context as context
+import shared_fullstack_plan as shared
 from draft_incremental_context import encode_context, parse_context, source_matches, is_iterative_dispatch, PREFIX
 
 
@@ -89,6 +96,77 @@ def main() -> int:
         assert not source_matches(run, **dict(identity, **{field:value}))
     assert not source_matches(dict(run, actor={"login":"human"}), **identity)
     assert not source_matches(dict(run, display_title="Manual"), **identity)
+    # The five real shared-workflow output guards map every group exactly.
+    root = Path(__file__).resolve().parents[2]
+    cfg = json.loads((root / "quality/ci/f7_pr_fast_regression_gate.json").read_text())
+    for cluster in cfg["clusters"]:
+        keys = json.loads((root / cluster["manifest"]).read_text())["authorities"]
+        assert set(context.shared_steps(cluster["workflow_file"], keys)) == set(keys), cluster
+
+    # An unmarked legacy bot run still requires an exact API PR/base association.
+    legacy = dict(run, display_title="Earlier full run", pull_requests=[{"number":123,"base":{"sha":a}}])
+    assert source_matches(legacy, **identity)
+    assert not source_matches(dict(legacy, pull_requests=[]), **identity)
+
+    # Live context: successful verification and negative manual/stale/foreign cases.
+    live_pr = {"state":"open","draft":True,"number":123,
+        "head":{"sha":c,"ref":"task","repo":{"full_name":"owner/repo"}},
+        "base":{"sha":a,"ref":"main","repo":{"full_name":"owner/repo"}}}
+    current = dict(run, id=900, status="in_progress")
+    origin = dict(run, name="Draft CI targeted router", event="pull_request",
+                  pull_requests=[{"number":123,"base":{"sha":a}}])
+    env = {"GITHUB_EVENT_NAME":"workflow_dispatch","GITHUB_REF_NAME":"task",
+           "GITHUB_SHA":c,"GITHUB_RUN_ID":"900"}
+    event = {"inputs":{"router_context":ctx}}
+    with patch.dict(os.environ, env), patch.object(context.subprocess, "run",
+            return_value=SimpleNamespace(stdout=c+"\n")):
+        with patch.object(context, "api", side_effect=[current,origin,live_pr]):
+            assert context.verified_event("owner/repo",event,"token")["before"] == b
+        for bad in (dict(live_pr,draft=False),dict(live_pr,state="closed"),
+                    dict(live_pr,head=dict(live_pr["head"],sha=b))):
+            with patch.object(context, "api", side_effect=[current,origin,bad]):
+                assert context.verified_event("owner/repo",event,"token") is None
+        with patch.object(context,"api",return_value=dict(current,actor={"login":"human"})):
+            assert context.verified_event("owner/repo",event,"token") is None
+        assert context.verified_event("owner/repo",{"inputs":{}},"token") is None
+
+    # Prior green group can survive a later skipped group; a newer failure wins.
+    old, newer, head = "1"*40, "2"*40, "3"*40
+    with patch.object(shared, "_run", return_value=SimpleNamespace(returncode=0,stdout=newer+"\n"+old+"\n")), \
+         patch.object(shared, "source_runs", side_effect=[[{"id":2}],[{"id":1}]]), \
+         patch.object(shared, "shared_authority_results", side_effect=[
+             {"alpha":"skipped","beta":"failure"}, {"alpha":"success","beta":"success"}]), \
+         patch.object(shared, "_changed_files", return_value=["docs/note.md"]):
+        proven, forced = cumulative_group_proof("owner/repo","workflow",a,newer,head,"123","task","token",authorities)
+    assert proven == {"alpha":{"sha":old,"run_id":1}} and forced == {"beta"}
+    plan, carried, _ = select_authority_plan(authorities, complete, ["docs/note.md"],
+                                           prior_green=True, proven_authorities=set(proven),
+                                           forced_authorities=forced)
+    assert plan == {"alpha":False,"beta":True}
+    # A previous unknown path still selects all relevant groups, but actual
+    # later green proof of untouched groups may be reused on a mapped repair.
+    plan, _, _ = select_authority_plan(authorities, complete+["backend/unknown.py"],
+                                       ["frontend/src/alpha/a.jsx"], prior_green=True,
+                                       proven_authorities={"beta"})
+    assert plan == {"alpha":True,"beta":False}
+
+    gate = {"started_at":"2026-12-09T12:00:00Z","completed_at":"2026-12-09T12:00:02Z"}
+    outcome_log = ("2026-12-09T11:59:59Z run_p0=true outcome_p0=failure\n"
+                   "2026-12-09T12:00:01.100Z run_p0=true outcome_p0=success\n"
+                   "2026-12-09T12:00:01.200Z run_f6=true outcome_f6=failure\n")
+    assert context.enforcement_outcomes(outcome_log,gate,{"p0","f6"}) == {"p0":"success","f6":"failure"}
+    assert not context.enforcement_outcomes(outcome_log,gate,{"p0","f6","third"})
+    assert not context.enforcement_outcomes(outcome_log+"2026-12-09T12:00:01.500Z run_f6=true outcome_f6=success\n",
+                                            gate,{"p0","f6"})
+    summary = ("2026-12-09T12:00:00Z   [chromium] › tests/e2e/passed.spec.js:1:1 › pass\n"
+               "2026-12-09T12:00:01Z   2 failed\n"
+               "2026-12-09T12:00:01Z     [chromium] › tests/e2e/bad.spec.js:12:3 › first\n"
+               "2026-12-09T12:00:01Z     [chromium] › tests/e2e/bad.spec.js:14:3 › second\n"
+               "2026-12-09T12:00:01Z   35 passed\n")
+    assert failed_spec_summary(summary) == ["tests/e2e/bad.spec.js"]
+    assert not failed_spec_summary(summary.replace("2 failed","3 failed"))
+    assert not failed_spec_summary(summary+"1 did not run\n")
+    assert not failed_spec_summary("tests/e2e/passed.spec.js:1:1")
     print("INCREMENTAL_CI_CARRY_FORWARD_SELF_TEST_GREEN")
     return 0
 

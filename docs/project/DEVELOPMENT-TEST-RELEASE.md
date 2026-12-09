@@ -197,14 +197,33 @@ De machineleesbare policy staat in
 
 ### Gecontroleerde overdracht van Draft-router naar bestaande planners
 
-De Draft-router draagt op synchronize voor PR253 en de vijf TP-CI shared
-workflows een expliciete kandidaatcontext over. De planner controleert de
+De Draft-router draagt voor PR253 en de vijf TP-CI shared workflows
+een expliciete kandidaatcontext over, ook bij het openen van een Draft.
+Bij de eerste run ontbreekt eerder bewijs en wordt breed getest. De planner controleert de
 live Draft-PR, repository, branch, base/head-SHA, checkout, GitHub Actions-actor
 en oorspronkelijke routerrun. De vorige SHA moet een ancestor zijn.
 Ontbrekende, handmatige, gewijzigde of ongeldige context draait breed.
 De eerdere planners blijven de enige impactautoriteiten. Een groen
 workflowresultaat is niet automatisch bewijs voor een overgeslagen deeltest:
 uitsluitend werkelijk uitgevoerde geslaagde deeltests tellen als bronbewijs.
+Bij een rode shared-stack-run is de bestaande eindcontrole met de werkelijke
+step-outcomes leidend (niet de door continue-on-error gewijzigde conclusie).
+De vijf planners vergelijken maximaal acht voorgaande commits op dezelfde
+PR/base/branch met de actuele kandidaat. Een nieuwer rood/onbewezen resultaat
+blokkeert ouder bewijs; een expliciet overgeslagen groep mag een eerder
+werkelijk groen resultaat behouden mits geen afhankelijkheid is veranderd.
+Ontbrekende of tegenstrijdige logregels laten de betreffende groepen opnieuw
+draaien. PR253 herhaalt alleen specs uit een complete, eenduidige Playwright
+foutsummary; ontbrekende bestanden, onvolledige lijsten of infrastructuurfouten
+vallen terug op volledige uitvoering. Deze optimalisaties zijn uitsluitend
+iteratief; de bestaande F7-drempels en testinhoud worden niet aangepast.
+
+Een wijziging uitsluitend aan de centrale Draft-router of zijn inventaris
+activeert tijdens Draft geen nieuwe native build; de verplichte goedkope
+router- en plannerchecks blijven per SHA draaien. De volledige native
+Ready-pathcontracten en eerder rode/actieve native authorities blijven intact.
+Onbekende gedeelde frontend-/backend-runtime-impact blijft fail-closed.
+
 Router-dispatches dragen herkenbaar de titel `Draft incremental`; F7-02 en
 F7-03 accepteren die niet als eindbewijs. PR253 vereist bovendien expliciete
 success-evidence voor de volledige frontendregressiestap. Ready en gewone
