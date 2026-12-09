@@ -254,6 +254,24 @@ router- en plannerchecks blijven per SHA draaien. De volledige native
 Ready-pathcontracten en eerder rode/actieve native authorities blijven intact.
 Onbekende gedeelde frontend-/backend-runtime-impact blijft fail-closed.
 
+### Fasegebonden native validatie (PO-besluit PR746)
+
+Standaard is een Draft-PR in de functionele fase: bonimport, huishoudflow,
+artikelidentiteit, voorraad en andere functionele tests worden eerst
+ontwikkeld en praktisch geaccepteerd. De router stelt Android/iOS uit,
+ook als een vorige native run rood of actief was, en vermeldt uitstel
+expliciet in het routerbewijs. Uitstel is geen groen bewijs. Na expliciete
+functionele PO-acceptatie wordt in de PR-body exact één regel
+`DRAFT_PLATFORM_ACCEPTED_SHA: <volledige head-SHA>` vastgelegd. De router
+reageert op de body-edit, controleert de live Draft/PR/base/branch/head en
+selecteert toepasselijke platformen op de volledige PR-delta. Een nieuwe
+commit trekt deze vrijgave in; vóór daadwerkelijke native dispatch wordt
+dezelfde acceptatie opnieuw gecontroleerd. De geselecteerde goedkope
+authorities moeten op dezelfde SHA groen zijn; Android gaat vooraf aan
+iOS als beide relevant zijn. Handmatige native diagnose blijft apart
+mogelijk. Ready, handmatige finale platformvalidatie, F7 en merge/release
+voorwaarden zijn niet gewijzigd.
+
 Router-dispatches dragen herkenbaar de titel `Draft incremental`; F7-02 en
 F7-03 accepteren die niet als eindbewijs. PR253 vereist bovendien expliciete
 success-evidence voor de volledige frontendregressiestap. Ready en gewone

@@ -31,6 +31,11 @@ definitieve niveau is altijd het hoogste van:
 
 **Automatisch afschalen is verboden.** Onbekende paden classificeren als L.
 
+Fasegebonden native planning tijdens Draft (functionele ontwikkeling, daarna
+expliciete kandidaatgebonden functionele PO-acceptatie en platformvalidatie)
+verandert het risiconiveau of de definitieve verplichte gates niet. Een
+uitgestelde native authority is openstaand/onbewezen, nooit groen.
+
 ## S — Small/Fast
 
 Voor documentatie en aantoonbaar laag-risico metadata.

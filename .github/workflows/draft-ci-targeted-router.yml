@@ -7,6 +7,7 @@ on:
       - reopened
       - synchronize
       - converted_to_draft
+      - edited
 
 permissions:
   contents: read
@@ -91,6 +92,11 @@ jobs:
           print(f"- Routed workflow inventory: **{plan['routed_workflow_count']}**")
           print(f"- Newly dispatched workflows: **{len(plan['dispatch_targets'])}**")
           print(f"- Reused already-running/green workflows: **{len(plan['skipped_existing'])}**")
+          print(f"- Draft phase: **{plan['draft_phase']}**")
+          if plan["deferred_native"]:
+              print("- Native validation deferred pending exact-candidate functional PO acceptance (NOT passed):")
+              for item in plan["deferred_native"]:
+                  print(f"  - {item['name']} (previous result: {item['previous_conclusion']})")
           if plan['previous_failed_workflows']:
               print("- Previous red workflows forced into this repair cycle:")
               for name in plan['previous_failed_workflows']:
