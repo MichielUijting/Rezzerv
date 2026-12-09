@@ -266,6 +266,34 @@ def compare_source(raw, row, stored_lines, provider):
         return {"status":"not_proven","reasons":["source_replay_unavailable"]}
 
 
+def independent_stock_evidence(conn, *, household_id, roots):
+    """Reuse the independent audit on the exact measured household, without raw data."""
+    from app.services.receipt_historical_import_policy import read_household_cutover
+    from app.maintenance.pr732_independent_stock_audit import audit
+    if read_household_cutover(conn, household_id) is None:
+        return {"status": "NOT_PROVEN_NO_HISTORICAL_CUTOVER"}
+    result = audit(conn, source_roots=roots, household_id=household_id)
+    if result["household_id"] != household_id:
+        raise ValueError("independent audit household mismatch")
+    # Explicit allowlist: never include source paths, raw receipt lines or article IDs.
+    fields = (
+        "status", "all_receipt_line_count", "historical_line_count",
+        "outside_initial_window_or_undated_lines", "unresolved_source_files",
+        "line_count_unverified_or_excluded", "current_stock_rows_examined",
+        "inventory_events_examined", "physical_source_lines_examined",
+        "physical_lines_without_household_article", "physical_lines_without_catalogus_link",
+        "verified_original_source_files", "conditional_baseline_mismatches",
+        "conditional_baselines_unverified", "conditional_cadence_mismatches",
+        "conditional_cadence_matches", "stored_cadences_unverified",
+        "conditional_current_stock_matches", "conditional_current_stock_mismatches",
+        "conditional_event_ledger_matches", "conditional_event_ledger_mismatches",
+        "current_stock_not_independently_proven", "conditional_minimum_threshold_matches",
+        "conditional_minimum_threshold_mismatches", "conditional_source_forecasts_not_ui_verified",
+        "unresolved_synonym_members", "limitations",
+    )
+    return {key: result[key] for key in fields}
+
+
 def snapshot(conn, *, household_id, stage, roots, previous=None):
     from app.maintenance.ah_duplicate_audit import _identity_evidence
     from app.maintenance.ah_pdf_comparison import _read_bounded
@@ -437,6 +465,7 @@ def snapshot(conn, *, household_id, stage, roots, previous=None):
               "receipt_fingerprints":sorted(fingerprints),"stock_fingerprint":digest(stock),
               "complete_provider_history_proven":False,"financial_source_reconciliation_proven":False,
               "writes_database":False,"writes_source_files":False}
+    report["independent_stock"] = independent_stock_evidence(conn, household_id=owner, roots=roots)
     if previous is not None:
         report["comparison"] = compare(previous,report)
     report["snapshot_sha256"] = digest(report)

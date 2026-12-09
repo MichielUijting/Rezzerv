@@ -455,8 +455,10 @@ def list_audit_households(conn):
     ]
 
 
-def _household(conn):
-    chosen = str(os.environ.get("REZZERV_AUDIT_HOUSEHOLD_ID") or "").strip()
+def _household(conn, household_id=None):
+    chosen = str(household_id if household_id is not None else (os.environ.get("REZZERV_AUDIT_HOUSEHOLD_ID") or "")).strip()
+    if household_id is not None and not chosen:
+        raise ValueError("Explicit household required")
     possible = [item["id"] for item in list_audit_households(conn)]
     if chosen:
         if chosen not in possible:
@@ -470,14 +472,14 @@ def _household(conn):
     return possible[0], 1
 
 
-def audit(conn, *, source_roots=(Path("/app/data"),)):
+def audit(conn, *, source_roots=(Path("/app/data"),), household_id=None):
     # The normal runtime keeps its original storage boundary. Isolated
     # caller-owned CI fixture storage can be admitted explicitly.
     database = conn.execute(text("""
         SELECT current_database() AS database,
                current_user AS runtime_role
     """)).mappings().one()
-    owner, total_historical_households = _household(conn)
+    owner, total_historical_households = _household(conn, household_id)
     cutoff = conn.execute(text("""
         SELECT first_current_purchase_date
         FROM household_receipt_history_cutovers

@@ -136,3 +136,22 @@ def test_correction_fields_do_not_assert_manual_provenance():
     assert result["correction_origin_proven"] is False
     assert correction_field_evidence([{"raw_label": raw, "corrected_raw_label": normalized}],
                                      "ah")["other_populated_lines"] == 1
+
+
+def test_independent_stock_evidence_missing_cutover_is_not_proof(monkeypatch):
+    from app.maintenance.clean_household_import_quality import independent_stock_evidence
+    from app.services import receipt_historical_import_policy as policy
+    monkeypatch.setattr(policy, "read_household_cutover", lambda conn, owner: None)
+    assert independent_stock_evidence(None, household_id="home", roots=()) == {
+        "status": "NOT_PROVEN_NO_HISTORICAL_CUTOVER"
+    }
+
+
+def test_independent_stock_evidence_rejects_other_household(monkeypatch):
+    from app.maintenance.clean_household_import_quality import independent_stock_evidence
+    from app.maintenance import pr732_independent_stock_audit as stock_audit
+    from app.services import receipt_historical_import_policy as policy
+    monkeypatch.setattr(policy, "read_household_cutover", lambda conn, owner: "2026-12-09")
+    monkeypatch.setattr(stock_audit, "audit", lambda *args, **kwargs: {"household_id": "other"})
+    with pytest.raises(ValueError, match="household mismatch"):
+        independent_stock_evidence(None, household_id="home", roots=())
