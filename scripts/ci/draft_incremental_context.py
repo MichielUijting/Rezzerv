@@ -185,6 +185,145 @@ def shared_steps(workflow_file, authorities):
     return found if set(found) == set(authorities) else {}
 
 
+def shared_outcome_keys(workflow_file, names):
+    """Resolve enforcement log aliases from the existing YAML step bindings.
+
+    Step IDs and log aliases need not be identical (Core P0 platform uses
+    platform_authority as its step ID but platform in its outcome log).
+    """
+    source = (ROOT / workflow_file).read_text(encoding="utf-8")
+    gates = list(re.finditer(r"(?m)^      - name: Enforce [^\n]*shared-stack gate\s*$", source))
+    if len(gates) != 1:
+        return {}
+    gate = source[gates[0].end():]
+    gate = re.split(r"(?m)^      - name: ", gate, maxsplit=1)[0]
+    outcome_bindings = re.findall(
+        r"(?m)^          ([A-Z0-9_]+)_OUTCOME: \$\{\{ steps\.([a-z0-9_]+)\.outcome \}\}$", gate)
+    run_bindings = re.findall(
+        r"(?m)^          RUN_([A-Z0-9_]+): \$\{\{ needs\.plan\.outputs\.([a-z0-9_]+) \}\}$", gate)
+    if len(outcome_bindings) != len(names) or len(run_bindings) != len(names):
+        return {}
+    aliases = {}
+    for key, (_, step_id) in names.items():
+        matches = [alias for alias, step in outcome_bindings if step == step_id]
+        if len(matches) != 1:
+            return {}
+        alias = matches[0]
+        if run_bindings.count((alias, key)) != 1:
+            return {}
+        log_alias = alias.lower()
+        expected = f'echo "run_{log_alias}=$RUN_{alias} outcome_{log_alias}=
+    request = urllib.request.Request(
+        f"https://api.github.com/repos/{repo}/actions/jobs/{int(job_id)}/logs",
+        headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"},
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return response.read().decode("utf-8", errors="replace")
+
+
+def _timestamp(value):
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def enforcement_outcomes(log, step, expected_ids):
+    """Use only the existing enforcement step's actual outcome messages.
+
+    continue-on-error makes Jobs API conclusions unsafe for a red shared
+    runner. The existing final enforcement reports steps.<id>.outcome
+    independently. Missing/duplicate/inconsistent records are not evidence.
+    """
+    try:
+        start = _timestamp(step["started_at"])
+        end = _timestamp(step["completed_at"]) + timedelta(seconds=1)
+    except (KeyError, TypeError, ValueError):
+        return {}
+    pattern = re.compile(r"run_([a-z0-9_]+)=(true|false) outcome_\1=(success|failure|skipped|cancelled)")
+    observed = {}
+    for line in log.splitlines():
+        stamp, _, body = line.partition(" ")
+        match = pattern.fullmatch(body.strip())
+        if not match:
+            continue
+        try:
+            if not start <= _timestamp(stamp) < end:
+                continue
+        except ValueError:
+            continue
+        key, selected, outcome = match.groups()
+        if key not in expected_ids or key in observed:
+            return {}
+        if selected == "false" and outcome != "skipped":
+            return {}
+        observed[key] = ("unknown" if outcome in {"skipped", "cancelled"} else outcome) if selected == "true" else "skipped"
+    return observed if set(observed) == set(expected_ids) else {}
+
+
+def shared_authority_results(repo, run, token, workflow_file, authorities):
+    if run.get("status") != "completed" or run.get("conclusion") not in {"success", "failure"}:
+        return {}
+    jobs = jobs_for_run(repo, run, token)
+    names = shared_steps(workflow_file, authorities)
+    if not names or not jobs:
+        return {}
+    enforcement = [(j, step) for j in jobs for step in j.get("steps") or []
+                   if str(step.get("name") or "").startswith("Enforce ")
+                   and "shared-stack gate" in step["name"]]
+    if len(enforcement) != 1:
+        return {}
+    job, gate = enforcement[0]
+    if gate.get("status") != "completed":
+        return {}
+    allowed_failed = {name for name, _ in names.values()} | {gate["name"]}
+    if any(step.get("conclusion") in {"failure", "cancelled", "timed_out"}
+           and step.get("name") not in allowed_failed
+           for j in jobs for step in j.get("steps") or []):
+        return {}
+    if run["conclusion"] == "success" and gate.get("conclusion") == "success":
+        result = {}
+        for key, (name, _) in names.items():
+            steps = [step for step in job.get("steps") or [] if step.get("name") == name]
+            if len(steps) != 1 or steps[0].get("status") != "completed":
+                return {}
+            outcome = steps[0].get("conclusion")
+            if outcome not in {"success", "skipped"}:
+                return {}
+            result[key] = outcome
+        return result
+    if run["conclusion"] != "failure" or gate.get("conclusion") != "failure":
+        return {}
+    aliases = shared_outcome_keys(workflow_file, names)
+    if set(aliases) != set(names):
+        return {}
+    try:
+        outcomes = enforcement_outcomes(_job_log(repo, job["id"], token), gate,
+                                        set(aliases.values()))
+    except Exception:
+        return {}
+    if not outcomes or "failure" not in outcomes.values():
+        return {}
+    result = {}
+    for key, (name, step_id) in names.items():
+        outcome = outcomes[aliases[key]]
+        steps = [step for step in job.get("steps") or [] if step.get("name") == name]
+        if len(steps) != 1 or steps[0].get("status") != "completed":
+            return {}
+        if outcome == "success" and steps[0].get("conclusion") != "success":
+            return {}
+        result[key] = outcome
+    return result
+
+
+def shared_green_authorities(repo, run, token, workflow_file, authorities):
+    return {key for key, outcome in shared_authority_results(
+        repo, run, token, workflow_file, authorities
+    ).items() if outcome == "success"}
+ + alias + '_OUTCOME"'
+        if gate.count(expected) != 1 or log_alias in aliases.values():
+            return {}
+        aliases[key] = log_alias
+    return aliases
+
+
 def _job_log(repo, job_id, token):
     request = urllib.request.Request(
         f"https://api.github.com/repos/{repo}/actions/jobs/{int(job_id)}/logs",

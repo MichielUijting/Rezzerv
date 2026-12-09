@@ -101,7 +101,51 @@ def main() -> int:
     cfg = json.loads((root / "quality/ci/f7_pr_fast_regression_gate.json").read_text())
     for cluster in cfg["clusters"]:
         keys = json.loads((root / cluster["manifest"]).read_text())["authorities"]
-        assert set(context.shared_steps(cluster["workflow_file"], keys)) == set(keys), cluster
+        workflow = cluster["workflow_file"]
+        names = context.shared_steps(workflow, keys)
+        assert set(names) == set(keys), cluster
+        aliases = context.shared_outcome_keys(workflow, names)
+        assert set(aliases) == set(keys), cluster
+        if "p0_platform_authority" in keys:
+            assert aliases["p0_platform_authority"] == "platform"
+        # Replay the red-workflow boundary, including GitHub's continue-on-error
+        # success conclusion for the failed step. The final gate's actual log
+        # is the authority, not the step conclusion or overall run color.
+        failed = "p0_platform_authority" if "p0_platform_authority" in keys else list(keys)[-1]
+        outcomes = {key: ("failure" if key == failed else "success") for key in keys}
+        gate_name = next(line.strip().removeprefix("- name: ") for line in
+                         (root / workflow).read_text().splitlines()
+                         if line.strip().startswith("- name: Enforce ") and "shared-stack gate" in line)
+        gate_step = {"name": gate_name, "status": "completed", "conclusion": "failure",
+                     "started_at": "2026-12-09T12:00:00Z", "completed_at": "2026-12-09T12:00:02Z"}
+        job = {"id": 42, "steps": [
+            {"name": name, "status": "completed", "conclusion": "success"}
+            for name, _ in names.values()] + [gate_step]}
+        log = "\n".join(f"2026-12-09T12:00:01.100Z run_{aliases[key]}=true outcome_{aliases[key]}={outcome}"
+                        for key, outcome in outcomes.items())
+        red_run = dict(run, id=43, conclusion="failure")
+        with patch.object(context, "jobs_for_run", return_value=[job]), \
+             patch.object(context, "_job_log", return_value=log):
+            actual = context.shared_authority_results("owner/repo", red_run, "token", workflow, keys)
+            assert actual == outcomes, (workflow, actual)
+            # Exercise the actual selection and evidence plumbing, not only
+            # the log parser. A repair on the failed group's mapped path
+            # retains every unaffected actual green group.
+            delta = [next(path for path in keys[failed]["paths"]
+                          if path.endswith(".fullstack.spec.js"))]
+            with patch.object(shared, "_run", return_value=SimpleNamespace(returncode=0, stdout=c+"\n")), \
+                 patch.object(shared, "source_runs", return_value=[red_run]), \
+                 patch.object(shared, "_changed_files", return_value=delta):
+                proven, forced = cumulative_group_proof("owner/repo", workflow, a, c, "d"*40, "123", "task", "token", keys)
+            assert set(proven) == set(keys) - {failed}, (workflow, proven)
+            assert forced == {failed}, (workflow, forced)
+            plan, _, _ = select_authority_plan(keys, ["backend/unmapped-pr746-probe.py"],
+                delta, prior_green=True, proven_authorities=set(proven), forced_authorities=forced)
+            assert {key for key, selected in plan.items() if selected} == {failed}, (workflow, plan)
+        with patch.object(context, "jobs_for_run", return_value=[job]), \
+             patch.object(context, "_job_log", return_value="\n".join(log.splitlines()[:-1])):
+            assert not context.shared_authority_results("owner/repo", red_run, "token", workflow, keys)
+
 
     # An unmarked legacy bot run still requires an exact API PR/base association.
     legacy = dict(run, display_title="Earlier full run", pull_requests=[{"number":123,"base":{"sha":a}}])
@@ -177,6 +221,21 @@ def main() -> int:
     assert not failed_spec_summary(summary.replace("2 failed","3 failed"))
     assert not failed_spec_summary(summary+"1 did not run\n")
     assert not failed_spec_summary("tests/e2e/passed.spec.js:1:1")
+    # Real PR745 run 48188539182 / job 147910105850: line reporter emits
+    # cursor movement and erase-line sequences before the failure total.
+    real_summary = (
+        "2026-12-08T23:50:09.7132906Z \x1b[1A\x1b[2K  2 failed\n"
+        "2026-12-08T23:50:09.7134194Z     [chromium] › tests/e2e/article-management-workqueue.frontend-regression.spec.js:125:1 › Frontteam ziet geen Superuser-matchtaak of Matchen-knop\n"
+        "2026-12-08T23:50:09.7135427Z     [chromium] › tests/e2e/article-management-workqueue.frontend-regression.spec.js:197:1 › Frontteam mag Catalogus exporteren zonder Superuser-matchrecht\n"
+        "2026-12-08T23:50:09.7136138Z   198 passed (6.1m)\n")
+    assert failed_spec_summary(real_summary) == ["tests/e2e/article-management-workqueue.frontend-regression.spec.js"]
+    assert not failed_spec_summary(real_summary.replace("2 failed", "3 failed"))
+    # PR745 run 48297102433 / job 148279384045: a contract failure
+    # before Playwright starts is not an authoritative failed spec list.
+    assert not failed_spec_summary(
+        "2026-12-09T12:05:56.9623653Z AssertionError [ERR_ASSERTION]: Feedback must use AppFeedbackProvider\n"
+        "2026-12-09T12:05:56.9627258Z at file:///repo/frontend/tests/app-feedback-source-audit.contract.mjs:168:10\n")
+
     print("INCREMENTAL_CI_CARRY_FORWARD_SELF_TEST_GREEN")
     return 0
 

@@ -218,6 +218,22 @@ foutsummary; ontbrekende bestanden, onvolledige lijsten of infrastructuurfouten
 vallen terug op volledige uitvoering. Deze optimalisaties zijn uitsluitend
 iteratief; de bestaande F7-drempels en testinhoud worden niet aangepast.
 
+Praktijkmeting PR746 (9 december 2026): de volledige TP-CI-04-run
+48305357473 op 03d84e6 gebruikte 460 s functionele runner plus 16 s
+planner. De gerichte run 48325459869 op a3b76a1 gebruikte 241 s
+runner plus 20 s planner; beide P0-groepen aantoonbaar overgeslagen,
+F6 Voorraad opnieuw groen. De historische auditproef is daarna exact
+hersteld op 4e590f7; de formele F6-controle 48328935134 is groen.
+De bron- en proefkandidaten verschilden in wijzigingsomvang; geen algemene
+tijdsgarantie. TP-CI-07 draaide bij deze proef volledig vanwege de
+onbekende impact van het historische auditbestand. Die veilige fallback
+blijft behouden. De echte Playwright-foutsummary uit PR745 run
+48188539182 is als regressiefixture opgenomen, uitsluitend om de
+parser te valideren; bewijs uit een andere PR is nooit carry-forwardbewijs.
+De vijf shared workflows worden tevens op hun daadwerkelijke
+step-ID/uitkomstalias en het red-resultaatpad getest. Een echte
+gerichte herstelrun op een rode shared kandidaat blijft apart te bewijzen.
+
 Een wijziging uitsluitend aan de centrale Draft-router of zijn inventaris
 activeert tijdens Draft geen nieuwe native build; de verplichte goedkope
 router- en plannerchecks blijven per SHA draaien. De volledige native

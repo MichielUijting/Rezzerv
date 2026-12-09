@@ -150,7 +150,9 @@ def failed_spec_summary(log):
     lines = []
     for line in log.splitlines():
         line = re.sub(r"^\d{4}-\d{2}-\d{2}T\S+Z\s+", "", line)
-        lines.append(re.sub(r"\x1b\[[0-9;]*m", "", line).strip())
+        # Playwright's line reporter also emits cursor movement and erase-line
+        # CSI sequences (e.g. ESC[1A ESC[2K), not just SGR colors.
+        lines.append(re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", line).strip())
     summaries = [(i, int(m.group(1))) for i, line in enumerate(lines)
                  if (m := re.fullmatch(r"(\d+) failed", line))]
     if len(summaries) != 1 or any(re.fullmatch(r"\d+ did not run", line) for line in lines):
