@@ -124,6 +124,11 @@ def validate_profile(entry, text, shared):
     profile = entry.get("execution_profile")
     if profile != expected_profile(entry, shared):
         raise ValueError(f"{name}: missing or incompatible execution_profile")
+    if profile in {"native_groups", "native_atomic"}:
+        from native_ci_impact import ADAPTER, GATE, NATIVE_JOBS
+        anchor = "jobs:\n" + ADAPTER + f"  {NATIVE_JOBS[(WORKFLOW_DIR / name).as_posix()]}:\n" + GATE
+        if text.count(anchor) != 1:
+            raise ValueError(f"{name}: required fail-closed native impact adapter missing or modified")
     if profile in {"shared_groups", "frontend_specs", "native_groups", "native_atomic"}:
         if entry["category"] not in ROUTED_CATEGORIES:
             raise ValueError(f"{name}: specialized authority must remain centrally routed")

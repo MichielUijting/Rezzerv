@@ -272,6 +272,23 @@ iOS als beide relevant zijn. Handmatige native diagnose blijft apart
 mogelijk. Ready, handmatige finale platformvalidatie, F7 en merge/release
 voorwaarden zijn niet gewijzigd.
 
+### Native impact bij Ready en Draft (PO-correctie PR746)
+Een wijziging aan uitsluitend bekende CI-governance-/planningsbestanden is
+geen native runtimewijziging. De gedeelde `scripts/ci/native_ci_impact.py`
+beslist op de volledige, exacte base/head-delta (ook bij Ready). De
+oorspronkelijke native workflowtriggers blijven veiligheidsnet; een goedkope
+impactjob en uitvoerbare architectuurcontrole gaan vooraf aan dure jobs.
+Alleen expliciet geregistreerde governancepaden en de exact herkenbare
+mechanische invoeging van de impactadapter (zonder verandering aan de
+oorspronkelijke native uitvoering) kunnen niet van toepassing zijn.
+Onbekende, gemengde of native uitvoerings-/runtimewijzigingen behouden
+volledige toepasselijke Ready-dekking. Handmatige dispatch blijft volledig;
+Draft-dispatch behoudt zijn eigen bewezen selectieve groepsroute. Een
+governance-only kandidaat herstart geen oude, niet-toepasselijke native
+fout; uitstel bij echte platformimpact blijft openstaand. Niet van toepassing
+is nooit groen native testbewijs of een APK. F7-02 valideert de adapter en
+de bestaande native bronarchitectuur onafhankelijk, F7 Full blijft ongewijzigd.
+
 ### Repositorybrede CI-testprincipes en meetrapportage
 
 De bestaande inventaris (194 workflows bij PR746) bevat nu één expliciet

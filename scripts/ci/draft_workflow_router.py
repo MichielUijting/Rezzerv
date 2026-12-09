@@ -21,6 +21,7 @@ import urllib.request
 from pathlib import Path
 
 from frontend_regression_plan import isolated_shared_spec
+from native_ci_impact import governance_only
 
 ROUTED_MARKER = "# draft-ci-router: routed"
 WORKFLOW_DIR = Path(".github/workflows")
@@ -396,7 +397,7 @@ def current_platform_acceptance(repo, token, number, branch, base, head):
                 and platform_accepted(pr.get("body"), head))
 
 
-NATIVE_DRAFT_ORCHESTRATION_ONLY = (
+NATIVE_ORCHESTRATION_ONLY = (
     "scripts/ci/draft_workflow_router.py",
     "quality/ci/draft_ci_workflow_inventory.json",
 )
@@ -418,8 +419,8 @@ def platform_path_matches(workflow, path, *, draft):
                                       "ios-inhuis-feasibility.yml", "android-inhuis-testapp.yml"}:
         if isolated_shared_spec(path):
             return False
-    if draft and workflow["file"] in {"ios-inhuis-feasibility.yml", "android-inhuis-testapp.yml"}:
-        if path in NATIVE_DRAFT_ORCHESTRATION_ONLY:
+    if workflow["file"] in NATIVE_WORKFLOWS:
+        if path in NATIVE_ORCHESTRATION_ONLY:
             return False
     if draft and workflow["file"] == "ios-inhuis-feasibility.yml":
         return not any(path_matches(path, [pattern]) for pattern in IOS_DRAFT_EXCLUDED)
@@ -489,12 +490,21 @@ def build_plan(
     # Functional Draft is a scheduling phase, never a successful native test.
     # On phase release use the full PR path contract, not just the last repair.
     deferred_native = []
+    native_not_applicable = set()
+    full_delta = changed_files(base_sha, head_sha)
+    if governance_only(full_delta, base_sha, head_sha):
+        for workflow in workflows:
+            if workflow["file"] in NATIVE_WORKFLOWS:
+                name = str(workflow["name"])
+                native_not_applicable.add(name)
+                selected.pop(name, None)
     if draft and (action != "edited" or accepted_platform):
-        full_delta = changed_files(base_sha, head_sha)
         for workflow in workflows:
             if workflow["file"] not in NATIVE_WORKFLOWS:
                 continue
             name = str(workflow["name"])
+            if name in native_not_applicable:
+                continue
             applicable = name in selected or any(
                 platform_path_matches(workflow, path, draft=False) for path in full_delta
             )
@@ -537,7 +547,9 @@ def build_plan(
     decisions = []
     for workflow in sorted(workflows, key=lambda x: x["file"]):
         name = str(workflow["name"])
-        if name in deferred:
+        if name in native_not_applicable:
+            decision, reason = "not_applicable", "complete_delta_reviewed_ci_governance_only"
+        elif name in deferred:
             decision, reason = "deferred", deferred[name]["reason"]
         elif name in reused:
             decision, reason = "existing", "exact_head_run_" + str(reused[name]["status"])
@@ -777,10 +789,10 @@ jobs:
     assert not platform_path_matches(android, "packaging/ios-inhuis-probe/app.mjs", draft=True)
     assert platform_path_matches(android, "frontend/src/features/storeConnections/StoreConnectionsPage.jsx", draft=True)
     for workflow in (ios, android):
-        platform_ci = dict(workflow, paths=[*workflow["paths"], *NATIVE_DRAFT_ORCHESTRATION_ONLY])
-        for path in NATIVE_DRAFT_ORCHESTRATION_ONLY:
+        platform_ci = dict(workflow, paths=[*workflow["paths"], *NATIVE_ORCHESTRATION_ONLY])
+        for path in NATIVE_ORCHESTRATION_ONLY:
             assert not platform_path_matches(platform_ci, path, draft=True)
-            assert platform_path_matches(platform_ci, path, draft=False)
+            assert not platform_path_matches(platform_ci, path, draft=False)
     # Exact phase marker: no wildcard or carry after a push.
     approved_sha = "e" * 40
     marker = f"DRAFT_PLATFORM_ACCEPTED_SHA: {approved_sha}"
@@ -814,6 +826,14 @@ jobs:
             set() if approval else {ios["name"], android["name"]})
         if not approval:
             assert {x["previous_run_id"] for x in phase["deferred_native"]} == {41, 42}
+    # Governance-only candidates do not resurrect unrelated native failure.
+    with patch.object(module, "routed_workflows", return_value=native_inventory), \
+         patch.object(module, "changed_files", return_value=["scripts/ci/draft_workflow_router.py"]), \
+         patch.object(module, "latest_runs_by_name", side_effect=[old_native, {}]):
+        phase = build_plan(repo="owner/repo", token="test", action="synchronize",
+                           draft=True, base_sha="base", before_sha="old", head_sha="new")
+        assert not phase["deferred_native"] and not phase["selected_workflows"]
+        assert sum(d["decision"] == "not_applicable" for d in phase["workflow_decisions"]) == 2
     # Approval after several commits, and unchanged non-Draft coverage.
     for draft, approval, action in ((True, True, "edited"), (False, False, "synchronize"),
                                     (True, False, "edited")):

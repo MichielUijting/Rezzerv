@@ -133,12 +133,29 @@ lopen zelfstandig parallel na de goedkope preflight.
 
 
 ### Platformspecifieke CI (PR #736)
-Native Android en iOS worden tijdens Draft via de centrale schedule-first router ingepland in twee fasen. Functionele ontwikkeling is de standaard: zware native authorities worden uitgesteld (ook eerder rood/actief), expliciet als openstaand en nooit als groen geregistreerd. Na expliciete functionele PO-acceptatie voor dezelfde kandidaat legt ChatGPT/Codex `DRAFT_PLATFORM_ACCEPTED_SHA: <volledige head-SHA>` vast in de PR-body; een body-edit activeert de platformfase op die exacte SHA. Elke nieuwe head maakt de vrijgave ongeldig. In de platformfase geldt de volledige toepasselijke PR-padselectie, eerdere rode/actieve authorities en de bestaande fail-closed impactselectie; de iOS-groepsplanner hergebruikt uitsluitend gecontroleerde bronbewijzen en herhaalt getroffen of mislukte groepen. Android behoudt alle protocol-, beveiligings- en APK-controles. Ready en handmatige finale platformvalidatie behouden de volledige toepasselijke padcontracten, zonder Draft-carry als finale F7-proof. Een andere of geparkeerde PR mag nooit als blokkade voor deze kandidaat worden gebruikt. Geen automatische release of merge. Meet werkelijk bespaarde tijd en runnercapaciteit.
+Native Android en iOS worden tijdens Draft via de centrale schedule-first router ingepland in twee fasen. Functionele ontwikkeling is de standaard: zware native authorities worden uitgesteld (ook eerder rood/actief), expliciet als openstaand en nooit als groen geregistreerd. Na expliciete functionele PO-acceptatie voor dezelfde kandidaat legt ChatGPT/Codex `DRAFT_PLATFORM_ACCEPTED_SHA: <volledige head-SHA>` vast in de PR-body; een body-edit activeert de platformfase op die exacte SHA. Elke nieuwe head maakt de vrijgave ongeldig. In de platformfase geldt de volledige toepasselijke PR-padselectie, eerdere rode/actieve authorities en de bestaande fail-closed impactselectie; de iOS-groepsplanner hergebruikt uitsluitend gecontroleerde bronbewijzen en herhaalt getroffen of mislukte groepen. Android behoudt alle protocol-, beveiligings- en APK-controles. Ready behoudt volledige toepasselijke platformdekking na de fail-closed native impactbeslissing; handmatige finale validatie blijft volledig, zonder Draft-carry als finale F7-proof. Een andere of geparkeerde PR mag nooit als blokkade voor deze kandidaat worden gebruikt. Geen automatische release of merge. Meet werkelijk bespaarde tijd en runnercapaciteit.
 
 
 ### Fail-first vrijgave native platformtests
 Tijdens Draft worden geselecteerde goedkopere authorities eerst ingepland. Pas na functionele PO-acceptatie op dezelfde head-SHA en groen technisch bewijs op die SHA worden de geselecteerde native authorities vrijgegeven, eerst Android en daarna iOS wanneer beide relevant zijn. Handmatige gerichte native diagnose blijft mogelijk bij expliciete technische noodzaak; dit is geen functionele acceptatie of finale proof. Rood, annulering, ontbrekend bewijs of timeout blokkeren de vrijgave; geen groenverklaring of omzeiling. De native preflight controleert ook gedeelde onboarding-/kleurcontracten en Android/iOS dependency-audits vóór macOS. De Android-build blijft achter eigen contracttests en securityaudit. Definitieve Ready/F7-dekking blijft verplicht.
 
+
+### Native impact bij Ready en Draft (PO-correctie PR746)
+Een wijziging aan uitsluitend bekende CI-governance-/planningsbestanden is
+geen native runtimewijziging. De gedeelde `scripts/ci/native_ci_impact.py`
+beslist op de volledige, exacte base/head-delta (ook bij Ready). De
+oorspronkelijke native workflowtriggers blijven veiligheidsnet; een goedkope
+impactjob en uitvoerbare architectuurcontrole gaan vooraf aan dure jobs.
+Alleen expliciet geregistreerde governancepaden en de exact herkenbare
+mechanische invoeging van de impactadapter (zonder verandering aan de
+oorspronkelijke native uitvoering) kunnen niet van toepassing zijn.
+Onbekende, gemengde of native uitvoerings-/runtimewijzigingen behouden
+volledige toepasselijke Ready-dekking. Handmatige dispatch blijft volledig;
+Draft-dispatch behoudt zijn eigen bewezen selectieve groepsroute. Een
+governance-only kandidaat herstart geen oude, niet-toepasselijke native
+fout; uitstel bij echte platformimpact blijft openstaand. Niet van toepassing
+is nooit groen native testbewijs of een APK. F7-02 valideert de adapter en
+de bestaande native bronarchitectuur onafhankelijk, F7 Full blijft ongewijzigd.
 
 ### Repositorybrede CI-borging (PR #746)
 Iedere bestaande en nieuwe workflow staat in de centrale inventaris

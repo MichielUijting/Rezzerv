@@ -80,6 +80,9 @@ jobs:
           set -euo pipefail
           python scripts/ci/validate_draft_ci_workflow_inventory.py --base-sha "$BASE_SHA" --self-test | tee f7-ci-test-policy.log
           grep -Fx 'CI_TEST_POLICY_GREEN' f7-ci-test-policy.log
+          python scripts/ci/native_ci_impact.py --self-test
+          python scripts/ci/native_ci_impact.py --event "$GITHUB_EVENT_NAME" --base "$BASE_SHA" --head "$CANDIDATE_SHA"
+          python quality/ci/validate_long_running_test_contracts.py
 
       - name: Detect canonical final version-only carry-forward
         id: carry

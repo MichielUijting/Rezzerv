@@ -25,8 +25,9 @@
     {
       "file": "android-inhuis-testapp.yml",
       "category": "already_routed",
-      "reason": "PR #736: centrale schedule-first Draft-router; relevante platformpaden, eerdere rode authority, directe Ready en handmatige volledige kandidaatcontrole.",
-      "execution_profile": "native_atomic"
+      "reason": "PR #736: centrale schedule-first Draft-router; relevante platformpaden, eerdere rode authority, directe Ready en handmatige volledige kandidaatcontrole. PR746: exact volledige kandidaatdelta bepaalt native toepasselijkheid vóór de zware jobs; bekende governance-only delta krijgt uitsluitend goedkope contractcontrole.",
+      "execution_profile": "native_atomic",
+      "coverage_review": "PO-opdracht correctie Ready-impact; behoud alle oorspronkelijke native jobs en handmatige uitvoering, uitsluitend aantoonbare governance-only delta niet van toepassing. https://github.com/MichielUijting/Rezzerv/pull/746#issuecomment-7563563709"
     },
     {
       "file": "archived-receipt-purge-platform-authorization.yml",
@@ -484,8 +485,9 @@
     {
       "file": "ios-inhuis-feasibility.yml",
       "category": "already_routed",
-      "reason": "PR #736: centrale schedule-first Draft-router; relevante platformpaden, eerdere rode authority, directe Ready en handmatige volledige kandidaatcontrole.",
-      "execution_profile": "native_groups"
+      "reason": "PR #736: centrale schedule-first Draft-router; relevante platformpaden, eerdere rode authority, directe Ready en handmatige volledige kandidaatcontrole. PR746: exact volledige kandidaatdelta bepaalt native toepasselijkheid vóór de zware jobs; bekende governance-only delta krijgt uitsluitend goedkope contractcontrole.",
+      "execution_profile": "native_groups",
+      "coverage_review": "PO-opdracht correctie Ready-impact; behoud alle oorspronkelijke native jobs en handmatige uitvoering, uitsluitend aantoonbare governance-only delta niet van toepassing. https://github.com/MichielUijting/Rezzerv/pull/746#issuecomment-7563563709"
     },
     {
       "file": "jumbo-phase1-contract-validation.yml",

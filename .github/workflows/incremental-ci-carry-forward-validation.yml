@@ -45,6 +45,7 @@ jobs:
           set -euo pipefail
           python scripts/ci/validate_draft_ci_workflow_inventory.py --base-sha "$BASE_SHA" --self-test
           python scripts/ci/report_pr_ci_cycle.py --self-test
+          python scripts/ci/native_ci_impact.py --self-test
 
       - name: Report measured current and previous candidate CI usage
         if: always()
