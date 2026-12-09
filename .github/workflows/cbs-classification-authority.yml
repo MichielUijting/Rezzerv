@@ -3,7 +3,7 @@ name: CBS classification authority contracts
 on:
   pull_request:
     branches: [main]
-    types: [opened, ready_for_review, synchronize]
+    types: [ready_for_review]
     paths:
       - '.github/workflows/cbs-classification-authority.yml'
       - 'backend/alembic/versions/20261102_01_cbs_ecoicop_authority.py'

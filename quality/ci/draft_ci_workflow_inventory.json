@@ -116,8 +116,9 @@
     {
       "file": "cbs-classification-authority.yml",
       "category": "already_routed",
-      "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
-      "execution_profile": "routed_workflow"
+      "reason": "Centrale Draft-router; volledige bestaande Ready-paden en handmatige dispatch blijven behouden. PR746 verwijdert aangetroffen dubbele directe Draft-trigger.",
+      "execution_profile": "routed_workflow",
+      "optimization_review": "PR746: twee onafhankelijke jobs (isolated PostgreSQL-contracts en vier gekoppelde frontend Playwright-specs) behouden hun eigen uitvoering en volledige dekking. Eerst concrete gefaalde job herstellen via bestaande GitHub-rerun; geen intern groen hergebruik over nieuwe SHA zonder bewezen jobafhankelijkheidsmap. Centrale router voorkomt dubbele Draft-scheduling; kleinste veilig bewezen eenheid over nieuwe SHA blijft de workflow."
     },
     {
       "file": "cbs-official-appendix-import.yml",

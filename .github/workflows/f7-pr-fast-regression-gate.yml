@@ -74,6 +74,13 @@ jobs:
           fi
           git cat-file -e "${BASE_SHA}^{commit}"
 
+      - name: Enforce CI test policy before candidate acceptance
+        shell: bash
+        run: |
+          set -euo pipefail
+          python scripts/ci/validate_draft_ci_workflow_inventory.py --base-sha "$BASE_SHA" --self-test | tee f7-ci-test-policy.log
+          grep -Fx 'CI_TEST_POLICY_GREEN' f7-ci-test-policy.log
+
       - name: Detect canonical final version-only carry-forward
         id: carry
         shell: bash
@@ -236,6 +243,7 @@ jobs:
           path: |
             quality/ci/change_risk_policy.json
             quality/ci/f7_pr_fast_regression_gate.json
+            f7-ci-test-policy.log
             f7-change-risk-policy.log
             f7-change-risk-self-test.log
             f7-change-risk.log

@@ -283,7 +283,8 @@ en expliciete uitzonderingen behouden hun bestaande dekking. Nieuwe of
 gewijzigde generieke workflow-YAML moet een concrete optimalisatiereview
 vastleggen; wijzigingen aan directe uitzonderingen, Ready-padvernauwing of
 extra triggers en verwijderde workflows vereisen een nieuw PO-reviewrecord. De onafhankelijke
-plannercheck en de router vergelijken met de PR-base. Dit is een
+plannercheck, de router en de door de actieve main-ruleset verplichte
+F7-02-kandidaatgate vergelijken met de PR-base. Dit is een
 structurele review- en schema-controle, geen bewijs dat alle bestaande
 tests intern optimaal zijn. De workflow-inventaris is de enige registratie.
 

@@ -145,6 +145,8 @@ Iedere bestaande en nieuwe workflow staat in de centrale inventaris
 `quality/ci/draft_ci_workflow_inventory.json` met uitvoeringsprofiel en
 reden. De onafhankelijke Incremental CI carry-forward gate valideert de
 volledige inventaris per PR-kandidaat (ook Ready), naast de routercontrole.
+De bestaande door de actieve main-ruleset vereiste F7-02 kandidaatgate
+voert dezelfde validator verplicht uit vóór kandidaatacceptatie.
 Gerouteerde workflows starten rechtstreeks uitsluitend bij Ready; Draft
 verloopt via schedule-first. Nieuwe/gewijzigde workflow-level YAML vereist
 een concrete optimalisatiereview (kleinste veilige testeenheden, hergebruik,
