@@ -155,3 +155,39 @@ def test_independent_stock_evidence_rejects_other_household(monkeypatch):
     monkeypatch.setattr(stock_audit, "audit", lambda *args, **kwargs: {"household_id": "other"})
     with pytest.raises(ValueError, match="household mismatch"):
         independent_stock_evidence(None, household_id="home", roots=())
+
+
+@pytest.mark.parametrize("later_data,accounts,state,sync,expected", [
+    (True, [], {}, False, "missed"),
+    (False, [], {}, False, False),
+    (False, [{"user_id": "one"}, {"user_id": "two"}], {}, False, "missed"),
+    (False, [{"user_id": "one"}], {"personal": True, "results": {"ah": "failed"}}, False, False),
+    (False, [{"user_id": "one"}], {"personal": True, "results": {"ah": "success"}}, False, False),
+    (False, [{"user_id": "one"}], {"personal": True, "results": {"ah": "success"}}, True, True),
+])
+def test_m1_requires_confirmed_personal_ah_only(monkeypatch, later_data, accounts, state, sync, expected):
+    from app.maintenance import clean_household_import_quality as quality
+    from app.services import store_onboarding_progress_service as onboarding
+    class Result:
+        def scalar_one(self):
+            return later_data
+    class Connection:
+        def execute(self, query, params):
+            assert params == {"owner": "home"}
+            return Result()
+    monkeypatch.setattr(quality, "_rows", lambda conn, query, owner: accounts)
+    monkeypatch.setattr(onboarding, "read_store_onboarding", lambda *a, **k: state)
+    monkeypatch.setattr(onboarding, "personal_ah_sync_confirmed", lambda *a: sync)
+    if expected == "missed":
+        with pytest.raises(quality.M1NotObserved):
+            quality.m1_window(Connection(), "home")
+    else:
+        assert quality.m1_window(Connection(), "home") is expected
+
+
+def test_m1_watch_rejects_nonclean_or_changed_m0_before_opening_database():
+    from app.maintenance.clean_household_import_quality import watch_m1
+    old = evidence("M0")
+    old["counts"]["receipts"] = 1
+    with pytest.raises(ValueError, match="Verified clean M0"):
+        watch_m1(None, previous=old, roots=())

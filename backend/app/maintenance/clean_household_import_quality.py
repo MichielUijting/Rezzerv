@@ -472,6 +472,65 @@ def snapshot(conn, *, household_id, stage, roots, previous=None):
     return report
 
 
+class M1NotObserved(ValueError):
+    """The AH-only evidence window was not observed; never label a later snapshot M1."""
+
+
+def m1_window(conn, owner):
+    from app.services.store_onboarding_progress_service import (
+        read_store_onboarding, personal_ah_sync_confirmed,
+    )
+    # A browser may already have opened Jumbo; only actual later receipt data
+    # or queues close the AH-only evidence window, not a browser transition.
+    other_data = conn.execute(text("""
+        SELECT EXISTS (
+            SELECT 1 FROM raw_receipts rr
+            LEFT JOIN receipt_sources rs ON rs.id=rr.source_id AND rs.household_id=rr.household_id
+            WHERE rr.household_id=:owner AND COALESCE(rs.source_path,'') <> 'ah'
+        ) OR EXISTS (
+            SELECT 1 FROM retailer_import_queue
+            WHERE household_id=:owner AND provider <> 'ah'
+        )
+    """), {"owner": owner}).scalar_one()
+    if other_data:
+        raise M1NotObserved("Non-AH receipt data already present")
+    accounts = _rows(conn, _PERSONAL_AH, owner)
+    if len(accounts) > 1:
+        raise M1NotObserved("More than one personal AH account present")
+    if not accounts:
+        return False
+    uid = str(accounts[0]["user_id"])
+    state = read_store_onboarding(conn, owner, user_id=uid)
+    return (
+        state.get("personal") is True
+        and state.get("results", {}).get("ah") == "success"
+        and personal_ah_sync_confirmed(conn, owner, uid)
+    )
+
+
+def watch_m1(engine, *, previous, roots, timeout=1800):
+    """Read-only operator observation, started after M0; no onboarding hold."""
+    import time
+    if (not previous or previous.get("stage") != "M0"
+            or previous.get("stage_result") != "clean_observed"
+            or previous.get("snapshot_sha256") != digest({
+                k: v for k, v in previous.items() if k != "snapshot_sha256"})):
+        raise ValueError("Verified clean M0 required")
+    owner = previous["household_id"]
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        with engine.connect() as conn:
+            conn.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            if m1_window(conn, owner):
+                # Window check and report use the SAME database snapshot.
+                report = snapshot(conn, household_id=owner, stage="M1", roots=roots, previous=previous)
+                conn.rollback()
+                return report
+            conn.rollback()
+        time.sleep(1)
+    raise M1NotObserved("Timed out before confirmed AH-only observation")
+
+
 def main():
     import os
     from app.db import DATASTORE_KIND, engine, get_runtime_datastore_info
@@ -481,10 +540,20 @@ def main():
     parser.add_argument("--stage",choices=STAGES)
     parser.add_argument("--previous-stdin",action="store_true")
     parser.add_argument("--household-name")
+    parser.add_argument("--watch-m1", action="store_true")
     args = parser.parse_args()
     try:
         if DATASTORE_KIND!="postgresql" or get_runtime_datastore_info().get("policy")!="postgresql-only":
             raise ValueError("PostgreSQL required")
+        if args.watch_m1:
+            if (args.stage != "M1" or not args.previous_stdin or args.list_households
+                    or args.household_id or args.household_name):
+                raise ValueError("M1 watch requires only stage M1 and previous M0")
+            import sys
+            roots = (Path("/app/data"), Path(os.getenv("RETAILER_RECEIPT_STORAGE_ROOT", "/app/data/retailer-receipts/raw")))
+            report = watch_m1(engine, previous=json.load(sys.stdin), roots=roots)
+            print(json.dumps(report, ensure_ascii=True, default=str, indent=2))
+            return
         with engine.connect() as conn:
             conn.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             if args.list_households:
@@ -507,11 +576,17 @@ def main():
                     if owner and owner!=previous["household_id"]:
                         raise ValueError("household mismatch")
                     owner=previous["household_id"]
+                if args.stage == "M1":
+                    if previous is None or not m1_window(conn, owner):
+                        raise M1NotObserved("Confirmed AH-only observation unavailable")
                 report=snapshot(conn,household_id=owner,stage=args.stage,roots=roots,previous=previous)
             conn.rollback()
         print(json.dumps(report,ensure_ascii=True,default=str,indent=2))
         if report.get("stage_result")=="not_clean":
             raise SystemExit(3)
+    except M1NotObserved as exc:
+        print(json.dumps({"status":"M1_NOT_OBSERVED","reason":str(exc),"writes_database":False}))
+        raise SystemExit(4) from None
     except Exception as exc:
         print(json.dumps({"status":"BLOCKED","error_type":type(exc).__name__,"writes_database":False}))
         raise SystemExit(2) from None
