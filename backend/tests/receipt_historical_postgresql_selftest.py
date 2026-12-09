@@ -1407,6 +1407,8 @@ def main() -> None:
 
                 with conn.begin_nested() as clean_quality_savepoint:
                     from app.maintenance.clean_household_import_quality import snapshot
+                    from app.services.consumer_account_provisioning import provision_new_consumer_account
+                    from app.services.quick_start_onboarding_service import complete_default_wat_inhuis_onboarding
                     from app.integrations.retailer_receipts import RetailerReceiptEnvelope, RETAILER_RECEIPT_MIME
                     from app.services.receipt_service import ingest_receipt
                     from contextlib import contextmanager
@@ -1417,13 +1419,33 @@ def main() -> None:
                         def begin(self):
                             with conn.begin_nested():
                                 yield conn
-                    clean_owner = _seed_household(conn)
-                    foreign_owner = _seed_household(conn)
+                    # M0 now requires real persisted registration/defaults and
+                    # the canonical administrator membership, not just a registry row.
+                    # Both synthetic households remain inside this rolled-back savepoint.
+                    def new_practice_household():
+                        name = "Historische bonnen CI " + _id()
+                        account = provision_new_consumer_account(
+                            conn, email=_id() + "@example.invalid", password=_id(),
+                            household_name=name,
+                        )
+                        complete_default_wat_inhuis_onboarding(
+                            conn, household_id=account.household_id,
+                            household_name=name, user_id=account.user_id,
+                        )
+                        return account.household_id
+
+                    clean_owner = new_practice_household()
+                    foreign_owner = new_practice_household()
                     with TemporaryDirectory(prefix="clean-quality-") as directory:
                         root = Path(directory)
                         before = snapshot(conn,household_id=clean_owner,stage="M0",roots=(root,))
                         assert before["stage_result"]=="clean_observed",before
+                        assert before["household_defaults"]["expected_defaults_observed"],before
+                        assert before["onboarding_evidence"]["stage_requirements_observed"],before
+                        assert before["independent_stock"]["status"]=="READ_ONLY_DIAGNOSTIC_NOT_FINAL_ACCEPTANCE",before
                         other_before = snapshot(conn,household_id=foreign_owner,stage="M0",roots=(root,))
+                        assert other_before["stage_result"]=="clean_observed",other_before
+                        assert before["onboarding_evidence"]["admin_key"] != other_before["onboarding_evidence"]["admin_key"]
                         with patch("app.services.article_recognition_background_worker.signal_receipt_committed"):
                             for index, retailer in enumerate(("ah","jumbo","lidl")):
                                 source = clean_owner+"-retailer-"+retailer
@@ -1448,9 +1470,18 @@ def main() -> None:
                         assert all(after["providers"][p]["original_quality_recorded"]==1 for p in ("ah","jumbo","lidl")),after
                         assert all(o["financial_source_reconciliation"]["status"]=="conditional_match"
                                    for o in after["observations"]),after
+                        # This fixture deliberately imports synthetic envelopes
+                        # directly, not via a personal store account or invitation.
+                        # Physical reconciliation must not become onboarding proof.
+                        assert not after["onboarding_evidence"]["stage_requirements_observed"],after
+                        assert "personal_ah_sync_not_proven" in after["onboarding_evidence"]["issues"],after
+                        assert after["comparison"]["missing_required_stages"]==["M1"],after
                         third=snapshot(conn,household_id=clean_owner,stage="M3",roots=(root,),previous=after)
+                        assert "invitation_acceptance_not_proven" in third["onboarding_evidence"]["issues"],third
                         fourth=snapshot(conn,household_id=clean_owner,stage="M4",roots=(root,),previous=third)
                         assert fourth["comparison"]["repeat_unchanged"],fourth
+                        assert fourth["comparison"]["household_defaults_unchanged"],fourth
+                        assert not fourth["comparison"]["all_onboarding_measurement_requirements_observed"],fourth
                         assert snapshot(conn,household_id=foreign_owner,stage="M0",roots=(root,))==other_before
                     clean_quality_savepoint.rollback()
                 print("PR742_CLEAN_HOUSEHOLD_IMPORT_QUALITY_POSTGRESQL_GREEN")
