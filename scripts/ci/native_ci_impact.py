@@ -75,6 +75,18 @@ ADAPTER = """  impact:
         if: steps.impact.outputs.required == 'false'
         run: python quality/ci/validate_long_running_test_contracts.py
 """
+ANDROID_STALE_GUARD = """      - name: Reject stale owner-command candidate before checkout
+        working-directory: .
+        env:
+          REQUESTED_SHA: ${{ inputs.candidate_sha }}
+          EVENT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$REQUESTED_SHA" ]]; then
+            [[ "$REQUESTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+            test "$REQUESTED_SHA" = "$EVENT_SHA"
+          fi
+"""
 GATE = """    needs: impact
     if: needs.impact.outputs.required != 'false'
 """
@@ -88,9 +100,15 @@ def read_at(ref, path):
     return git("show", f"{ref}:{path}")
 
 
+def impact_adapter(job):
+    if job == "build-apk":
+        return ADAPTER.replace("    steps:\n", "    steps:\n" + ANDROID_STALE_GUARD, 1)
+    return ADAPTER
+
+
 def execution_projection(source, job):
     """Remove only the exact adapter and the exact gate at the known entry job."""
-    original = "jobs:\n" + ADAPTER + f"  {job}:\n" + GATE
+    original = "jobs:\n" + impact_adapter(job) + f"  {job}:\n" + GATE
     if source.count(original) == 1:
         return source.replace(original, f"jobs:\n  {job}:\n", 1)
     if "  impact:\n" in source or "needs: impact" in source:
@@ -137,8 +155,11 @@ def decide(event, base, head):
 def self_test():
     for path, job in NATIVE_JOBS.items():
         source = Path(path).read_text(encoding="utf-8")
-        anchor = "jobs:\n" + ADAPTER + f"  {job}:\n" + GATE
+        anchor = "jobs:\n" + impact_adapter(job) + f"  {job}:\n" + GATE
         assert source.count(anchor) == 1, (path, "missing or changed impact adapter")
+        if job == "build-apk":
+            assert source.index("Reject stale owner-command") < source.index("actions/checkout@v4")
+            assert source.count(ANDROID_STALE_GUARD) == 2
         old = execution_projection(source, job)
         assert old is not None and old != source
         reader = lambda ref, _: old if ref == "base" else source
