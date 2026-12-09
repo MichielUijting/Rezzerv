@@ -26,7 +26,6 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from version_only_carry_forward import prior_success_run
 from draft_incremental_context import verified_event, source_runs, jobs_for_run, full_frontend_source
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -146,33 +145,46 @@ def _github_text(url: str, token: str) -> str:
         return response.read().decode("utf-8", errors="replace")
 
 
+def failed_spec_summary(log):
+    """Only Playwright's final complete failure list, not arbitrary log paths."""
+    lines = []
+    for line in log.splitlines():
+        line = re.sub(r"^\d{4}-\d{2}-\d{2}T\S+Z\s+", "", line)
+        lines.append(re.sub(r"\x1b\[[0-9;]*m", "", line).strip())
+    summaries = [(i, int(m.group(1))) for i, line in enumerate(lines)
+                 if (m := re.fullmatch(r"(\d+) failed", line))]
+    if len(summaries) != 1 or any(re.fullmatch(r"\d+ did not run", line) for line in lines):
+        return []
+    i, count = summaries[0]
+    if count <= 0:
+        return []
+    entries = []
+    for line in lines[i+1:]:
+        match = re.match(r"^\[[^]]+\]\s+›\s+(tests/e2e/[A-Za-z0-9_.-]+\.spec\.js):\d+:\d+\s+›", line)
+        if match:
+            entries.append(match.group(1))
+        elif entries and not line:
+            break
+        elif entries:
+            break
+    if len(entries) != count:
+        return []
+    return sorted(set(entries))
+
+
 def prior_failed_e2e_specs(repo: str, workflow_file: str, sha: str, pr_number: str, token: str, *, base_sha='', branch='', verified_runs=None) -> tuple[dict | None, list[str]]:
     """Return failed PR253 run plus exact failed Playwright spec paths, or no evidence."""
-    workflow_name = workflow_file.rsplit("/", 1)[-1]
-    url = f"https://api.github.com/repos/{repo}/actions/workflows/{workflow_name}/runs?event=pull_request&head_sha={sha}&per_page=20"
-    try:
-        payload = _github_json(url, token)
-    except (urllib.error.URLError, TimeoutError, ValueError):
-        return None, []
-    runs = payload.get("workflow_runs", []) if isinstance(payload, dict) else []
-    if verified_runs is not None:
-        runs = verified_runs
-    for run in runs:
+    runs = verified_runs if verified_runs is not None else source_runs(
+        repo, workflow_file, sha, pr_number, base_sha, branch, token)
+    for run in (runs or [])[:1]:
         if run.get("head_sha") != sha or run.get("status") != "completed" or run.get("conclusion") != "failure":
             continue
-        if verified_runs is None:
-            from version_only_carry_forward import _same_pr_base_branch
-            if not _same_pr_base_branch(run, pr_number, base_sha, branch):
-                continue
-        run_id = run.get("id")
-        if not run_id:
-            continue
-        try:
-            jobs_payload = _github_json(f"https://api.github.com/repos/{repo}/actions/runs/{run_id}/jobs?per_page=100", token)
-        except (urllib.error.URLError, TimeoutError, ValueError):
+        jobs = jobs_for_run(repo, run, token)
+        failed_jobs = [job for job in jobs if job.get("conclusion") == "failure"]
+        if len(failed_jobs) != 1:
             continue
         specs: set[str] = set()
-        for job in jobs_payload.get("jobs", []) if isinstance(jobs_payload, dict) else []:
+        for job in failed_jobs:
             if job.get("conclusion") != "failure" or not job.get("id"):
                 continue
             failed_steps = [step.get("name") for step in job.get("steps") or []
@@ -186,10 +198,7 @@ def prior_failed_e2e_specs(repo: str, workflow_file: str, sha: str, pr_number: s
                 log = _github_text(f"https://api.github.com/repos/{repo}/actions/jobs/{job['id']}/logs", token)
             except (urllib.error.URLError, TimeoutError, UnicodeError):
                 continue
-            for match in E2E_SPEC_PATTERN.finditer(log):
-                relative = match.group(1)
-                if relative.startswith("tests/e2e/"):
-                    specs.add(relative)
+            specs.update(failed_spec_summary(log))
         if specs:
             return run, sorted(specs)
     return None, []
@@ -268,16 +277,17 @@ def cmd_workflow(args: argparse.Namespace) -> int:
     for path in changed:
         print(f"FRONTEND_INCREMENTAL_CHANGED={path}")
 
-    runs = source_runs(args.repo, args.workflow_file, before, pr_number, base_sha, branch, token)
+    runs = source_runs(args.repo, args.workflow_file, before, pr_number, base_sha, branch, token,
+                       include_unfinished=True) or []
     failed_run, failed_e2e = prior_failed_e2e_specs(
         args.repo, args.workflow_file, before, pr_number, token,
         base_sha=base_sha, branch=branch, verified_runs=runs,
     ) if token and pr_number else (None, [])
-    if failed_run and failed_e2e:
+    if failed_run and failed_e2e and all((ROOT / "frontend" / f).is_file() for f in failed_e2e):
         mode, contracts, reason = "e2e", [], "rerun_previous_failed_e2e_specs"
         source_run = failed_run
     else:
-        source_run = full_frontend_source(args.repo, runs, token)
+        source_run = full_frontend_source(args.repo, runs[:1], token)
         if not source_run:
             return _full("prior_green_or_targetable_failure_missing", args.evidence)
         mode, contracts, reason = classify_incremental_files(changed, patterns)

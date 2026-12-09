@@ -434,9 +434,9 @@ def latest_dispatched_run(repo: str, workflow_file: str, ref: str, sha: str, not
     data = api_request("GET", endpoint + "?" + query, token) or {}
     candidates = []
     for run in data.get("workflow_runs", []):
-        if run.get("event") != "workflow_dispatch":
+        if run.get("event") != "workflow_dispatch" or is_iterative_dispatch(run):
             continue
-        if run.get("head_sha") != sha:
+        if run.get("head_sha") != sha or run.get("head_branch") != ref:
             continue
         created = str(run.get("created_at") or "")
         if not created:

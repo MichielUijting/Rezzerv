@@ -19,8 +19,8 @@ import os
 import subprocess
 from pathlib import Path
 
-from version_only_carry_forward import canonical_version_only_delta, load_policy, prior_success_run
-from draft_incremental_context import verified_event, source_runs, shared_green_authorities
+from version_only_carry_forward import canonical_version_only_delta, load_policy
+from draft_incremental_context import verified_event, source_runs, shared_authority_results
 
 SENSITIVE_INCREMENTAL_PATTERNS = (
     "backend/**",
@@ -132,10 +132,12 @@ def select_authority_plan(
         and not _matches_any(path, all_patterns)
     ]
     if complete_unmapped_sensitive:
-        return {name: True for name in authorities_cfg}, [], complete_unmapped_sensitive
+        # Unknown changes make every group relevant to this PR, but they
+        # do not invalidate actual evidence recorded AFTER those changes.
+        complete_plan = {name: True for name in authorities_cfg}
 
     if not prior_green or incremental_changed is None:
-        return complete_plan, [], []
+        return complete_plan, [], complete_unmapped_sensitive
 
     unmapped_sensitive = [
         path
@@ -158,6 +160,48 @@ def select_authority_plan(
         if not plan[name]:
             carried.append(name)
     return plan, carried, []
+
+
+def cumulative_group_proof(repo, workflow_file, base, before, head, pr, branch,
+                           token, authorities_cfg):
+    """Bounded ancestor scan. A newer red/unknown result blocks older proof.
+
+    An explicitly skipped group may use its own earlier actual success if the
+    complete source->candidate delta leaves its dependency map untouched.
+    """
+    patterns = _authority_patterns(authorities_cfg)
+    all_patterns = [p for values in patterns.values() for p in values]
+    history = _run(["git", "rev-list", "--first-parent", "--max-count=8", before, "^" + base])
+    if history.returncode != 0:
+        return {}
+    pending = set(patterns)
+    proven = {}
+    for sha in history.stdout.splitlines():
+        if not pending:
+            break
+        runs = source_runs(repo, workflow_file, sha, pr, base, branch, token,
+                           include_unfinished=True)
+        if runs is None:
+            break  # API failure is not proof of no runs.
+        if not runs:
+            continue
+        run = runs[0]  # never hide a newer red or unfinished attempt
+        results = shared_authority_results(repo, run, token, workflow_file, patterns)
+        if not results:
+            break
+        delta = _changed_files(sha, head)
+        if delta is None or any(_matches_any(path, SENSITIVE_INCREMENTAL_PATTERNS)
+                                and not _matches_any(path, all_patterns) for path in delta):
+            break
+        for key in sorted(pending):
+            outcome = results.get(key)
+            if outcome == "skipped":
+                continue
+            if outcome == "success" and not any(_matches_any(path, patterns[key]) for path in delta):
+                proven[key] = {"sha": sha, "run_id": run["id"]}
+            # Failure, unknown, or a changed dependency requires fresh proof.
+            pending.remove(key)
+    return proven
 
 
 def _workflow_file_from_ref(repo: str) -> str:
@@ -261,14 +305,11 @@ def main() -> int:
     repo = os.getenv("GITHUB_REPOSITORY", "").strip()
     token = os.getenv("GITHUB_TOKEN", "").strip()
     workflow_file = _workflow_file_from_ref(repo)
-    prior = None
-    proven = set()
+    proofs = {}
     if repo and token and workflow_file and pr_number and branch:
-        for candidate in source_runs(repo, workflow_file, previous_sha, pr_number, base_sha, branch, token):
-            evidence = shared_green_authorities(repo, candidate, token, workflow_file, authorities)
-            if evidence:
-                prior, proven = candidate, evidence
-                break
+        proofs = cumulative_group_proof(repo, workflow_file, base_sha, previous_sha,
+                                       head_sha, pr_number, branch, token, authorities_cfg)
+    proven = set(proofs)
 
     # Preserve the stricter canonical version-only proof as the fastest special case.
     try:
@@ -281,17 +322,17 @@ def main() -> int:
     except Exception as exc:
         print(f"SHARED_FULLSTACK_VERSION_CARRY_FAIL_OPEN={type(exc).__name__}:{exc}")
         carry = {"safe": False}
-    if carry.get("safe") and prior and all(
+    if carry.get("safe") and proven and all(
         name in proven for name, required in complete_plan.items() if required
     ):
-        print(f"SHARED_FULLSTACK_CARRY_FORWARD_SOURCE={previous_sha}")
-        print(f"SHARED_FULLSTACK_CARRY_FORWARD_RUN={prior.get('id')}")
+        for name, proof in sorted(proofs.items()):
+            print(f"SHARED_FULLSTACK_GROUP_PROOF={name}:{proof['sha']}:{proof['run_id']}")
         for name, required in complete_plan.items():
             if required:
                 print(f"SHARED_FULLSTACK_CARRIED_AUTHORITY={name}")
         return _emit_plan({name: False for name in authorities}, "canonical_version_only_carry_forward")
 
-    if not prior:
+    if not proven:
         print("SHARED_FULLSTACK_INCREMENTAL_CARRY_FORWARD=false")
         return _emit_plan(complete_plan, "synchronize_complete_candidate_prior_green_missing")
 
@@ -312,8 +353,9 @@ def main() -> int:
         return _emit_plan(complete_plan, "synchronize_complete_candidate_unmapped_sensitive_delta")
 
     print("SHARED_FULLSTACK_INCREMENTAL_CARRY_FORWARD=true")
-    print(f"SHARED_FULLSTACK_CARRY_FORWARD_SOURCE={previous_sha}")
-    print(f"SHARED_FULLSTACK_CARRY_FORWARD_RUN={prior.get('id')}")
+    for name in carried:
+        proof = proofs[name]
+        print(f"SHARED_FULLSTACK_GROUP_PROOF={name}:{proof['sha']}:{proof['run_id']}")
     for name in carried:
         print(f"SHARED_FULLSTACK_CARRIED_AUTHORITY={name}")
     for name, run in plan.items():
