@@ -41,7 +41,15 @@ def resolve_strict_confirmed_receipt_identity(
     label = receipt_text
     label_key = normalize_external_link_receipt_text(label)
     code_key = normalize_external_link_article_code(sku)
-    if store not in {"ah", "jumbo", "lidl"} or not label_key or not code_key:
+    if store not in {"ah", "jumbo", "lidl"} or not label_key:
+        return None
+    if not code_key:
+        # An absent number is its own explicitly confirmed source tuple.
+        # Never use the legacy label-only LIMIT 1 reader or a numbered link.
+        identity = resolve_catalog_identity(conn, retailer_code=store, receipt_text=label,
+                                            external_article_code="", gtin=gtin)
+        if identity["status"] == "matched" and "confirmed_receipt_tuple" in identity["evidence"]:
+            return identity["global_product_id"]
         return None
     link = get_confirmed_external_article_product_link(
         conn, retailer_code=store, receipt_text=label, external_article_code=sku,

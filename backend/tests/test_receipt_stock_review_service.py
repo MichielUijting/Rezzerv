@@ -35,10 +35,11 @@ class Rows:
 
 
 class FakeConn:
-    def __init__(self, *, memory=None, existing=False, receipt_lines=None):
+    def __init__(self, *, memory=None, existing=False, receipt_lines=None, mixed=False):
         self.memory = memory
         self.existing = existing
         self.receipt_lines = receipt_lines or []
+        self.mixed = mixed
         self.queries = []
 
     def execute(self, statement, params):
@@ -54,6 +55,8 @@ class FakeConn:
         if "FROM receipt_tables" in sql:
             return Rows([{"store_name": "Winkel"}])
         if "FROM receipt_table_lines" in sql:
+            if "SELECT 1 FROM receipt_table_lines" in sql:
+                return Rows([{"exists": 1}] if self.mixed else [])
             return Rows(self.receipt_lines)
         raise AssertionError("unexpected SQL: " + sql)
 
@@ -188,6 +191,66 @@ def test_pr745_numbered_receipt_must_not_reuse_name_only_store_memory(monkeypatc
         )
         assert resolved is None
     assert not any("FROM store_import_memory" in sql for sql, _ in conn.queries)
+    module.ensure_household_article.assert_not_called()
+
+
+@pytest.mark.parametrize("historical", [True, False])
+def test_pr745_numberless_identity_reuses_only_exact_store_label(monkeypatch, historical):
+    monkeypatch.setattr("app.services.receipt_stock_review_service._confirmed_catalog_product_for_receipt",
+                        lambda *args, **kwargs: None)
+    conn = FakeConn(existing=True, memory={"article_id": "unrelated-sku"}, receipt_lines=[
+        {"matched_article_id": "numberless-1", "raw_label": "Verse   melk 0,99 B",
+         "barcode": None, "global_product_id": None},
+    ])
+    module = main()
+    assert resolve_stock_household_article(
+        conn, main_module=module, household_id="house-1",
+        line={"article_name_raw": "VERSE melk"}, store_provider_code="lidl",
+        allow_new_receipt_article=not historical, allow_historical_bootstrap=historical,
+    ) == "numberless-1"
+    sql, args = next((sql, args) for sql, args in conn.queries if "GROUP BY rtl.matched_article_id" in sql)
+    assert "COALESCE(TRIM(rtl.external_article_code), '') = ''" in sql
+    assert args["store"] == "lidl" and args["label_key"] == "verse melk"
+    assert not any("FROM store_import_memory" in sql for sql, _ in conn.queries)
+    module.ensure_household_article.assert_not_called()
+
+
+def test_pr745_new_numberless_identity_does_not_reuse_same_name_or_numbered_memory(monkeypatch):
+    monkeypatch.setattr("app.services.receipt_stock_review_service._confirmed_catalog_product_for_receipt",
+                        lambda *args, **kwargs: None)
+    conn = FakeConn(existing=True, memory={"article_id": "numbered-or-other-shop"})
+    module = main()
+    cache = {}
+    for value in ("Melk", "  MELK   "):
+        assert resolve_stock_household_article(
+            conn, main_module=module, household_id="house-1",
+            line={"article_name_raw": value}, store_provider_code="ah",
+            allow_new_receipt_article=True, transaction_receipt_identities=cache,
+        ) == "article-new"
+    module.ensure_household_article.assert_called_once_with(
+        conn, "house-1", "Melk", force_distinct_identity=True)
+    assert not any("FROM store_import_memory" in sql for sql, _ in conn.queries)
+    # A different retailer never uses this transaction's AH identity.
+    assert resolve_stock_household_article(
+        conn, main_module=module, household_id="house-1",
+        line={"article_name_raw": "Melk"}, store_provider_code="jumbo",
+        allow_new_receipt_article=True, transaction_receipt_identities=cache,
+    ) == "article-new"
+    assert module.ensure_household_article.call_count == 2
+
+
+def test_pr745_numberless_mixed_legacy_source_requires_review(monkeypatch):
+    monkeypatch.setattr("app.services.receipt_stock_review_service._confirmed_catalog_product_for_receipt",
+                        lambda *args, **kwargs: None)
+    conn = FakeConn(existing=True, mixed=True, receipt_lines=[
+        {"matched_article_id": "mixed", "raw_label": "Melk", "barcode": None},
+    ])
+    module = main()
+    assert resolve_stock_household_article(
+        conn, main_module=module, household_id="house-1",
+        line={"article_name_raw": "Melk"}, store_provider_code="ah",
+        allow_historical_bootstrap=True,
+    ) is None
     module.ensure_household_article.assert_not_called()
 
 
