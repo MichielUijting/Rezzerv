@@ -155,6 +155,7 @@ def compare(previous, current):
     stage_requirements = {**prior_requirements, current["stage"]: current.get("onboarding_evidence", {}).get("stage_requirements_observed") is True}
     return {
         "stage_requirement_results": stage_requirements,
+        "household_defaults_unchanged": (current.get("household_defaults") == previous.get("household_defaults")) if repeat else None,
         "all_onboarding_measurement_requirements_observed": repeat and not missing_stages and all(stage_requirements.get(stage) is True for stage in STAGES),
         "previous_stage": previous["stage"],
         "previous_snapshot_sha256": previous["snapshot_sha256"],
@@ -393,7 +394,7 @@ def practice_onboarding_evidence(stage, members, personal, accepted, household_s
         if state.get("available") is not True or state.get("personal") is not True:
             issues.append("personal_onboarding_missing")
         if stage == "M0":
-            if selected or results or state.get("pending") is not True or key in personal or member["ah_sync_confirmed"]:
+            if results or state.get("pending") is not True or key in personal or member["ah_sync_confirmed"]:
                 issues.append("onboarding_not_at_initial_state")
             continue
         if set(selected) != set(PROVIDERS) or set(results) != set(required):
@@ -416,7 +417,11 @@ def practice_onboarding_evidence(stage, members, personal, accepted, household_s
                         or (value == "success" and not proof.get("total"))
                         or (value == "empty" and proof.get("total") != 0)):
                     issues.append("personal_" + provider + "_history_not_proven")
-        if stage == "M1" and set(personal.get(key, {})) - {"ah"}:
+        if stage == "M1" and any(
+            proof.get("scan_complete") or proof.get("total") or proof.get("processed")
+            or proof.get("review_required")
+            for provider, proof in personal.get(key, {}).items() if provider != "ah"
+        ):
             issues.append("later_store_history_already_present")
     return {
         "members": members, "admin_key": admin,
@@ -426,6 +431,55 @@ def practice_onboarding_evidence(stage, members, personal, accepted, household_s
         "actual_browser_sequence_proven": False,
         "repeat_sync_execution_proven": False,
     }
+
+
+
+def read_practice_defaults(conn, owner):
+    """Observe actual settings; do not invoke any default-setting writer."""
+    from app.services.household_onboarding_service import (
+        resolve_household_onboarding_state, ONBOARDING_STATUS_COMPLETED,
+        NEW_HOUSEHOLD_REPURCHASE_MODE,
+    )
+    from app.services.household_product_configuration_service import (
+        resolve_household_product_configuration,
+    )
+    from app.services.receipt_historical_import_policy import read_household_cutover
+    state = resolve_household_onboarding_state(conn, owner)
+    config = resolve_household_product_configuration(conn, owner)
+    settings = {row["setting_key"]: row["setting_value"] for row in _rows(conn, """
+        SELECT setting_key, setting_value FROM household_settings
+        WHERE household_id=:owner AND setting_key IN (
+            'consumable_auto_deduction_mode', 'almost_out_prediction_enabled',
+            'almost_out_prediction_days'
+        )
+    """, owner)}
+    cutover = read_household_cutover(conn, owner)
+    observed = {
+        "household_onboarding_status": state.onboarding_status,
+        "primary_use_case": state.primary_use_case,
+        "inventory_tracking_level": config.inventory_tracking_level,
+        "location_tracking_level": config.location_tracking_level,
+        "receipt_processing_enabled": config.receipt_processing_enabled,
+        "almost_out_enabled": config.almost_out_enabled,
+        "shopping_enabled": config.shopping_enabled,
+        "repurchase_mode": settings.get("consumable_auto_deduction_mode"),
+        "prediction_enabled": settings.get("almost_out_prediction_enabled"),
+        "prediction_days": settings.get("almost_out_prediction_days"),
+        "historical_cutover": cutover.isoformat() if cutover else None,
+    }
+    expected = {
+        "household_onboarding_status": ONBOARDING_STATUS_COMPLETED,
+        "primary_use_case": "wat_inhuis", "inventory_tracking_level": "quantity",
+        "location_tracking_level": "none", "receipt_processing_enabled": True,
+        "almost_out_enabled": True, "shopping_enabled": True,
+        "repurchase_mode": NEW_HOUSEHOLD_REPURCHASE_MODE,
+        "prediction_enabled": "true", "prediction_days": "30",
+    }
+    differences = sorted(key for key, value in expected.items() if observed[key] != value)
+    if cutover is None:
+        differences.append("historical_cutover")
+    return {"observed": observed, "default_differences": differences,
+            "expected_defaults_observed": not differences}
 
 
 def database_context_evidence(conn):
@@ -460,6 +514,7 @@ def snapshot(conn, *, household_id, stage, roots, previous=None):
     if previous is not None and previous.get("database_context") != database_context:
         raise ValueError("different logical database or schema")
     members, accepted = read_practice_members(conn, owner)
+    defaults = read_practice_defaults(conn, owner)
     counts = {k:int(v) for k,v in _rows(conn, _COUNTS, owner)[0].items()}
     rows = _rows(conn, _RECEIPTS, owner, limit=MAX_RECEIPTS+1)
     lines = _rows(conn, _LINES, owner, limit=MAX_LINES+1)
@@ -615,11 +670,15 @@ def snapshot(conn, *, household_id, stage, roots, previous=None):
     onboarding_evidence = practice_onboarding_evidence(
         stage, members, personal, accepted, household_scope, previous,
     )
+    if stage == "M0" and not defaults["expected_defaults_observed"]:
+        onboarding_evidence["issues"].append("initial_household_defaults_not_observed")
+        onboarding_evidence["stage_requirements_observed"] = False
     observed = stage_result(stage, counts, previous)
     if stage == "M0" and not onboarding_evidence["stage_requirements_observed"]:
         observed = "not_clean"
     report = {"schema":2,"household_id":owner,"stage":stage,"counts":counts,
               "database_context":database_context,"onboarding_evidence":onboarding_evidence,
+              "household_defaults":defaults,
               "stage_result":observed,
               "providers":{k:dict(v) for k,v in provider_counts.items()},
               "queue":[dict(row) for row in _rows(conn,_QUEUE,owner)],

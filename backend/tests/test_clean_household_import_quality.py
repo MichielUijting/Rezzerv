@@ -274,3 +274,45 @@ def test_database_context_change_blocks_comparison():
     new["database_context"] = {"logical_database_key": "other"}
     with pytest.raises(ValueError, match="different logical database"):
         compare(old, new)
+
+
+def test_m1_is_not_invalidated_by_automatic_jumbo_opening():
+    from app.maintenance.clean_household_import_quality import practice_onboarding_evidence as check
+    m0 = check("M0", {"a": _practice_member("household.admin", "ma", stage="M0")}, {}, [], {})
+    members = {"a": _practice_member("household.admin", "ma", stage="M1")}
+    personal = {"a": _practice_personal("M1")}
+    personal["a"]["jumbo"] = {"available": True, "scan_complete": False, "total": 0,
+                               "processed": 0, "review_required": 0, "queue_completed": False}
+    assert check("M1", members, personal, [], {}, {"onboarding_evidence": m0})["stage_requirements_observed"]
+    personal["a"]["jumbo"]["scan_complete"] = True
+    result = check("M1", members, personal, [], {}, {"onboarding_evidence": m0})
+    assert "later_store_history_already_present" in result["issues"]
+
+
+def test_practice_defaults_read_actual_settings_without_writers(monkeypatch):
+    from datetime import date
+    from types import SimpleNamespace
+    from app.maintenance import clean_household_import_quality as quality
+    from app.services import household_onboarding_service as onboarding
+    from app.services import household_product_configuration_service as configuration
+    from app.services import receipt_historical_import_policy as history
+    monkeypatch.setattr(onboarding, "resolve_household_onboarding_state",
+                        lambda *a: SimpleNamespace(onboarding_status="completed", primary_use_case="wat_inhuis"))
+    monkeypatch.setattr(configuration, "resolve_household_product_configuration",
+                        lambda *a: SimpleNamespace(inventory_tracking_level="quantity", location_tracking_level="none",
+                                                   receipt_processing_enabled=True, almost_out_enabled=True,
+                                                   shopping_enabled=True))
+    monkeypatch.setattr(history, "read_household_cutover", lambda *a: date(2026, 12, 9))
+    stored = {"consumable_auto_deduction_mode": "consume_all_existing_before_purchase",
+              "almost_out_prediction_enabled": "true", "almost_out_prediction_days": "30"}
+    def rows(conn, query, owner):
+        assert query.strip().startswith("SELECT")
+        assert owner == "home"
+        return [{"setting_key": key, "setting_value": value} for key, value in stored.items()]
+    monkeypatch.setattr(quality, "_rows", rows)
+    assert quality.read_practice_defaults(None, "home")["expected_defaults_observed"]
+    stored["almost_out_prediction_days"] = "0"
+    del stored["consumable_auto_deduction_mode"]
+    result = quality.read_practice_defaults(None, "home")
+    assert result["default_differences"] == ["prediction_days", "repurchase_mode"]
+    assert not result["expected_defaults_observed"]
