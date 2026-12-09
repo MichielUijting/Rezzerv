@@ -191,3 +191,86 @@ def test_m1_watch_rejects_nonclean_or_changed_m0_before_opening_database():
     old["counts"]["receipts"] = 1
     with pytest.raises(ValueError, match="Verified clean M0"):
         watch_m1(None, previous=old, roots=())
+
+
+def _practice_member(role, key, *, stage="M2"):
+    providers = ["ah", "jumbo", "lidl"]
+    results = {} if stage == "M0" else {"ah": "success"} if stage == "M1" else dict.fromkeys(providers, "success")
+    return {"role": role, "membership_key": key, "ah_sync_confirmed": stage != "M0",
+            "onboarding": {"available": True, "personal": True, "pending": stage in {"M0", "M1"},
+                           "selected": [] if stage == "M0" else providers, "results": results}}
+
+
+def _practice_personal(stage="M2"):
+    if stage == "M0":
+        return {}
+    result = {"ah": {"latest_outcome": {"status": "completed", "receipts_failed": 0}}}
+    if stage != "M1":
+        result.update({provider: {"available": True, "scan_complete": True, "queue_completed": True,
+                                  "processed": 2, "total": 2, "review_required": 0}
+                       for provider in ("jumbo", "lidl")})
+    return result
+
+
+def test_practice_checkpoints_require_the_same_admin_and_own_store_proof():
+    from app.maintenance.clean_household_import_quality import practice_onboarding_evidence as check
+    m0 = check("M0", {"a": _practice_member("household.admin", "ma", stage="M0")}, {}, [], {})
+    assert m0["stage_requirements_observed"]
+    m1 = check("M1", {"a": _practice_member("household.admin", "ma", stage="M1")},
+               {"a": _practice_personal("M1")}, [], {}, {"onboarding_evidence": m0})
+    assert m1["stage_requirements_observed"]
+    m2 = check("M2", {"a": _practice_member("household.admin", "ma")},
+               {"a": _practice_personal()}, [], {}, {"onboarding_evidence": m1})
+    assert m2["stage_requirements_observed"]
+    members = {"a": _practice_member("household.admin", "ma"), "b": _practice_member("household.member", "mb")}
+    personal = {"a": _practice_personal(), "b": _practice_personal()}
+    m3 = check("M3", members, personal, [["a", "b"]], {}, {"onboarding_evidence": m2})
+    assert m3["stage_requirements_observed"]
+    assert m3["distinct_external_store_accounts_proven"] is False
+    m4 = check("M4", members, personal, [["a", "b"]], {}, {"onboarding_evidence": m3})
+    assert m4["stage_requirements_observed"]
+    assert m4["repeat_sync_execution_proven"] is False
+    # The second member cannot borrow the administrator's import evidence.
+    missing = check("M3", members, {"a": personal["a"]}, [["a", "b"]], {}, {"onboarding_evidence": m2})
+    assert not missing["stage_requirements_observed"]
+    assert "personal_ah_sync_not_proven" in missing["issues"]
+    assert "personal_jumbo_history_not_proven" in missing["issues"]
+    assert "personal_lidl_history_not_proven" in missing["issues"]
+
+
+def test_practice_checkpoint_detects_changed_membership_invitation_and_partial_import():
+    from app.maintenance.clean_household_import_quality import practice_onboarding_evidence as check
+    prior = {"onboarding_evidence": {"admin_key": "a", "members": {"a": _practice_member("household.admin", "old")}}}
+    members = {"a": _practice_member("household.admin", "new"), "b": _practice_member("household.member", "mb")}
+    personal = {"a": _practice_personal(), "b": _practice_personal()}
+    personal["b"]["lidl"]["queue_completed"] = False
+    personal["b"]["ah"]["latest_outcome"]["receipts_failed"] = 1
+    result = check("M3", members, personal, [], {"ah": {}}, prior)
+    assert not result["stage_requirements_observed"]
+    assert set(result["issues"]) >= {"first_admin_identity_changed_or_unproven", "invitation_acceptance_not_proven",
+                                     "personal_lidl_history_not_proven", "personal_ah_outcome_not_cleanly_observed",
+                                     "legacy_household_store_scope_present"}
+
+
+def test_missing_stage_requirement_is_not_erased_by_later_success():
+    previous = evidence("M0")
+    previous["onboarding_evidence"] = {"stage_requirements_observed": True}
+    previous["snapshot_sha256"] = digest({k: v for k, v in previous.items() if k != "snapshot_sha256"})
+    for stage in ("M1", "M2", "M3", "M4"):
+        current = evidence(stage)
+        current["onboarding_evidence"] = {"stage_requirements_observed": stage != "M2"}
+        current["comparison"] = compare(previous, current)
+        current["snapshot_sha256"] = digest({k: v for k, v in current.items() if k != "snapshot_sha256"})
+        previous = current
+    assert previous["comparison"]["all_required_measurements_observed"]
+    assert not previous["comparison"]["all_onboarding_measurement_requirements_observed"]
+    assert previous["comparison"]["stage_requirement_results"]["M2"] is False
+
+
+def test_database_context_change_blocks_comparison():
+    old, new = evidence("M0"), evidence("M1")
+    old["database_context"] = {"logical_database_key": "first"}
+    old["snapshot_sha256"] = digest({k: v for k, v in old.items() if k != "snapshot_sha256"})
+    new["database_context"] = {"logical_database_key": "other"}
+    with pytest.raises(ValueError, match="different logical database"):
+        compare(old, new)

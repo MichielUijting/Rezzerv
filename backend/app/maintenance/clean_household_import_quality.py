@@ -118,6 +118,8 @@ def compare(previous, current):
         raise ValueError("different household")
     if previous["schema"] != current["schema"]:
         raise ValueError("different report schema")
+    if previous.get("database_context") != current.get("database_context"):
+        raise ValueError("different logical database or schema")
     if previous.get("snapshot_sha256") != digest({k:v for k,v in previous.items() if k != "snapshot_sha256"}):
         raise ValueError("previous snapshot digest mismatch")
     # Automatic onboarding must never be interrupted merely to obtain M1.
@@ -147,7 +149,13 @@ def compare(previous, current):
     persisted_facts_unchanged = (current["receipt_fingerprints"] == previous["receipt_fingerprints"]
                                  and current["stock_fingerprint"] == previous["stock_fingerprint"])
     repeat = current["stage"] == "M4"
+    prior_requirements = previous.get("comparison", {}).get("stage_requirement_results")
+    if prior_requirements is None:
+        prior_requirements = {previous["stage"]: previous.get("onboarding_evidence", {}).get("stage_requirements_observed") is True}
+    stage_requirements = {**prior_requirements, current["stage"]: current.get("onboarding_evidence", {}).get("stage_requirements_observed") is True}
     return {
+        "stage_requirement_results": stage_requirements,
+        "all_onboarding_measurement_requirements_observed": repeat and not missing_stages and all(stage_requirements.get(stage) is True for stage in STAGES),
         "previous_stage": previous["stage"],
         "previous_snapshot_sha256": previous["snapshot_sha256"],
         "observed_stages": observed_stages,
@@ -294,6 +302,149 @@ def independent_stock_evidence(conn, *, household_id, roots):
     return {key: result[key] for key in fields}
 
 
+
+def read_practice_members(conn, owner):
+    """Use the session membership authority, without reading names or credentials."""
+    from app.services.server_session_service import (
+        membership_active_condition, membership_id_expression,
+        membership_user_join_condition, resolve_session_context_type,
+    )
+    from app.services.authorization_membership_service import resolve_effective_household_role
+    from app.services.store_onboarding_progress_service import (
+        read_store_onboarding, personal_ah_sync_confirmed,
+    )
+    if resolve_session_context_type(conn, owner) != "regular":
+        raise ValueError("regular household required")
+    join = membership_user_join_condition(conn)
+    active = membership_active_condition(conn)
+    membership = membership_id_expression(conn)
+    rows = _rows(conn, f"""
+        SELECT u.id AS user_id, {membership} AS membership_id, hm.role
+        FROM app_users u JOIN household_memberships hm ON {join}
+        WHERE hm.household_id=:owner AND {active}
+        ORDER BY u.id
+    """, owner)
+    if len(rows) > 2:
+        raise ValueError("practice requires an isolated household of at most two members")
+    members = {}
+    for row in rows:
+        uid = str(row["user_id"] or "")
+        mid = str(row["membership_id"] or "")
+        key = digest([owner, uid])
+        if not uid or not mid or key in members:
+            raise ValueError("ambiguous practice membership")
+        role = resolve_effective_household_role(
+            conn, household_id=owner, membership_id=mid, legacy_role=row["role"],
+        )
+        state = read_store_onboarding(conn, owner, user_id=uid)
+        members[key] = {
+            "membership_key": digest([owner, mid]), "role": role,
+            "onboarding": {k: state.get(k) for k in ("available", "personal", "pending", "selected", "results")},
+            "ah_sync_confirmed": personal_ah_sync_confirmed(conn, owner, uid),
+        }
+    invitations = _rows(conn, """
+        SELECT created_by_user_id, accepted_by_user_id
+        FROM household_invitations
+        WHERE household_id=:owner AND status='accepted'
+          AND role_key='household.member' AND accepted_at IS NOT NULL
+    """, owner)
+    accepted = sorted({(digest([owner, str(row["created_by_user_id"])]),
+                        digest([owner, str(row["accepted_by_user_id"])]))
+                       for row in invitations if row["created_by_user_id"] and row["accepted_by_user_id"]})
+    return members, [list(pair) for pair in accepted]
+
+
+def practice_onboarding_evidence(stage, members, personal, accepted, household_scope, previous=None):
+    """Assess observable stage requirements; never assert external account ownership."""
+    issues = []
+    admins = [key for key, value in members.items() if value["role"] == "household.admin"]
+    invited = [key for key, value in members.items() if value["role"] == "household.member"]
+    two_members = stage in {"M3", "M4"}
+    if len(admins) != 1 or len(invited) != int(two_members) or len(members) != (2 if two_members else 1):
+        issues.append("unexpected_membership_or_role")
+    admin = admins[0] if len(admins) == 1 else None
+    if previous is not None:
+        prior = previous.get("onboarding_evidence", {})
+        prior_members = prior.get("members", {})
+        prior_admin = prior.get("admin_key")
+        if not admin or admin != prior_admin or (
+            prior_members.get(admin, {}).get("membership_key") != members.get(admin, {}).get("membership_key")
+        ):
+            issues.append("first_admin_identity_changed_or_unproven")
+        if stage == "M4" and {
+            key: (value["membership_key"], value["role"]) for key, value in members.items()
+        } != {
+            key: (value["membership_key"], value["role"]) for key, value in prior_members.items()
+        }:
+            issues.append("membership_changed_since_m3")
+    if two_members and (admin is None or len(invited) != 1 or [admin, invited[0]] not in accepted):
+        issues.append("invitation_acceptance_not_proven")
+    if household_scope:
+        issues.append("legacy_household_store_scope_present")
+    if set(personal) - set(members):
+        issues.append("personal_store_state_without_active_membership")
+    required = {} if stage == "M0" else {"ah": "success"}
+    if stage in {"M2", "M3", "M4"}:
+        required.update(jumbo="finished", lidl="finished")
+    for key, member in members.items():
+        state = member["onboarding"]
+        results = state.get("results") or {}
+        selected = state.get("selected") or []
+        if state.get("available") is not True or state.get("personal") is not True:
+            issues.append("personal_onboarding_missing")
+        if stage == "M0":
+            if selected or results or state.get("pending") is not True or key in personal or member["ah_sync_confirmed"]:
+                issues.append("onboarding_not_at_initial_state")
+            continue
+        if set(selected) != set(PROVIDERS) or set(results) != set(required):
+            issues.append("unexpected_store_selection_or_result")
+        if state.get("pending") is not (stage == "M1"):
+            issues.append("unexpected_onboarding_completion_state")
+        for provider, expected in required.items():
+            value = results.get(provider)
+            proof = personal.get(key, {}).get(provider, {})
+            if provider == "ah":
+                if value != expected or not member["ah_sync_confirmed"] or not proof:
+                    issues.append("personal_ah_sync_not_proven")
+                outcome = proof.get("latest_outcome") or {}
+                if outcome.get("status") != "completed" or outcome.get("receipts_failed") != 0:
+                    issues.append("personal_ah_outcome_not_cleanly_observed")
+            else:
+                if (value not in {"success", "empty"} or proof.get("available") is not True
+                        or proof.get("scan_complete") is not True or proof.get("queue_completed") is not True
+                        or proof.get("review_required") != 0 or proof.get("processed") != proof.get("total")
+                        or (value == "success" and not proof.get("total"))
+                        or (value == "empty" and proof.get("total") != 0)):
+                    issues.append("personal_" + provider + "_history_not_proven")
+        if stage == "M1" and set(personal.get(key, {})) - {"ah"}:
+            issues.append("later_store_history_already_present")
+    return {
+        "members": members, "admin_key": admin,
+        "accepted_invitation_pairs": accepted,
+        "issues": sorted(set(issues)), "stage_requirements_observed": not issues,
+        "distinct_external_store_accounts_proven": False,
+        "actual_browser_sequence_proven": False,
+        "repeat_sync_execution_proven": False,
+    }
+
+
+def database_context_evidence(conn):
+    """Identify the logical database and schema without granting extra privileges."""
+    row = conn.execute(text("""
+        SELECT current_database() AS database_name, current_schema() AS schema_name,
+               oid AS database_oid
+        FROM pg_catalog.pg_database WHERE datname=current_database()
+    """)).mappings().one()
+    revisions = sorted(str(value) for value in conn.execute(
+        text("SELECT version_num FROM alembic_version")
+    ).scalars().all())
+    if not row["schema_name"] or not revisions:
+        raise ValueError("database schema identity unavailable")
+    # Database OIDs can repeat across clusters; a matching hash is not volume proof.
+    return {"logical_database_key": digest([dict(row), revisions]),
+            "alembic_revisions": revisions, "physical_database_identity_proven": False}
+
+
 def snapshot(conn, *, household_id, stage, roots, previous=None):
     from app.maintenance.ah_duplicate_audit import _identity_evidence
     from app.maintenance.ah_pdf_comparison import _read_bounded
@@ -305,6 +456,10 @@ def snapshot(conn, *, household_id, stage, roots, previous=None):
         raise ValueError("regular household required")
     if not _rows(conn, "SELECT id FROM household_registry WHERE id=:owner", owner):
         raise ValueError("unknown household")
+    database_context = database_context_evidence(conn)
+    if previous is not None and previous.get("database_context") != database_context:
+        raise ValueError("different logical database or schema")
+    members, accepted = read_practice_members(conn, owner)
     counts = {k:int(v) for k,v in _rows(conn, _COUNTS, owner)[0].items()}
     rows = _rows(conn, _RECEIPTS, owner, limit=MAX_RECEIPTS+1)
     lines = _rows(conn, _LINES, owner, limit=MAX_LINES+1)
@@ -457,8 +612,15 @@ def snapshot(conn, *, household_id, stage, roots, previous=None):
             conn,f"SELECT * FROM {table} WHERE household_id=:owner LIMIT :limit",owner,limit=MAX_LINES+1))
         if len(stock[table])>MAX_LINES:
             raise ValueError("stock evidence limit")
-    report = {"schema":1,"household_id":owner,"stage":stage,"counts":counts,
-              "stage_result":stage_result(stage,counts,previous),
+    onboarding_evidence = practice_onboarding_evidence(
+        stage, members, personal, accepted, household_scope, previous,
+    )
+    observed = stage_result(stage, counts, previous)
+    if stage == "M0" and not onboarding_evidence["stage_requirements_observed"]:
+        observed = "not_clean"
+    report = {"schema":2,"household_id":owner,"stage":stage,"counts":counts,
+              "database_context":database_context,"onboarding_evidence":onboarding_evidence,
+              "stage_result":observed,
               "providers":{k:dict(v) for k,v in provider_counts.items()},
               "queue":[dict(row) for row in _rows(conn,_QUEUE,owner)],
               "personal":personal,"household_scope":household_scope,"observations":observations,
