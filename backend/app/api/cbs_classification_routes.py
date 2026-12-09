@@ -374,3 +374,46 @@ def remove(payload: RemovalBatch):
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except (CBSDecisionError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+class ConsumableConfirmation(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    global_product_id: str = Field(min_length=1, max_length=200)
+    expected_product_name: str = Field(min_length=1, max_length=500)
+    expected_version: int = Field(ge=0)
+    consumable: bool
+    evidence: str = Field(min_length=1, max_length=500)
+
+
+@router.get("/consumable/{product_id}")
+def catalog_consumable(product_id: str):
+    _actor("platform.external_products.view")
+    from app.services.catalog_consumable_classification_service import (
+        CatalogConsumableConflict, read_catalog_consumable,
+    )
+    try:
+        with engine.connect() as conn:
+            return read_catalog_consumable(conn, product_id)
+    except CatalogConsumableConflict as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/consumable/confirm")
+def confirm_consumable(payload: ConsumableConfirmation):
+    actor = _actor("platform.external_products.link_existing")
+    from app.services.catalog_consumable_classification_service import (
+        CatalogConsumableConflict, confirm_catalog_consumable,
+    )
+    try:
+        with engine.begin() as conn:
+            return confirm_catalog_consumable(
+                conn, product_id=payload.global_product_id,
+                expected_name=payload.expected_product_name,
+                expected_version=payload.expected_version,
+                consumable=payload.consumable, actor_id=str(actor.user_id),
+                evidence=payload.evidence,
+            )
+    except CatalogConsumableConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc

@@ -50,6 +50,11 @@ def database():
                 reference_version TEXT NOT NULL, version INTEGER NOT NULL, action TEXT NOT NULL,
                 confirmed_by TEXT NOT NULL, confirmation_source TEXT NOT NULL,
                 confirmed_at TEXT DEFAULT CURRENT_TIMESTAMP)""")
+            conn.exec_driver_sql("""CREATE TABLE global_product_consumable_decisions (
+                global_product_id TEXT NOT NULL, version INTEGER NOT NULL,
+                consumable BOOLEAN NOT NULL, confirmed_by TEXT NOT NULL,
+                evidence TEXT NOT NULL, confirmed_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY(global_product_id, version))""")
             conn.execute(text("INSERT INTO global_products VALUES ('p1','Halfvolle melk','active'),('p2','Magere melk','active')"))
             conn.execute(text("""INSERT INTO cbs_ecoicop_categories
                 (cbs_code, reference_version, name_nl, level, valid_from, source_url, source_sha256)
@@ -189,3 +194,42 @@ def test_official_browse_preserves_parent_links_and_rejects_unknown_parent(datab
         assert "Zuivel" in child[0]["path"]
         with pytest.raises(CBSDecisionError):
             browse_verified_categories(conn, "999999")
+
+
+def test_catalog_consumable_explicit_false_unknown_and_history(database):
+    from app.services.catalog_consumable_classification_service import (
+        CatalogConsumableConflict, confirm_catalog_consumable, read_catalog_consumable,
+    )
+    with database.begin() as conn:
+        assert read_catalog_consumable(conn, "p1")["consumable"] is None
+        kwargs = dict(product_id="p1", expected_name="Halfvolle melk",
+                      actor_id="reviewer", evidence="Verifieerbare productinformatie")
+        first = confirm_catalog_consumable(conn, **kwargs, expected_version=0, consumable=False)
+        assert first["consumable"] is False
+        assert first["version"] == 1 and first["confirmed_by"] == "reviewer"
+        assert confirm_catalog_consumable(conn, **kwargs, expected_version=1, consumable=False) == first
+        with pytest.raises(CatalogConsumableConflict):
+            confirm_catalog_consumable(conn, **kwargs, expected_version=0, consumable=True)
+        second = confirm_catalog_consumable(conn, **kwargs, expected_version=1, consumable=True)
+        assert second["consumable"] is True and second["version"] == 2
+        assert read_catalog_consumable(conn, "p2")["consumable"] is None
+        assert conn.execute(text("SELECT COUNT(*) FROM global_product_consumable_decisions")).scalar_one() == 2
+        assert conn.execute(text("SELECT COUNT(*) FROM global_product_cbs_classifications")).scalar_one() == 0
+
+
+def test_catalog_consumable_rejects_missing_proof_stale_name_and_inactive_product(database):
+    from app.services.catalog_consumable_classification_service import (
+        CatalogConsumableConflict, confirm_catalog_consumable,
+    )
+    with database.begin() as conn:
+        kwargs = dict(product_id="p1", expected_name="Halfvolle melk", expected_version=0,
+                      consumable=True, actor_id="reviewer", evidence="Productinformatie")
+        for patch in ({"actor_id": ""}, {"evidence": " "}, {"consumable": 1}):
+            with pytest.raises(ValueError):
+                confirm_catalog_consumable(conn, **{**kwargs, **patch})
+        with pytest.raises(CatalogConsumableConflict):
+            confirm_catalog_consumable(conn, **{**kwargs, "expected_name": "Andere naam"})
+        conn.execute(text("UPDATE global_products SET status='inactive' WHERE id='p1'"))
+        with pytest.raises(CatalogConsumableConflict):
+            confirm_catalog_consumable(conn, **kwargs)
+        assert conn.execute(text("SELECT COUNT(*) FROM global_product_consumable_decisions")).scalar_one() == 0
