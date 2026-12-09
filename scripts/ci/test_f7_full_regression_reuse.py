@@ -45,6 +45,7 @@ manual_run = {
 }
 assert module.run_matches_reuse_identity(manual_run, REF, SHA, "", "")
 assert not module.run_matches_reuse_identity(manual_run, "codex/other", SHA, "", "")
+assert not module.run_matches_reuse_identity(dict(manual_run, display_title="Draft incremental 457:proof"), REF, SHA, "457", BASE)
 
 full_jobs = [{"steps": [
     {"name": "Run A", "conclusion": "success"},
