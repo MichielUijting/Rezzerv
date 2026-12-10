@@ -13,6 +13,7 @@ def test_jumbo_same_user_and_household_is_accepted():
 @pytest.mark.parametrize("user,household", [
     ("other-user", "household-1"),
     ("test-user", "household-2"),
+    (None, None),
     (None, "household-1"),
     ("test-user", None),
     ("", ""),

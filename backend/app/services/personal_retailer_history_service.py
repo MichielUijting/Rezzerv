@@ -19,25 +19,35 @@ def _identity(conn, household_id, user_id, provider):
     return {"household_id": household_id, "user_id": user_id, "provider": provider}
 
 
-def begin_personal_history(engine, household_id, user_id, provider):
+def begin_personal_history(engine, household_id, user_id, provider, *, from_date=None, to_date=None):
     today = datetime.now(ZoneInfo("Europe/Amsterdam")).date()
     # Until a provider-specific purchase checkpoint is proven, deliberately
     # rescan the canonical initial range. Another member's dates never apply.
-    first = date(today.year - 1, 1, 1)
+    manual = from_date is not None or to_date is not None
+    if manual and (not isinstance(from_date, date) or not isinstance(to_date, date)
+                   or from_date > to_date or to_date > today):
+        raise ValueError("Ongeldige persoonlijke winkelimportperiode")
+    first = from_date if manual else date(today.year - 1, 1, 1)
+    last = to_date if manual else today
     run_id = str(uuid4())
     with engine.begin() as conn:
         params = _identity(conn, household_id, user_id, provider)
+        if manual:
+            from app.services.store_onboarding_progress_service import read_store_onboarding
+            if read_store_onboarding(conn, household_id, user_id=user_id).get("pending"):
+                raise ValueError("Rond de eerste persoonlijke winkelonboarding af of sla deze over.")
         row = conn.execute(text("""
             INSERT INTO personal_retailer_history_runs
                 (household_id,user_id,provider,run_id,from_date,to_date,scan_complete)
             VALUES (:household_id,:user_id,:provider,:run_id,:first,:last,false)
             ON CONFLICT (household_id,user_id,provider) DO UPDATE SET
                 run_id=EXCLUDED.run_id,
-                from_date=LEAST(personal_retailer_history_runs.from_date,EXCLUDED.from_date),
+                from_date=CASE WHEN :manual THEN EXCLUDED.from_date
+                    ELSE LEAST(personal_retailer_history_runs.from_date,EXCLUDED.from_date) END,
                 to_date=EXCLUDED.to_date,scan_complete=false,queue_ids='[]'
             RETURNING from_date
-        """), {**params,"run_id":run_id,"first":first,"last":today}).scalar_one()
-    return {"run_id":run_id,"from_date":row.isoformat(),"to_date":today.isoformat(),
+        """), {**params,"run_id":run_id,"first":first,"last":last,"manual":manual}).scalar_one()
+    return {"run_id":run_id,"from_date":row.isoformat(),"to_date":last.isoformat(),
             "scan_complete":False,"known_receipts":{}}
 
 

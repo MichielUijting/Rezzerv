@@ -42,12 +42,6 @@ from app.services.retailer_receipt_import_service import import_retailer_receipt
 from app.services.retailer_import_queue import stage_confirmed_receipts
 from app.services.personal_retailer_history_service import begin_personal_history, complete_personal_history, personal_history_dates, read_personal_history_progress
 from app.services.retailer_receipt_import_dates import latest_retailer_import_dates
-from app.services.jumbo_history_import_service import (
-    begin_jumbo_history, complete_jumbo_history,
-)
-from app.services.lidl_browser_import_service import (
-    begin_lidl_browser_import, complete_lidl_browser_import,
-)
 from app.services.retailer_history_progress import (
     load_retailer_history_progress,
     load_retailer_history_evidence,
@@ -148,12 +142,9 @@ def _check_expected_retailer_context(
     """Only a backend-confirmed matching user/household may accept a bound import.
 
     This is an extra context-match check, never a replacement for authentication.
-    Legacy browser and Lidl clients which send neither header keep the existing
-    authorization route. Partial headers and mismatches fail closed.
+    Missing or mismatched context fails closed for every browser/native import.
     """
     actual_household = str(runtime_context.get("active_household_id") or "").strip()
-    if expected_user is None and expected_household is None:
-        return actual_household
     actual_user = str(runtime_context.get("user_id") or "").strip()
     if (
         not expected_user or not expected_household
@@ -177,6 +168,14 @@ def _import_bound_household_id(
     _check_expected_retailer_context(runtime_context, expected_user, expected_household)
     # The authorized household remains the backend-derived authority.
     return household_context.active_household_id
+
+
+def _bound_retailer_scope(authorization, expected_user, expected_household):
+    household_id = _import_bound_household_id(authorization, expected_user, expected_household)
+    current_household, scope = _ah_account_scope(authorization)
+    if current_household != household_id or scope.get("user_id") != expected_user or not expected_user:
+        raise HTTPException(409, "Inhuis-gebruiker of huishouden is veranderd; winkelimport veilig gestopt.")
+    return household_id, scope
 
 
 @router.get("/history-progress")
@@ -251,6 +250,11 @@ def get_personal_history_progress(provider: str = Query(...), authorization: Opt
         return read_personal_history_progress(conn, household_id, scope["user_id"], provider)
 
 
+class PersonalHistoryBeginRequest(BaseModel):
+    from_date: date | None = None
+    to_date: date | None = None
+
+
 class JumboHistoryCompleteRequest(BaseModel):
     run_id: str = Field(min_length=36, max_length=36)
     queue_ids: list[str] = Field(default_factory=list, max_length=2000)
@@ -258,16 +262,15 @@ class JumboHistoryCompleteRequest(BaseModel):
 
 @router.post("/jumbo/history/begin")
 def begin_jumbo_history_import(
+    payload: PersonalHistoryBeginRequest | None = None,
     authorization: Optional[str] = Header(None),
     x_inhuis_expected_user: str | None = Header(default=None),
     x_inhuis_expected_household: str | None = Header(default=None),
 ):
-    household_id = _import_bound_household_id(authorization, x_inhuis_expected_user, x_inhuis_expected_household)
+    household_id, scope = _bound_retailer_scope(authorization, x_inhuis_expected_user, x_inhuis_expected_household)
     try:
-        _, scope = _ah_account_scope(authorization)
-        if scope:
-            return begin_personal_history(engine, household_id, scope["user_id"], "jumbo")
-        return begin_jumbo_history(engine, household_id)
+        return begin_personal_history(engine, household_id, scope["user_id"], "jumbo",
+            **(payload.model_dump() if payload else {}))
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -279,15 +282,10 @@ def complete_jumbo_history_import(
     x_inhuis_expected_user: str | None = Header(default=None),
     x_inhuis_expected_household: str | None = Header(default=None),
 ):
-    household_id = _import_bound_household_id(authorization, x_inhuis_expected_user, x_inhuis_expected_household)
+    household_id, scope = _bound_retailer_scope(authorization, x_inhuis_expected_user, x_inhuis_expected_household)
     try:
-        _, scope = _ah_account_scope(authorization)
-        if scope:
-            return complete_personal_history(engine, household_id, scope["user_id"], "jumbo",
-                run_id=payload.run_id, queue_ids=payload.queue_ids,)
-        return complete_jumbo_history(
-            engine, household_id, run_id=payload.run_id, queue_ids=payload.queue_ids,
-        )
+        return complete_personal_history(engine, household_id, scope["user_id"], "jumbo",
+            run_id=payload.run_id, queue_ids=payload.queue_ids)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -301,17 +299,15 @@ class LidlBrowserCompleteRequest(BaseModel):
 
 @router.post("/lidl/history/begin")
 def begin_lidl_browser_history(
+    payload: PersonalHistoryBeginRequest | None = None,
     authorization: Optional[str] = Header(None),
     x_inhuis_expected_user: str | None = Header(default=None),
     x_inhuis_expected_household: str | None = Header(default=None),
 ):
-    household_id = _import_bound_household_id(authorization, x_inhuis_expected_user, x_inhuis_expected_household)
+    household_id, scope = _bound_retailer_scope(authorization, x_inhuis_expected_user, x_inhuis_expected_household)
     try:
-        # The browser must use the automatic historical range during onboarding.
-        _, scope = _ah_account_scope(authorization)
-        if scope:
-            return begin_personal_history(engine, household_id, scope["user_id"], "lidl")
-        return begin_lidl_browser_import(engine, household_id)
+        return begin_personal_history(engine, household_id, scope["user_id"], "lidl",
+            **(payload.model_dump() if payload else {}))
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -323,17 +319,10 @@ def complete_lidl_browser_history(
     x_inhuis_expected_user: str | None = Header(default=None),
     x_inhuis_expected_household: str | None = Header(default=None),
 ):
-    household_id = _import_bound_household_id(authorization, x_inhuis_expected_user, x_inhuis_expected_household)
+    household_id, scope = _bound_retailer_scope(authorization, x_inhuis_expected_user, x_inhuis_expected_household)
     try:
-        _, scope = _ah_account_scope(authorization)
-        if scope:
-            return complete_personal_history(engine, household_id, scope["user_id"], "lidl",
-                run_id=payload.run_id, queue_ids=payload.queue_ids, from_date=payload.from_date, to_date=payload.to_date,)
-        return complete_lidl_browser_import(
-            engine, household_id, run_id=payload.run_id,
-            queue_ids=payload.queue_ids, from_date=payload.from_date,
-            to_date=payload.to_date,
-        )
+        return complete_personal_history(engine, household_id, scope["user_id"], "lidl",
+            run_id=payload.run_id, queue_ids=payload.queue_ids, from_date=payload.from_date, to_date=payload.to_date)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -386,9 +375,8 @@ def stage_structured_retailer_receipts(
     x_inhuis_expected_household: str | None = Header(default=None),
 ):
     """Durably accept confirmed receipts; does NOT claim Kassa completion."""
-    household_id = _import_bound_household_id(authorization, x_inhuis_expected_user, x_inhuis_expected_household)
+    household_id, scope = _bound_retailer_scope(authorization, x_inhuis_expected_user, x_inhuis_expected_household)
     try:
-        _, scope = _ah_account_scope(authorization)
         rows = stage_confirmed_receipts(
             engine, household_id=household_id, envelopes=payload, **scope,
         )

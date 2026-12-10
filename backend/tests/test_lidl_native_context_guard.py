@@ -15,13 +15,14 @@ def test_native_lidl_begin_requires_exact_backend_context(monkeypatch):
             raise HTTPException(status_code=409, detail="session changed")
         return household
     monkeypatch.setattr(routes, "_import_bound_household_id", check)
-    monkeypatch.setattr(routes, "begin_lidl_browser_import", lambda engine, household: {"household": household})
+    monkeypatch.setattr(routes, "_ah_account_scope", lambda _: ("correct-household", {"user_id": "correct-user"}))
+    monkeypatch.setattr(routes, "begin_personal_history", lambda engine, household, user, provider: {"household": household, "user": user, "provider": provider})
     result = routes.begin_lidl_browser_history(
         authorization="session",
         x_inhuis_expected_user="correct-user",
         x_inhuis_expected_household="correct-household",
     )
-    assert result == {"household": "correct-household"}
+    assert result == {"household": "correct-household", "user": "correct-user", "provider": "lidl"}
     assert seen["args"] == ("session", "correct-user", "correct-household")
     with pytest.raises(HTTPException) as exc:
         routes.begin_lidl_browser_history(
@@ -38,12 +39,14 @@ def test_native_lidl_complete_cannot_cross_context(monkeypatch):
             raise HTTPException(status_code=409, detail="session changed")
         return household
     seen = {}
-    def complete(engine, household, **kw):
+    def complete(engine, household, user, provider, **kw):
+        assert (user, provider) == ("correct-user", "lidl")
         seen["household"] = household
         seen["params"] = kw
         return {"scan_complete": True, "staged_receipts": 0}
     monkeypatch.setattr(routes, "_import_bound_household_id", check)
-    monkeypatch.setattr(routes, "complete_lidl_browser_import", complete)
+    monkeypatch.setattr(routes, "_ah_account_scope", lambda _: ("correct-household", {"user_id": "correct-user"}))
+    monkeypatch.setattr(routes, "complete_personal_history", complete)
     payload = routes.LidlBrowserCompleteRequest(
         run_id="00000000-0000-4000-8000-000000000000",
         queue_ids=[], from_date="2025-01-01", to_date="2026-11-27",
