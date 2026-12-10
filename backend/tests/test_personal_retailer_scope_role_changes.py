@@ -83,7 +83,7 @@ def _configure(monkeypatch, *, role_key, manage=False, onboarded=False,
     ("household.advanced_member", True, False, False, {"user_id": "user-1"}),
     ("household.admin", True, True, False, {"user_id": "user-1"}),
     ("household.admin", True, False, True, {"user_id": "user-1"}),
-    ("household.admin", True, False, False, {}),
+    ("household.admin", True, False, False, {"user_id": "user-1"}),
 ])
 def test_role_change_does_not_transfer_another_members_ah_account(
     monkeypatch, role_key, manage, onboarded, existing, expected,

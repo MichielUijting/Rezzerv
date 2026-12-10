@@ -443,15 +443,12 @@ def get_structured_retailer_receipt_queue_status(
 
 
 def _ah_account_scope(authorization: str | None) -> tuple[str, dict]:
-    """Select an authenticated person's own store scope across role changes.
+    """Select the authenticated user's own retailer scope for every regular member.
 
-    A legacy household-wide AH credential is used only by an authorized admin
-    with no pre-existing personal retailer identity; it is never handed out to
-    a member simply because someone granted a settings permission.
+    The legacy household credential has no proven personal owner and must
+    never be used by a regular user, including a household administrator.
     """
-    from sqlalchemy import text
     from app.main import require_household_context
-    from app.services.store_onboarding_progress_service import read_store_onboarding
 
     runtime = require_household_context(authorization)
     household_id = household_context_from_runtime_context(runtime).active_household_id
@@ -478,20 +475,7 @@ def _ah_account_scope(authorization: str | None) -> tuple[str, dict]:
         )
         if not decision.allowed:
             raise HTTPException(status_code=403, detail="Winkelbeheerrechten ontbreken")
-        # A promoted member retains existing personal connections and import
-        # runs. No legacy administrator credential is silently assigned to them.
-        onboarded = read_store_onboarding(conn, str(household_id), user_id=user_id)
-        if onboarded.get("available") or conn.execute(text("""
-            SELECT 1 WHERE EXISTS (
-                SELECT 1 FROM personal_retailer_account_credentials
-                WHERE household_id=:household_id AND user_id=:user_id
-            ) OR EXISTS (
-                SELECT 1 FROM personal_retailer_history_runs
-                WHERE household_id=:household_id AND user_id=:user_id
-            )
-        """), {"household_id": str(household_id), "user_id": user_id}).scalar_one_or_none():
-            return household_id, {"user_id": user_id}
-    return household_id, {}
+        return household_id, {"user_id": user_id}
 
 
 @router.get("/ah/connect")

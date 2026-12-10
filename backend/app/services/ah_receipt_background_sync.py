@@ -1,8 +1,8 @@
-"""Bounded household-scoped AH background receipt sync.
+"""Bounded personal AH background receipt sync into shared household receipts.
 
-Uses only the existing encrypted AH account source. Never reads provider passwords,
-browser sessions or records of any other retailer. The PostgreSQL advisory lock
-prevents concurrent background jobs from importing for one household.
+Only explicitly owned encrypted AH credentials are scheduled. Legacy
+household-only credentials are retained but never used for new imports.
+The household advisory lock serializes shared receipt writes.
 """
 from __future__ import annotations
 
@@ -120,13 +120,9 @@ def sync_due_ah_households(
 
     with engine.connect() as conn:
         rows = conn.execute(text("""
-            SELECT household_id, last_sync_at, CAST(NULL AS TEXT) AS user_id
-            FROM retailer_account_credentials
-            WHERE provider = 'ah'
-            UNION ALL
             SELECT household_id, last_sync_at, user_id
             FROM personal_retailer_account_credentials
-            WHERE provider = 'ah'
+            WHERE provider = 'ah' AND trim(user_id) <> ''
             ORDER BY household_id, user_id
         """)).mappings().all()
 
@@ -137,7 +133,9 @@ def sync_due_ah_households(
         if (stop_requested is not None and stop_requested()) or not _imports_allowed(engine):
             break
         household_id = str(row.get("household_id") or "").strip()
-        user_id = row.get("user_id")
+        user_id = str(row.get("user_id") or "").strip()
+        if not user_id:
+            continue
         if only_household_id is not None and household_id != only_household_id:
             continue
         if not household_id or not _due(row.get("last_sync_at"), now):
@@ -149,21 +147,18 @@ def sync_due_ah_households(
                 continue
             # Recheck freshness under the lock: another API process may
             # already have finished this household while we were waiting.
-            table = "personal_retailer_account_credentials" if user_id is not None else "retailer_account_credentials"
-            owner = " AND user_id = :user_id" if user_id is not None else ""
-            params = {"household_id": household_id}
-            if user_id is not None:
-                params["user_id"] = user_id
+            params = {"household_id": household_id, "user_id": user_id}
             with engine.connect() as freshness_conn:
-                last_run = freshness_conn.execute(text(f"""
+                last_run = freshness_conn.execute(text("""
                 SELECT last_sync_at
-                FROM {table}
-                WHERE provider = 'ah' AND household_id = :household_id{owner}
+                FROM personal_retailer_account_credentials
+                WHERE provider = 'ah' AND household_id = :household_id
+                  AND user_id = :user_id
             """), params).scalar_one_or_none()
             if not _due(last_run, datetime.now(timezone.utc)):
                 continue
             try:
-                completed = _admitted_ah_sync(engine, receipt_root, household_id, **({'user_id': user_id} if user_id is not None else {}))
+                completed = _admitted_ah_sync(engine, receipt_root, household_id, user_id=user_id)
             except Exception:
                 # Fail closed for this household. Do not log provider errors,
                 # access tokens, receipt IDs or potentially sensitive bodies.
