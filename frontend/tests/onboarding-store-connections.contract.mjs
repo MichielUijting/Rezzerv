@@ -117,7 +117,9 @@ assert.match(routes, /run_id: str \| None = None/)
 assert.match(connections, /lidl\/history\/complete/)
 assert.match(connections, /jumbo\/history\/complete/)
 assert.match(connections, /onboardingMode \|\| jumboPeriodValid/)
-assert.match(connections, /onboardingMode \? undefined : JUMBO_ORDERS_URL/)
+assert.doesNotMatch(connections, /openHref=.*JUMBO_ORDERS_URL/)
+assert.match(connections, /jumboBrowserLaunchRef\.current = \{ window: tab, expectedContext, manualPeriod \}/)
+assert.match(connections, /bookmarklet=\{universalBookmarklet\}/)
 assert.match(connections, /onboardingMode=\{onboardingMode\}/)
 assert.match(choice, /empty: 'Geen kassabonnen'/)
 assert.match(progressBackend, /SETTING_KEY = "first_store_onboarding_v1"/)
@@ -319,7 +321,7 @@ assert.match(connections, /inhuis-lidl-native-message/)
 assert.match(connections, /nativeAutomatic=\{nativeJumbo\}/)
 
 assert.match(connections, /if \(beforeAdvance\) \{\s+if \(confirmed.results\?\.\[provider\] !== result\) throw new Error[^\n]+\s+beforeAdvance\(\)/)
-assert.match(connections, /lidlOnboardingRun.id, finishNative\)/)
+assert.match(connections, /completedRun\.id, finishNative\)/)
 
 // Native onboarding must actually launch each retailer after the bridge and
 // persisted selection are ready, including a late bridge after AH navigation.

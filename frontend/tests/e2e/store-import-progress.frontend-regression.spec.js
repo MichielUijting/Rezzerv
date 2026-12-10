@@ -62,6 +62,73 @@ const payload = {
 }
 const previewUrl = '/instellingen/winkelkoppelingen#jumbo-poc-v14=' + encodeURIComponent(JSON.stringify(payload))
 
+const manualPeriod = { from_date: '2026-10-19', to_date: '2026-10-31' }
+const runId = '00000000-0000-4000-8000-000000000099'
+
+async function openBoundJumboPreview(page) {
+  // Mock only the retailer tab. Exercise the actual opener handshake and
+  // backend-session verification rather than injecting an old URL fragment.
+  await page.addInitScript(({ payload, manualPeriod }) => {
+    window.open = () => {
+      const relay = data => {
+        const event = new Event('message')
+        Object.defineProperties(event, {
+          origin: { value: 'https://www.jumbo.com' },
+          source: { value: tab },
+          data: { value: data },
+        })
+        window.dispatchEvent(event)
+      }
+      const tab = {
+        closed: false,
+        location: { replace() {} },
+        close() { this.closed = true },
+        postMessage(message) {
+          if (message.type !== 'inhuis:jumbo-script' || !message.script) return
+          queueMicrotask(() => relay({ ...payload, date_range: manualPeriod,
+            type: 'inhuis:jumbo-preview', request_id: message.request_id }))
+        },
+      }
+      window.__jumboTestHandshake = () => relay({
+        type: 'inhuis:jumbo-handshake', bookmarklet_version: 14,
+        request_id: 'test-jumbo-request-0001',
+      })
+      return tab
+    }
+  }, { payload, manualPeriod })
+  await page.route('**/api/receipts/retailers/jumbo/history/begin', route => {
+    expect(route.request().headers()['x-inhuis-expected-user']).toBe('progress-admin')
+    expect(route.request().headers()['x-inhuis-expected-household']).toBe('progress-household')
+    expect(route.request().postDataJSON()).toEqual(manualPeriod)
+    return route.fulfill({ json: { ...manualPeriod, run_id: runId } })
+  })
+  await page.route('**/api/receipts/retailers/jumbo/history/complete', route => {
+    expect(route.request().postDataJSON().run_id).toBe(runId)
+    return route.fulfill({ json: { scan_complete: true, staged_receipts: 2 } })
+  })
+  await page.goto('/instellingen/winkelkoppelingen')
+  await page.getByTestId('receipt-connection-action-jumbo').click()
+  await page.getByTestId('jumbo-from-date').fill(manualPeriod.from_date)
+  await page.getByTestId('jumbo-to-date').fill(manualPeriod.to_date)
+  await page.getByTestId('jumbo-poc-open').click()
+  await page.evaluate(() => window.__jumboTestHandshake())
+  await expect(page.getByTestId('jumbo-poc-result')).toBeVisible()
+}
+
+test('Jumbo refuses unbound legacy receipt results without staging', async ({ page }) => {
+  await mockStorePage(page)
+  let writes = 0
+  await page.route('**/api/receipts/retailers/import-queue', route => {
+    writes++
+    return route.fulfill({ status: 500, json: {} })
+  })
+  await page.goto(previewUrl)
+  await expect(page.getByTestId('jumbo-confirm-import')).toHaveCount(0)
+  await expect(page.getByTestId('jumbo-poc-progress')).toContainText('nieuwe Inhuis-favoriet')
+  expect(writes).toBe(0)
+})
+
+
 for (const width of [1280, 390]) {
   test(`Jumbo confirms durable receipt staging without claiming processing at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 844 })
@@ -71,13 +138,16 @@ for (const width of [1280, 390]) {
     await page.route('**/api/receipts/retailers/import-queue', async route => {
       calls += 1
       expect(route.request().postDataJSON()).toHaveLength(2)
+      expect(route.request().headers()['x-inhuis-expected-user']).toBe('progress-admin')
+      expect(route.request().headers()['x-inhuis-expected-household']).toBe('progress-household')
+      expect(route.request().headers()['x-inhuis-retailer-run']).toBe(runId)
       await new Promise(resolve => { release = resolve })
       await route.fulfill({ json: {
         received: 2, import_completed: false,
         items: [1, 2].map(n => ({ queue_id: `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`, status: 'pending' })),
       } })
     })
-    await page.goto(previewUrl)
+    await openBoundJumboPreview(page)
     const preview = page.getByTestId('jumbo-poc-result')
     await expect(preview).toBeVisible()
     expect(calls).toBe(0)
@@ -110,7 +180,7 @@ test('Jumbo rejects an unconfirmed atomic batch without claiming partial process
     calls += 1
     return route.fulfill({ status: 503, json: { detail: 'Testverbinding onderbroken' } })
   })
-  await page.goto(previewUrl)
+  await openBoundJumboPreview(page)
   await page.getByTestId('jumbo-confirm-import').click()
   const status = page.getByTestId('jumbo-poc-progress')
   await expect(status).toContainText('Mislukt')
