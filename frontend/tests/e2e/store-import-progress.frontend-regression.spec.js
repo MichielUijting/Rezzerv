@@ -215,28 +215,108 @@ test('AH shows waiting status without an invented progress total', async ({ page
   await expect(status).toContainText('2 nieuw · 1 bekend · 0 bijgewerkt · 0 mislukt')
 })
 
+const lidlTestPeriod = { from_date: '2026-10-21', to_date: '2026-10-31' }
+const lidlTestRunId = '00000000-0000-4000-8000-000000000098'
+
 for (const receiptId of ['123456789012', 'TEST:LIDL']) {
   test(`Lidl shows rejection immediately for ${receiptId}`, async ({ page }) => {
     await mockStorePage(page)
-    await page.route('**/api/receipts/retailers/import', route => route.fulfill({ json: {} }))
+    let begins = 0
+    let writes = 0
+    let completions = 0
+    await page.route('**/api/receipts/retailers/lidl/import-window', route =>
+      route.fulfill({ json: { ...lidlTestPeriod,
+        configured_from_date: lidlTestPeriod.from_date,
+        configured_to_date: lidlTestPeriod.to_date, can_manage: true, personal_import: true,
+      } }))
+    await page.route('**/api/receipts/retailers/lidl/history/begin', route => {
+      begins++
+      const headers = route.request().headers()
+      expect(headers['x-inhuis-expected-user']).toBe('progress-admin')
+      expect(headers['x-inhuis-expected-household']).toBe('progress-household')
+      expect(route.request().postDataJSON()).toEqual(lidlTestPeriod)
+      return route.fulfill({ json: { ...lidlTestPeriod, run_id: lidlTestRunId } })
+    })
+    await page.route('**/api/receipts/retailers/import-queue', route => {
+      writes++
+      const headers = route.request().headers()
+      expect(headers['x-inhuis-expected-user']).toBe('progress-admin')
+      expect(headers['x-inhuis-expected-household']).toBe('progress-household')
+      expect(headers['x-inhuis-retailer-run']).toBe(lidlTestRunId)
+      expect(route.request().postDataJSON()).toEqual([
+        expect.objectContaining({ provider: 'lidl', external_receipt_id: receiptId }),
+      ])
+      // A numeric identifier is not enough to prove a valid complete receipt.
+      // Preserve the original test's unknown-ACK rejection scenario.
+      return route.fulfill({ json: {} })
+    })
+    await page.route('**/api/receipts/retailers/lidl/history/complete', route => {
+      completions++
+      return route.fulfill({ status: 500, json: {} })
+    })
+    await page.addInitScript(() => {
+      window.__lidlTestMessages = []
+      window.__lidlTestLaunched = null
+      window.open = () => {
+        const tab = {
+          closed: false,
+          location: { replace(url) { window.__lidlTestLaunched = url } },
+          close() { this.closed = true },
+          postMessage(message) { window.__lidlTestMessages.push(message) },
+        }
+        // Keep the same source identity as the tab opened by Inhuis.
+        window.__lidlTestRelay = data => {
+          const event = new Event('message')
+          Object.defineProperties(event, {
+            origin: { value: 'https://www.lidl.nl' },
+            source: { value: tab },
+            data: { value: data },
+          })
+          window.dispatchEvent(event)
+        }
+        return tab
+      }
+    })
     await page.goto('/instellingen/winkelkoppelingen')
     await page.getByTestId('receipt-connection-action-lidl').click()
     await expect(page.getByTestId('lidl-digital-receipts')).toBeVisible()
+
+    // An unsolicited handshake is not a personal import and must be ignored.
     await page.evaluate(() => window.dispatchEvent(new MessageEvent('message', {
       origin: 'https://www.lidl.nl', source: window,
       data: { type: 'inhuis:lidl-handshake', bookmarklet_version: 2 },
     })))
+    await expect(page.getByTestId('lidl-web-progress')).toHaveCount(0)
+    expect(begins).toBe(0)
+    expect(writes).toBe(0)
+
+    await expect(page.getByTestId('lidl-from-date')).toHaveValue(lidlTestPeriod.from_date)
+    await expect(page.getByTestId('lidl-to-date')).toHaveValue(lidlTestPeriod.to_date)
+    await page.getByTestId('lidl-web-open-history').click()
+    await expect.poll(() => page.evaluate(() => window.__lidlTestLaunched)).toContain('www.lidl.nl')
+    await page.evaluate(() => window.__lidlTestRelay({
+      type: 'inhuis:lidl-handshake', bookmarklet_version: 2,
+    }))
+    await expect.poll(() => page.evaluate(() =>
+      window.__lidlTestMessages.some(message => message.type === 'inhuis:lidl-script' && Boolean(message.script)),
+    )).toBe(true)
     const status = page.getByTestId('lidl-web-progress')
     await expect(status).toContainText('Bonnen ophalen')
-    await page.evaluate(id => window.dispatchEvent(new MessageEvent('message', {
-      origin: 'https://www.lidl.nl', source: window,
-      data: { type: 'inhuis:lidl-receipt', receipt: {
+    expect(begins).toBe(1)
+
+    await page.evaluate(id => window.__lidlTestRelay({
+      type: 'inhuis:lidl-receipt', receipt: {
         id, products: [{ name: 'KOFFIE', quantity: 1, price: 2 }],
-      } },
-    })), receiptId)
+      },
+    }), receiptId)
     await expect(status).toContainText('Mislukt')
     await expect(status).toContainText('0 veilig ontvangen · 1 mislukt')
     await expect(status.getByRole('progressbar')).toHaveCount(0)
+    const ack = await page.evaluate(() =>
+      window.__lidlTestMessages.find(message => message.type === 'inhuis:lidl-ack'))
+    expect(ack).toMatchObject({ receipt_id: receiptId, ok: false })
+    expect(writes).toBe(receiptId === 'TEST:LIDL' ? 0 : 1)
+    expect(completions).toBe(0)
   })
 }
 
