@@ -51,19 +51,33 @@ def begin_personal_history(engine, household_id, user_id, provider, *, from_date
             "scan_complete":False,"known_receipts":{}}
 
 
-def record_personal_queue(conn, household_id, user_id, provider, queue_id):
+def require_open_personal_history_run(conn, household_id, user_id, provider, run_id):
+    """Lock the exact authenticated run before any receipt or ACK is staged."""
+    try:
+        if str(UUID(run_id)) != run_id:
+            raise ValueError()
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise ValueError("Ongeldige persoonlijke winkelimportidentiteit") from exc
     params = _identity(conn, household_id, user_id, provider)
-    # Bind an ACK to the current personal run, not to the receipt's first owner.
-    # Shared receipts may legitimately return the same canonical queue ID.
+    row = conn.execute(text("""
+        SELECT run_id,from_date,to_date,scan_complete FROM personal_retailer_history_runs
+        WHERE household_id=:household_id AND user_id=:user_id AND provider=:provider
+        FOR UPDATE
+    """), params).mappings().first()
+    if not row or row["run_id"] != run_id or row["scan_complete"]:
+        raise ValueError("Persoonlijke winkelimport is verlopen")
+    return {**params, "run_id": run_id}, row
+
+
+def record_personal_queue(conn, owner, queue_id):
+    """Attach an ACK to the previously locked exact run in this transaction."""
+    # The canonical receipt can already belong to this shared household.
     conn.execute(text("""
         INSERT INTO personal_retailer_history_queue
           (household_id,user_id,provider,run_id,queue_id)
-        SELECT household_id,user_id,provider,run_id,:queue_id
-        FROM personal_retailer_history_runs
-        WHERE household_id=:household_id AND user_id=:user_id
-          AND provider=:provider AND scan_complete=false
+        VALUES (:household_id,:user_id,:provider,:run_id,:queue_id)
         ON CONFLICT DO NOTHING
-    """), {**params,"queue_id":queue_id})
+    """), {**owner, "queue_id": queue_id})
 
 
 def complete_personal_history(engine, household_id, user_id, provider, *, run_id, queue_ids, from_date=None, to_date=None):
@@ -76,14 +90,7 @@ def complete_personal_history(engine, household_id, user_id, provider, *, run_id
     if len(ids) != len(set(ids)) or len(ids)>MAX_RECEIPTS:
         raise ValueError("Dubbele of te veel winkelbonnen")
     with engine.begin() as conn:
-        params = _identity(conn,household_id,user_id,provider)
-        row = conn.execute(text("""
-            SELECT run_id,from_date,to_date,scan_complete FROM personal_retailer_history_runs
-            WHERE household_id=:household_id AND user_id=:user_id AND provider=:provider
-            FOR UPDATE
-        """),params).mappings().first()
-        if not row or row["run_id"]!=run_id or row["scan_complete"]:
-            raise ValueError("Persoonlijke winkelimport is verlopen")
+        params, row = require_open_personal_history_run(conn, household_id, user_id, provider, run_id)
         if provider=="lidl" and (row["from_date"],row["to_date"])!=(from_date,to_date):
             raise ValueError("Persoonlijke Lidl-importperiode komt niet overeen")
         acknowledged = conn.execute(text("""

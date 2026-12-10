@@ -116,3 +116,47 @@ def test_queue_does_not_accept_non_postgres_or_ah():
             RetailerReceiptEnvelope(provider="ah", external_receipt_id="AH42", receipt={}),
         ])
     assert db.transactions == 0
+
+
+def test_personal_receipts_require_exact_run_before_staging(monkeypatch):
+    from app.services import personal_retailer_history_service as history
+    db = _Database()
+    crypto = Fernet(Fernet.generate_key())
+    monkeypatch.setattr(queue, "_fernet", lambda: crypto)
+    with pytest.raises(ValueError, match="exacte importregistratie"):
+        queue.stage_confirmed_receipts(db, household_id="home-A", user_id="user-A",
+                                       envelopes=[_lidl("87654321")])
+    assert db.transactions == 0
+
+    def stale(*_args):
+        raise ValueError("Persoonlijke winkelimport is verlopen")
+
+    monkeypatch.setattr(history, "require_open_personal_history_run", stale)
+    with pytest.raises(ValueError, match="verlopen"):
+        queue.stage_confirmed_receipts(db, household_id="home-A", user_id="user-A",
+            run_id="00000000-0000-4000-8000-000000000001", envelopes=[_lidl("87654321")])
+    assert not db.connection.rows and not db.connection.statements
+
+
+def test_personal_ack_uses_exact_owner_and_shared_household_dedup(monkeypatch):
+    from app.services import personal_retailer_history_service as history
+    db = _Database()
+    crypto = Fernet(Fernet.generate_key())
+    monkeypatch.setattr(queue, "_fernet", lambda: crypto)
+    owners = []
+    def lock(_conn, household_id, user_id, provider, run_id):
+        owner = dict(household_id=household_id, user_id=user_id, provider=provider, run_id=run_id)
+        return owner, {}
+    monkeypatch.setattr(history, "require_open_personal_history_run", lock)
+    monkeypatch.setattr(history, "record_personal_queue",
+                        lambda _conn, owner, qid: owners.append((owner, qid)))
+    run_a = "00000000-0000-4000-8000-000000000001"
+    run_b = "00000000-0000-4000-8000-000000000002"
+    first = queue.stage_confirmed_receipts(db, household_id="home-A", user_id="user-A",
+        run_id=run_a, envelopes=[_lidl("87654321")])
+    second = queue.stage_confirmed_receipts(db, household_id="home-A", user_id="user-B",
+        run_id=run_b, envelopes=[_lidl("87654321")])
+    assert first == second and len(db.connection.rows) == 1
+    assert [(owner["user_id"], owner["run_id"], qid) for owner, qid in owners] == [
+        ("user-A", run_a, first[0]["queue_id"]), ("user-B", run_b, first[0]["queue_id"]),
+    ]

@@ -36,6 +36,7 @@ def _checked_receipt(envelope: RetailerReceiptEnvelope) -> tuple[bytes, str]:
 def stage_confirmed_receipts(
     engine: Engine, *, household_id: str,
     envelopes: list[RetailerReceiptEnvelope], user_id: str | None = None,
+    run_id: str | None = None,
 ) -> list[dict[str, str]]:
     """All-or-none database staging. Never trust household identity in payload.
 
@@ -46,6 +47,8 @@ def stage_confirmed_receipts(
         raise RuntimeError("Duurzame winkelimport vereist PostgreSQL")
     if not household_id or not envelopes or len(envelopes) > MAX_STAGED_JUMBO_BATCH:
         raise ValueError("Ongeldige of te grote bevestigde bonnenbatch")
+    if (user_id is None) != (run_id is None):
+        raise ValueError("Persoonlijke winkelimport vereist een exacte importregistratie")
     checked = [_checked_receipt(envelope) for envelope in envelopes]
     identities = [(envelope.provider, envelope.external_receipt_id) for envelope in envelopes]
     if len(set(identities)) != len(identities):
@@ -59,6 +62,14 @@ def stage_confirmed_receipts(
 
     results = []
     with engine.begin() as conn:
+        owner = None
+        if user_id is not None:
+            from app.services.personal_retailer_history_service import (
+                require_open_personal_history_run, record_personal_queue,
+            )
+            owner, _ = require_open_personal_history_run(
+                conn, household_id, user_id, next(iter(providers)), run_id,
+            )
         for envelope, (_, digest), ciphertext in zip(envelopes, checked, encrypted):
             queue_id = str(uuid4())
             row = conn.execute(text("""
@@ -90,8 +101,7 @@ def stage_confirmed_receipts(
                     "external_receipt_id": envelope.external_receipt_id,
                     "payload_sha256": digest,
                 }).mappings().one()
-            if user_id is not None:
-                from app.services.personal_retailer_history_service import record_personal_queue
-                record_personal_queue(conn, household_id, user_id, envelope.provider, str(row["id"]))
+            if owner is not None:
+                record_personal_queue(conn, owner, str(row["id"]))
             results.append({"queue_id": str(row["id"]), "status": str(row["status"])})
     return results

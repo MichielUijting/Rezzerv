@@ -24,7 +24,7 @@ import {
 import { buildUniversalRetailerBookmarklet, mobileBookmarkletSetupKeys, hasMobileBookmarkletSetup, copyRetailerBookmarklet } from './universalRetailerBookmarklet.js'
 import { JUMBO_WEB_ORIGIN, buildJumboImportEnvelope } from './jumboReceiptImport.js'
 import { jumboDateWindow, stageJumboBatch } from './jumboReceiptBatch.js'
-import { snapshotJumboImportContext, jumboImportContextHeaders, verifyJumboImportContext } from './jumboImportContext.js'
+import { snapshotJumboImportContext, verifyJumboImportContext, verifyRetailerQueueContext } from './jumboImportContext.js'
 import { nativeJumboShell, startNativeJumboTransport } from './nativeJumboTransport.js'
 import { startNativeLidlTransport } from './nativeLidlTransport.js'
 import { openNativeAhLogin, validNativeAhLoginUrl } from './nativeAhTransport.js'
@@ -1022,7 +1022,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
             throw new Error('Jumbo leverde hetzelfde bonnummer in meerdere deelperioden.')
           }
           run.busy = true
-          const boundHeaders = await verifyJumboImportContext(run.expectedContext, () => fetchJson('/api/session'))
+          const boundHeaders = await verifyRetailerQueueContext(run.expectedContext, run.runId, () => fetchJson('/api/session'))
           const queue = await stageJumboBatch(
             { ok: true, version: JUMBO_BOOKMARKLET_VERSION,
               source_origin: JUMBO_WEB_ORIGIN, details: data.details },
@@ -1224,7 +1224,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
 
         try {
           if (!lidlOnboardingRun) throw new Error('Lidl-import is niet meer aan een persoonlijke sessie gekoppeld.')
-          const boundHeaders = await verifyJumboImportContext(lidlOnboardingRun.expectedContext, () => fetchJson('/api/session'))
+          const boundHeaders = await verifyRetailerQueueContext(lidlOnboardingRun.expectedContext, lidlOnboardingRun.id, () => fetchJson('/api/session'))
           const result = await fetchJson('/api/receipts/retailers/import-queue', {
             method: 'POST', headers: boundHeaders,
             body: JSON.stringify([{
@@ -1476,7 +1476,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         jumboImportCandidate,
         async (envelopes) => fetchJson('/api/receipts/retailers/import-queue', {
           method: 'POST',
-          headers: await verifyJumboImportContext(run.expectedContext, () => fetchJson('/api/session')),
+          headers: await verifyRetailerQueueContext(run.expectedContext, reserved.run_id, () => fetchJson('/api/session')),
           body: JSON.stringify(envelopes),
         }),
         buildJumboImportEnvelope,

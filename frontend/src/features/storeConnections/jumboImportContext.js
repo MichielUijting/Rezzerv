@@ -38,3 +38,12 @@ export async function verifyJumboImportContext(expected, fetchSession) {
   }
   return jumboImportContextHeaders(expected)
 }
+
+// A delayed receipt from a replaced run must not become an ACK for its successor.
+export async function verifyRetailerQueueContext(expected, runId, fetchSession) {
+  const headers = await verifyJumboImportContext(expected, fetchSession)
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(String(runId || ''))) {
+    throw new Error('De persoonlijke winkelimportregistratie ontbreekt of is verlopen.')
+  }
+  return { ...headers, 'X-Inhuis-Retailer-Run': runId }
+}

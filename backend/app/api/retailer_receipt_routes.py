@@ -354,8 +354,17 @@ def list_retailer_receipt_providers(
 def import_structured_retailer_receipt(
     payload: RetailerReceiptEnvelope,
     authorization: Optional[str] = Header(None),
+    x_inhuis_expected_user: str | None = Header(default=None),
+    x_inhuis_expected_household: str | None = Header(default=None),
 ):
-    household_id = _authorized_household_id(authorization)
+    # Explicit structured receipt submission is not a persistent connection.
+    # It must nevertheless never accept a stale user's browser result.
+    if payload.provider in {"ah", "jumbo", "lidl"}:
+        household_id, _ = _bound_retailer_scope(
+            authorization, x_inhuis_expected_user, x_inhuis_expected_household,
+        )
+    else:
+        household_id = _authorized_household_id(authorization)
     try:
         return import_retailer_receipt(
             engine,
@@ -373,12 +382,13 @@ def stage_structured_retailer_receipts(
     authorization: Optional[str] = Header(None),
     x_inhuis_expected_user: str | None = Header(default=None),
     x_inhuis_expected_household: str | None = Header(default=None),
+    x_inhuis_retailer_run: str | None = Header(default=None),
 ):
-    """Durably accept confirmed receipts; does NOT claim Kassa completion."""
+    """Durably accept confirmed receipts for one exact personal import run."""
     household_id, scope = _bound_retailer_scope(authorization, x_inhuis_expected_user, x_inhuis_expected_household)
     try:
         rows = stage_confirmed_receipts(
-            engine, household_id=household_id, envelopes=payload, **scope,
+            engine, household_id=household_id, envelopes=payload, run_id=x_inhuis_retailer_run, **scope,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
