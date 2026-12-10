@@ -1,5 +1,7 @@
 """Import-queue status must use the current personal owner, not only the household."""
 from uuid import uuid4
+import pytest
+from fastapi import HTTPException
 
 from app.api import retailer_receipt_routes as routes
 
@@ -55,13 +57,11 @@ def test_personal_receipt_status_is_user_scoped(monkeypatch):
     assert params["household_id"] == "home-1"
 
 
-def test_admin_still_has_household_receipt_status(monkeypatch):
+def test_missing_personal_scope_cannot_read_household_receipt_status(monkeypatch):
     eng = _Engine()
     monkeypatch.setattr(routes, "engine", eng)
     monkeypatch.setattr(routes, "_ah_account_scope", lambda _: ("home-1", {}))
-    queue = str(uuid4())
-    data = routes.get_structured_retailer_receipt_queue_status(ids=queue, authorization="current")
-    assert len(data["items"]) == 1
-    sql, params = eng.conn.captured[-1]
-    assert "PERSONAL_RETAILER_HISTORY_QUEUE" not in sql
-    assert "user_id" not in params
+    with pytest.raises(HTTPException) as exc:
+        routes.get_structured_retailer_receipt_queue_status(ids=str(uuid4()), authorization="current")
+    assert exc.value.status_code == 403
+    assert not eng.conn.captured

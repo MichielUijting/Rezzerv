@@ -143,11 +143,13 @@ const lidlLaunch = storeConnectionScreen.slice(
 )
 assert.match(lidlLaunch, /lidlTab\.location\.replace\(LIDL_HISTORY_URL\)/)
 assert.ok(lidlLaunch.indexOf("method: 'PUT'") < lidlLaunch.indexOf('lidlTab.location.replace'),
-  'Lidl must not open before the household-scoped period is saved')
+  'Lidl must not open before the personal period is saved')
 console.log('LIDL_SAVED_PERIOD_GUARD_GREEN')
 
 const mobileLidlSource = readFileSync(new URL('../src/features/storeConnections/StoreConnectionsPage.jsx', import.meta.url), 'utf8')
-assert.match(mobileLidlSource, /mobileRetailer \? '\?automatic=true' : ''/)
+assert.match(mobileLidlSource, /nativeLidlSource \? \{\} : launch\?\.manualPeriod \|\| \{\}/)
+assert.match(mobileLidlSource, /verifyRetailerQueueContext\(receiptRun\.expectedContext, receiptRun\.id/)
+assert.doesNotMatch(mobileLidlSource, /retailers\/lidl\/complete'/)
 assert.match(mobileLidlSource, /hideDates=\{mobileRetailer \|\| onboardingMode\}/)
 console.log('LIDL_MOBILE_AUTOMATIC_WINDOW_GREEN')
 

@@ -642,7 +642,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       return
     }
 
-    // Lidl's browser favorite reads the household-scoped, confirmed window.
+    // Lidl uses the signed-in member's confirmed import window.
     // Save changed dates before visiting Lidl; never run with a stale period.
     const needsSave = !onboardingMode && !mobileRetailer && lidlPeriodUnsaved
     if (needsSave && !lidlWindow.can_manage) {
@@ -650,7 +650,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       showFeedback({
         variant: 'error',
         title: 'Lidl openen',
-        message: 'De gekozen periode kan niet worden opgeslagen. Vraag de beheerder van je huishouden om de Lidl-periode in te stellen.',
+        message: 'De persoonlijke Lidl-periode kan niet worden opgeslagen.',
       })
       return
     }
@@ -707,10 +707,10 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         lidlTab.document.title = 'Inhuis - Lidl'
         lidlTab.document.body.textContent = 'Inhuis bereidt Lidl voor…'
       }
-      await verifyJumboImportContext(expectedContext, () => fetchJson('/api/session'))
+      const boundHeaders = await verifyJumboImportContext(expectedContext, () => fetchJson('/api/session'))
       if (needsSave) {
         const data = await fetchJson('/api/receipts/retailers/lidl/import-window', {
-          method: 'PUT',
+          method: 'PUT', headers: boundHeaders,
           body: JSON.stringify({
             from_date: lidlFrom,
             to_date: lidlTo || null,
@@ -1116,6 +1116,8 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
 
       if (data.type === 'inhuis:lidl-handshake') {
         if (!expectedLidlWindowRef.current || event.source !== expectedLidlWindowRef.current) return
+        lidlOnboardingRun = null
+        lidlSourceWindow = null
         lidlOnboardingQueueIdRef.current = null
         setSetupHelpStore('')
         setActiveProvider('lidl')
@@ -1149,7 +1151,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
             method: 'POST', headers: boundHeaders,
             body: JSON.stringify(nativeLidlSource ? {} : launch?.manualPeriod || {}),
           })
-          if (cancelled || lidlSourceWindow !== event.source) return
+          if (cancelled || lidlSourceWindow !== event.source || expectedLidlWindowRef.current !== event.source) return
           if (!/^[0-9a-f-]{36}$/.test(String(period?.run_id || '')) ||
               !/^20\d{2}-\d{2}-\d{2}$/.test(period?.from_date || '') ||
               !/^20\d{2}-\d{2}-\d{2}$/.test(period?.to_date || '')) {
@@ -1172,7 +1174,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         return
       }
 
-      if (!lidlSourceWindow || event.source !== lidlSourceWindow) return
+      if (!lidlSourceWindow || event.source !== lidlSourceWindow || event.source !== expectedLidlWindowRef.current) return
 
       if (data.type === 'inhuis:lidl-progress' && data.stage === 'known-receipt-check') {
         if (!lidlOnboardingRun || event.source !== nativeLidlTransportRef.current) return
@@ -1222,9 +1224,11 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
           return
         }
 
+        const receiptRun = lidlOnboardingRun
         try {
-          if (!lidlOnboardingRun) throw new Error('Lidl-import is niet meer aan een persoonlijke sessie gekoppeld.')
-          const boundHeaders = await verifyRetailerQueueContext(lidlOnboardingRun.expectedContext, lidlOnboardingRun.id, () => fetchJson('/api/session'))
+          if (!receiptRun) throw new Error('Lidl-import is niet meer aan een persoonlijke sessie gekoppeld.')
+          const boundHeaders = await verifyRetailerQueueContext(receiptRun.expectedContext, receiptRun.id, () => fetchJson('/api/session'))
+          if (cancelled || lidlOnboardingRun !== receiptRun || expectedLidlWindowRef.current !== event.source) return
           const result = await fetchJson('/api/receipts/retailers/import-queue', {
             method: 'POST', headers: boundHeaders,
             body: JSON.stringify([{
@@ -1234,6 +1238,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
               receipt,
             }]),
           })
+          if (cancelled || lidlOnboardingRun !== receiptRun || expectedLidlWindowRef.current !== event.source) return
           if (result?.received !== 1 || result?.import_completed !== false ||
               result?.items?.length !== 1 || !result.items[0]?.queue_id ||
               !['pending', 'processing', 'completed', 'review_required'].includes(result.items[0]?.status)) {
@@ -1252,9 +1257,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
           }
           lidlCounts.queued += 1
           lidlOnboardingQueueIdRef.current = result.items[0].queue_id
-          if (lidlOnboardingRun) {
-            lidlOnboardingRun.queueIds.push(result.items[0].queue_id)
-          }
+          receiptRun.queueIds.push(result.items[0].queue_id)
           setLidlCountsView({ ...lidlCounts })
           setLidlWebProgress('Lidl: ' + lidlCounts.queued
             + ' bonnen veilig ontvangen; verwerking in Kassa volgt automatisch.')
@@ -1264,6 +1267,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
             ok: true,
           }, LIDL_WEB_ORIGIN)
         } catch (err) {
+          if (cancelled || lidlOnboardingRun !== receiptRun || expectedLidlWindowRef.current !== event.source) return
           lidlCounts.failed += 1
           const message = normalizeErrorMessage(err?.message) || 'De Lidl-bon kon niet worden geïmporteerd.'
           setLidlCountsView({ ...lidlCounts })
@@ -1283,26 +1287,8 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       }
 
       if (data.type === 'inhuis:lidl-complete') {
-        // The old import-window checkpoint means *processed*, not merely queued.
-        // Do not advance it until the worker has confirmed completion.
-        if (!onboardingMode && !lidlOnboardingRun && event.source !== nativeLidlTransportRef.current &&
-            data.mode === 'history' && lidlCounts.failed === 0 && lidlCounts.queued === 0) {
-          try {
-            const updated = await fetchJson('/api/receipts/retailers/lidl/complete', {
-              method: 'POST',
-              body: JSON.stringify({
-                from_date: data.from_date,
-                to_date: data.to_date,
-                last_imported_date: data.last_imported_date,
-              }),
-            })
-            setLidlWindow(updated)
-          } catch (err) {
-            lidlCounts.failed += 1
-            showFeedback({ variant: 'warning', title: 'Lidl-importcheckpoint niet bijgewerkt',
-              message: normalizeErrorMessage(err?.message) || 'De volgende synchronisatie leest deze periode opnieuw.' })
-          }
-        }
+        if (!lidlOnboardingRun) return
+        const completedRun = lidlOnboardingRun
         if (lidlCounts.failed === 0 && lidlCounts.queued === 0) {
           try {
             await refreshLatestImportDates({ resetPeriods: true })
@@ -1313,7 +1299,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         setLidlCountsView({ ...lidlCounts })
         void refreshHistoricalProgress()
         setLidlPhase(lidlCounts.failed ? 'failed' : lidlCounts.queued ? 'queued' : 'completed')
-        if (onboardingMode || lidlOnboardingRun || event.source === nativeLidlTransportRef.current) {
+        if (lidlOnboardingRun === completedRun && expectedLidlWindowRef.current === event.source) {
           try {
             if (lidlCounts.failed || !lidlOnboardingRun ||
                 data.mode !== 'history' || data.count !== lidlCounts.queued ||
@@ -1322,16 +1308,18 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
                 lidlOnboardingRun.queueIds.length !== lidlCounts.queued) {
               throw new Error('Lidl heeft niet alle geselecteerde kassabonnen aantoonbaar afgerond.')
             }
-            const boundHeaders = await verifyJumboImportContext(lidlOnboardingRun.expectedContext, () => fetchJson('/api/session'))
+            const boundHeaders = await verifyJumboImportContext(completedRun.expectedContext, () => fetchJson('/api/session'))
+            if (cancelled || lidlOnboardingRun !== completedRun || expectedLidlWindowRef.current !== event.source) return
             const result = await fetchJson('/api/receipts/retailers/lidl/history/complete', {
               method: 'POST', headers: boundHeaders,
               body: JSON.stringify({
-                run_id: lidlOnboardingRun.id,
-                queue_ids: lidlOnboardingRun.queueIds,
-                from_date: lidlOnboardingRun.period.from_date,
-                to_date: lidlOnboardingRun.period.to_date,
+                run_id: completedRun.id,
+                queue_ids: completedRun.queueIds,
+                from_date: completedRun.period.from_date,
+                to_date: completedRun.period.to_date,
               }),
             })
+            if (cancelled || lidlOnboardingRun !== completedRun || expectedLidlWindowRef.current !== event.source) return
             if (result?.scan_complete !== true || result.staged_receipts !== lidlCounts.queued) {
               throw new Error('Lidl-voltooiing is niet door Inhuis bevestigd.')
             }
@@ -1348,7 +1336,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
               // Personal Kassa processing may continue while Inhuis is visible.
               if (storeOnboarding?.personal) finishNative()
               const saved = await markOnboardingStoreResult('lidl', lidlCounts.queued ? 'success' : 'empty',
-                lidlOnboardingQueueIdRef.current, lidlOnboardingRun.id, finishNative)
+                lidlOnboardingQueueIdRef.current, completedRun.id, finishNative)
               if (!saved) {
                 // An unfinished personal Kassa queue is not an unsuccessful Lidl transfer.
                 if (storeOnboarding?.personal) return
@@ -1356,6 +1344,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
               }
             } else finishNative()
           } catch (error) {
+            if (cancelled || lidlOnboardingRun !== completedRun || expectedLidlWindowRef.current !== event.source) return
             lidlCounts.failed += 1
             setLidlPhase('failed')
             await markOnboardingStoreResult('lidl', 'failed')

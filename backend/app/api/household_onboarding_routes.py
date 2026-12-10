@@ -224,7 +224,7 @@ def _store_onboarding_owner(conn, context: ServerSessionContext):
     if personal["available"]:
         return {"user_id": context.user_id}
     _require_manage_onboarding(conn, context)
-    return {}
+    return {"user_id": context.user_id}
 
 
 def _require_profile_follow_up(conn, *, household_id: str, primary_use_case: str) -> None:
