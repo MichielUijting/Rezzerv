@@ -765,7 +765,12 @@ def _process_locationless_ready_only_batch(
                 ]
 
                 synonym_plan = None
-                if household_mode != m.ARTICLE_AUTO_CONSUME_NONE:
+                if household_mode != m.ARTICLE_AUTO_CONSUME_NONE and (
+                    effective_mode == m.ARTICLE_AUTO_CONSUME_ALL_EXISTING
+                    or (m.original_weight_label(line.get("quantity_raw"), line.get("unit_raw")) is None
+                        and m.source_mass_description(line.get("quantity_raw"), line.get("unit_raw")) is None)
+                ):
+                    # Same full/partial conversion guard as the location-aware route.
                     def _synonym_member_mode(member_id, member_name):
                         override = m.get_household_article_auto_consume_override(
                             conn, str(batch["household_id"]), str(member_id)

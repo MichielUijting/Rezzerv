@@ -19235,9 +19235,12 @@ def process_purchase_import_batch(batch_id: str, payload: ProcessBatchRequest, a
                 requested_deduction_quantity = auto_consume_decision["requested_deduction_quantity"]
 
                 synonym_plan = None
-                if household_mode != ARTICLE_AUTO_CONSUME_NONE and purchase_weight is None and source_mass is None:
-                    # A variable-size purchased party is never a fixed-size
-                    # Catalogus synonym package conversion factor.
+                if household_mode != ARTICLE_AUTO_CONSUME_NONE and (
+                    effective_mode == ARTICLE_AUTO_CONSUME_ALL_EXISTING
+                    or (purchase_weight is None and source_mass is None)
+                ):
+                    # Full replacement needs no conversion. Partial deduction
+                    # must not treat a variable-weight party as a fixed pack.
                     def _synonym_member_mode(member_id, member_name):
                         member_override = get_household_article_auto_consume_override(
                             conn, str(batch["household_id"]), str(member_id)
