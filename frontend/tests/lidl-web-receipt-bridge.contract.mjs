@@ -61,6 +61,23 @@ const loginPresenceGuard = `const hasLogin = Boolean(doc?.querySelector('input[t
 assert.ok(script.includes(loginPresenceGuard))
 assert.match(script, /\(empty \|\| main\) && !hasLogin/)
 assert.doesNotMatch(script.replace(loginPresenceGuard, ''), /Password|password/)
+// Both paths must reuse the one existing presence-only authority.
+assert.match(script, /const hasLogin = hasLoginForm\(doc\)/)
+assert.match(script, /else if \(\/\(\?:login\|sign\.\?in\|auth\)\/i\.test\(doc\.location\.pathname\) &&\s*hasLoginForm\(doc\)\)/)
+const loginGuardSource = script.slice(script.indexOf('function hasLoginForm('),
+  script.indexOf('function terminalDetailError('))
+const hasLoginForm = new Function(loginGuardSource + 'return hasLoginForm;')()
+let checks = 0
+const presenceOnly = new Proxy({}, { get() { throw new Error('Credential element must never be read') } })
+assert.equal(hasLoginForm({ querySelector(selector) {
+  checks++
+  assert.equal(selector, 'input[type="password"], form[action*="login"]')
+  return presenceOnly
+} }), true)
+assert.equal(checks, 1)
+assert.equal(hasLoginForm({ querySelector: () => null }), false)
+assert.equal(hasLoginForm(null), false)
+console.log('LIDL_SHARED_LOGIN_PRESENCE_ONLY_GREEN')
 
 const windowedScript = buildLidlWebPageScript('http://localhost:5174', {
   from_date: '2026-10-01', to_date: '2026-10-11',

@@ -458,6 +458,13 @@ function lidlWebPageRunner(INHUIS_ORIGIN, DATE_RANGE, createDetailPrefetch) {
     })
   }
 
+  // Presence only, shared by history and detail loading. Never read a
+  // credential field, its value, or submit the retailer's login form.
+  function hasLoginForm(doc) {
+    const hasLogin = Boolean(doc?.querySelector('input[type="password"], form[action*="login"]'))
+    return hasLogin
+  }
+
   function terminalDetailError(message) {
     const error = new Error(message)
     error.terminal = true
@@ -495,7 +502,7 @@ function lidlWebPageRunner(INHUIS_ORIGIN, DATE_RANGE, createDetailPrefetch) {
           } else if (!doc) diagnostic = 'browserframe niet toegankelijk'
           else if (doc.readyState !== 'complete') diagnostic = 'pagina nog niet geladen'
           else if (/(?:login|sign.?in|auth)/i.test(doc.location.pathname) &&
-                   doc.querySelector('input[type="password"], form[action*="login"]')) {
+                   hasLoginForm(doc)) {
             throw terminalDetailError('Lidl vraagt opnieuw om inloggen. Reeds ontvangen bonnen blijven bewaard.')
           } else diagnostic = 'pagina geladen zonder verwacht bondetail'
         } catch (error) {
@@ -547,7 +554,7 @@ function lidlWebPageRunner(INHUIS_ORIGIN, DATE_RANGE, createDetailPrefetch) {
               /(?:digitale\s*)?kassabonnen|aankoopgeschiedenis|purchase\s*history/i.test(
                 String(doc?.querySelector('h1,h2')?.textContent || ''))
             const emptyMessage = /(?:geen|no|keine).{0,80}(?:kassabonnen?|bonnen?|receipts?|purchases?|aankopen?|aankoopgeschiedenis)/i.test(explicitEmpty)
-            const hasLogin = Boolean(doc?.querySelector('input[type="password"], form[action*="login"]'))
+            const hasLogin = hasLoginForm(doc)
             if (doc?.readyState === 'complete' && historyView && emptyMessage &&
                 (empty || main) && !hasLogin) {
               if (pageNumber === 1) return []
