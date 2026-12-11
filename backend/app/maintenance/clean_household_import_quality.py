@@ -197,6 +197,58 @@ def _lidl_source_line_key(line):
             _label(line.get("unit")), *values)
 
 
+def _lidl_verified_transaction_cleanup(raw, line):
+    """Audit the historical text cleanup without reinterpreting a purchase.
+
+    The printed tail may precede the separately observed discount, and a
+    weighed line prints an extended amount rather than the price per kg.
+    Reuse the producer's tail grammar; admit these alternatives only when
+    the existing numeric observations support them. The caller separately
+    requires a complete, occurrence-bounded match to the retained source.
+    """
+    from decimal import Decimal
+    from app.integrations.retailer_receipts.normalizer import clean_lidl_transaction_label
+    from app.maintenance.ah_pdf_comparison import _number
+    from app.services.receipt_weight_party import is_weight_party
+
+    quantity, price, net, discount = (_number(line.get(field)) for field in
+        ("quantity", "unit_price", "line_total", "discount_amount"))
+    # Never treat malformed, nonempty observations as missing facts.
+    if any(line.get(field) not in (None, "") and value is None
+           for field, value in zip(("quantity", "unit_price", "line_total", "discount_amount"),
+                                   (quantity, price, net, discount))):
+        return None
+    if net is None:
+        return None
+    if is_weight_party(quantity, line.get("unit")):
+        if price is None or price <= 0 or net < 0 or (discount is not None and discount < 0):
+            return None
+        gross = net + (discount or Decimal(0))
+        # The source normalization already verifies the weight continuation.
+        # Its existing cent tolerance covers rounded extended mass prices.
+        if abs(quantity * price - gross) > Decimal("0.011"):
+            return None
+        name, count, _, total = clean_lidl_transaction_label(raw, line_total=gross)
+        # A weight line is not a count-of-packages transaction tail.
+        return name if total is not None and count is None else None
+    name, _, _, total = clean_lidl_transaction_label(
+        raw, quantity=quantity, unit_price=price, line_total=net)
+    if total is not None:
+        return name
+    # A discount must actually reconcile the observed gross line; do not
+    # simply drop numeric constraints to make a label pass.
+    if (discount is None or discount <= 0 or quantity is None or price is None
+            or quantity <= 0 or quantity != quantity.to_integral_value()
+            or price <= 0 or net < 0):
+        return None
+    gross = net + discount
+    if abs(quantity * price - gross) > Decimal("0.01"):
+        return None
+    name, _, _, total = clean_lidl_transaction_label(
+        raw, quantity=quantity, unit_price=price, line_total=gross)
+    return name if total is not None else None
+
+
 def correction_field_evidence(lines, provider, *, source_lines=None):
     """Describe populated fields without inventing their provenance.
 
@@ -207,8 +259,6 @@ def correction_field_evidence(lines, provider, *, source_lines=None):
     proving its historical author. Never change a stored review flag.
     """
     from app.integrations.retailer_receipts.normalizer import clean_lidl_transaction_label
-    from app.maintenance.ah_pdf_comparison import _label, _number
-
     lines = list(lines)
     source_counts = Counter()
     stored_counts = Counter()
@@ -242,14 +292,13 @@ def correction_field_evidence(lines, provider, *, source_lines=None):
                 # unit and original numeric facts, with sufficient source
                 # occurrences for ALL active copies of that original key.
                 key = _lidl_source_line_key(line)
-                verified_name, _, _, suffix_total = clean_lidl_transaction_label(
-                    raw, quantity=_number(line.get("quantity")),
-                    unit_price=_number(line.get("unit_price")),
-                    line_total=_number(line.get("line_total")),
-                )
-                if (key is not None and suffix_total is not None
+                verified_name = _lidl_verified_transaction_cleanup(raw, line)
+                # The cleaned printed label and the structured source's
+                # (possibly longer) name are distinct observations. The key
+                # already requires the stored normalized name to agree with
+                # the retained canonical source, not with the printed label.
+                if (key is not None
                         and verified_name == line["corrected_raw_label"]
-                        and _label(verified_name) == key[1]
                         and 0 < stored_counts[key] <= source_counts[key]):
                     lidl_label_source_verified += 1
                 continue

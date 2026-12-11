@@ -481,3 +481,58 @@ def test_lidl_financial_label_proof_never_promotes_a_deposit_to_stock():
     assert evidence["lidl_label_only_value_verified_against_retained_source"] == 1
     assert evidence["correction_origin_proven"] is False
     assert stored["inventory_eligible"] is False
+
+@pytest.mark.parametrize("raw_label,digital_label,quantity,unit,price,net,discount,cleaned", [
+    ("Synthetic fruit 2,50 B", "Synthetic fruit", 1, None, "2.50", "2.00", "0.50", "Synthetic fruit"),
+    ("Synthetic drink 2 x 3,00 6,00 B", "Synthetic drink", 2, None, "3.00", "5.00", "1.00", "Synthetic drink"),
+    ("Synthetic produce 1,53 B", "Synthetic produce", "0.613", "0.613 kg", "2.50", "1.53", None, "Synthetic produce"),
+    ("Synthetic produce 1,53 B", "Synthetic produce", "0.613", "0.613 kg", "2.50", "1.03", "0.50", "Synthetic produce"),
+    ("Synthetic oil 2 x 4,00 8,00 B", "Synthetic oil 500ml", 2, "500 ml", "4.00", "8.00", None, "Synthetic oil"),
+])
+def test_lidl_audit_supports_distinct_printed_and_structured_observations(
+    raw_label, digital_label, quantity, unit, price, net, discount, cleaned
+):
+    from app.maintenance.clean_household_import_quality import correction_field_evidence
+    original = {"raw_label": raw_label, "normalized_label": digital_label,
+                "quantity": quantity, "unit": unit, "unit_price": price,
+                "line_total": net, "discount_amount": discount,
+                "line_type": "product", "inventory_eligible": True}
+    stored = {**original, "corrected_raw_label": cleaned}
+    evidence = correction_field_evidence([stored], "lidl", source_lines=[original])
+    assert evidence["lidl_label_only_value_verified_against_retained_source"] == 1
+    assert evidence["correction_values_not_proven"] == 0
+    assert evidence["correction_origin_proven"] is False
+    # A source-supported long name is not permission to invent one.
+    for changes in ({"normalized_label": "Unsupported name"},
+                    {"corrected_raw_label": "Unsupported name"},
+                    {"discount_amount": "9.99"}, {"line_total": "99.99"},
+                    {"quantity": 9}, {"unit_price": "99.99"}, {"unit": "unknown"}):
+        assert correction_field_evidence([{**stored, **changes}], "lidl",
+            source_lines=[original])["correction_values_not_proven"] == 1
+    assert correction_field_evidence([stored, dict(stored)], "lidl",
+        source_lines=[original])["correction_values_not_proven"] == 2
+    assert correction_field_evidence([stored, dict(stored)], "lidl",
+        source_lines=[original, dict(original)])["correction_values_not_proven"] == 0
+
+
+@pytest.mark.parametrize("raw_label,quantity,unit,price,net,discount", [
+    ("Synthetic fruit 2,50 B", 1, None, "2.50", "2.00", "0.20"),
+    ("Synthetic fruit 2,50 B", 1, None, "2.50", "2.00", "unknown"),
+    ("Synthetic fruit 2,50 B", 1, None, "2.50", "2.00", "-0.50"),
+    ("Synthetic fruit 2,50 B", "0.5", "stuk", "5.00", "2.50", None),
+    ("Synthetic fruit 2,50 B", "0.5", "0.6 kg", "5.00", "2.50", None),
+    ("Synthetic fruit 2,50 B", "0.5", "0.5 kg", "9.00", "2.50", None),
+    ("Synthetic fruit 2 x 1,25 2,50 B", "0.5", "0.5 kg", "5.00", "2.50", None),
+    ("Synthetic fruit 2,50 B", "0.5", "0.5 kg", "6.00", "2.00", "0.50"),
+])
+def test_lidl_audit_rejects_unreconciled_amounts_even_when_replay_agrees(
+    raw_label, quantity, unit, price, net, discount
+):
+    from app.maintenance.clean_household_import_quality import correction_field_evidence
+    original = {"raw_label": raw_label, "normalized_label": "Synthetic fruit",
+                "quantity": quantity, "unit": unit, "unit_price": price,
+                "line_total": net, "discount_amount": discount, "line_type": "product"}
+    stored = {**original, "corrected_raw_label": "Synthetic fruit"}
+    result = correction_field_evidence([stored], "lidl", source_lines=[original])
+    assert result["correction_values_not_proven"] == 1
+    assert result["correction_origin_proven"] is False

@@ -174,3 +174,20 @@ worden niet versoepeld.
   Nieuwe winkelroutes die originele documenten leveren volgen dezelfde
   vastlegging bij ontvangst, zonder de bestaande bestandscontracten te
   verruimen. Geen databasemigratie of retroactieve herstelactie.
+
+### PO-besluit 11 december 2026 — Lidl naamcorrectiebewijs (meetpunt 4)
+
+De alleen-lezen kwaliteitscontrole onderscheidt de opgeschoonde zichtbare
+bontekst van de mogelijk uitgebreidere gestructureerde winkelnaam. De
+opgeslagen gestructureerde naam moet overeenkomen met de uit de gehashte
+bron gereplayde naam; de zichtbare correctie moet aantoonbaar uit de
+bestaande technische tekstnormalisatie volgen. Controleer het bruto
+regelbedrag vóór een expliciet aansluitende korting, respectievelijk het
+uitgebreide bedrag van een bewezen gewichtsregel, naast de bestaande
+hoeveelheids-, prijs-, rol-, eenheids- en kortingsvergelijking. Hergebruik de
+bestaande normalisatie en gewichtsclassificatie. Voorkom dubbel gebruik van
+bronregels; afwijkende of ontbrekende feiten, andere correctievelden,
+onbewezen bronhashes en parser-review blijven controleerbaar. Overeenstemming
+met de opgeslagen bron bewijst niet de auteur van een correctie, de
+echtheid van de winkelbon of een Catalogusidentiteit. Geen verandering aan
+de applicatieparser, aankoop-, voorraad-, matching- of statusautoriteit.
