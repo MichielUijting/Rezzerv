@@ -1074,8 +1074,24 @@ def _prove_pr745_personal_lidl_isolation(conn) -> None:
     rejected(lambda: known_lidl_receipts(conn, home, user_id=None))
     rejected(lambda: history.begin_personal_history(db, home, foreign_user, "lidl"))
 
+    # A transport response can be lost after a committed ACK. Report that
+    # durable receipt even though the final manifest has not been written.
+    partial = history.read_personal_history_progress(conn, home, user, "lidl")
+    assert partial["total"] == 2 and partial["processed"] == 0
+    assert not partial["scan_complete"] and not partial["queue_completed"]
+    # Exercise retention across the calendar-year boundary and multiple failed
+    # retries before any ACK has been recorded in the replacement run.
+    older = date(2023, 1, 1)
+    conn.execute(text("""
+        UPDATE personal_retailer_history_runs SET from_date=:older
+        WHERE household_id=:home AND user_id=:user AND provider='lidl'
+    """), {"older": older, "home": home, "user": user})
+    first_retry = history.begin_personal_history(db, home, user, "lidl")
+    assert first_retry["known_receipts"] == {receipt: own_q}
     resumed = history.begin_personal_history(db, home, user, "lidl")
     run = resumed["run_id"]
+    assert len({old, first_retry["run_id"], run}) == 3
+    assert first_retry["from_date"] == resumed["from_date"] == older.isoformat()
     assert resumed["known_receipts"] == {receipt: own_q}
 
     def confirm(qid, rid=receipt, actor=user, owner=home, current=run):
@@ -1084,6 +1100,7 @@ def _prove_pr745_personal_lidl_isolation(conn) -> None:
         )
 
     rejected(lambda: confirm(own_q, current=old))
+    rejected(lambda: confirm(own_q, current=first_retry["run_id"]))
     rejected(lambda: confirm(own_q, actor=member))
     rejected(lambda: confirm(own_q, actor=foreign_user, owner=foreign_home))
     assert confirm(foreign_q) == {"known": False, "queue_id": None}
@@ -1092,6 +1109,36 @@ def _prove_pr745_personal_lidl_isolation(conn) -> None:
     assert confirm(ambiguous_q, "123456789015") == {"known": False, "queue_id": None}
     assert confirm(own_q) == {"known": True, "queue_id": own_q}
     assert confirm(own_q) == {"known": True, "queue_id": own_q}
+    partial = history.read_personal_history_progress(conn, home, user, "lidl")
+    assert partial["total"] == 1 and not partial["scan_complete"]
+
+    # A previously absent source receipt follows the existing encrypted staging
+    # path. A repeated submission must reuse that canonical queue identity.
+    from cryptography.fernet import Fernet
+    from types import SimpleNamespace
+    from app.integrations.retailer_receipts import RetailerReceiptEnvelope
+    from app.services import retailer_import_queue as staging
+    db.dialect = SimpleNamespace(name="postgresql")
+    missing_id = "123456789016"
+    envelope = RetailerReceiptEnvelope(
+        provider="lidl", external_receipt_id=missing_id,
+        receipt={"id": missing_id, "products": [{"name": "Synthetic", "quantity": 1}]},
+    )
+    with patch.object(staging, "_fernet", return_value=Fernet(Fernet.generate_key())):
+        added = staging.stage_confirmed_receipts(
+            db, household_id=home, user_id=user, run_id=run, envelopes=[envelope],
+        )
+        repeated = staging.stage_confirmed_receipts(
+            db, household_id=home, user_id=user, run_id=run, envelopes=[envelope],
+        )
+    new_q = added[0]["queue_id"]
+    assert repeated == added and new_q != own_q
+    assert conn.execute(text("""
+        SELECT COUNT(*) FROM retailer_import_queue
+        WHERE household_id=:home AND provider='lidl' AND external_receipt_id=:receipt
+    """), {"home": home, "receipt": missing_id}).scalar_one() == 1
+    partial = history.read_personal_history_progress(conn, home, user, "lidl")
+    assert partial["total"] == 2 and not partial["queue_completed"]
 
     # A malicious completion cannot substitute another member's queue or add
     # a receipt absent from the current run. Only the exact own receipt passes.
@@ -1103,12 +1150,17 @@ def _prove_pr745_personal_lidl_isolation(conn) -> None:
         )
     rejected(lambda: finish([member_q]))
     rejected(lambda: finish([own_q, foreign_q]))
-    assert finish([own_q])["staged_receipts"] == 1
-    assert history.read_personal_history_progress(conn, home, user, "lidl")["queue_completed"] is False
+    rejected(lambda: finish([own_q]))
+    assert finish([own_q, new_q])["staged_receipts"] == 2
+    waiting = history.read_personal_history_progress(conn, home, user, "lidl")
+    assert waiting["scan_complete"] and not waiting["queue_completed"]
+    rejected(lambda: history.begin_personal_history(db, home, user, "lidl"))
+    assert history.read_personal_history_progress(conn, home, user, "lidl") == waiting
     rejected(lambda: confirm(own_q))
     assert history.read_personal_history_progress(conn, home, member, "lidl")["scan_complete"] is False
     assert history.read_personal_history_progress(conn, foreign_home, foreign_user, "lidl")["scan_complete"] is False
     print("PR745_POSTGRESQL_PERSONAL_LIDL_ISOLATION_GREEN")
+    print("PR745_POSTGRESQL_PERSONAL_LIDL_RESUME_GREEN")
 
 
 def main() -> None:

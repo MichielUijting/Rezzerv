@@ -129,7 +129,7 @@ _RUN = "00000000-0000-4000-8000-000000000002"
 
 class _ResumeConnection:
     def __init__(self):
-        self.previous = {"scan_complete": False}
+        self.previous = {"scan_complete": False, "run_id": _RUN, "queue_ids": "[]"}
         self.run = {"run_id": _RUN, "scan_complete": False}
         self.rows = {("home-a", "user-a", _RECEIPT): _QUEUE}
         self.attached = []
@@ -144,6 +144,9 @@ class _ResumeConnection:
             return _Result(first=self.previous)
         if sql.startswith("INSERT INTO PERSONAL_RETAILER_HISTORY_RUNS"):
             return SimpleNamespace(scalar_one=lambda: date(2025, 1, 1))
+        if sql.startswith("SELECT Q.ID, Q.STATUS FROM PERSONAL_RETAILER_HISTORY_QUEUE"):
+            assert "A.RUN_ID=:RUN_ID" in sql
+            return _Result(rows=getattr(self, "progress_rows", []))
         if sql.startswith("SELECT RUN_ID,FROM_DATE"):
             assert "FOR UPDATE" in sql
             return _Result(first=self.run)
@@ -184,7 +187,7 @@ def test_lidl_resume_hint_only_for_own_interrupted_scan(monkeypatch):
     assert history.begin_personal_history(db, "home-a", "user-a", "lidl")["known_receipts"] == {_RECEIPT: _QUEUE}
     for household, user in (("home-a", "user-b"), ("home-b", "user-a")):
         assert history.begin_personal_history(db, household, user, "lidl")["known_receipts"] == {}
-    conn.previous = {"scan_complete": True}
+    conn.previous = {"scan_complete": True, "run_id": _RUN, "queue_ids": "[]"}
     assert history.begin_personal_history(db, "home-a", "user-a", "lidl")["known_receipts"] == {}
     conn.previous = None
     assert history.begin_personal_history(db, "home-a", "user-a", "lidl")["known_receipts"] == {}
@@ -230,3 +233,37 @@ def test_known_lidl_selector_is_bounded_and_does_not_accept_empty_personal_scope
         staging.known_lidl_receipts(conn, "home-a", user_id="user-a", legacy_household=True)
     assert conn.queries == []
     assert staging.known_lidl_receipts(conn, "home-a", user_id="user-a", limit=0) == {}
+
+
+def test_interrupted_lidl_scan_reports_durable_acks_without_claiming_completion():
+    conn = _Connection()
+    key = ("home", "member", "lidl")
+    conn.runs[key] = {"run_id": "interrupted", "scan_complete": False, "queue_ids": "[]"}
+    conn.queues[(*key, "interrupted")] = [
+        {"id": "received-a", "status": "completed"},
+        {"id": "received-b", "status": "pending"},
+        {"id": "received-c", "status": "review_required"},
+    ]
+    result = _status(conn, *key)
+    assert result["total"] == 3 and result["processed"] == 1
+    assert result["review_required"] == 1
+    assert result["scan_complete"] is False and result["queue_completed"] is False
+    assert result["queue_id"] is None
+    # ACKs from another run or member are not part of this progress.
+    conn.queues[(*key, "another-run")] = [{"id": "unrelated", "status": "completed"}]
+    assert _status(conn, *key) == result
+
+
+@pytest.mark.parametrize("status", ["pending", "processing", "review_required"])
+def test_new_lidl_scan_cannot_replace_completed_scan_with_unfinished_queue(monkeypatch, status):
+    conn = _ResumeConnection()
+    db = _ResumeEngine(conn)
+    monkeypatch.setattr(history, "_identity", _identity)
+    conn.previous = {"scan_complete": True, "run_id": _RUN, "queue_ids": json.dumps([_QUEUE])}
+    conn.progress_rows = [{"id": _QUEUE, "status": status}]
+    with pytest.raises(ValueError, match="nog niet volledig"):
+        history.begin_personal_history(db, "home-a", "user-a", "lidl")
+    assert not any(sql.startswith("INSERT INTO PERSONAL_RETAILER_HISTORY_RUNS") for sql in conn.queries)
+    assert conn.commits == 0
+    conn.progress_rows[0]["status"] = "completed"
+    assert history.begin_personal_history(db, "home-a", "user-a", "lidl")["known_receipts"] == {}

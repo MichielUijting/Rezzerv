@@ -39,16 +39,26 @@ def begin_personal_history(engine, household_id, user_id, provider, *, from_date
             if read_store_onboarding(conn, household_id, user_id=user_id).get("pending"):
                 raise ValueError("Rond de eerste persoonlijke winkelonboarding af of sla deze over.")
         known = {}
-        if provider == "lidl" and not manual:
+        if provider == "lidl":
             previous = conn.execute(text("""
-                SELECT scan_complete FROM personal_retailer_history_runs
+                SELECT scan_complete,run_id,queue_ids FROM personal_retailer_history_runs
                 WHERE household_id=:household_id AND user_id=:user_id AND provider=:provider
                 FOR UPDATE
             """), params).mappings().first()
-            if previous is not None and not previous["scan_complete"]:
-                # Only a personal interrupted scan enables the previous receipt hint.
-                # A completed scan and a manual period still read current source content.
-                known = known_lidl_receipts(conn, household_id, user_id=user_id, limit=MAX_RECEIPTS)
+            if previous is not None:
+                if previous["scan_complete"]:
+                    # Preserve the exact completed scan until its durable queue is
+                    # reconciled. The existing onboarding resume path follows it.
+                    if not _read_personal_run_progress(conn, params, previous)["queue_completed"]:
+                        raise ValueError(
+                            "De vorige Lidl-scan is ontvangen maar nog niet volledig in Kassa verwerkt. "
+                            "Controleer de bestaande import voordat je een nieuwe start."
+                        )
+                elif not manual:
+                    # Only an interrupted automatic scan enables prior receipt hints.
+                    # Keep older ACK evidence even if several retry runs receive no
+                    # new receipts. The canonical queue remains the only payload store.
+                    known = known_lidl_receipts(conn, household_id, user_id=user_id, limit=MAX_RECEIPTS)
         row = conn.execute(text("""
             INSERT INTO personal_retailer_history_runs
                 (household_id,user_id,provider,run_id,from_date,to_date,scan_complete)
@@ -166,6 +176,11 @@ def read_personal_history_progress(conn, household_id, user_id, provider):
         return {"available": False, "run_id": None, "scan_complete": False,
                 "total": 0, "processed": 0, "review_required": 0,
                 "queue_completed": False, "queue_id": None}
+    return _read_personal_run_progress(conn, identity, run)
+
+
+def _read_personal_run_progress(conn, identity, run):
+    """Single progress authority, also used under the begin transaction's run lock."""
     try:
         ids = json.loads(run["queue_ids"])
     except (ValueError, TypeError) as exc:
@@ -180,6 +195,11 @@ def read_personal_history_progress(conn, household_id, user_id, provider):
           AND a.provider=:provider AND a.run_id=:run_id
     """), {**identity, "run_id": run["run_id"]}).mappings().all()
     statuses = {str(item["id"]): item["status"] for item in rows}
+    if identity["provider"] == "lidl" and not run["scan_complete"]:
+        # queue_ids is the final scan manifest, not an in-flight counter.
+        # Report committed ACKs for this exact run even after a lost response.
+        # This count is received-so-far, not the expected retailer scan total.
+        ids = list(statuses)
     processed = sum(statuses.get(queue_id) == "completed" for queue_id in ids)
     review = sum(statuses.get(queue_id) == "review_required" for queue_id in ids)
     complete = bool(run["scan_complete"] and len(ids) == len(set(ids))
