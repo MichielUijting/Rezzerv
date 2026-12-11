@@ -240,3 +240,38 @@ console.log('LIDL_PERSONAL_KNOWN_RECEIPT_CONFIRMATION_CONTRACT_GREEN')
 assert.match(storeConnectionScreen, /\/lidl\/history\/receipt-ack/)
 assert.match(storeConnectionScreen, /run_id: receiptRun\.id, receipt_id: receiptId, envelope/)
 console.log('LIDL_DELAYED_DURABLE_ACK_CONTRACT_GREEN')
+
+
+// A slow or unreachable proof endpoint may not turn uncertainty into success.
+// The bounded waiter cancels its own read, not the original durable write.
+{
+  let originalWrites = 0, proofReads = 0, readSignal
+  let releaseRead
+  const stuckRead = new Promise(resolve => { releaseRead = resolve })
+  await assert.rejects(awaitLidlDurableAck(
+    () => { originalWrites++; return new Promise(() => {}) },
+    signal => { proofReads++; readSignal = signal; return stuckRead },
+    { intervalMs: 1, deadlineMs: 40 },
+  ), /nog niet worden bevestigd/)
+  assert.equal(originalWrites, 1)
+  assert.equal(proofReads, 1)
+  assert.equal(readSignal.aborted, true)
+  releaseRead({ queue_id: 'late-proof' })
+}
+{
+  let originalWrites = 0, proofReads = 0
+  const proof = { queue_id: 'same-durable-receipt', status: 'completed' }
+  const recovered = await awaitLidlDurableAck(
+    () => { originalWrites++; return new Promise(() => {}) },
+    async () => {
+      proofReads++
+      if (proofReads === 1) throw Error('Read temporarily unavailable')
+      return proof
+    },
+    { intervalMs: 1, deadlineMs: 200 },
+  )
+  assert.equal(recovered, proof)
+  assert.equal(originalWrites, 1)
+  assert.equal(proofReads, 2)
+}
+console.log('LIDL_ACK_PROBE_CANCELLATION_AND_TRANSIENT_READ_CONTRACT_GREEN')

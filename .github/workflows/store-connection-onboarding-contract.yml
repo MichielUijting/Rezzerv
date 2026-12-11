@@ -41,6 +41,32 @@ on:
       - 'frontend/tests/receipt-connection-overview.contract.mjs'
       - 'frontend/tests/store-connections.contract.mjs'
       - 'frontend/tests/onboarding-store-connections.contract.mjs'
+      - 'backend/app/services/personal_retailer_history_service.py'
+      - 'backend/app/services/lidl_browser_import_service.py'
+      - 'backend/app/services/lidl_import_window_service.py'
+      - 'backend/app/services/retailer_import_queue.py'
+      - 'backend/app/services/retailer_import_queue_worker.py'
+      - 'backend/app/services/maintenance_asgi.py'
+      - 'backend/tests/test_personal_retailer_history_progress.py'
+      - 'backend/tests/test_personal_retailer_queue_status_authority.py'
+      - 'backend/tests/test_personal_retailer_scope_role_changes.py'
+      - 'backend/tests/test_lidl_native_context_guard.py'
+      - 'backend/tests/test_retailer_import_queue.py'
+      - 'backend/alembic/versions/20261202_03_personal_retailer_history.py'
+      - 'frontend/src/features/storeConnections/lidlWebReceiptBridge.js'
+      - 'frontend/src/features/storeConnections/nativeLidlTransport.js'
+      - 'frontend/src/features/storeConnections/nativeJumboTransport.js'
+      - 'frontend/src/features/storeConnections/jumboImportContext.js'
+      - 'frontend/src/features/storeConnections/HistoricalImportProgress.jsx'
+      - 'frontend/src/features/stores/storeImportShared.jsx'
+      - 'frontend/src/lib/authSession.js'
+      - 'frontend/tests/lidl-web-receipt-bridge.contract.mjs'
+      - 'frontend/tests/lidl-import-feedback.contract.mjs'
+      - 'frontend/tests/native-lidl-transport.contract.mjs'
+      - 'frontend/tests/jumbo-import-context.contract.mjs'
+      - 'packaging/mobile-inhuis-app/app.mjs'
+      - 'packaging/mobile-inhuis-app/app-contract.mjs'
+      - 'packaging/mobile-inhuis-app/app-contract.test.mjs'
       - '.github/workflows/store-connection-onboarding-contract.yml'
   workflow_dispatch:
 
@@ -64,6 +90,14 @@ jobs:
           node frontend/tests/onboarding-store-connections.contract.mjs
           node frontend/tests/onboarding-quick-start.contract.mjs
           node frontend/tests/historical-import-progress.contract.mjs
+      # Source/protocol tests need Node only; no Gradle, Xcode, emulator or APK.
+      - name: Verify durable Lidl receipt ACK and personal transport contracts
+        run: |
+          node frontend/tests/lidl-web-receipt-bridge.contract.mjs
+          node frontend/tests/lidl-import-feedback.contract.mjs
+          node frontend/tests/native-lidl-transport.contract.mjs
+          node frontend/tests/jumbo-import-context.contract.mjs
+          node packaging/mobile-inhuis-app/app-contract.test.mjs
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -80,3 +114,11 @@ jobs:
           # Only focused AH recovery, identity, persistence and audit gates.
           python -m py_compile backend/app/services/ah_pdf_fallback.py backend/app/maintenance/ah_duplicate_audit.py backend/app/maintenance/ah_duplicate_repair.py backend/tests/test_ah_pdf_fallback.py backend/tests/test_ah_duplicate_audit.py
           python -m pytest -q backend/tests/test_ah_retailer_account_connector.py backend/tests/test_retailer_receipt_provider_normalization.py backend/tests/test_ah_pdf_fallback.py backend/tests/test_ah_duplicate_audit.py backend/tests/test_ah_external_receipt_identity.py backend/tests/test_ah_receipt_auto_sync.py backend/tests/test_retailer_receipt_source_preview.py backend/tests/test_ah_import_outcomes.py backend/tests/test_ah_full_history_import.py backend/tests/test_retailer_account_secure_store.py
+      - name: Verify personal receipt scope, staging and durable recovery
+        env:
+          PYTHONPATH: backend
+          DATABASE_URL: postgresql+psycopg://ci_dummy:ci_dummy@127.0.0.1/ci_unreachable
+          REZZERV_DATASTORE_POLICY: postgresql-only
+        run: |
+          python -m py_compile backend/app/services/personal_retailer_history_service.py backend/app/services/retailer_import_queue.py backend/app/api/retailer_receipt_routes.py
+          python -m pytest -q backend/tests/test_personal_retailer_history_progress.py backend/tests/test_personal_retailer_queue_status_authority.py backend/tests/test_personal_retailer_scope_role_changes.py backend/tests/test_lidl_native_context_guard.py backend/tests/test_retailer_import_queue.py

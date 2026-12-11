@@ -53,6 +53,18 @@ on:
       - 'scripts/po-tests/Inhuis_PR732_Readonly_Voorraadcontrole.bat'
       - 'backend/tests/test_historical_household_duplicate_repair.py'
       - 'backend/tests/test_household_consumable_review.py'
+      - 'backend/app/services/personal_retailer_history_service.py'
+      - 'backend/app/services/retailer_import_queue.py'
+      - 'backend/app/services/lidl_browser_import_service.py'
+      - 'backend/app/services/lidl_import_window_service.py'
+      - 'backend/app/services/retailer_account_secure_store.py'
+      - 'backend/app/services/retailer_import_queue_worker.py'
+      - 'backend/app/services/maintenance_asgi.py'
+      - 'backend/app/services/store_onboarding_progress_service.py'
+      - 'backend/app/api/retailer_receipt_routes.py'
+      - 'backend/app/integrations/retailer_receipts/contracts.py'
+      - 'backend/alembic/versions/20261202_03_personal_retailer_history.py'
+      - 'backend/tests/household_invitation_migrated_fixture.py'
       - '.github/workflows/pr732-historical-repair-postgresql-validation.yml'
   workflow_dispatch:
 
@@ -148,6 +160,9 @@ jobs:
           grep -F 'PR742_AH_POSTGRESQL_READONLY_REIMPORT_BASELINE_GREEN' pr732-postgresql-evidence.log
           grep -F 'PR742_AH_POSTGRESQL_HISTORICAL_REPAIR_GREEN' pr732-postgresql-evidence.log
           grep -F 'PR742_AH_POSTGRESQL_CURRENT_REPAIR_GREEN' pr732-postgresql-evidence.log
+          grep -Fx 'PR745_POSTGRESQL_PERSONAL_LIDL_ISOLATION_GREEN' pr732-postgresql-evidence.log
+          grep -Fx 'PR745_POSTGRESQL_PERSONAL_LIDL_RESUME_GREEN' pr732-postgresql-evidence.log
+          grep -Fx 'PR745_POSTGRESQL_LIDL_DELAYED_ACK_EVIDENCE_GREEN' pr732-postgresql-evidence.log
           grep -F 'RECEIPT_HISTORY_POSTGRESQL_TRANSACTION_ROLLBACK_GREEN' pr732-postgresql-evidence.log
       - name: Preserve synthetic numeric evidence
         if: always()
