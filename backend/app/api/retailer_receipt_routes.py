@@ -151,22 +151,13 @@ def _check_expected_retailer_context(
     return actual_household
 
 
-def _import_bound_household_id(
-    authorization: str | None, expected_user: str | None, expected_household: str | None,
-) -> str:
-    from app.main import require_household_context
-
-    runtime_context = require_household_context(authorization)
-    household_context = household_context_from_runtime_context(runtime_context)
-    _check_expected_retailer_context(runtime_context, expected_user, expected_household)
-    # The authorized household remains the backend-derived authority.
-    return household_context.active_household_id
-
-
 def _bound_retailer_scope(authorization, expected_user, expected_household):
-    household_id = _import_bound_household_id(authorization, expected_user, expected_household)
-    current_household, scope = _ah_account_scope(authorization)
-    if current_household != household_id or scope.get("user_id") != expected_user or not expected_user:
+    # Resolve the current runtime context once. Both the expected identity
+    # check and the canonical membership/permission check remain mandatory.
+    household_id, scope = _ah_account_scope(
+        authorization, expected_context=(expected_user, expected_household),
+    )
+    if household_id != expected_household or scope.get("user_id") != expected_user or not expected_user:
         raise HTTPException(409, "Inhuis-gebruiker of huishouden is veranderd; winkelimport veilig gestopt.")
     return household_id, scope
 
@@ -438,6 +429,7 @@ def stage_structured_retailer_receipts(
     x_inhuis_expected_user: str | None = Header(default=None),
     x_inhuis_expected_household: str | None = Header(default=None),
     x_inhuis_retailer_run: str | None = Header(default=None),
+    request: Request = None,
 ):
     """Durably accept confirmed receipts for one exact personal import run."""
     started = monotonic()
@@ -449,6 +441,12 @@ def stage_structured_retailer_receipts(
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    # stage_confirmed_receipts has committed before returning. A wake is only
+    # a scheduling hint: the durable queue and maintenance claim stay authoritative.
+    if request is not None:
+        notify = getattr(request.app.state, "retailer_import_notify", None)
+        if callable(notify):
+            notify()
     ended = monotonic()
     if payload and payload[0].provider == "lidl" and ended - started >= 1:
         LOGGER.warning("Lidl ACK route timing: scope_ms=%d staging_ms=%d",
@@ -503,7 +501,7 @@ def get_structured_retailer_receipt_queue_status(
     return {"items": [dict(row) for row in result]}
 
 
-def _ah_account_scope(authorization: str | None) -> tuple[str, dict]:
+def _ah_account_scope(authorization: str | None, *, expected_context=None) -> tuple[str, dict]:
     """Select the authenticated user's own retailer scope for every regular member.
 
     The legacy household credential has no proven personal owner and must
@@ -512,6 +510,8 @@ def _ah_account_scope(authorization: str | None) -> tuple[str, dict]:
     from app.main import require_household_context
 
     runtime = require_household_context(authorization)
+    if expected_context is not None:
+        _check_expected_retailer_context(runtime, *expected_context)
     household_id = household_context_from_runtime_context(runtime).active_household_id
     with engine.connect() as conn:
         context, membership_id = _context_and_membership(conn)

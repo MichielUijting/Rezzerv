@@ -1251,7 +1251,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         try {
           if (typeof queueId === 'string' && /^[0-9a-f-]{36}$/i.test(queueId) &&
               !receiptRun.queueIds.includes(queueId)) {
-            const headers = await verifyRetailerQueueContext(receiptRun.expectedContext, receiptRun.id, () => fetchJson('/api/session'))
+            const headers = await verifyRetailerQueueContext(receiptRun.expectedContext, receiptRun.id, async () => readStoredAuthContext())
             if (cancelled || lidlOnboardingRun !== receiptRun || expectedLidlWindowRef.current !== event.source) return
             const body = JSON.stringify({ run_id: receiptRun.id, receipt_id: receiptId, queue_id: queueId })
             const result = await awaitLidlDurableAck(
@@ -1320,8 +1320,11 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
 
         const receiptRun = lidlOnboardingRun
         try {
+          // Local context rejects an already changed session without an extra
+          // round trip. The staging endpoint still authenticates the live
+          // session and locks the exact personal run for every receipt.
           if (!receiptRun) throw new Error('Lidl-import is niet meer aan een persoonlijke sessie gekoppeld.')
-          const boundHeaders = await verifyRetailerQueueContext(receiptRun.expectedContext, receiptRun.id, () => fetchJson('/api/session'))
+          const boundHeaders = await verifyRetailerQueueContext(receiptRun.expectedContext, receiptRun.id, async () => readStoredAuthContext())
           if (cancelled || lidlOnboardingRun !== receiptRun || expectedLidlWindowRef.current !== event.source) return
           const envelope = {
             schema_version: '1.0',

@@ -551,7 +551,8 @@ async function handleLidlMessage(event) {
   if (lidlNativeEventAllowed(event, run, d)) {
     if (!run.scriptInjected || run.failed) return
     try {
-      if (JSON.stringify(d.data).length > 950000) throw Error('Lidl-bonbericht is te groot')
+      // transmitLidlToInhuis enforces the stricter complete relay size limit.
+      // Avoid serializing the same large source image twice per receipt.
       if (d.data.type === 'inhuis:lidl-progress' && d.data.stage === 'receipts' && !run.receiptPhase && !run.completing) {
         run.receiptPhase = true
         armLidlWatchdog(run, 'Binnen 60 seconden geen volgende Lidl-bon bevestigd. De periode blijft hervatbaar.')
@@ -579,10 +580,13 @@ async function handleLidlMessage(event) {
         run.completing = true
         armLidlWatchdog(run, 'Inhuis bevestigt de volledige Lidl-import niet.', 90000)
       }
-      if (d.data.type === 'inhuis:lidl-progress' && !run.hidden && run.recoveries === 0) {
-        // Keep the authenticated retailer WebView alive; restore the existing Inhuis view.
-        await InAppBrowser.hide({ id: run.id })
-        run.hidden = true
+      if (d.data.type === 'inhuis:lidl-progress' && !run.hidden && !run.hiding && run.recoveries === 0) {
+        // One hide operation per transition, even if progress events overlap.
+        run.hiding = true
+        try {
+          await InAppBrowser.hide({ id: run.id })
+          run.hidden = true
+        } finally { run.hiding = false }
       }
       await transmitLidlToInhuis(run, d.data)
       if (d.data.type === 'inhuis:lidl-error') await closeLidl()
@@ -601,6 +605,7 @@ async function handleLidlMessage(event) {
   if (!canBeginLidlImport(run, evidence)) return
   run.historyReached = true
   run.handshakeSent = true
+  clearInterval(run.interval)
   armLidlWatchdog(run, 'Inhuis bevestigt de Lidl-importperiode niet. Probeer opnieuw.', 90000)
   try {
     await transmitLidlToInhuis(run, {

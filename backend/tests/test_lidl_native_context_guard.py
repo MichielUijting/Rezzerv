@@ -14,8 +14,8 @@ def test_native_lidl_begin_requires_exact_backend_context(monkeypatch):
         if user != "correct-user" or household != "correct-household":
             raise HTTPException(status_code=409, detail="session changed")
         return household
-    monkeypatch.setattr(routes, "_import_bound_household_id", check)
-    monkeypatch.setattr(routes, "_ah_account_scope", lambda _: ("correct-household", {"user_id": "correct-user"}))
+    monkeypatch.setattr(routes, "_ah_account_scope", lambda auth, *, expected_context: (
+        check(auth, *expected_context), {"user_id": "correct-user"}))
     monkeypatch.setattr(routes, "begin_personal_history", lambda engine, household, user, provider: {"household": household, "user": user, "provider": provider})
     result = routes.begin_lidl_browser_history(
         authorization="session",
@@ -44,8 +44,8 @@ def test_native_lidl_complete_cannot_cross_context(monkeypatch):
         seen["household"] = household
         seen["params"] = kw
         return {"scan_complete": True, "staged_receipts": 0}
-    monkeypatch.setattr(routes, "_import_bound_household_id", check)
-    monkeypatch.setattr(routes, "_ah_account_scope", lambda _: ("correct-household", {"user_id": "correct-user"}))
+    monkeypatch.setattr(routes, "_ah_account_scope", lambda auth, *, expected_context: (
+        check(auth, *expected_context), {"user_id": "correct-user"}))
     monkeypatch.setattr(routes, "complete_personal_history", complete)
     payload = routes.LidlBrowserCompleteRequest(
         run_id="00000000-0000-4000-8000-000000000000",
@@ -74,9 +74,8 @@ def test_known_lidl_receipt_route_reuses_authoritative_context(monkeypatch):
         if (user, household) != ("correct-user", "correct-household"):
             raise HTTPException(status_code=409, detail="session changed")
         return household
-    monkeypatch.setattr(routes, "_import_bound_household_id", check)
-    monkeypatch.setattr(routes, "_ah_account_scope",
-                        lambda _: ("correct-household", {"user_id": "correct-user"}))
+    monkeypatch.setattr(routes, "_ah_account_scope", lambda auth, *, expected_context: (
+        check(auth, *expected_context), {"user_id": "correct-user"}))
     def acknowledge(engine, home, user, **kwargs):
         seen.append((home, user, kwargs))
         return {"known": True, "queue_id": kwargs["queue_id"]}
@@ -123,9 +122,8 @@ def test_lidl_receipt_ack_read_reuses_authoritative_context(monkeypatch):
             raise HTTPException(status_code=409, detail="session changed")
         return household
 
-    monkeypatch.setattr(routes, "_import_bound_household_id", check)
-    monkeypatch.setattr(routes, "_ah_account_scope",
-                        lambda _: ("correct-household", {"user_id": "correct-user"}))
+    monkeypatch.setattr(routes, "_ah_account_scope", lambda auth, *, expected_context: (
+        check(auth, *expected_context), {"user_id": "correct-user"}))
 
     def read(engine, home, user, **kwargs):
         seen.append((home, user, kwargs))

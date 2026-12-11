@@ -44,7 +44,35 @@ export async function awaitLidlDurableAck(send, probe, {
 export const LIDL_HISTORY_URL =
   'https://www.lidl.nl/mre/purchase-history?client_id=NetherlandsEcommerceClient&country_code=nl&language=nl-NL&page=1'
 
-function lidlWebPageRunner(INHUIS_ORIGIN, DATE_RANGE) {
+// Bounded lookahead: only one source detail may be prepared while the current
+// receipt waits for its durable ACK. No lookahead operation writes to Inhuis.
+export function createLidlDetailPrefetch(load) {
+  let slot = null
+  function cancel() {
+    if (slot) slot.controller.abort()
+    slot = null
+  }
+  function start(entry) {
+    if (!entry || slot?.id === entry.id) return
+    cancel()
+    const controller = new AbortController()
+    const item = { id: entry.id, controller }
+    item.result = Promise.resolve().then(() => load(entry, controller.signal))
+      .then(receipt => ({ receipt }), error => ({ error }))
+    slot = item
+  }
+  async function take(entry) {
+    start(entry)
+    const item = slot
+    const result = await item.result
+    if (slot === item) slot = null
+    if (result.error) throw result.error
+    return result.receipt
+  }
+  return { start, take, cancel }
+}
+
+function lidlWebPageRunner(INHUIS_ORIGIN, DATE_RANGE, createDetailPrefetch) {
   const nativeRequestId = String(DATE_RANGE?.native_request_id || '')
   const target = nativeRequestId ? window.__inhuisNativeLidlOpener : window.opener
   if (!target) {
@@ -400,9 +428,45 @@ function lidlWebPageRunner(INHUIS_ORIGIN, DATE_RANGE) {
     }
   }
 
-  async function loadDetail(url, fallback, timeoutMs = 45000) {
+  // React to iframe loads and actual DOM changes instead of waiting for a
+  // background WebView timer tick even when the expected content is ready.
+  // The short polling fallback also handles documents without mutation events.
+  function waitForDetailChange(iframe, doc, signal) {
+    return new Promise(resolve => {
+      let observer
+      let timer
+      let done = false
+      const finish = () => {
+        if (done) return
+        done = true
+        clearTimeout(timer)
+        observer?.disconnect()
+        iframe.removeEventListener('load', finish)
+        signal?.removeEventListener('abort', finish)
+        resolve()
+      }
+      iframe.addEventListener('load', finish, { once: true })
+      signal?.addEventListener('abort', finish, { once: true })
+      try {
+        if (doc?.body) {
+          observer = new MutationObserver(finish)
+          observer.observe(doc.body, { childList: true, subtree: true, characterData: true })
+        }
+      } catch {}
+      timer = setTimeout(finish, 250)
+      if (signal?.aborted) finish()
+    })
+  }
+
+  function terminalDetailError(message) {
+    const error = new Error(message)
+    error.terminal = true
+    return error
+  }
+
+  async function loadDetail(url, fallback, timeoutMs = 45000, signal) {
     const receiptId = receiptIdFromUrl(url)
-    if (!receiptId) throw new Error('Lidl-bon heeft geen bonnummer')
+    if (!receiptId) throw terminalDetailError('Lidl-bon heeft geen bonnummer')
     const iframe = document.createElement('iframe')
     iframe.style.cssText = 'position:fixed;left:-10000px;top:0;width:1200px;height:900px;border:0;opacity:0'
     document.body.appendChild(iframe)
@@ -410,17 +474,35 @@ function lidlWebPageRunner(INHUIS_ORIGIN, DATE_RANGE) {
       iframe.src = url
       const started = Date.now()
       let diagnostic = 'bondetail ontbreekt'
+      let failedMarkup = null
       while (Date.now() - started < timeoutMs) {
-        await sleep(250)
+        if (signal?.aborted) throw terminalDetailError('Lidl-voorbereiding geannuleerd')
+        let doc
         try {
-          const doc = iframe.contentDocument
-          if (doc && doc.querySelector('[data-testid="ticket-' + CSS.escape(receiptId) + '"] pre')) {
-            try { return parseReceipt(doc, receiptId, fallback) }
-            catch { diagnostic = 'bondetail aanwezig maar uitlezen mislukt' }
+          doc = iframe.contentDocument
+          const pre = doc?.querySelector('[data-testid="ticket-' + CSS.escape(receiptId) + '"] pre')
+          if (pre) {
+            // A failed parse of unchanged markup cannot become valid by
+            // repeating the same work. Try again only on changed content.
+            const markup = pre.innerHTML
+            if (markup !== failedMarkup) {
+              try { return parseReceipt(doc, receiptId, fallback) }
+              catch {
+                failedMarkup = markup
+                diagnostic = 'bondetail aanwezig maar uitlezen mislukt'
+              }
+            }
           } else if (!doc) diagnostic = 'browserframe niet toegankelijk'
           else if (doc.readyState !== 'complete') diagnostic = 'pagina nog niet geladen'
-          else diagnostic = 'pagina geladen zonder verwacht bondetail'
-        } catch { diagnostic = 'browserframe uitlezen mislukt' }
+          else if (/(?:login|sign.?in|auth)/i.test(doc.location.pathname) &&
+                   doc.querySelector('input[type="password"], form[action*="login"]')) {
+            throw terminalDetailError('Lidl vraagt opnieuw om inloggen. Reeds ontvangen bonnen blijven bewaard.')
+          } else diagnostic = 'pagina geladen zonder verwacht bondetail'
+        } catch (error) {
+          if (error?.terminal) throw error
+          diagnostic = 'browserframe uitlezen mislukt'
+        }
+        await waitForDetailChange(iframe, doc, signal)
       }
       throw new Error('Lidl-bon ' + receiptId + ' kon niet worden geladen (' + diagnostic + ', ' + Math.round((Date.now() - started) / 1000) + ' seconden)')
     } finally {
@@ -516,6 +598,13 @@ function lidlWebPageRunner(INHUIS_ORIGIN, DATE_RANGE) {
     return all
   }
 
+  const checkKnownReceipts = Boolean(nativeRequestId) && DATE_RANGE?.check_known_receipts !== false
+  // Never send the private known-receipt map to the retailer page.
+  // Only a server-issued empty map permits skipping that round trip.
+  const allowLookahead = Boolean(nativeRequestId) && !checkKnownReceipts
+  const detailPrefetch = createDetailPrefetch((entry, signal) =>
+    loadDetail(entry.href, entry, nativeRequestId ? 60000 : 45000, signal))
+
   ;(async () => {
     try {
       post({ type: 'inhuis:lidl-progress', message: 'Lidl-bonnen zoeken…' })
@@ -546,13 +635,13 @@ function lidlWebPageRunner(INHUIS_ORIGIN, DATE_RANGE) {
       let attemptSequence = 0
       for (let attempt = 0; attempt <= (nativeRequestId ? 3 : 0) && pending.length; attempt++) {
         const deferred = []
-        for (const entry of pending) {
+        for (const [index, entry] of pending.entries()) {
           post({
             type: 'inhuis:lidl-progress', stage: 'receipt-attempt',
             attempt_sequence: ++attemptSequence,
             message: 'Lidl-bon ' + (imported + 1) + ' van ' + entries.length + ' lezen…',
           })
-          if (nativeRequestId) {
+          if (checkKnownReceipts) {
             const knownAck = waitForAck(entry.id, 90000)
             post({ type: 'inhuis:lidl-progress', stage: 'known-receipt-check', receipt_id: entry.id })
             if ((await knownAck).known === true) {
@@ -565,9 +654,9 @@ function lidlWebPageRunner(INHUIS_ORIGIN, DATE_RANGE) {
           }
           let receipt
           try {
-            receipt = await loadDetail(entry.href, entry, nativeRequestId ? 60000 : 45000)
+            receipt = await detailPrefetch.take(entry)
           } catch (error) {
-            if (!nativeRequestId) throw error
+            if (!nativeRequestId || error?.terminal) throw error
             deferred.push({ ...entry, diagnostic: String(error.message || 'Bondetail niet beschikbaar') })
             post({ type: 'inhuis:lidl-progress', stage: 'receipt-deferred',
               message: 'Lidl-bon tijdelijk uitgesteld; overige bonnen worden opgehaald.' })
@@ -583,6 +672,8 @@ function lidlWebPageRunner(INHUIS_ORIGIN, DATE_RANGE) {
           // Never retry an uncertain write inside the browser: preserve the period.
           const acknowledgement = waitForAck(receipt.id, 90000)
           post({ type: 'inhuis:lidl-receipt', receipt })
+          // Prepare source data only; the next write still follows this ACK.
+          if (allowLookahead && pending[index + 1]) detailPrefetch.start(pending[index + 1])
           await acknowledgement
           if (isHistory) {
             const day = normalizeDay(receipt.dateTime)
@@ -611,6 +702,8 @@ function lidlWebPageRunner(INHUIS_ORIGIN, DATE_RANGE) {
     } catch (error) {
       post({ type: 'inhuis:lidl-error', message: String(error && error.message ? error.message : error) })
       target.focus()
+    } finally {
+      detailPrefetch.cancel()
     }
   })()
 }
@@ -647,6 +740,11 @@ export function buildLidlWebPageScript(inhuisOrigin, dateWindow = {}, nativeRequ
     '(' + lidlWebPageRunner.toString() + ')(' + JSON.stringify(origin) + ',' + JSON.stringify({
     from_date: String(dateWindow.from_date || ''),
     to_date: String(dateWindow.to_date || ''),
-    ...(nativeRequestId ? { native_request_id: nativeRequestId } : {}),
-  }) + ')'
+    ...(nativeRequestId ? {
+      native_request_id: nativeRequestId,
+      ...(dateWindow.known_receipts && typeof dateWindow.known_receipts === 'object' &&
+          !Array.isArray(dateWindow.known_receipts) && Object.keys(dateWindow.known_receipts).length === 0
+        ? { check_known_receipts: false } : {}),
+    } : {}),
+  }) + ',' + createLidlDetailPrefetch.toString() + ')'
 }

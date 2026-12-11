@@ -119,5 +119,49 @@ class AdmissionPostgresIntegration(unittest.TestCase):
                 complete_operation(conn, operation_id=operation_id)
 
 
+    def test_normal_admissions_share_control_lock_but_drain_stays_exclusive(self):
+        admitted, release = Event(), Event()
+        def first_writer():
+            with self._conn() as conn:
+                with conn.begin():
+                    op = admit_operation(conn, kind="first_receipt")
+                    admitted.set()
+                    if not release.wait(10):
+                        raise TimeoutError("first admission not released")
+            return op
+        def second_writer():
+            with self._conn() as conn:
+                with conn.begin():
+                    return admit_operation(conn, kind="second_receipt")
+        draining_started = Event()
+        def drainer():
+            with self._conn() as conn:
+                with conn.begin():
+                    draining_started.set()
+                    return begin_draining(conn, expected_generation=1)
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            first = pool.submit(first_writer)
+            try:
+                self.assertTrue(admitted.wait(5))
+                second = pool.submit(second_writer)
+                second_id = second.result(timeout=5)
+                drain = pool.submit(drainer)
+                self.assertTrue(draining_started.wait(5))
+                self.assertFalse(drain.done())
+            finally:
+                release.set()
+            first_id = first.result(timeout=5)
+            self.assertEqual(drain.result(timeout=5), 2)
+        with self._conn() as conn:
+            self.assertEqual(outstanding_operations(conn), 2)
+            conn.rollback()
+            with self.assertRaises(MaintenanceTransitionError):
+                with conn.begin():
+                    admit_operation(conn, kind="late_writer")
+            with conn.begin():
+                complete_operation(conn, operation_id=first_id)
+                complete_operation(conn, operation_id=second_id)
+
+
 if __name__ == "__main__":
     unittest.main()

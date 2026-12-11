@@ -12,6 +12,9 @@ from sqlalchemy import text
 from .maintenance_state_contract import MaintenanceState, MaintenanceTransitionError
 
 _CONTROL = "SELECT state, generation FROM maintenance_control WHERE id=1 FOR UPDATE"
+# Admissions do not mutate the control row. Share the same lock mode as the
+# database write barrier; maintenance transitions still take FOR UPDATE.
+_ADMISSION_CONTROL = "SELECT state, generation FROM maintenance_control WHERE id=1 FOR SHARE"
 
 
 def admit_operation(conn, *, kind: str) -> str:
@@ -27,7 +30,7 @@ def admit_operation(conn, *, kind: str) -> str:
         raise MaintenanceTransitionError('Onderhoudsstatus ontbreekt')
     if MaintenanceState(visible['state']) not in (MaintenanceState.NORMAL, MaintenanceState.ANNOUNCED):
         raise MaintenanceTransitionError('Nieuwe verwerking geblokkeerd wegens onderhoud')
-    row = conn.execute(text(_CONTROL)).mappings().one_or_none()
+    row = conn.execute(text(_ADMISSION_CONTROL)).mappings().one_or_none()
     if row is None:
         raise MaintenanceTransitionError("Onderhoudsstatus ontbreekt")
     if MaintenanceState(row["state"]) not in (MaintenanceState.NORMAL, MaintenanceState.ANNOUNCED):
@@ -44,8 +47,8 @@ def admit_operation(conn, *, kind: str) -> str:
 def begin_draining(conn, *, expected_generation: int) -> int:
     """CAS on locked control row. Commit before advertising draining.
 
-    Concurrent admissions serialize on the same row; admitted operations must
-    finish separately before maintenance can be locked.
+    Shared admission locks conflict with this exclusive control-row lock;
+    admitted operations must finish separately before maintenance can be locked.
     """
     row = conn.execute(text(_CONTROL)).mappings().one_or_none()
     if row is None or row["generation"] != expected_generation:

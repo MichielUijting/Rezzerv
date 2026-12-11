@@ -50,7 +50,7 @@ def _configure(monkeypatch, *, role_key, manage=False, onboarded=False,
     from app import main
     monkeypatch.setattr(
         main, "require_household_context",
-        lambda _: {"display_role": display_role, "active_household_id": "home"},
+        lambda _: {"display_role": display_role, "active_household_id": "home", "user_id": "user-1"},
     )
     monkeypatch.setattr(
         routes, "household_context_from_runtime_context",
@@ -113,4 +113,23 @@ def test_wrong_household_session_cannot_access_credentials(monkeypatch):
     _configure(monkeypatch, role_key="household.member", session_household="another-household")
     with pytest.raises(HTTPException) as exc:
         routes._ah_account_scope("session")
+    assert exc.value.status_code == 403
+
+
+def test_bound_scope_resolves_runtime_once_and_preserves_canonical_role(monkeypatch):
+    _configure(monkeypatch, role_key="household.member")
+    from app import main
+    actual = main.require_household_context
+    counted = MagicMock(side_effect=actual)
+    monkeypatch.setattr(main, "require_household_context", counted)
+    assert routes._bound_retailer_scope("session", "user-1", "home") == (
+        "home", {"user_id": "user-1"})
+    counted.assert_called_once_with("session")
+    for user, home in (("other", "home"), ("user-1", "other"), (None, "home")):
+        with pytest.raises(HTTPException) as exc:
+            routes._bound_retailer_scope("session", user, home)
+        assert exc.value.status_code == 409
+    _configure(monkeypatch, role_key="household.viewer")
+    with pytest.raises(HTTPException) as exc:
+        routes._bound_retailer_scope("session", "user-1", "home")
     assert exc.value.status_code == 403

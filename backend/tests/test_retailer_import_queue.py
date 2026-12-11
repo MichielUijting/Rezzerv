@@ -160,3 +160,58 @@ def test_personal_ack_uses_exact_owner_and_shared_household_dedup(monkeypatch):
     assert [(owner["user_id"], owner["run_id"], qid) for owner, qid in owners] == [
         ("user-A", run_a, first[0]["queue_id"]), ("user-B", run_b, first[0]["queue_id"]),
     ]
+
+
+def test_staging_wakes_existing_worker_only_after_success(monkeypatch):
+    from app.api import retailer_receipt_routes as routes
+    from unittest.mock import Mock
+    events = []
+    notify = Mock(side_effect=lambda: events.append("wake"))
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(retailer_import_notify=notify)))
+    monkeypatch.setattr(routes, "_bound_retailer_scope", lambda *_: ("home", {"user_id": "user"}))
+    def committed(*args, **kwargs):
+        events.append("commit")
+        return [{"queue_id": "synthetic-queue", "status": "pending"}]
+    monkeypatch.setattr(routes, "stage_confirmed_receipts", committed)
+    kwargs = dict(authorization="session", x_inhuis_expected_user="user",
+                  x_inhuis_expected_household="home", x_inhuis_retailer_run="run", request=request)
+    result = routes.stage_structured_retailer_receipts([_lidl("12345678")], **kwargs)
+    assert events == ["commit", "wake"]
+    assert result["import_completed"] is False
+    def failed(*args, **kwargs):
+        raise ValueError("not committed")
+    monkeypatch.setattr(routes, "stage_confirmed_receipts", failed)
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException):
+        routes.stage_structured_retailer_receipts([_lidl("12345678")], **kwargs)
+    notify.assert_called_once()
+
+
+def test_idle_worker_wakes_without_waiting_for_poll(monkeypatch, tmp_path):
+    import asyncio
+    from app.services import retailer_import_queue_worker as worker
+    async def exercise():
+        stop, wake, first_idle, next_claim = (asyncio.Event() for _ in range(4))
+        loop = asyncio.get_running_loop()
+        calls = []
+        def process(*args):
+            calls.append(1)
+            if len(calls) == 1:
+                loop.call_soon_threadsafe(first_idle.set)
+            else:
+                loop.call_soon_threadsafe(next_claim.set)
+            return False
+        monkeypatch.setattr(worker, "QUEUE_STARTUP_DELAY_SECONDS", 0.001)
+        monkeypatch.setattr(worker, "QUEUE_POLL_SECONDS", 30)
+        monkeypatch.setattr(worker, "process_one_staged_receipt", process)
+        task = asyncio.create_task(worker.run_retailer_import_queue(None, tmp_path, stop, wake))
+        try:
+            await asyncio.wait_for(first_idle.wait(), 2)
+            wake.set()
+            await asyncio.wait_for(next_claim.wait(), 2)
+            assert len(calls) == 2
+        finally:
+            stop.set()
+            wake.set()
+            await asyncio.wait_for(task, 2)
+    asyncio.run(exercise())

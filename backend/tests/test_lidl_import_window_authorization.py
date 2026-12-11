@@ -21,8 +21,8 @@ def test_lidl_window_write_uses_bound_owner(monkeypatch):
 
 
 def test_lidl_window_write_rejects_context_change(monkeypatch):
-    monkeypatch.setattr(routes, "_import_bound_household_id", lambda *_: "home-a")
-    monkeypatch.setattr(routes, "_ah_account_scope", lambda _: ("home-a", {"user_id": "member-b"}))
+    monkeypatch.setattr(routes, "_ah_account_scope",
+                        lambda _, **kw: ("home-a", {"user_id": "member-b"}))
     save = MagicMock()
     monkeypatch.setattr(routes, "save_personal_window", save)
     with pytest.raises(HTTPException) as exc:

@@ -159,13 +159,19 @@ def process_one_staged_receipt(engine: Engine, receipt_root: Path) -> bool:
         _operation.reset(token)
 
 
-async def run_retailer_import_queue(engine: Engine, receipt_root: Path, stop: asyncio.Event) -> None:
+async def run_retailer_import_queue(engine: Engine, receipt_root: Path, stop: asyncio.Event,
+                                    wake: asyncio.Event | None = None) -> None:
+    # Preserve the restart/periodic fallback for work committed by another
+    # process. The in-process event avoids a five-second idle polling delay.
+    idle_signal = wake if wake is not None else stop
     try:
         await asyncio.wait_for(stop.wait(), timeout=QUEUE_STARTUP_DELAY_SECONDS)
         return
     except asyncio.TimeoutError:
         pass
     while not stop.is_set():
+        if wake is not None:
+            wake.clear()
         try:
             # One receipt per iteration. `to_thread` keeps blocking canonical
             # receipt ingestion off the event loop. Graceful shutdown awaits it.
@@ -177,8 +183,10 @@ async def run_retailer_import_queue(engine: Engine, receipt_root: Path, stop: as
             processed = False
         if processed:
             continue
+        if stop.is_set():
+            return
         try:
-            await asyncio.wait_for(stop.wait(), timeout=QUEUE_POLL_SECONDS)
+            await asyncio.wait_for(idle_signal.wait(), timeout=QUEUE_POLL_SECONDS)
         except asyncio.TimeoutError:
             pass
 
@@ -187,16 +195,31 @@ def register_retailer_import_queue(app, engine: Engine, receipt_root: Path) -> N
     @app.on_event("startup")
     async def start_retailer_import_queue() -> None:
         stop = asyncio.Event()
+        wake = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        def notify():
+            # Synchronous FastAPI routes run in a thread. A shutdown race
+            # must never turn already committed receipt storage into a failure.
+            try:
+                loop.call_soon_threadsafe(wake.set)
+            except RuntimeError:
+                pass
         app.state.retailer_import_stop = stop
+        app.state.retailer_import_wake = wake
+        app.state.retailer_import_notify = notify
         app.state.retailer_import_task = asyncio.create_task(
-            run_retailer_import_queue(engine, receipt_root, stop)
+            run_retailer_import_queue(engine, receipt_root, stop, wake)
         )
 
     @app.on_event("shutdown")
     async def stop_retailer_import_queue() -> None:
         stop = getattr(app.state, "retailer_import_stop", None)
         task = getattr(app.state, "retailer_import_task", None)
+        app.state.retailer_import_notify = None
         if stop is not None:
             stop.set()
+        wake = getattr(app.state, "retailer_import_wake", None)
+        if wake is not None:
+            wake.set()
         if task is not None:
             await task
