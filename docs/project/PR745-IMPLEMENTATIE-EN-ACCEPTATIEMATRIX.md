@@ -90,6 +90,31 @@ bonnen zonder herimport. Een succesvolle echte AH-PDF-ophaalactie en
 duurzame opslag voor de vier ontbrekende bonnen moeten in de volgende
 praktijkproef worden vastgesteld. Geen gereconstrueerde PDF als bronbewijs.
 
+### Historische Lidl-artikelkoppelingen (praktijkproef stap 4)
+
+De meting van 11 december toont 16 fysieke Lidl-regels zonder huishoudartikel
+(313 fysieke regels, 297 gekoppeld). De meting bevat geen regelgebonden
+eenheids- of resolveruitkomst; een exacte oorzaak voor alle 16 is niet bewezen.
+
+Aantoonbare codeafwijking: de Lidl-browseradapter kan een expliciete
+multi-pack-aanduiding zoals `4 x 1.5 l` als eenheid bewaren. De reguliere
+hoeveelheidsautoriteit accepteerde die, maar de historische tak van dezelfde
+functie wees ze af vóór de bestaande huishoudartikelresolver. Die historische
+tak accepteert nu de reeds aanwezige beperkte multi-pack-grammatica, uitsluitend
+voor digitale bonnen met een positief geheel aantal. De binnenverpakking wordt
+niet vermenigvuldigd. Geen uitbreiding naar willekeurige eenheden, geen
+verandering van SKU-, naam-, Catalogus- of huishoudisolatieregels.
+
+De bestaande historische writer en baselineherberekening blijven de enige
+schrijfroutes. De onafhankelijke audit controleert multi-pack-aantallen zelf,
+en de bestaande praktijkmeting geeft geaggregeerde hoeveelheids-/identiteits-
+en bronobservaties voor resterende ongekoppelde fysieke regels, zonder
+artikelnaam, SKU, bronpad of privé-ID. Dit is geen bewijs van de destijds
+uitgevoerde writer-route. Regressie: bestaande hoeveelheidstests, onafhankelijke
+audit en PostgreSQL bootstrap/herhaling zonder extra artikel/voorraadevent.
+Werkelijke koppeling van de 16 regels moet met de volgende gezamenlijke
+praktijkproef worden vastgesteld; geen lokale datamutatie vanuit GitHub.
+
 ## Gates
 
 Scope en resterende beslispunten sluiten; patchversie en versiesync definitief; normale/preflightchecks groen; Ready conform regels; F7 Full uitsluitend op definitieve kandidaat. Geen merge zonder expliciete PO-GO voor PR en SHA; geen release/deployment zonder eigen GO.

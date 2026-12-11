@@ -663,6 +663,57 @@ def _prove_pr732_phase3_calendar(conn):
 
 
 
+def _prove_pr745_lidl_multipack_bootstrap(conn):
+    """Prove the existing historical writer links, counts and reuses a bundle."""
+    from app.services.historical_household_stock_writer import refresh_automatic_historical_stock
+
+    home = _seed_household(conn)
+    assert activate_cutover_for_new_onboarding(conn, household_id=home)
+    cutoff = read_household_cutover(conn, home)
+    provider, connection = _seed_provider_and_connection(conn, home)
+    receipt, _ = _seed_receipt(
+        conn, household_id=home, provider_id=provider, connection_id=connection,
+        store="Lidl", purchase_date=cutoff - timedelta(days=1),
+        approved=False, with_line=True,
+    )
+    conn.execute(text("""
+        UPDATE receipt_sources rs SET source_path='lidl'
+        FROM raw_receipts rr JOIN receipt_tables rt ON rt.raw_receipt_id=rr.id
+        WHERE rt.id=:receipt AND rr.source_id=rs.id
+          AND rr.household_id=:home AND rs.household_id=:home
+    """), {"receipt": receipt, "home": home})
+    conn.execute(text("""
+        UPDATE receipt_table_lines
+        SET raw_label='CI multipack', normalized_label='ci multipack',
+            quantity=2, unit='4 x 1.5 l',
+            external_article_code='ci-multipack-proof',
+            line_role='product', inventory_eligible=1
+        WHERE receipt_table_id=:receipt
+    """), {"receipt": receipt})
+    first = refresh_automatic_historical_stock(conn, household_id=home)
+    assert first["status"] == "applied", first
+    line = conn.execute(text("""
+        SELECT matched_article_id, article_match_status, quantity, unit
+        FROM receipt_table_lines WHERE receipt_table_id=:receipt
+    """), {"receipt": receipt}).mappings().one()
+    article = line["matched_article_id"]
+    assert article and line["article_match_status"] == "matched", line
+    assert int(line["quantity"]) == 2 and line["unit"] == "4 x 1.5 l", line
+    def owned_state():
+        return tuple(conn.execute(text("""
+            SELECT (SELECT COUNT(*) FROM household_articles WHERE household_id=:home),
+                   (SELECT COALESCE(SUM(aantal),0) FROM inventory
+                     WHERE household_id=:home AND household_article_id=:article),
+                   (SELECT COUNT(*) FROM inventory_events WHERE household_id=:home)
+        """), {"home": home, "article": article}).one())
+    expected = owned_state()
+    assert expected == (1, 2, 1), expected
+    again = refresh_automatic_historical_stock(conn, household_id=home)
+    assert again["created"] == again["revised"] == 0, again
+    assert owned_state() == expected
+    print("PR745_LIDL_MULTIPACK_BOOTSTRAP_IDEMPOTENT_GREEN")
+
+
 def _prove_pr732_repeated_store_sku_identity(conn):
     """Real PostgreSQL: 125 confirmed purchases are one tuple, never a limit error.
 
@@ -1493,6 +1544,9 @@ def main() -> None:
                         new_id=_id)
                     ah_duplicate_savepoint.rollback()
 
+                with conn.begin_nested() as multipack_savepoint:
+                    _prove_pr745_lidl_multipack_bootstrap(conn)
+                    multipack_savepoint.rollback()
                 with conn.begin_nested() as sku_proof_savepoint:
                     _prove_pr732_repeated_store_sku_identity(conn)
                     sku_proof_savepoint.rollback()

@@ -316,3 +316,30 @@ def test_practice_defaults_read_actual_settings_without_writers(monkeypatch):
     result = quality.read_practice_defaults(None, "home")
     assert result["default_differences"] == ["prediction_days", "repurchase_mode"]
     assert not result["expected_defaults_observed"]
+
+
+def test_unlinked_physical_evidence_is_aggregated_without_private_values():
+    from app.maintenance.clean_household_import_quality import unlinked_physical_evidence
+    base = {
+        "in_initial_historical_window": True, "physical_stock_eligible": True,
+        "household_article_id": None, "retailer": "lidl",
+        "quantity_reason": "weight_volume_or_unknown_stock_unit",
+        "identity_evidence_reason": "no_household_or_catalog_link",
+        "source_file_check": "source_sha256_verified",
+        "original_text": "private name", "retailer_sku": "private sku",
+    }
+    result = unlinked_physical_evidence([
+        base, dict(base, original_text="another private name"),
+        dict(base, quantity_reason="proven_count_of_packages"),
+        dict(base, household_article_id="already-linked"),
+        dict(base, physical_stock_eligible=False),
+        dict(base, in_initial_historical_window=False),
+        dict(base, retailer="private retailer", quantity_reason="private unit",
+             identity_evidence_reason="private identity"),
+    ])
+    assert sum(row["count"] for row in result) == 4
+    assert {row["quantity_evidence"]: row["count"] for row in result} == {
+        "weight_volume_or_unknown_stock_unit": 2, "proven_count_of_packages": 1,
+        "unverified": 1,
+    }
+    assert "private" not in repr(result)

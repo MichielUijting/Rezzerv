@@ -25,6 +25,11 @@ _PACK_LABEL = re.compile(
     r"^\d+(?:[.,]\d+)?\s*(?:kg|g|gram|l|liter|ml|cl|dl|st|stuk|stuks)$",
     re.I,
 )
+# Independent dimensional evidence, not an import of the production quantity
+# function. A count of bundles is distinct from the size of each bundle.
+_MULTIPACK_LABEL = re.compile(
+    r"^\d+\s*(?:st|stuk|stuks|x)\s*\d+(?:[.,]\d+)?\s*(?:ml|cl|dl|l|liter|g|kg)$", re.I,
+)
 _PIECES = {"st", "stuk", "stuks", "pcs", "piece", "pieces"}
 _MODES = {
     "none", "consume_purchased_quantity", "consume_all_existing_before_purchase",
@@ -50,7 +55,9 @@ def classify_package_count(quantity, unit, *, digital):
     if weighted and amount == Decimal(weighted.group(1).replace(",", ".")):
         return 1, "proven_weight_party"
     permitted = label in _PIECES or (
-        digital and (not label or bool(_PACK_LABEL.fullmatch(label)))
+        digital and (not label or (len(label) <= 32 and bool(
+            _PACK_LABEL.fullmatch(label) or _MULTIPACK_LABEL.fullmatch(label)
+        )))
     )
     if not permitted:
         return None, "weight_volume_or_unknown_stock_unit"

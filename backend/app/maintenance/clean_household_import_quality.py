@@ -275,6 +275,40 @@ def compare_source(raw, row, stored_lines, provider):
         return {"status":"not_proven","reasons":["source_replay_unavailable"]}
 
 
+def unlinked_physical_evidence(lines):
+    """Aggregate observed reasons, not a reconstruction of writer execution."""
+    quantity_reasons = {
+        "missing_or_boolean_quantity", "invalid_quantity", "proven_weight_party",
+        "weight_volume_or_unknown_stock_unit",
+        "fractional_count_without_package_evidence", "proven_count_of_packages",
+    }
+    identity_reasons = {
+        "no_household_or_catalog_link", "catalog_link_unconfirmed_or_inactive",
+        "catalog_link_unique_household_candidate", "catalog_link_multiple_household_candidates",
+        "catalog_link_without_household_candidate",
+    }
+    counts = Counter()
+    for line in lines:
+        if not (line.get("in_initial_historical_window")
+                and line.get("physical_stock_eligible")
+                and not line.get("household_article_id")):
+            continue
+        provider = line.get("retailer")
+        quantity = line.get("quantity_reason")
+        identity = line.get("identity_evidence_reason")
+        counts[(
+            provider if provider in PROVIDERS else "other",
+            quantity if quantity in quantity_reasons else "unverified",
+            identity if identity in identity_reasons else "unverified",
+            line.get("source_file_check") == "source_sha256_verified",
+        )] += 1
+    return [
+        {"provider": provider, "quantity_evidence": quantity,
+         "identity_evidence": identity, "source_verified": verified, "count": count}
+        for (provider, quantity, identity, verified), count in sorted(counts.items())
+    ]
+
+
 def independent_stock_evidence(conn, *, household_id, roots):
     """Reuse the independent audit on the exact measured household, without raw data."""
     from app.services.receipt_historical_import_policy import read_household_cutover
@@ -300,7 +334,10 @@ def independent_stock_evidence(conn, *, household_id, roots):
         "conditional_minimum_threshold_mismatches", "conditional_source_forecasts_not_ui_verified",
         "unresolved_synonym_members", "limitations",
     )
-    return {key: result[key] for key in fields}
+    return {
+        **{key: result[key] for key in fields},
+        "unlinked_physical_evidence": unlinked_physical_evidence(result["lines"]),
+    }
 
 
 

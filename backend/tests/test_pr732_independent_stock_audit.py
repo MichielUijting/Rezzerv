@@ -324,3 +324,18 @@ def test_independent_bijna_op_baseline_forecast_is_conditional_not_ui_proof():
     assert forecast(purchase_days, **{**args, "minimum_stock": None}) is None
     assert forecast(purchase_days, **{**args, "today": date(2025, 12, 31)}) is None
     assert forecast(purchase_days[:1], **args) is None
+
+
+def test_independent_multipack_count_is_not_inner_count_or_mass():
+    for quantity, unit, expected in (
+        ("2", "4 x 1.5 l", 2), ("3", "2 x 500 g", 3),
+        ("6", "10 st 5 l", 6), ("1", "4 x 1,5 l", 1),
+    ):
+        assert classify_package_count(quantity, unit, digital=True) == (
+            expected, "proven_count_of_packages",
+        )
+        assert classify_package_count(quantity, unit, digital=False)[0] is None
+    for quantity, unit in (("2.5", "4 x 1.5 l"), ("0", "2 x 500 g"),
+                           ("-1", "2 x 500 g"), ("1", "99 korting"),
+                           ("1", "2 x 500 g unknown")):
+        assert classify_package_count(quantity, unit, digital=True)[0] is None

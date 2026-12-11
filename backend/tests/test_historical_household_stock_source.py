@@ -370,3 +370,28 @@ def test_explicit_private_household_link_cannot_admit_unattached_catalog_claim()
     private = dict(row, product_id=None, matched_global_product_id=None)
     assert source._resolve_article_from_line(private, articles, {}) == "ha-1"
     assert source._resolve_article_from_line(row, {"ha-1": {"global_product_id": "gp-1"}}, {}) == "ha-1"
+
+
+def test_lidl_multipack_count_is_eligible_for_historical_bootstrap_and_replay():
+    from app.services.receipt_weight_party import stock_units_for_receipt
+
+    for quantity, unit, expected in (
+        ("2", "4 x 1.5 l", 2),
+        ("3", "2 x 500 g", 3),
+        ("6", "10 st 5 l", 6),
+        ("1", "4 x 1,5 l", 1),
+    ):
+        assert stock_units_for_receipt(quantity, unit) == expected
+        assert source._stock_units(quantity, unit, digital_receipt=True) == expected
+        assert source._stock_units(quantity, unit, digital_receipt=False) is None
+        row = line("2025-06-01", "lidl-multipack", quantity, unit=unit)
+        row.update(source_type="retailer_api", source_provider="lidl")
+        result = source.load_automatic_historical_stock(Conn([row]), household_id="home")
+        assert result["quantities"] == {"ha-1": expected}
+        assert result["excluded_untrusted_rows"] == 0
+    for quantity, unit in (
+        ("2.5", "4 x 1.5 l"), ("0", "2 x 500 g"), ("-1", "2 x 500 g"),
+        ("1", "99 korting"), ("1", "unknown"), (None, "2 x 500 g"),
+        ("1", "2 x 500 g unknown"),
+    ):
+        assert source._stock_units(quantity, unit, digital_receipt=True) is None
