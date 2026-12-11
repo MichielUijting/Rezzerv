@@ -464,7 +464,8 @@ def test_lidl_label_proof_requires_verified_source_hash_and_matching_suffix():
     assert result["lidl_label_only_value_verified_against_retained_source"] == 0
     assert result["correction_values_not_proven"] == 1
     # Even identical stored/replayed facts cannot prove an inconsistent tail.
-    invalid = {**stored, "unit_price": 2.50}
+    # One cent is permitted by the existing transaction-tail contract.
+    invalid = {**stored, "unit_price": 2.51}
     result = correction_field_evidence([invalid], "lidl", source_lines=[invalid])
     assert result["lidl_label_only_value_verified_against_retained_source"] == 0
 

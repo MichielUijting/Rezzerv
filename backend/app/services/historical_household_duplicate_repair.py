@@ -267,11 +267,12 @@ def _confirmed_catalog_candidates(conn, owner, cutoff, originals):
         if (not _is_digital_purchase(row) or not row.get("sha256_hash")
                 or semantics.get("line_role") != "product"
                 or not semantics.get("inventory_eligible")
-                or not _stock_units(row.get("quantity"), row.get("unit"), digital_receipt=True)
-                or not row.get("external_article_code")):
+                or not _stock_units(row.get("quantity"), row.get("unit"), digital_receipt=True)):
             blocked.add(aid)
             continue
-        key = (row["source_provider"], str(row["external_article_code"]),
+        # A numberless receipt may have its OWN exact confirmed central tuple.
+        # The strict reader still rejects name-only or numbered fallbacks.
+        key = (row["source_provider"], str(row.get("external_article_code") or "").strip(),
                str(row.get("corrected_raw_label") or row.get("raw_label") or ""),
                str(row.get("barcode") or ""))
         if key not in cache:

@@ -220,3 +220,35 @@ def test_confirmed_tuple_can_establish_missing_household_anchor():
         ([anchor, first], "confirmed_catalog_tuple", "catalog-1")
     ]
     assert _catalog_tuple_groups({"catalog-1": [anchor, anchor]}, {"catalog-1": [first]}) == []
+
+
+def test_catalog_repair_considers_exact_numberless_proof_not_numbered_fallback(monkeypatch):
+    from app.services import historical_household_duplicate_repair as repair
+    from app.services import receipt_stock_review_service as review
+
+    base = {"matched_article_id": "private", "line_id": "line",
+            "source_type": "retailer_api", "source_provider": "lidl",
+            "sha256_hash": "source", "line_role": "product", "inventory_eligible": True,
+            "quantity": 2, "unit": "stuk", "raw_label": "Melk",
+            "external_article_code": None, "matched_global_product_id": None}
+    class Rows:
+        def __init__(self, rows): self.rows = rows
+        def mappings(self): return self
+        def all(self): return self.rows
+        def scalars(self): return self
+    class Conn:
+        def execute(self, stmt, params):
+            assert params["household_id"] == "home"
+            return Rows(["line"] if "SELECT rtl.id FROM" in str(stmt) else [base])
+    originals = [make_record(id="private", global_product_id=None)]
+    seen = []
+    def exact(conn, **kw):
+        seen.append(kw)
+        return "catalog-1" if kw["sku"] == "" else None
+    monkeypatch.setattr(review, "_confirmed_catalog_product_for_receipt", exact)
+    assert repair._confirmed_catalog_candidates(Conn(), "home", "2026-12-10", originals) == [
+        (originals, "confirmed_catalog_tuple_new_anchor", "catalog-1"),
+    ]
+    assert seen == [{"store": "lidl", "sku": "", "name": "Melk", "barcode": ""}]
+    monkeypatch.setattr(review, "_confirmed_catalog_product_for_receipt", lambda *a, **k: None)
+    assert repair._confirmed_catalog_candidates(Conn(), "home", "2026-12-10", originals) == []

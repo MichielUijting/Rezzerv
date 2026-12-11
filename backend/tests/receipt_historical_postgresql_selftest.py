@@ -714,6 +714,82 @@ def _prove_pr745_lidl_multipack_bootstrap(conn):
     print("PR745_LIDL_MULTIPACK_BOOTSTRAP_IDEMPOTENT_GREEN")
 
 
+def _prove_pr745_exact_numberless_catalog_projection(conn):
+    """A later central confirmation reaches the original private receipt/stock."""
+    from app.services.global_product_service import get_or_create_global_product
+    from app.services.historical_household_stock_writer import refresh_automatic_historical_stock
+    from app.services.external_article_product_link_service import normalize_external_link_receipt_text
+
+    home, foreign = _seed_household(conn), _seed_household(conn)
+    assert activate_cutover_for_new_onboarding(conn, household_id=home)
+    assert activate_cutover_for_new_onboarding(conn, household_id=foreign)
+    name = "CI exact numberless " + _id()
+    def seed(owner, label):
+        provider, connection = _seed_provider_and_connection(conn, owner)
+        cutoff = read_household_cutover(conn, owner)
+        rid, _ = _seed_receipt(conn, household_id=owner, provider_id=provider,
+            connection_id=connection, store="Lidl", purchase_date=cutoff-timedelta(days=1),
+            approved=False, with_line=True)
+        conn.execute(text("""
+            UPDATE receipt_sources rs SET source_path='lidl'
+            FROM raw_receipts rr JOIN receipt_tables rt ON rt.raw_receipt_id=rr.id
+            WHERE rt.id=:rid AND rr.source_id=rs.id
+              AND rr.household_id=:home AND rs.household_id=:home
+        """), {"rid":rid,"home":owner})
+        conn.execute(text("""
+            UPDATE receipt_table_lines SET raw_label=:label, normalized_label=:label,
+                quantity=2, unit='stuk', external_article_code=NULL,
+                line_role='product', inventory_eligible=1
+            WHERE receipt_table_id=:rid
+        """), {"label":label,"rid":rid})
+        return rid
+    rid = seed(home, name)
+    other = seed(foreign, name)
+    def line(receipt):
+        return dict(conn.execute(text("""
+            SELECT matched_article_id, matched_global_product_id, raw_label, quantity
+            FROM receipt_table_lines WHERE receipt_table_id=:rid
+        """), {"rid":receipt}).mappings().one())
+    assert refresh_automatic_historical_stock(conn, household_id=home)["status"]=="applied"
+    original = line(rid)
+    assert original["matched_article_id"] and original["matched_global_product_id"] is None
+    product = get_or_create_global_product(conn, gtin=None, name=name, source="ci")
+    params={"name":normalize_external_link_receipt_text(name),"product":product}
+    conn.execute(text("""
+        INSERT INTO ed2_receipt_family_links
+          (retailer_code,receipt_text_normalized,external_article_code,
+           global_product_id,match_mode,confirmed_by,confirmed_at)
+        VALUES ('lidl',:name,'synthetic-number',:product,'same_product','ci',CURRENT_TIMESTAMP)
+    """),params)
+    assert refresh_automatic_historical_stock(conn, household_id=home)["status"]=="applied"
+    assert line(rid)==original
+    conn.execute(text("""
+        INSERT INTO ed2_receipt_family_links
+          (retailer_code,receipt_text_normalized,external_article_code,
+           global_product_id,match_mode,confirmed_by,confirmed_at)
+        VALUES ('lidl',:name,'',:product,'same_product','ci',CURRENT_TIMESTAMP)
+    """),params)
+    result=refresh_automatic_historical_stock(conn,household_id=home)
+    assert result["status"]=="applied",result
+    linked=line(rid)
+    assert linked["matched_article_id"]==original["matched_article_id"],linked
+    assert str(linked["matched_global_product_id"])==str(product),linked
+    assert linked["raw_label"]==name and int(linked["quantity"])==2
+    assert line(other)["matched_global_product_id"] is None
+    assert line(other)["matched_article_id"] is None
+    def owned_state():
+        return tuple(conn.execute(text("""
+            SELECT (SELECT COUNT(*) FROM household_articles WHERE household_id=:home),
+                   (SELECT COALESCE(SUM(aantal),0) FROM inventory WHERE household_id=:home),
+                   (SELECT COUNT(*) FROM inventory_events WHERE household_id=:home)
+        """),{"home":home}).one())
+    assert owned_state()==(1,2,1),owned_state()
+    again=refresh_automatic_historical_stock(conn,household_id=home)
+    assert again["created"]==again["revised"]==0,again
+    assert owned_state()==(1,2,1) and line(rid)==linked
+    print("PR745_EXACT_NUMBERLESS_CATALOG_PROJECTION_GREEN")
+
+
 def _prove_pr732_repeated_store_sku_identity(conn):
     """Real PostgreSQL: 125 confirmed purchases are one tuple, never a limit error.
 
@@ -1553,6 +1629,9 @@ def main() -> None:
                 with conn.begin_nested() as multipack_savepoint:
                     _prove_pr745_lidl_multipack_bootstrap(conn)
                     multipack_savepoint.rollback()
+                with conn.begin_nested() as exact_catalog_savepoint:
+                    _prove_pr745_exact_numberless_catalog_projection(conn)
+                    exact_catalog_savepoint.rollback()
                 with conn.begin_nested() as sku_proof_savepoint:
                     _prove_pr732_repeated_store_sku_identity(conn)
                     sku_proof_savepoint.rollback()

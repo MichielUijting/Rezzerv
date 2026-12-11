@@ -502,6 +502,54 @@ def _sync_historical_purchase_cadences(conn, *, owner: str, calculated: dict) ->
     return {"cadences_written": written, "cadences_expired": int(removed.rowcount or 0)}
 
 
+def _persist_confirmed_historical_catalog_line(conn, *, owner, row, article_id, product_id, name):
+    """Fill a missing central reference only on the same proven owned anchor."""
+    if not product_id:
+        return 0
+    return int(conn.execute(text("""
+        UPDATE receipt_table_lines rtl
+        SET matched_global_product_id=:product_id
+        WHERE rtl.id=:line_id AND rtl.receipt_table_id=:receipt_id
+          AND rtl.matched_article_id=:article_id
+          AND rtl.matched_global_product_id IS NULL
+          AND rtl.article_match_status IN ('matched','product_matched')
+          AND COALESCE(rtl.is_deleted,FALSE)=FALSE
+          AND rtl.line_role='product' AND CAST(rtl.inventory_eligible AS INTEGER)=1
+          AND rtl.raw_label IS NOT DISTINCT FROM :raw_label
+          AND rtl.external_article_code IS NOT DISTINCT FROM :sku
+          AND rtl.barcode IS NOT DISTINCT FROM :barcode
+          AND (rtl.corrected_raw_label IS NOT DISTINCT FROM :corrected_label
+               OR (:had_no_correction AND rtl.corrected_raw_label=:name))
+          AND EXISTS (
+              SELECT 1 FROM receipt_tables rt
+              JOIN raw_receipts rr ON rr.id=rt.raw_receipt_id
+                   AND rr.household_id=rt.household_id
+              JOIN receipt_sources rs ON rs.id=rr.source_id
+                   AND rs.household_id=rt.household_id
+              JOIN household_receipt_history_cutovers hrc ON hrc.household_id=rt.household_id
+              JOIN household_articles ha ON ha.id=:article_id
+                   AND ha.household_id=rt.household_id
+              JOIN global_products gp ON gp.id=ha.global_product_id
+              WHERE rt.id=:receipt_id AND rt.household_id=:household_id
+                AND rt.deleted_at IS NULL AND rr.deleted_at IS NULL
+                AND rr.duplicate_of_raw_receipt_id IS NULL
+                AND COALESCE(rt.workflow_state,'active')='active'
+                AND rr.sha256_hash=:source_sha
+                AND rs.type='retailer_api' AND rs.source_path=:store
+                AND CAST(rt.purchase_at AS DATE)<hrc.first_current_purchase_date
+                AND LOWER(TRIM(COALESCE(rt.purchase_at_source,'')))<>'import_default'
+                AND COALESCE(ha.status,'active')='active'
+                AND ha.global_product_id=:product_id AND gp.status='active'
+          )
+    """), {"product_id": product_id, "line_id": row["line_id"],
+            "receipt_id": row["receipt_table_id"], "article_id": article_id,
+            "household_id": owner, "source_sha": row["sha256_hash"],
+            "store": row["source_provider"], "raw_label": row.get("raw_label"),
+            "sku": row.get("external_article_code"), "barcode": row.get("barcode"),
+            "corrected_label": row.get("corrected_raw_label"), "name": name,
+            "had_no_correction": row.get("corrected_raw_label") is None}).rowcount or 0)
+
+
 def _prepare_historical_article_links(conn, owner, cutoff):
     """Materialize private article identities, never invent a Catalogus match.
 
@@ -516,7 +564,9 @@ def _prepare_historical_article_links(conn, owner, cutoff):
         MAX_HISTORICAL_PURCHASE_LINES,
     )
     from app.services.receipt_historical_import_policy import historical_history_start_date
-    from app.services.receipt_stock_review_service import resolve_stock_household_article
+    from app.services.receipt_stock_review_service import (
+        resolve_stock_household_article, _confirmed_catalog_product_for_receipt,
+    )
     from app.integrations.retailer_receipts.normalizer import clean_lidl_transaction_label
 
     rows = conn.execute(text(_HISTORICAL_AUTO_SOURCE_SQL), {
@@ -534,8 +584,18 @@ def _prepare_historical_article_links(conn, owner, cutoff):
     normalize_stored_lidl_purchase_names(
         conn, household_id=owner, rows=rows,
     )
+    catalog_proofs = {}
+    def exact_product(row, name):
+        key = (row["source_provider"], str(row.get("external_article_code") or "").strip(),
+               name, str(row.get("barcode") or ""))
+        if key not in catalog_proofs:
+            catalog_proofs[key] = _confirmed_catalog_product_for_receipt(
+                conn, store=key[0], sku=key[1], name=key[2], barcode=key[3],
+            )
+        return catalog_proofs[key]
+
     for row in rows:
-        if row.get("matched_article_id") or not _is_digital_purchase(row):
+        if not _is_digital_purchase(row):
             continue
         if not row.get("sha256_hash") or not _stock_units(
             row.get("quantity"), row.get("unit"), digital_receipt=True,
@@ -553,6 +613,19 @@ def _prepare_historical_article_links(conn, owner, cutoff):
         if row["source_provider"] == "lidl":
             name = clean_lidl_transaction_label(name)[0]
         if not name:
+            continue
+        if row.get("matched_article_id"):
+            # A household anchor is not itself proof of a central receipt
+            # identity. The exact existing Catalogus reader must agree.
+            if (not row.get("matched_global_product_id")
+                    and row.get("article_product_id")
+                    and row.get("article_match_status") in {"matched", "product_matched"}):
+                product_id = exact_product(row, name)
+                if product_id and str(product_id) == str(row["article_product_id"]):
+                    _persist_confirmed_historical_catalog_line(
+                        conn, owner=owner, row=row, article_id=row["matched_article_id"],
+                        product_id=product_id, name=name,
+                    )
             continue
         # Do not let a retailer SKU masquerade as a GTIN. No new central
         # product is created for a private, unidentified household article.
@@ -583,6 +656,13 @@ def _prepare_historical_article_links(conn, owner, cutoff):
             "article_id": article_id, "line_id": row["line_id"],
             "receipt_id": row["receipt_table_id"], "household_id": owner,
         })
+        if not row.get("matched_global_product_id"):
+            product_id = exact_product(row, name)
+            if product_id:
+                _persist_confirmed_historical_catalog_line(
+                    conn, owner=owner, row=row, article_id=article_id,
+                    product_id=product_id, name=name,
+                )
 
 
 def refresh_automatic_historical_stock(conn, *, household_id: str) -> dict:

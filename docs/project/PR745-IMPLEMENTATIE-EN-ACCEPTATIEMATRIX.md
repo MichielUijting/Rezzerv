@@ -174,6 +174,40 @@ De gezamenlijke praktijkproef moet aantonen hoeveel van de 314 waarden
 daadwerkelijk bronconform zijn. Een groene synthetische test vervangt
 deze praktijkwaarneming niet.
 
+### Catalogus en Werkvoorraad (praktijkproef stap 7)
+
+De meting van 11 december toont 333 fysieke regels (AH 12, Jumbo 8,
+Lidl 313), alle zonder opgeslagen Catalogusreferentie op de bonregel.
+Dit bewijst geen 333 ontbrekende centrale taken of 333 verkeerde imports
+(25A/26A/29A). De oorspronkelijke meting geeft geen actuele centrale
+Catalogusinhoud of bewijsuitkomst per bronidentiteit. De bestaande
+post-commit-worker en centrale, ontdubbelde Werkvoorraad blijven leidend.
+
+Twee concrete codeafwijkingen zijn hersteld: de historische Catalogus-
+hersteladapter sloot ontbrekende winkelnummers uit vóór de al bestaande
+strikte, expliciet bevestigde lege-code-tuplecontrole; en de historische
+writer bewaarde bij bootstrap/herstel alleen het huishoudartikel-ID,
+niet de bewezen centrale bonregelreferentie. De bestaande herstelroute
+laat nu de strikte reader beslissen over lege codes. Dezelfde writer vult
+alleen een ontbrekende centrale bonregelreferentie wanneer de exacte
+bronidentiteit overeenkomt met het bestaande actieve Catalogusanker
+van het juiste huishouden. Geen naam-only fallback, nieuwe Catalogus-
+producten, barcodeafleiding of nieuwe Werkvoorraad. Tegenstrijdig of
+ontbrekend bewijs blijft onbeslist; bestaande matches worden niet
+overschreven. Bestaande merge-, manual-history- en household-guards
+blijven gelden. Nieuwe read-only praktijkmeting splitst ontbrekende
+bonregelreferenties uit naar ontbrekend huishoudartikel, ontbrekend
+Catalogusanker of alleen ontbrekende bonregelprojectie, naast aantallen
+bronbarcodes/winkelnummers (geen identiteitbewijs op zichzelf).
+Werkelijke centrale herkenbaarheid blijft te meten op de lokale brondata.
+
+De rode gerichte test uit stap 6 gebruikte een verschil van precies
+één cent, dat het bestaande contract toestaat. Alleen de negatieve
+testfixture gebruikt nu twee cent; geen wijziging van de tolerantie.
+Gerichte PostgreSQL-proof controleert het expliciet bevestigde lege
+winkeltuple, uitsluiting van een genummerde fallback, behoud van de
+oorspronkelijke huishoud-ID/voorraad en isolatie van een ander huishouden.
+
 ## Gates
 
 Scope en resterende beslispunten sluiten; patchversie en versiesync definitief; normale/preflightchecks groen; Ready conform regels; F7 Full uitsluitend op definitieve kandidaat. Geen merge zonder expliciete PO-GO voor PR en SHA; geen release/deployment zonder eigen GO.

@@ -59,6 +59,8 @@ SELECT rt.id AS receipt_id, rtl.id, rtl.line_role, rtl.inventory_eligible,
        rtl.line_total, rtl.discount_amount, rtl.quantity, rtl.unit_price,
        rtl.raw_label, rtl.normalized_label, rtl.unit,
        rtl.matched_article_id, ha.id AS own_article_id,
+       rtl.matched_global_product_id, ha.global_product_id AS own_catalog_product_id,
+       rtl.external_article_code, rtl.barcode,
        rtl.is_deleted, rtl.corrected_line_total, rtl.corrected_quantity,
        rtl.corrected_raw_label, rtl.corrected_unit,
        (SELECT COUNT(*) FROM inventory_events e
@@ -685,6 +687,24 @@ def snapshot(conn, *, household_id, stage, roots, previous=None):
                     bucket["physical_lines"] += 1
                     if not line["own_article_id"]:
                         bucket["unlinked_physical_lines"] += 1
+                    # A receipt reference and a household Catalogus anchor
+                    # are distinct from a task in the central workqueue.
+                    if line["matched_global_product_id"]:
+                        bucket["physical_lines_with_catalog_reference"] += 1
+                        if line["own_article_id"] and str(line["own_catalog_product_id"] or "") != str(line["matched_global_product_id"]):
+                            bucket["catalog_reference_household_disagreement"] += 1
+                    else:
+                        bucket["physical_lines_without_catalog_reference"] += 1
+                        if not line["own_article_id"]:
+                            bucket["catalog_missing_without_household_article"] += 1
+                        elif line["own_catalog_product_id"]:
+                            bucket["catalog_missing_line_projection_only"] += 1
+                        else:
+                            bucket["catalog_missing_at_household_article"] += 1
+                    if str(line["external_article_code"] or "").strip():
+                        bucket["physical_lines_with_retailer_number"] += 1
+                    if str(line["barcode"] or "").strip():
+                        bucket["physical_lines_with_source_barcode"] += 1
                 if line["matched_article_id"] and not line["own_article_id"]:
                     issues.append("article_outside_household_or_missing")
                 if line["line_role"] in {"financial","loyalty"} and line["event_count"]:
