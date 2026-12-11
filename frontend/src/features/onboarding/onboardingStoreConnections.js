@@ -44,6 +44,26 @@ export function saveStoreOnboardingResult(provider, result, queueId = null, runI
   })
 }
 
+// Only the specific final stock-evidence rejection is retryable. The
+// previous scan and receipt writes are never repeated. Stop on account change.
+export async function awaitHistoricalStockConfirmation(confirm, {
+  canContinue = () => false, onWaiting = () => {},
+  delay = ms => new Promise(resolve => setTimeout(resolve, ms)), attempts = 15,
+} = {}) {
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    if (!canContinue()) throw new Error('De Inhuis-sessie is gewijzigd; de bevestiging is veilig gestopt.')
+    try {
+      return await confirm()
+    } catch (error) {
+      if (!String(error?.message || '').startsWith('Historische voorraad nog niet volledig verwerkt:') ||
+          attempt === attempts - 1) throw error
+      onWaiting()
+      await delay(2000)
+    }
+  }
+  throw new Error('Historische voorraad is nog niet volledig verwerkt.')
+}
+
 export function hasStoreOnboardingToResume(state) {
   return state?.available === true
     && (state.personal === true ? state.pending === true : (

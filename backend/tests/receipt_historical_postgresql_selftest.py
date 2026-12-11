@@ -665,7 +665,9 @@ def _prove_pr732_phase3_calendar(conn):
 
 def _prove_pr745_lidl_multipack_bootstrap(conn):
     """Prove the existing historical writer links, counts and reuses a bundle."""
-    from app.services.historical_household_stock_writer import refresh_automatic_historical_stock
+    from app.services.historical_household_stock_writer import (
+        refresh_automatic_historical_stock, read_historical_stock_completion,
+    )
 
     home = _seed_household(conn)
     assert activate_cutover_for_new_onboarding(conn, household_id=home)
@@ -690,8 +692,11 @@ def _prove_pr745_lidl_multipack_bootstrap(conn):
             line_role='product', inventory_eligible=1
         WHERE receipt_table_id=:receipt
     """), {"receipt": receipt})
+    before = read_historical_stock_completion(conn, household_id=home)
+    assert before["complete"] is False and before["unresolved_identity_lines"] == 1, before
     first = refresh_automatic_historical_stock(conn, household_id=home)
     assert first["status"] == "applied", first
+    assert first["stock_completion"]["complete"] is True, first
     line = conn.execute(text("""
         SELECT matched_article_id, article_match_status, quantity, unit
         FROM receipt_table_lines WHERE receipt_table_id=:receipt
@@ -711,7 +716,33 @@ def _prove_pr745_lidl_multipack_bootstrap(conn):
     again = refresh_automatic_historical_stock(conn, household_id=home)
     assert again["created"] == again["revised"] == 0, again
     assert owned_state() == expected
+    assert again["stock_completion"]["complete"] is True, again
+    # Genuine conflicting identity stays reviewable; no phantom household
+    # article and no false stock completion, even though its receipt is saved.
+    conflict, _ = _seed_receipt(
+        conn, household_id=home, provider_id=provider, connection_id=connection,
+        store="Lidl", purchase_date=cutoff - timedelta(days=2),
+        approved=False, with_line=True,
+    )
+    conn.execute(text("""
+        UPDATE receipt_sources rs SET source_path='lidl'
+        FROM raw_receipts rr JOIN receipt_tables rt ON rt.raw_receipt_id=rr.id
+        WHERE rt.id=:receipt AND rr.source_id=rs.id
+          AND rr.household_id=:home AND rs.household_id=:home
+    """), {"receipt": conflict, "home": home})
+    conn.execute(text("""
+        UPDATE receipt_table_lines
+        SET raw_label='CI conflicting product', normalized_label='ci conflicting product',
+            quantity=1, unit='stuk', external_article_code='ci-multipack-proof',
+            line_role='product', inventory_eligible=1
+        WHERE receipt_table_id=:receipt
+    """), {"receipt": conflict})
+    partial = refresh_automatic_historical_stock(conn, household_id=home)
+    assert partial["stock_completion"]["complete"] is False, partial
+    assert partial["stock_completion"]["unresolved_identity_lines"] == 1, partial
+    assert owned_state() == expected
     print("PR745_LIDL_MULTIPACK_BOOTSTRAP_IDEMPOTENT_GREEN")
+    print("PR745_HISTORICAL_STOCK_COMPLETION_GUARD_GREEN")
 
 
 def _prove_pr745_exact_numberless_catalog_projection(conn):

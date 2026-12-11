@@ -594,6 +594,7 @@ def _prepare_historical_article_links(conn, owner, cutoff):
             )
         return catalog_proofs[key]
 
+    transaction_receipt_identities = {}
     for row in rows:
         if not _is_digital_purchase(row):
             continue
@@ -639,23 +640,48 @@ def _prepare_historical_article_links(conn, owner, cutoff):
             },
             store_provider_code=row["source_provider"],
             allow_historical_bootstrap=True,
+            transaction_receipt_identities=transaction_receipt_identities,
         )
         if not article_id:
+            # The post-write coverage check records this as unresolved; never
+            # manufacture a second identity to make the import appear complete.
             continue
-        conn.execute(text("""
+        changed = conn.execute(text("""
             UPDATE receipt_table_lines
             SET matched_article_id = :article_id,
                 article_match_status = 'matched'
             WHERE id = :line_id AND receipt_table_id = :receipt_id
               AND matched_article_id IS NULL
+              AND COALESCE(is_deleted,FALSE)=FALSE
+              AND raw_label IS NOT DISTINCT FROM :raw_label
+              AND external_article_code IS NOT DISTINCT FROM :sku
+              AND barcode IS NOT DISTINCT FROM :barcode
+              AND (corrected_raw_label IS NOT DISTINCT FROM :corrected_label
+                   OR (:had_no_correction AND corrected_raw_label=:name))
               AND EXISTS (
                   SELECT 1 FROM receipt_tables rt
+                  JOIN raw_receipts rr ON rr.id=rt.raw_receipt_id
+                    AND rr.household_id=rt.household_id
+                  JOIN household_articles ha ON ha.id=:article_id
+                    AND ha.household_id=rt.household_id
                   WHERE rt.id = :receipt_id AND rt.household_id = :household_id
+                    AND rt.deleted_at IS NULL AND rr.deleted_at IS NULL
+                    AND rr.duplicate_of_raw_receipt_id IS NULL
+                    AND COALESCE(rt.workflow_state,'active')='active'
+                    AND rr.sha256_hash=:source_sha
+                    AND COALESCE(ha.status,'active')='active'
               )
         """), {
             "article_id": article_id, "line_id": row["line_id"],
             "receipt_id": row["receipt_table_id"], "household_id": owner,
+            "raw_label": row.get("raw_label"), "sku": row.get("external_article_code"),
+            "barcode": row.get("barcode"), "corrected_label": row.get("corrected_raw_label"),
+            "had_no_correction": row.get("corrected_raw_label") is None,
+            "name": name, "source_sha": row["sha256_hash"],
         })
+        if changed.rowcount != 1:
+            # Roll back creation with the stale source link, not an orphan.
+            raise ValueError("Historische bronregel gewijzigd tijdens huishoudartikelkoppeling")
         if not row.get("matched_global_product_id"):
             product_id = exact_product(row, name)
             if product_id:
@@ -663,6 +689,64 @@ def _prepare_historical_article_links(conn, owner, cutoff):
                     conn, owner=owner, row=row, article_id=article_id,
                     product_id=product_id, name=name,
                 )
+
+
+def read_historical_stock_completion(conn, *, household_id: str, calculated=None) -> dict:
+    """Read-only final stock evidence, not receipt-transfer or Catalogus status.
+
+    Compare the canonical replay to committed opening-stock records and their
+    original baseline events. Later stock adjustments are not overwritten or
+    mistaken for the initial purchase. The worker remains the sole writer.
+    """
+    owner = str(household_id or "").strip()
+    if not owner or owner == "0":
+        raise ValueError("Historische voorraadcontrole vereist regulier huishouden")
+    if calculated is None:
+        calculated = load_automatic_historical_stock(conn, household_id=owner)
+    if calculated.get("household_id") != owner:
+        raise ValueError("Historische voorraadcontrole heeft een afwijkend huishouden")
+    status = calculated.get("status")
+    if status == "legacy_not_enabled":
+        return {"complete": True, "applicable": False, "reason": "legacy_not_enabled"}
+    if status != "calculated":
+        return {"complete": False, "applicable": True, "reason": "source_not_ready"}
+    coverage = calculated["article_coverage"]
+    expected = calculated["quantities"]
+    # Coverage is based on the exact historical purchase source, not a count
+    # of queue items, Catalogus products or current inventory rows.
+    unresolved = (coverage["unresolved_identity_lines"] +
+                  coverage["unproven_quantity_lines"] +
+                  coverage["missing_source_lines"])
+    rows = conn.execute(text("""
+        SELECT b.household_article_id, b.quantity, b.first_current_purchase_date,
+               e.id AS event_id, e.quantity AS event_quantity,
+               e.effective_at AS event_effective_at
+        FROM household_historical_auto_stock_baselines b
+        LEFT JOIN inventory_events e ON e.id=b.inventory_event_id
+          AND e.household_id=b.household_id
+          AND e.household_article_id=b.household_article_id
+          AND e.event_type='baseline' AND e.source=:source
+        WHERE b.household_id=:household_id
+    """), {"household_id": owner, "source": SOURCE}).mappings().all()
+    baselines = {str(row["household_article_id"]): row for row in rows}
+    cutoff = calculated["first_current_purchase_date"]
+    incomplete = 0
+    for aid, qty in expected.items():
+        row = baselines.get(aid)
+        if (not row or not row["event_id"] or row["event_quantity"] is None
+                or int(row["quantity"]) != qty or int(row["event_quantity"]) != qty
+                or str(row["first_current_purchase_date"])[:10] != cutoff
+                or str(row["event_effective_at"])[:10] != cutoff):
+            incomplete += 1
+    # Stale positive opening stock must not count as a complete projection.
+    incomplete += sum(int(row["quantity"]) != 0
+                      for aid, row in baselines.items() if aid not in expected)
+    complete = unresolved == 0 and incomplete == 0
+    return {
+        "complete": complete, "applicable": True,
+        "reason": "complete" if complete else "pending_or_review",
+        **coverage, "incomplete_baselines": incomplete,
+    }
 
 
 def refresh_automatic_historical_stock(conn, *, household_id: str) -> dict:
@@ -793,5 +877,9 @@ def refresh_automatic_historical_stock(conn, *, household_id: str) -> dict:
         "excluded_rows": calculated.get("excluded_untrusted_rows", 0),
         "canonical_repair": recovered,
         "repair_evidence": calculated.get("repair_evidence", {}),
+        # "applied" describes this writer pass, not complete purchase coverage.
+        "stock_completion": read_historical_stock_completion(
+            conn, household_id=owner, calculated=calculated,
+        ),
         **cadence,
     }

@@ -25,7 +25,7 @@ import {
 import { buildUniversalRetailerBookmarklet, mobileBookmarkletSetupKeys, hasMobileBookmarkletSetup, copyRetailerBookmarklet } from './universalRetailerBookmarklet.js'
 import { JUMBO_WEB_ORIGIN, buildJumboImportEnvelope } from './jumboReceiptImport.js'
 import { jumboDateWindow, stageJumboBatch } from './jumboReceiptBatch.js'
-import { snapshotJumboImportContext, verifyJumboImportContext, verifyRetailerQueueContext } from './jumboImportContext.js'
+import { snapshotJumboImportContext, jumboImportContextMatches, verifyJumboImportContext, verifyRetailerQueueContext } from './jumboImportContext.js'
 import { nativeJumboShell, startNativeJumboTransport } from './nativeJumboTransport.js'
 import { startNativeLidlTransport } from './nativeLidlTransport.js'
 import { openNativeAhLogin, validNativeAhLoginUrl } from './nativeAhTransport.js'
@@ -37,7 +37,7 @@ import ImportProgress from './ImportProgress.jsx'
 import StoreOnboardingSelection from '../onboarding/StoreOnboardingSelection.jsx'
 import {
   fetchStoreOnboardingProgress, saveStoreOnboardingSelection,
-  saveStoreOnboardingResult, nextStoreForOnboarding, skipStoreForOnboarding, awaitPersonalHistoryCompletion, findResumablePersonalHistory, confirmStoreOnboardingOnce, AutoImportPausedError,
+  saveStoreOnboardingResult, nextStoreForOnboarding, skipStoreForOnboarding, awaitPersonalHistoryCompletion, findResumablePersonalHistory, confirmStoreOnboardingOnce, AutoImportPausedError, awaitHistoricalStockConfirmation,
 } from '../onboarding/onboardingStoreConnections.js'
 import HistoricalImportProgress from './HistoricalImportProgress.jsx'
 import AhImportOutcome, { AH_REASON_LABELS, AH_SOURCE_DIAGNOSTIC_LABELS } from './AhImportOutcome.jsx'
@@ -381,6 +381,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
   async function persistOnboardingStoreResult(provider, result, queueId, runId, beforeAdvance) {
     let waitingForPersonalConfirmation = false
     try {
+      const expectedContext = snapshotJumboImportContext(readStoredAuthContext())
       const current = await currentStoreOnboarding()
       if (['success', 'empty'].includes(current?.results?.[provider])) {
         // A late duplicate must neither overwrite confirmed success nor navigate twice.
@@ -420,7 +421,20 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         queueId = progress.queue_id
       }
       if (!lidlImportPageMountedRef.current) return false
-      const confirmed = await saveStoreOnboardingResult(provider, result, queueId, runId)
+      const confirmed = await awaitHistoricalStockConfirmation(
+        () => saveStoreOnboardingResult(provider, result, queueId, runId), {
+          canContinue: () => lidlImportPageMountedRef.current &&
+            jumboImportContextMatches(expectedContext, readStoredAuthContext()),
+          onWaiting: () => {
+            waitingForPersonalConfirmation = true
+            setPersonalImportWaiting(true)
+            setActiveProvider(provider)
+            const message = 'Bonnen ontvangen. Inhuis controleert of alle artikelen in de beginvoorraad zijn verwerkt…'
+            if (provider === 'lidl') setLidlWebProgress(message)
+            else if (provider === 'jumbo') setJumboPocProgress(message)
+          },
+        },
+      )
       if (!lidlImportPageMountedRef.current) return false
       if (['success', 'empty'].includes(result) && confirmed.results?.[provider] !== result) {
         throw new Error('Het winkelresultaat is niet bevestigd.')
@@ -428,7 +442,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       setStoreOnboarding(confirmed)
       if (waitingForPersonalConfirmation) {
         if (provider === 'jumbo') setJumboPhase('completed')
-        else setLidlPhase('completed')
+        else if (provider === 'lidl') setLidlPhase('completed')
       }
       if (beforeAdvance) beforeAdvance()
       setPendingStoreSelection(null)

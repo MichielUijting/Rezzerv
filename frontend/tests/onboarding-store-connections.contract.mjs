@@ -4,7 +4,7 @@ import {
   shouldOfferStoreConnectionOnboarding,
   filterOnboardingReceiptStores,
   hasStoreOnboardingToResume,
-  nextStoreForOnboarding, skipStoreForOnboarding, awaitPersonalHistoryCompletion, findResumablePersonalHistory, confirmStoreOnboardingOnce, AutoImportPausedError,
+  nextStoreForOnboarding, skipStoreForOnboarding, awaitPersonalHistoryCompletion, findResumablePersonalHistory, confirmStoreOnboardingOnce, AutoImportPausedError, awaitHistoricalStockConfirmation,
 } from '../src/features/onboarding/onboardingStoreConnections.js'
 import { detectMobileRetailerEnvironment } from '../src/features/storeConnections/retailerMobileEnvironment.js'
 
@@ -485,3 +485,33 @@ assert.match(connections, /confirmed\.auto_import_enabled === false/)
 assert.match(connections, /err instanceof AutoImportPausedError/)
 assert.match(choice, /store-onboarding-import-paused/)
 console.log('PERSONAL_ONBOARDING_PAUSED_IMPORT_GREEN')
+
+// Only re-confirm the final persisted result, never the retailer or receipt write.
+{
+  let calls = 0, waits = 0
+  const complete = await awaitHistoricalStockConfirmation(async () => {
+    calls++
+    if (calls === 1) throw new Error('Historische voorraad nog niet volledig verwerkt: 1 artikelregel')
+    return {pending: false}
+  }, {canContinue: () => true, delay: async () => { waits++ }})
+  assert.deepEqual(complete, {pending: false})
+  assert.equal(calls, 2)
+  assert.equal(waits, 1)
+  let active = true
+  calls = 0
+  await assert.rejects(awaitHistoricalStockConfirmation(async () => {
+    calls++
+    throw new Error('Historische voorraad nog niet volledig verwerkt: 1 artikelregel')
+  }, {canContinue: () => active, delay: async () => { active = false }}), /sessie is gewijzigd/)
+  assert.equal(calls, 1)
+  await assert.rejects(awaitHistoricalStockConfirmation(async () => {
+    throw new Error('Importregistratie ongeldig')
+  }, {canContinue: () => true, delay: async () => { throw new Error('No retry') }}), /Importregistratie ongeldig/)
+  calls = 0
+  await assert.rejects(awaitHistoricalStockConfirmation(async () => {
+    calls++
+    throw new Error('Historische voorraad nog niet volledig verwerkt: conflict')
+  }, {canContinue: () => true, attempts: 2, delay: async () => {}}), /conflict/)
+  assert.equal(calls, 2)
+}
+console.log('HISTORICAL_STOCK_COMPLETION_CONFIRMATION_GREEN')

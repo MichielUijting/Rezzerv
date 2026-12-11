@@ -246,6 +246,11 @@ def _load_automatic_historical_stock(conn, *, household_id: str,
     purchases = []
     weighted_articles = set()
     excluded = 0
+    # Distinguish reliable purchases left without a usable private identity
+    # from intentional exclusions. These are counts, not another matcher.
+    coverage = dict(physical_lines=0, linked_lines=0, direct_consumption_lines=0,
+                    unresolved_identity_lines=0, unproven_quantity_lines=0,
+                    missing_source_lines=0)
     for raw in source:
         row = dict(raw)
         day = _date(row.get("purchase_at"))
@@ -259,20 +264,35 @@ def _load_automatic_historical_stock(conn, *, household_id: str,
         if semantics.get("line_role") != "product" or not semantics.get("inventory_eligible"):
             excluded += 1
             continue
-        quantity = _stock_units(row.get("quantity"), row.get("unit"),
-                                digital_receipt=_is_digital_purchase(row))
+        digital = _is_digital_purchase(row)
+        if digital:
+            coverage["physical_lines"] += 1
+        quantity = _stock_units(row.get("quantity"), row.get("unit"), digital_receipt=digital)
         if quantity is None:
+            if digital:
+                coverage["unproven_quantity_lines"] += 1
+            excluded += 1
+            continue
+        if not row.get("sha256_hash"):
+            if digital:
+                coverage["missing_source_lines"] += 1
             excluded += 1
             continue
         article_id = _resolve_article_from_line(row, articles, by_catalog)
+        # A Catalogus fallback may support a read-only replay but cannot prove
+        # that the purchase itself has been attached to the household article.
+        if digital:
+            if not article_id or str(row.get("matched_article_id") or "") != article_id:
+                coverage["unresolved_identity_lines"] += 1
+            else:
+                coverage["linked_lines"] += 1
         if article_id is None:
             excluded += 1
             continue
         article = articles[article_id]
         if str(article.get("default_inventory_handling") or "STOCK").upper() == "DIRECT_CONSUMPTION":
-            excluded += 1
-            continue
-        if not row.get("sha256_hash"):
+            if digital and str(row.get("matched_article_id") or "") == article_id:
+                coverage["direct_consumption_lines"] += 1
             excluded += 1
             continue
         # Unproven precise source mass is NOT a verified fixed package factor.
@@ -314,6 +334,7 @@ def _load_automatic_historical_stock(conn, *, household_id: str,
     return {
         **result,
         "repair_evidence": repair_evidence,
+        "article_coverage": coverage,
         "status": "calculated",
         "source_rows": len(source),
         "excluded_untrusted_rows": excluded,
