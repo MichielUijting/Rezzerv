@@ -179,7 +179,9 @@ assert.match(nativeScript, /nativeRequestId \? 60000 : 45000/)
 assert.doesNotMatch(nativeScript, /nativeRequestId \? 10000/)
 assert.match(nativeScript, /pending = deferred/)
 assert.match(nativeScript, /if \(pending.length\) \{\s*throw new Error/)
-assert.match(storeConnectionScreen, /counterLabel="ontvangen" testId=\{onboardingMode \? 'lidl-onboarding-progress' : 'lidl-web-progress'\}/)
+// The transfer counter reports receipt ACKs; personal onboarding waits for
+// canonical Kassa processing and must then report processed receipts instead.
+assert.match(storeConnectionScreen, /counterLabel=\{personalImportWaiting \? 'verwerkt' : 'ontvangen'\} testId=\{onboardingMode \? 'lidl-onboarding-progress' : 'lidl-web-progress'\}/)
 
 assert.match(nativeScript, /stage: 'known-receipt-check'/)
 assert.match(nativeScript, /\(await knownAck\).known === true/)
