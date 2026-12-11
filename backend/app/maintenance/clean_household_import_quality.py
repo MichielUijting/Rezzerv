@@ -716,6 +716,7 @@ def snapshot(conn, *, household_id, stage, roots, previous=None):
                 if line["line_role"] in {None,"unknown"}:
                     issues.append("uncertain_line_role")
         source_comparison = {"status":"not_proven"}
+        pdf_state = None
         try:
             if provider == "ah":
                 external_id, _, pdf_state, _ = _identity_evidence(row, roots)
@@ -765,6 +766,8 @@ def snapshot(conn, *, household_id, stage, roots, previous=None):
         fingerprints.append(fingerprint)
         observations.append({"receipt_key":digest([owner,rid,str(row["raw_id"])]),
                              "provider":provider,"issues":sorted(set(issues)),
+                             **({"original_pdf_integrity": pdf_state or "source_unverified"}
+                                if provider == "ah" else {}),
                              "original_import_quality":original_quality,
                              "financial_source_reconciliation":source_comparison})
     for (provider,_), count in identities.items():

@@ -149,3 +149,28 @@ worden niet versoepeld.
 - De onafhankelijke vergelijking met de originele PDF (3C) blijft een apart
   bewijsdoel. Geen statusversoepeling, schemawijziging, historische automatische
   reparatie, productiehandeling of echte praktijkbondata in de repository.
+
+### PO-besluit 11 december 2026 — originele digitale bonbestanden (3C)
+
+- Bij ontvangst van een origineel digitaal bonbestand wordt de SHA-256 van
+  de ontvangen bytes vastgelegd, niet van een later gereconstrueerde bon.
+  De huidige AH-PDF-opslag hergebruikt de bestaande `_ah_pdf_sha256` in
+  het door de database gehashte bron-JSON, ook voor gewone API-bonnen.
+- Een werkelijk later ontvangen PDF bij een bestaande bron zonder digest
+  krijgt een create-only capture-record gekoppeld aan de gecontroleerde
+  bronhash; dit is bewijs van latere ontvangst, niet van de oorspronkelijke
+  import en niet op zichzelf een database-verankerde digest. Een al bestaand
+  bestand krijgt geen achteraf verzonnen oorsprongsbewijs. Een ontbrekend
+  bestand met bekende digest mag alleen met exact dezelfde bytes worden
+  aangevuld. Geen overschrijving van bronbonnen of gebruikerscorrecties.
+- De bestaande alleen-lezen AH-PDF-vergelijking rapporteert de bestandsintegriteit
+  apart van inhoudelijke vergelijking, en parseert geen conflicterende bytes.
+  M0–M4 rapporteert de integriteitsstatus per bon. Zelfs overeenkomst met
+  de PDF-parser is conditioneel bewijs, geen automatische goedkeuring of
+  bewijs van artikelidentiteit, herkomst/echtheid of volledigheid.
+- Alle huidige gestructureerde winkelbronnen hebben al een opgeslagen
+  bron-JSON-hash. De actuele originele bestandsroute is AH-PDF; de Lidl-PNG
+  is een vervangbare browserweergave en geen origineel winkelbestand.
+  Nieuwe winkelroutes die originele documenten leveren volgen dezelfde
+  vastlegging bij ontvangst, zonder de bestaande bestandscontracten te
+  verruimen. Geen databasemigratie of retroactieve herstelactie.
