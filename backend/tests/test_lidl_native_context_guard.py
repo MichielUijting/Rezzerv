@@ -66,3 +66,38 @@ def test_native_lidl_complete_cannot_cross_context(monkeypatch):
     )
     assert result["scan_complete"] is True
     assert seen["household"] == "correct-household"
+
+
+def test_known_lidl_receipt_route_reuses_authoritative_context(monkeypatch):
+    seen = []
+    def check(auth, user, household):
+        if (user, household) != ("correct-user", "correct-household"):
+            raise HTTPException(status_code=409, detail="session changed")
+        return household
+    monkeypatch.setattr(routes, "_import_bound_household_id", check)
+    monkeypatch.setattr(routes, "_ah_account_scope",
+                        lambda _: ("correct-household", {"user_id": "correct-user"}))
+    def acknowledge(engine, home, user, **kwargs):
+        seen.append((home, user, kwargs))
+        return {"known": True, "queue_id": kwargs["queue_id"]}
+    monkeypatch.setattr(routes, "acknowledge_known_lidl_receipt", acknowledge)
+    payload = routes.LidlKnownReceiptRequest(
+        run_id="00000000-0000-4000-8000-000000000001",
+        receipt_id="123456789012",
+        queue_id="00000000-0000-4000-8000-000000000002",
+    )
+    for user, home in (("other-user", "correct-household"), ("correct-user", "other-household")):
+        with pytest.raises(HTTPException) as exc:
+            routes.confirm_known_lidl_browser_receipt(
+                payload, authorization="session",
+                x_inhuis_expected_user=user, x_inhuis_expected_household=home,
+            )
+        assert exc.value.status_code == 409
+    assert seen == []
+    result = routes.confirm_known_lidl_browser_receipt(
+        payload, authorization="session",
+        x_inhuis_expected_user="correct-user",
+        x_inhuis_expected_household="correct-household",
+    )
+    assert result == {"known": True, "queue_id": payload.queue_id}
+    assert seen == [("correct-household", "correct-user", payload.model_dump())]

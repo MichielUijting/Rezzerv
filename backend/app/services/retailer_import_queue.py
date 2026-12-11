@@ -22,6 +22,47 @@ MAX_STAGED_RECEIPT_BYTES = 12 * 1024 * 1024
 MAX_STAGED_JUMBO_BATCH = 10
 
 
+def known_lidl_receipts(
+    conn, household_id: str, *, user_id: str | None = None,
+    receipt_id: str | None = None, limit: int = 2000,
+) -> dict[str, str]:
+    """Reuse durable Lidl queue identities; personal callers require own ACK evidence.
+
+    The legacy household caller deliberately has no personal scope. Never use
+    that mode from a personal API. A lookup is not a new run acknowledgement.
+    """
+    if not household_id or household_id == "0" or user_id == "":
+        raise ValueError("Ongeldige Lidl-herkenningsscope")
+    scope = ""
+    if user_id is not None:
+        scope = """
+          AND EXISTS (
+            SELECT 1 FROM personal_retailer_history_queue a
+            WHERE a.household_id=q.household_id AND a.provider=q.provider
+              AND a.user_id=:user_id AND a.queue_id=q.id
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM retailer_import_queue other
+            WHERE other.household_id=q.household_id AND other.provider=q.provider
+              AND other.external_receipt_id=q.external_receipt_id AND other.id<>q.id
+          )
+        """
+    exact = "AND q.external_receipt_id=:receipt_id" if receipt_id is not None else ""
+    rows = conn.execute(text(f"""
+        SELECT DISTINCT ON (q.external_receipt_id) q.external_receipt_id,q.id
+        FROM retailer_import_queue q
+        WHERE q.household_id=:household_id AND q.provider='lidl'
+          AND q.status IN ('pending','processing','completed','review_required')
+          {scope} {exact}
+        ORDER BY q.external_receipt_id, q.created_at DESC, q.id
+        LIMIT :limit
+    """), {"household_id": household_id, "user_id": user_id,
+           "receipt_id": receipt_id, "limit": limit + 1}).mappings().all()
+    if len(rows) > limit:
+        return {}
+    return {str(row["external_receipt_id"]): str(row["id"]) for row in rows}
+
+
 def _checked_receipt(envelope: RetailerReceiptEnvelope) -> tuple[bytes, str]:
     if envelope.provider not in {"jumbo", "lidl"}:
         raise ValueError("Alleen bevestigde Jumbo- en Lidl-bonnen kunnen worden geparkeerd")

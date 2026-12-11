@@ -211,3 +211,6 @@ oorspronkelijke huishoud-ID/voorraad en isolatie van een ander huishouden.
 ## Gates
 
 Scope en resterende beslispunten sluiten; patchversie en versiesync definitief; normale/preflightchecks groen; Ready conform regels; F7 Full uitsluitend op definitieve kandidaat. Geen merge zonder expliciete PO-GO voor PR en SHA; geen release/deployment zonder eigen GO.
+
+### Lidl-hervatting: herstelstap 1 (11 december)
+De bekende-bonherkenning uit PR732 gebruikt opnieuw dezelfde duurzame Lidl-wachtrijautoriteit. Bij een onderbroken automatische persoonlijke scan worden alleen eigen eerdere bevestigde queue-identiteiten als hint gelezen; bij meerdere opgeslagen versies van dezelfde bon volgt de normale detaillezing. De bestaande native known-receipt-check gebruikt de hint pas na serverbevestiging en registratie op de actuele persoonlijke run. Geen complete lijst van bonidentiteiten naar de Lidl-WebView, geen automatische toewijzing van bonnen van andere leden, geen gewijzigde timers of tweede import-/voorraadroute. Volledig afgeronde scans en handmatige perioden behouden de normale detaillezing. De exacte oorzaak van de waargenomen trage HTTP-antwoorden blijft afzonderlijk te onderzoeken; functionele acceptatie, versieafronding en finale gates blijven open.

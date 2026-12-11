@@ -43,7 +43,10 @@ from app.services.retailer_import_queue import stage_confirmed_receipts
 from app.services.platform_feature_flag_service import (
     FEATURE_FLAG_RETAILER_AUTO_IMPORT, is_platform_feature_enabled,
 )
-from app.services.personal_retailer_history_service import begin_personal_history, complete_personal_history, personal_history_dates, read_personal_history_progress
+from app.services.personal_retailer_history_service import (
+    acknowledge_known_lidl_receipt, begin_personal_history, complete_personal_history,
+    personal_history_dates, read_personal_history_progress,
+)
 from app.services.retailer_history_progress import (
     load_retailer_history_progress,
     load_retailer_history_evidence,
@@ -299,6 +302,31 @@ def begin_lidl_browser_history(
     try:
         return begin_personal_history(engine, household_id, scope["user_id"], "lidl",
             **(payload.model_dump() if payload else {}))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+class LidlKnownReceiptRequest(BaseModel):
+    run_id: str = Field(min_length=36, max_length=36)
+    receipt_id: str = Field(pattern=r"^[0-9]{8,40}$")
+    queue_id: str = Field(min_length=36, max_length=36)
+
+
+@router.post("/lidl/history/known-receipt")
+def confirm_known_lidl_browser_receipt(
+    payload: LidlKnownReceiptRequest,
+    authorization: Optional[str] = Header(None),
+    x_inhuis_expected_user: str | None = Header(default=None),
+    x_inhuis_expected_household: str | None = Header(default=None),
+):
+    household_id, scope = _bound_retailer_scope(
+        authorization, x_inhuis_expected_user, x_inhuis_expected_household,
+    )
+    try:
+        return acknowledge_known_lidl_receipt(
+            engine, household_id, scope["user_id"], run_id=payload.run_id,
+            receipt_id=payload.receipt_id, queue_id=payload.queue_id,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 

@@ -1243,18 +1243,38 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         if (!lidlOnboardingRun || event.source !== nativeLidlTransportRef.current) return
         const receiptId = String(data.receipt_id || '')
         if (!/^\d{8,40}$/.test(receiptId)) return
-        const known = lidlOnboardingRun.period.known_receipts || {}
+        const receiptRun = lidlOnboardingRun
+        const known = receiptRun.period.known_receipts || {}
         const queueId = Object.hasOwn(known, receiptId) ? known[receiptId] : null
-        const reusable = typeof queueId === 'string' && /^[0-9a-f-]{36}$/i.test(queueId) &&
-          !lidlOnboardingRun.queueIds.includes(queueId)
-        if (reusable) {
-          lidlOnboardingRun.queueIds.push(queueId)
-          lidlOnboardingQueueIdRef.current = queueId
-          lidlCounts.queued += 1
-          setLidlCountsView({ ...lidlCounts })
+        let reusable = false
+        try {
+          if (typeof queueId === 'string' && /^[0-9a-f-]{36}$/i.test(queueId) &&
+              !receiptRun.queueIds.includes(queueId)) {
+            const headers = await verifyRetailerQueueContext(receiptRun.expectedContext, receiptRun.id, () => fetchJson('/api/session'))
+            if (cancelled || lidlOnboardingRun !== receiptRun || expectedLidlWindowRef.current !== event.source) return
+            const result = await fetchJson('/api/receipts/retailers/lidl/history/known-receipt', {
+              method: 'POST', headers,
+              body: JSON.stringify({ run_id: receiptRun.id, receipt_id: receiptId, queue_id: queueId }),
+            })
+            if (cancelled || lidlOnboardingRun !== receiptRun || expectedLidlWindowRef.current !== event.source) return
+            if (result?.known === true && result.queue_id === queueId) {
+              receiptRun.queueIds.push(queueId)
+              lidlOnboardingQueueIdRef.current = queueId
+              lidlCounts.queued += 1
+              setLidlCountsView({ ...lidlCounts })
+              reusable = true
+            } else if (result?.known !== false || result.queue_id !== null) {
+              throw new Error('Eerder ontvangen Lidl-bon kon niet betrouwbaar worden bevestigd.')
+            }
+          }
+          event.source.postMessage({ type: 'inhuis:lidl-ack', receipt_id: receiptId,
+            ok: true, known: reusable }, LIDL_WEB_ORIGIN)
+        } catch (err) {
+          if (cancelled || lidlOnboardingRun !== receiptRun || expectedLidlWindowRef.current !== event.source) return
+          const message = normalizeErrorMessage(err?.message) || 'Eerder ontvangen Lidl-bon kon niet worden bevestigd.'
+          event.source.postMessage({ type: 'inhuis:lidl-ack', receipt_id: receiptId,
+            ok: false, error: message }, LIDL_WEB_ORIGIN)
         }
-        event.source.postMessage({ type: 'inhuis:lidl-ack', receipt_id: receiptId,
-          ok: true, known: Boolean(reusable) }, LIDL_WEB_ORIGIN)
         return
       }
 

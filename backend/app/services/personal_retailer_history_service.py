@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import date, datetime
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 from sqlalchemy import text, bindparam
 from app.services.retailer_account_secure_store import _credential_scope
+from app.services.retailer_import_queue import known_lidl_receipts
 
 PROVIDERS = {"jumbo", "lidl"}
 MAX_RECEIPTS = 2000
@@ -36,6 +38,17 @@ def begin_personal_history(engine, household_id, user_id, provider, *, from_date
             from app.services.store_onboarding_progress_service import read_store_onboarding
             if read_store_onboarding(conn, household_id, user_id=user_id).get("pending"):
                 raise ValueError("Rond de eerste persoonlijke winkelonboarding af of sla deze over.")
+        known = {}
+        if provider == "lidl" and not manual:
+            previous = conn.execute(text("""
+                SELECT scan_complete FROM personal_retailer_history_runs
+                WHERE household_id=:household_id AND user_id=:user_id AND provider=:provider
+                FOR UPDATE
+            """), params).mappings().first()
+            if previous is not None and not previous["scan_complete"]:
+                # Only a personal interrupted scan enables the previous receipt hint.
+                # A completed scan and a manual period still read current source content.
+                known = known_lidl_receipts(conn, household_id, user_id=user_id, limit=MAX_RECEIPTS)
         row = conn.execute(text("""
             INSERT INTO personal_retailer_history_runs
                 (household_id,user_id,provider,run_id,from_date,to_date,scan_complete)
@@ -48,7 +61,7 @@ def begin_personal_history(engine, household_id, user_id, provider, *, from_date
             RETURNING from_date
         """), {**params,"run_id":run_id,"first":first,"last":last,"manual":manual}).scalar_one()
     return {"run_id":run_id,"from_date":row.isoformat(),"to_date":last.isoformat(),
-            "scan_complete":False,"known_receipts":{}}
+            "scan_complete":False,"known_receipts":known}
 
 
 def require_open_personal_history_run(conn, household_id, user_id, provider, run_id):
@@ -78,6 +91,35 @@ def record_personal_queue(conn, owner, queue_id):
         VALUES (:household_id,:user_id,:provider,:run_id,:queue_id)
         ON CONFLICT DO NOTHING
     """), {**owner, "queue_id": queue_id})
+
+
+def acknowledge_known_lidl_receipt(
+    engine, household_id, user_id, *, run_id, receipt_id, queue_id,
+):
+    """Confirm an observed known receipt on the exact new personal run.
+
+    Recheck durable ownership and unambiguous identity while the run is locked.
+    Never attach the entire previous scan, trust a client queue ID, or stage a
+    second payload. Missing/changed evidence falls back to the normal detail read.
+    """
+    if not re.fullmatch(r"[0-9]{8,40}", str(receipt_id or "")):
+        raise ValueError("Ongeldig Lidl-bonnummer")
+    try:
+        if str(UUID(queue_id)) != queue_id:
+            raise ValueError()
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise ValueError("Ongeldige Lidl-wachtrijidentiteit") from exc
+    with engine.begin() as conn:
+        owner, _ = require_open_personal_history_run(
+            conn, household_id, user_id, "lidl", run_id,
+        )
+        known = known_lidl_receipts(
+            conn, household_id, user_id=user_id, receipt_id=receipt_id, limit=MAX_RECEIPTS,
+        )
+        if known.get(receipt_id) != queue_id:
+            return {"known": False, "queue_id": None}
+        record_personal_queue(conn, owner, queue_id)
+    return {"known": True, "queue_id": queue_id}
 
 
 def complete_personal_history(engine, household_id, user_id, provider, *, run_id, queue_ids, from_date=None, to_date=None):

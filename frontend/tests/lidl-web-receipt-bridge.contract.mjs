@@ -186,3 +186,22 @@ assert.match(storeConnectionScreen, /counterLabel=\{personalImportWaiting \? 've
 assert.match(nativeScript, /stage: 'known-receipt-check'/)
 assert.match(nativeScript, /\(await knownAck\).known === true/)
 assert.match(storeConnectionScreen, /Object.hasOwn\(known, receiptId\)/)
+
+
+// A prior queue hint is never itself a durable ACK for the replacement run.
+const knownCheck = storeConnectionScreen.slice(
+  storeConnectionScreen.indexOf("data.stage === 'known-receipt-check'"),
+  storeConnectionScreen.indexOf("if (data.type === 'inhuis:lidl-progress')", storeConnectionScreen.indexOf("data.stage === 'known-receipt-check'")),
+)
+assert.match(knownCheck, /verifyRetailerQueueContext\(receiptRun\.expectedContext, receiptRun\.id/)
+assert.match(knownCheck, /\/lidl\/history\/known-receipt/)
+assert.match(knownCheck, /run_id: receiptRun\.id, receipt_id: receiptId, queue_id: queueId/)
+assert.match(knownCheck, /result\?\.known === true && result\.queue_id === queueId/)
+assert.ok(knownCheck.indexOf('result?.known === true') < knownCheck.indexOf('receiptRun.queueIds.push(queueId)'))
+assert.match(knownCheck, /ok: true, known: reusable/)
+assert.match(knownCheck, /ok: false, error: message/)
+assert.doesNotMatch(buildLidlWebPageScript('https://inhuis.example', {
+  from_date: '2026-01-01', to_date: '2026-11-27',
+  known_receipts: { '123456789012': 'private-queue-id' },
+}, nativeId), /private-queue-id|123456789012/)
+console.log('LIDL_PERSONAL_KNOWN_RECEIPT_CONFIRMATION_CONTRACT_GREEN')
