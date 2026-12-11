@@ -30,7 +30,15 @@ _PACK_LABEL = re.compile(
 _MULTIPACK_LABEL = re.compile(
     r"^\d+\s*(?:st|stuk|stuks|x)\s*\d+(?:[.,]\d+)?\s*(?:ml|cl|dl|l|liter|g|kg)$", re.I,
 )
-_PIECES = {"st", "stuk", "stuks", "pcs", "piece", "pieces"}
+# Explicit count units: a pot, bottle or box is a physical purchased unit,
+# just like a piece. Keep the audit implementation independent of the writer.
+_PIECES = {
+    "st", "stuk", "stuks", "pcs", "piece", "pieces",
+    "pak", "pakken", "verpakking", "verpakkingen", "blik", "blikken",
+    "pot", "potten", "fles", "flessen", "zak", "zakken", "doos", "dozen",
+    "rol", "rollen", "tube", "tubes", "bus", "bussen", "bak", "bakje",
+    "bakjes", "tray", "trays", "set", "sets",
+}
 _MODES = {
     "none", "consume_purchased_quantity", "consume_all_existing_before_purchase",
 }
@@ -47,7 +55,7 @@ def classify_package_count(quantity, unit, *, digital):
     if not amount.is_finite() or amount <= 0 or amount > 10000:
         return None, "invalid_quantity"
     label = str(unit or "").strip().lower()
-    if label in {"kg", "kilogram", "g", "gram"}:
+    if label in {"kg", "kilogram", "kilograms", "g", "gram", "grams"}:
         return 1, "proven_weight_party"
     weighted = re.fullmatch(r"([0-9]+(?:[.,][0-9]+)?)\s*(kg|g|gram|kilogram)", label)
     # Independently prove a repeat of the exact mass value, including 122 g.
@@ -752,6 +760,12 @@ def audit(conn, *, source_roots=(Path("/app/data"),), household_id=None):
         cadence_expected, cadence_matches = _conditional_cadence(
             days, cadence, blocked=bool(cadence_uncertainties.get(aid)),
         )
+        baseline_blockers = set(uncertainties.get(aid, ()))
+        if expected is None:
+            if has_overrides:
+                baseline_blockers.add("article_auto_consume_overrides_require_separate_verification")
+            if mode not in _MODES:
+                baseline_blockers.add("classification_or_auto_mode_not_independently_verifiable")
         comparison_status = (
             "NOT_INDEPENDENTLY_PROVEN" if expected is None
             else "MATCH" if expected == (recorded if recorded is not None else 0)
@@ -819,6 +833,7 @@ def audit(conn, *, source_roots=(Path("/app/data"),), household_id=None):
             "baseline_event_integrity": baseline_event_consistent if stored else None,
             "comparison_status": comparison_status,
             "uncertainties": sorted(set(uncertainties.get(aid, []))),
+            "baseline_uncertainty_reasons": sorted(baseline_blockers) if expected is None else [],
             "protected_current_or_manual_events": aid in manual_history,
             "observed_historical_purchase_dates": days,
             "historical_cadence_stored": {

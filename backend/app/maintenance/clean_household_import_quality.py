@@ -309,6 +309,47 @@ def unlinked_physical_evidence(lines):
     ]
 
 
+def unproven_stock_evidence(comparisons):
+    """One count per comparison, with only fixed diagnostic codes exported."""
+    verdicts = {
+        "NOT_PROVEN_SOURCE_IDENTITY_OR_MODE", "NOT_PROVEN_BASELINE_EVENT",
+        "NOT_PROVEN_BASELINE_MISMATCH", "NOT_PROVEN_DUPLICATE_EVENT_IDS",
+        "NOT_PROVEN_EVENT_ORDER", "NOT_PROVEN_INVALID_EVENT_QUANTITY",
+        "NOT_PROVEN_INCOMPATIBLE_EVENT_SIGN", "NOT_PROVEN_UNKNOWN_EVENT_TYPE",
+        "NOT_PROVEN_INVALID_STOCK_SNAPSHOT",
+    }
+    blockers = {
+        "purchase_date_missing_from_source", "unverified_purchase_date",
+        "inactive_receipt_workflow", "missing_original_source_hash",
+        "original_source_file_unverified", "historical_parse_status_ineligible",
+        "unverified_household_or_catalog_identity",
+        "missing_or_boolean_quantity", "invalid_quantity",
+        "weight_volume_or_unknown_stock_unit",
+        "fractional_count_without_package_evidence",
+        "legacy_false_consumable_provenance_unverified",
+        "confirmed_synonym_component_requires_package_factor_audit",
+        "article_auto_consume_overrides_require_separate_verification",
+        "classification_or_auto_mode_not_independently_verifiable",
+        "outside_initial_stock_reference_window", "current_receipt_not_initial_historical_stock",
+    }
+    counts = Counter()
+    for entry in comparisons:
+        verdict = entry.get("current_stock_reconciliation", "")
+        if not verdict.startswith("NOT_PROVEN"):
+            continue
+        reasons = tuple(sorted({
+            reason if reason in blockers else "other_unverified_source_evidence"
+            for reason in entry.get("baseline_uncertainty_reasons", ())
+        }))
+        if verdict == "NOT_PROVEN_SOURCE_IDENTITY_OR_MODE" and not reasons:
+            reasons = ("other_unverified_source_evidence",)
+        counts[(verdict if verdict in verdicts else "NOT_PROVEN_OTHER", reasons)] += 1
+    return [
+        {"verdict": verdict, "baseline_reasons": list(reasons), "count": count}
+        for (verdict, reasons), count in sorted(counts.items())
+    ]
+
+
 def independent_stock_evidence(conn, *, household_id, roots):
     """Reuse the independent audit on the exact measured household, without raw data."""
     from app.services.receipt_historical_import_policy import read_household_cutover
@@ -337,6 +378,7 @@ def independent_stock_evidence(conn, *, household_id, roots):
     return {
         **{key: result[key] for key in fields},
         "unlinked_physical_evidence": unlinked_physical_evidence(result["lines"]),
+        "unproven_stock_evidence": unproven_stock_evidence(result["comparisons"]),
     }
 
 

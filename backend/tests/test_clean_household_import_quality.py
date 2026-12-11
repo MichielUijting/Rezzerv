@@ -343,3 +343,33 @@ def test_unlinked_physical_evidence_is_aggregated_without_private_values():
         "unverified": 1,
     }
     assert "private" not in repr(result)
+
+
+def test_unproven_stock_evidence_preserves_counts_and_distinct_blockers():
+    from app.maintenance.clean_household_import_quality import unproven_stock_evidence
+    base = {"current_stock_reconciliation": "NOT_PROVEN_SOURCE_IDENTITY_OR_MODE",
+            "baseline_uncertainty_reasons": ["weight_volume_or_unknown_stock_unit",
+                                             "legacy_false_consumable_provenance_unverified"],
+            "household_article_id": "private article", "name": "private name"}
+    result = unproven_stock_evidence([
+        base, dict(base, household_article_id="another private article"),
+        dict(base, baseline_uncertainty_reasons=["private value"]),
+        dict(base, baseline_uncertainty_reasons=[]),
+        dict(base, current_stock_reconciliation="NOT_PROVEN_BASELINE_EVENT",
+             baseline_uncertainty_reasons=[]),
+        dict(base, current_stock_reconciliation="CONDITIONAL_MATCH_BASELINE_ONLY"),
+        dict(base, current_stock_reconciliation="CONDITIONAL_MISMATCH_BASELINE_ONLY"),
+        dict(base, current_stock_reconciliation="NOT_PROVEN_private verdict"),
+    ])
+    assert sum(row["count"] for row in result) == 6
+    assert any(row["count"] == 2 and row["baseline_reasons"] == [
+        "legacy_false_consumable_provenance_unverified",
+        "weight_volume_or_unknown_stock_unit",
+    ] for row in result)
+    assert any(row["count"] == 2 and row["baseline_reasons"] == [
+        "other_unverified_source_evidence",
+    ] for row in result)
+    assert any(row["verdict"] == "NOT_PROVEN_BASELINE_EVENT" and
+               row["baseline_reasons"] == [] for row in result)
+    assert "private" not in repr(result)
+    assert unproven_stock_evidence([]) == []

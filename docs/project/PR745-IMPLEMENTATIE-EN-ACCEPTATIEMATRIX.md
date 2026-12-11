@@ -115,6 +115,34 @@ audit en PostgreSQL bootstrap/herhaling zonder extra artikel/voorraadevent.
 Werkelijke koppeling van de 16 regels moet met de volgende gezamenlijke
 praktijkproef worden vastgesteld; geen lokale datamutatie vanuit GitHub.
 
+### Onafhankelijke voorraadcontrole (praktijkproef stap 5)
+
+De praktijkmeting van 11 december rapporteert 229 voorraadregels en 229 events,
+222 conditioneel aansluitende voorraadvergelijkingen, zeven onbewezen
+baseline-/actuele voorraadvergelijkingen en nul aangetoonde afwijkingen.
+De geaggregeerde oude meting bevat niet de onzekerheden per vergelijking.
+De concrete oorzaak van alle zeven kan daaruit niet worden afgeleid.
+
+Aantoonbare auditafwijking: de onafhankelijke hoeveelheidscontrole beperkte
+expliciete teleenheden tot stuk/stuks, terwijl de historische productie-
+autoriteit ook fysieke verpakkingsnamen (bijv. fles, pot, doos) aanvaardt.
+De audit erkent die expliciete eenheden en de bestaande meervoudige
+massa-eenheden nu zelfstandig; een positief geheel aantal verpakkingen
+blijft vereist. Er wordt geen productievoorraadberekening hergebruikt in
+de onafhankelijke referentie, geen onbekende eenheid geaccepteerd en
+geen voorraad- of bonrecord aangepast. De correctie uit stap 4 blijft intact.
+
+De bestaande praktijkmeting neemt een geaggregeerde uitsplitsing van
+onbewezen voorraadvergelijkingen op (één telling per vergelijking, met
+vaste status-/redencombinaties, zonder privé-ID's of broninhoud). Onzekerheid
+door een bron, classificatie, override of grootboek blijft expliciet;
+onbekend bewijs wordt niet groen gemaakt. De teller is een vergelijking
+per huishoudartikel, niet noodzakelijk één fysieke voorraadlocatie.
+Gerichte hoeveelheidstests, privacycontract en de bestaande read-only
+PostgreSQL-auditfixture toetsen dit. De gezamenlijke praktijkproef moet
+vaststellen hoeveel van de zeven nog onbewezen zijn; geen correctie op
+werkelijke voorraad zonder individueel bewezen afwijking (27A/28A).
+
 ## Gates
 
 Scope en resterende beslispunten sluiten; patchversie en versiesync definitief; normale/preflightchecks groen; Ready conform regels; F7 Full uitsluitend op definitieve kandidaat. Geen merge zonder expliciete PO-GO voor PR en SHA; geen release/deployment zonder eigen GO.

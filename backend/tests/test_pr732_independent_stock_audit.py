@@ -339,3 +339,28 @@ def test_independent_multipack_count_is_not_inner_count_or_mass():
                            ("-1", "2 x 500 g"), ("1", "99 korting"),
                            ("1", "2 x 500 g unknown")):
         assert classify_package_count(quantity, unit, digital=True)[0] is None
+
+
+def test_independent_explicit_count_units_are_not_mass_or_unknown():
+    from app.services.receipt_weight_party import stock_units_for_receipt
+
+    # Compare independently calculated outputs, not the writer implementation
+    # inside the audit. Every explicit count must remain a count.
+    for unit in ("pak", "pakken", "verpakking", "verpakkingen", "blik",
+                 "blikken", "pot", "potten", "fles", "flessen", "zak", "zakken",
+                 "doos", "dozen", "rol", "rollen", "tube", "tubes", "bus",
+                 "bussen", "bak", "bakje", "bakjes", "tray", "trays", "set", "sets"):
+        for digital in (True, False):
+            assert classify_package_count("2", unit, digital=digital) == (
+                2, "proven_count_of_packages",
+            )
+            assert stock_units_for_receipt("2", unit, historical=True,
+                                          digital_receipt=digital) == 2
+            assert classify_package_count("2.5", unit, digital=digital)[0] is None
+            assert classify_package_count("0", unit, digital=digital)[0] is None
+    for unit in ("kilograms", "grams"):
+        assert classify_package_count("0.5", unit, digital=True) == (
+            1, "proven_weight_party",
+        )
+    for unit in ("unknown", "korting", "ml", "l"):
+        assert classify_package_count("2", unit, digital=True)[0] is None

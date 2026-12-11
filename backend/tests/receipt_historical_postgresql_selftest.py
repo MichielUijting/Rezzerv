@@ -827,7 +827,7 @@ def _prove_pr732_independent_readonly_audit(conn):
     """), {"receipt": receipt, "home": home})
     conn.execute(text("""
         UPDATE receipt_table_lines
-        SET raw_label='CI audit milk', quantity=2, unit='stuk',
+        SET raw_label='CI audit milk', quantity=2, unit='fles',
             matched_article_id=:article, article_match_status='matched',
             line_role='product', inventory_eligible=1
         WHERE receipt_table_id=:receipt
@@ -875,6 +875,12 @@ def _prove_pr732_independent_readonly_audit(conn):
             assert rejected["unresolved_source_files"] == 1, rejected
             assert next(row for row in rejected["lines"] if row["in_initial_historical_window"])["reason"] == "original_source_file_unverified", rejected
             assert rejected["comparisons"][0]["comparison_status"] == "NOT_INDEPENDENTLY_PROVEN", rejected
+            assert "original_source_file_unverified" in rejected["comparisons"][0]["baseline_uncertainty_reasons"], rejected
+            from app.maintenance.clean_household_import_quality import unproven_stock_evidence
+            evidence = unproven_stock_evidence(rejected["comparisons"])
+            assert sum(item["count"] for item in evidence) == rejected["current_stock_not_independently_proven"], evidence
+            assert any("original_source_file_unverified" in item["baseline_reasons"]
+                       for item in evidence), evidence
     finally:
         if previous is None:
             os.environ.pop("REZZERV_AUDIT_HOUSEHOLD_ID", None)
