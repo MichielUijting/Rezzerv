@@ -4,7 +4,7 @@ import {
   shouldOfferStoreConnectionOnboarding,
   filterOnboardingReceiptStores,
   hasStoreOnboardingToResume,
-  nextStoreForOnboarding, skipStoreForOnboarding, awaitPersonalHistoryCompletion, findResumablePersonalHistory, confirmStoreOnboardingOnce,
+  nextStoreForOnboarding, skipStoreForOnboarding, awaitPersonalHistoryCompletion, findResumablePersonalHistory, confirmStoreOnboardingOnce, AutoImportPausedError,
 } from '../src/features/onboarding/onboardingStoreConnections.js'
 import { detectMobileRetailerEnvironment } from '../src/features/storeConnections/retailerMobileEnvironment.js'
 
@@ -454,3 +454,34 @@ console.log('PERSONAL_ONBOARDING_SINGLE_CONFIRMATION_GREEN')
 assert.match(nativeAuto, /isLoading \|\| personalImportWaiting \|\|/)
 assert.match(connections, /if \(lidlOnboardingRun\?\.completing\) return/)
 assert.match(connections, /counterLabel=\{personalImportWaiting \? 'verwerkt' : 'ontvangen'\}/)
+
+
+// A paused worker must not spend the full polling timeout, mark the store
+// failed, or discard an already scanned history.
+for (const provider of ['jumbo', 'lidl']) {
+  let reads = 0
+  let delays = 0
+  const paused = { run_id: 'paused-run', scan_complete: true, total: 32, processed: 31,
+    review_required: 0, queue_completed: false, auto_import_enabled: false }
+  await assert.rejects(awaitPersonalHistoryCompletion(provider, 'paused-run', {
+    fetchProgress: async () => { reads++; return paused },
+    delay: async () => { delays++ },
+  }), AutoImportPausedError)
+  assert.equal(reads, 1)
+  assert.equal(delays, 0)
+  const finished = await awaitPersonalHistoryCompletion(provider, 'paused-run', {
+    fetchProgress: async () => ({ ...paused, processed: 32, queue_completed: true, queue_id: 'q' }),
+  })
+  assert.equal(finished.queue_completed, true, 'Already completed work remains confirmable while paused')
+  const resumed = await awaitPersonalHistoryCompletion(provider, 'paused-run', {
+    attempts: 2, delay: async () => {},
+    fetchProgress: async () => ({ ...paused, auto_import_enabled: true,
+      processed: ++reads === 2 ? 31 : 32, queue_completed: reads === 3, queue_id: 'q' }),
+  })
+  assert.equal(resumed.queue_completed, true)
+}
+assert.match(routes, /"auto_import_enabled": is_platform_feature_enabled\(conn, FEATURE_FLAG_RETAILER_AUTO_IMPORT\)/)
+assert.match(connections, /confirmed\.auto_import_enabled === false/)
+assert.match(connections, /err instanceof AutoImportPausedError/)
+assert.match(choice, /store-onboarding-import-paused/)
+console.log('PERSONAL_ONBOARDING_PAUSED_IMPORT_GREEN')

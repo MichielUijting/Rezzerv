@@ -54,6 +54,12 @@ reguliere pagina Instellingen → Winkelkoppelingen. Boven de tabel staat één 
   volgt automatisch het dashboard; een echte fout blijft via de centrale
   feedback zichtbaar. Buiten actieve verwerking blijft de expliciete keuze
   om later te koppelen beschikbaar.
+- Wanneer Platformbeheer automatische kassabonverwerking pauzeert, blijft de
+  persoonlijke winkelkeuze zichtbaar met een blijvende gewone-taalmelding en
+  de bestaande actie **Opnieuw controleren**. De keuze en ontvangen bonnen
+  blijven bewaard; er wordt geen nieuwe winkel geopend zolang de pauze geldt.
+  Een reeds volledig verwerkte run kan nog worden bevestigd. Een pauze is geen
+  mislukte winkelkoppeling en leidt niet automatisch naar het dashboard.
 
 ## Snelle onboarding op één scherm — 23 november 2026
 

@@ -36,7 +36,7 @@ import ImportProgress from './ImportProgress.jsx'
 import StoreOnboardingSelection from '../onboarding/StoreOnboardingSelection.jsx'
 import {
   fetchStoreOnboardingProgress, saveStoreOnboardingSelection,
-  saveStoreOnboardingResult, nextStoreForOnboarding, skipStoreForOnboarding, awaitPersonalHistoryCompletion, findResumablePersonalHistory, confirmStoreOnboardingOnce,
+  saveStoreOnboardingResult, nextStoreForOnboarding, skipStoreForOnboarding, awaitPersonalHistoryCompletion, findResumablePersonalHistory, confirmStoreOnboardingOnce, AutoImportPausedError,
 } from '../onboarding/onboardingStoreConnections.js'
 import HistoricalImportProgress from './HistoricalImportProgress.jsx'
 import AhImportOutcome, { AH_REASON_LABELS, AH_SOURCE_DIAGNOSTIC_LABELS } from './AhImportOutcome.jsx'
@@ -362,6 +362,14 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
     return current
   }
 
+  function pauseStoreOnboarding() {
+    // The selection and acknowledged run remain durable. A retry rereads the
+    // platform flag and resumes that exact run, never an implicit opt-out.
+    setStoreOnboarding(previous => previous && { ...previous, auto_import_enabled: false })
+    setActiveProvider('')
+    setSetupHelpStore('')
+  }
+
   function markOnboardingStoreResult(provider, result, queueId = null, runId = null, beforeAdvance = null) {
     if (!onboardingMode) return Promise.resolve(false)
     const confirm = () => persistOnboardingStoreResult(provider, result, queueId, runId, beforeAdvance)
@@ -438,6 +446,10 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       }
       return true
     } catch (err) {
+      if (err instanceof AutoImportPausedError) {
+        if (lidlImportPageMountedRef.current) pauseStoreOnboarding()
+        return false
+      }
       setActiveProvider('')
       if (lidlImportPageMountedRef.current) {
         showFeedback({
@@ -543,6 +555,10 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       confirmed.selected, confirmed.results, lastStoreAttemptRef.current, true,
     )
     if (!code) return
+    if (confirmed.auto_import_enabled === false) {
+      pauseStoreOnboarding()
+      return
+    }
     lastStoreAttemptRef.current = code
     if (code === 'ah') {
       if (ahConnection?.connected === true) {
@@ -1445,7 +1461,8 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
   // in Chrome, a PWA or the iOS probe.
   useEffect(() => {
     if (!onboardingMode || !nativeJumbo || !nativeJumboShell() || isLoading || personalImportWaiting ||
-        !storeOnboarding?.available || !storeOnboarding.selected.includes(activeProvider) ||
+        !storeOnboarding?.available || storeOnboarding.auto_import_enabled === false ||
+        !storeOnboarding.selected.includes(activeProvider) ||
         ['success', 'empty'].includes(storeOnboarding.results?.[activeProvider]) ||
         !['jumbo', 'lidl'].includes(activeProvider) ||
         nativeAutoOpenedRef.current === activeProvider) return
@@ -1626,6 +1643,11 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
           setAhSyncProgress('Volledige AH-historie door Inhuis bevestigd.')
           return true
         }
+        // The flag can change while the user is in the AH login browser.
+        // Do not start a new automatic first sync in that case.
+        const current = await fetchStoreOnboardingProgress()
+        setStoreOnboarding(current)
+        if (current.auto_import_enabled === false) throw new AutoImportPausedError()
       }
       const result = await fetchJson('/api/receipts/retailers/ah/sync', {
         method: 'POST',
@@ -1684,6 +1706,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       await refreshHistoricalProgress()
       return failed === 0
     } catch (err) {
+      if (err instanceof AutoImportPausedError) throw err
       const message = normalizeErrorMessage(err?.message) || 'De AH-bonnen konden niet worden opgehaald.'
       if (onboardingMode) {
         setAhSyncProgress('Verbinding onderbroken. Inhuis controleert het bestaande importresultaat.')
@@ -1867,6 +1890,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
             <StoreOnboardingSelection
               selected={visibleOnboardingSelection}
               results={storeOnboarding.results}
+              importPaused={storeOnboarding.auto_import_enabled === false}
               busy={storeOnboardingBusy || personalImportWaiting || isLoading || ahBusy || jumboImportBusy || lidlWindowSaving || (nativeJumbo && ((activeProvider === 'jumbo' && jumboPhase !== 'failed') || (activeProvider === 'lidl' && lidlPhase !== 'failed')))}
               onSelect={chooseOnboardingStore}
               onStart={startOnboardingStore}

@@ -11,7 +11,7 @@ export const ONBOARDING_STORES = [
 const resultLabels = { success: 'Geslaagd', empty: 'Geen kassabonnen', failed: 'Mislukt', pending: 'Nog te koppelen' }
 
 export default function StoreOnboardingSelection({
-  selected = [], results = {}, busy = false, onSelect, onStart, onLater, onRetry,
+  selected = [], results = {}, busy = false, importPaused = false, onSelect, onStart, onLater, onRetry,
 }) {
   const hasResults = Object.keys(results).length > 0
   const hasFailures = selected.some(code => results[code] === 'failed')
@@ -45,9 +45,13 @@ export default function StoreOnboardingSelection({
             })}
           </tbody>
         </table>
+        {importPaused && <p role="status" data-testid="store-onboarding-import-paused">
+          Automatische kassabonverwerking is tijdelijk gepauzeerd door Platformbeheer.
+          Je winkelkeuze en ontvangen bonnen blijven bewaard. Controleer opnieuw zodra de verwerking is ingeschakeld.
+        </p>}
         {!busy && <div className="rz-store-onboarding-actions">
           <Button type="button" variant="secondary" onClick={onLater} data-testid="onboarding-stores-later">{hasResults ? 'Naar dashboard' : 'Later koppelen'}</Button>
-          {remaining.length > 0 && <Button type="button" onClick={hasResults ? onRetry : onStart} data-testid="onboarding-stores-start">{hasFailures ? 'Mislukte of overige winkels koppelen' : hasResults ? 'Overige winkels koppelen' : 'Geselecteerde winkels koppelen'}</Button>}
+          {remaining.length > 0 && <Button type="button" onClick={hasResults ? onRetry : onStart} data-testid="onboarding-stores-start">{importPaused ? 'Opnieuw controleren' : hasFailures ? 'Mislukte of overige winkels koppelen' : hasResults ? 'Overige winkels koppelen' : 'Geselecteerde winkels koppelen'}</Button>}
         </div>}
       </section>
     </Card>

@@ -784,3 +784,85 @@ test('Personal onboarding waits for the final Lidl queue and confirms once befor
   await expect(page.getByText('Lidl-import onvolledig', { exact: true })).toHaveCount(0)
   expect(resultWrites).toBe(1)
 })
+
+
+test('Paused personal onboarding preserves a scanned Lidl run and resumes without opening Lidl', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await mockStorePage(page)
+  let enabled = false
+  let writes = 0
+  let newScans = 0
+  let selectionWrites = 0
+  let reads = 0
+  let state = { available: true, personal: true, pending: true,
+    selected: ['ah', 'jumbo', 'lidl'], results: { ah: 'success', jumbo: 'success' } }
+  await page.route('**/api/onboarding/stores', route =>
+    route.fulfill({ json: { ...state, auto_import_enabled: enabled } }))
+  await page.route('**/api/onboarding/stores/selection', route => {
+    selectionWrites++
+    expect(route.request().postDataJSON()).toEqual({ selected: ['ah', 'jumbo', 'lidl'] })
+    return route.fulfill({ json: { ...state, auto_import_enabled: enabled } })
+  })
+  await page.route('**/api/receipts/retailers/personal-history/progress?provider=lidl', route => {
+    reads++
+    return route.fulfill({ json: { available: true, scan_complete: true, run_id: lidlTestRunId,
+      total: 32, processed: enabled ? 32 : 31, review_required: 0,
+      queue_completed: enabled, queue_id: enabled ? 'test-queue' : null,
+      auto_import_enabled: enabled } })
+  })
+  await page.route('**/api/receipts/retailers/lidl/history/begin', route => {
+    newScans++
+    return route.fulfill({ status: 500, json: {} })
+  })
+  await page.route('**/api/onboarding/stores/result', route => {
+    writes++
+    expect(enabled).toBe(true)
+    expect(route.request().postDataJSON()).toEqual({
+      provider: 'lidl', result: 'success', queue_id: 'test-queue', run_id: lidlTestRunId,
+    })
+    state = { ...state, pending: false, results: { ...state.results, lidl: 'success' } }
+    return route.fulfill({ json: { ...state, auto_import_enabled: enabled } })
+  })
+  await page.goto('/onboarding/winkels')
+  await expect.poll(() => reads).toBeGreaterThanOrEqual(2)
+  await expect(page.getByTestId('store-onboarding-import-paused')).toBeVisible()
+  await expect(page.getByTestId('onboarding-stores-start')).toHaveText('Opnieuw controleren')
+  await expect(page.getByTestId('onboarding-select-lidl')).toBeChecked()
+  await expect(page).toHaveURL(/\/onboarding\/winkels$/)
+  expect(writes).toBe(0)
+  expect(newScans).toBe(0)
+  expect(selectionWrites).toBe(0)
+  enabled = true
+  await page.getByTestId('onboarding-stores-start').click()
+  await expect(page).toHaveURL(/\/home$/)
+  expect(writes).toBe(1)
+  expect(newScans).toBe(0)
+  expect(selectionWrites).toBe(1)
+  await expect(page.getByTestId('app-feedback-error-overlay')).toHaveCount(0)
+})
+
+test('Paused platform blocks a new selected retailer before login or scan', async ({ page }) => {
+  await mockStorePage(page)
+  let selection = { available: true, personal: true, pending: true, selected: [], results: {},
+    auto_import_enabled: false }
+  let launches = 0
+  await page.route('**/api/onboarding/stores', route => route.fulfill({ json: selection }))
+  await page.route('**/api/onboarding/stores/selection', route => {
+    selection = { ...selection, selected: route.request().postDataJSON().selected }
+    return route.fulfill({ json: selection })
+  })
+  await page.route('**/api/receipts/retailers/ah/connect?**', route => {
+    launches++
+    return route.fulfill({ status: 500, json: {} })
+  })
+  await page.route('**/api/receipts/retailers/ah/status', route =>
+    route.fulfill({ json: { connected: false } }))
+  await page.goto('/onboarding/winkels')
+  await expect(page.getByTestId('store-onboarding-import-paused')).toBeVisible()
+  await page.getByTestId('onboarding-store-row-ah').locator('label').click()
+  await page.getByTestId('onboarding-stores-start').click()
+  await expect.poll(() => selection.selected).toEqual(['ah'])
+  await expect(page.getByTestId('onboarding-stores-start')).toHaveText('Opnieuw controleren')
+  await expect(page).toHaveURL(/\/onboarding\/winkels$/)
+  expect(launches).toBe(0)
+})

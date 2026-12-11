@@ -40,6 +40,9 @@ from app.services.picnic_account_secure_store import (
 
 from app.services.retailer_receipt_import_service import import_retailer_receipt
 from app.services.retailer_import_queue import stage_confirmed_receipts
+from app.services.platform_feature_flag_service import (
+    FEATURE_FLAG_RETAILER_AUTO_IMPORT, is_platform_feature_enabled,
+)
 from app.services.personal_retailer_history_service import begin_personal_history, complete_personal_history, personal_history_dates, read_personal_history_progress
 from app.services.retailer_history_progress import (
     load_retailer_history_progress,
@@ -228,10 +231,14 @@ def get_personal_history_progress(provider: str = Query(...), authorization: Opt
     if provider not in {"jumbo", "lidl"}:
         raise HTTPException(status_code=422, detail="Ongeldige winkel")
     household_id, scope = _ah_account_scope(authorization)
-    if not scope:
+    if not scope.get("user_id"):
         raise HTTPException(status_code=403, detail="Persoonlijke winkelimport vereist")
     with engine.connect() as conn:
-        return read_personal_history_progress(conn, household_id, scope["user_id"], provider)
+        progress = read_personal_history_progress(conn, household_id, scope["user_id"], provider)
+        return {
+            **progress,
+            "auto_import_enabled": is_platform_feature_enabled(conn, FEATURE_FLAG_RETAILER_AUTO_IMPORT),
+        }
 
 
 class PersonalHistoryBeginRequest(BaseModel):

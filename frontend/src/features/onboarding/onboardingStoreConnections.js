@@ -91,6 +91,15 @@ export function confirmStoreOnboardingOnce(inFlight, provider, runId, action) {
   return task
 }
 
+// A paused platform worker is not a failed receipt transfer. The same durable
+// personal run can be confirmed after Platformbeheer enables processing again.
+export class AutoImportPausedError extends Error {
+  constructor() {
+    super('Automatische kassabonverwerking is tijdelijk gepauzeerd door Platformbeheer.')
+    this.name = 'AutoImportPausedError'
+  }
+}
+
 /** A browser ACK is not proof that Kassa has processed personal receipts. */
 export async function awaitPersonalHistoryCompletion(provider, runId, {
   fetchProgress = code => storeOnboardingRequest('/api/receipts/retailers/personal-history/progress?provider=' + encodeURIComponent(code)),
@@ -109,6 +118,7 @@ export async function awaitPersonalHistoryCompletion(provider, runId, {
       throw new Error('Controleer eerst de kassabonnen die aandacht vereisen in Kassa.')
     }
     if (progress.queue_completed === true) return progress
+    if (progress.auto_import_enabled === false) throw new AutoImportPausedError()
     if (attempt < attempts - 1) await delay(2000)
   }
   throw new Error('De bonnen worden nog verwerkt. De voortgang is bewaard; hervat de onboarding later.')
