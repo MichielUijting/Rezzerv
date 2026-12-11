@@ -259,7 +259,7 @@ def test_base64_pdf_transport_reasons_are_retained_without_raw_response():
                     "document_size_rejected", "document_content_rejected", "private-response"]
     result = {"receipts": [{"pdf_retrieval_observation": code} for code in observations],
               "source_pdf_backfill_observations": {code: 1 for code in observations}}
-    codes = _reasons(result, None)
+    codes = {item['code']: item['count'] for item in _reasons(result, None)}
     for code in observations[:-1]:
         assert codes["pdf_retrieval_" + code] == 1
         assert codes["backfill_pdf_retrieval_" + code] == 1
