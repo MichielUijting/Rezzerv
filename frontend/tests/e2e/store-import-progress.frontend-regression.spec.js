@@ -735,3 +735,51 @@ test('Onboarding does not launch Lidl before selection acknowledgement', async (
   }
   await expect(page.getByTestId('lidl-digital-receipts')).toBeVisible()
 })
+
+
+test('Personal onboarding waits for the final Lidl queue and confirms once before Dashboard', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await mockStorePage(page)
+  let state = { available: true, personal: true, pending: true,
+    selected: ['ah', 'jumbo', 'lidl'], results: { ah: 'success', jumbo: 'success' } }
+  let completed = false
+  let resultWrites = 0
+  let historyReads = 0
+  await page.route('**/api/onboarding/stores', route => route.fulfill({ json: state }))
+  await page.route('**/api/receipts/retailers/personal-history/progress?provider=lidl', route => {
+    historyReads++
+    return route.fulfill({ json: { available: true, scan_complete: true, run_id: lidlTestRunId,
+      total: 32, processed: completed ? 32 : 31, review_required: 0,
+      queue_completed: completed, queue_id: completed ? 'test-queue' : null } })
+  })
+  let releaseResult
+  const resultGate = new Promise(resolve => { releaseResult = resolve })
+  await page.route('**/api/onboarding/stores/result', async route => {
+    resultWrites++
+    expect(completed).toBe(true)
+    expect(route.request().postDataJSON()).toEqual({
+      provider: 'lidl', result: 'success', queue_id: 'test-queue', run_id: lidlTestRunId,
+    })
+    await resultGate
+    state = { ...state, pending: false, results: { ...state.results, lidl: 'success' } }
+    return route.fulfill({ json: state })
+  })
+  await page.goto('/onboarding/winkels')
+  try {
+    await expect.poll(() => historyReads).toBeGreaterThanOrEqual(2)
+    await expect(page.getByTestId('lidl-web-progress')).toContainText('31 van 32')
+    await expect(page).toHaveURL(/\/onboarding\/winkels$/)
+    await expect(page.getByTestId('onboarding-stores-later')).toHaveCount(0)
+    await expect(page.getByTestId('onboarding-stores-start')).toHaveCount(0)
+    expect(resultWrites).toBe(0)
+    completed = true
+    await expect.poll(() => resultWrites).toBe(1)
+    await expect(page).toHaveURL(/\/onboarding\/winkels$/)
+    await expect(page.getByTestId('onboarding-stores-later')).toHaveCount(0)
+  } finally {
+    releaseResult()
+  }
+  await expect(page).toHaveURL(/\/home$/)
+  await expect(page.getByTestId('app-feedback-error-overlay')).toHaveCount(0)
+  expect(resultWrites).toBe(1)
+})

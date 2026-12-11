@@ -76,6 +76,21 @@ export async function findResumablePersonalHistory(state, {
   return null
 }
 
+/** Share one confirmation between the browser callback and durable-run resume.
+ * A failed attempt is not cached: explicit retry must still be possible. */
+export function confirmStoreOnboardingOnce(inFlight, provider, runId, action) {
+  const key = provider + ':' + (runId || '')
+  const existing = inFlight.get(key)
+  if (existing) return existing
+  const task = Promise.resolve().then(action)
+  inFlight.set(key, task)
+  const release = () => {
+    if (inFlight.get(key) === task) inFlight.delete(key)
+  }
+  void task.then(release, release)
+  return task
+}
+
 /** A browser ACK is not proof that Kassa has processed personal receipts. */
 export async function awaitPersonalHistoryCompletion(provider, runId, {
   fetchProgress = code => storeOnboardingRequest('/api/receipts/retailers/personal-history/progress?provider=' + encodeURIComponent(code)),

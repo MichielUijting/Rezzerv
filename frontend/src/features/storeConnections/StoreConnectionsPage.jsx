@@ -36,7 +36,7 @@ import ImportProgress from './ImportProgress.jsx'
 import StoreOnboardingSelection from '../onboarding/StoreOnboardingSelection.jsx'
 import {
   fetchStoreOnboardingProgress, saveStoreOnboardingSelection,
-  saveStoreOnboardingResult, nextStoreForOnboarding, skipStoreForOnboarding, awaitPersonalHistoryCompletion, findResumablePersonalHistory,
+  saveStoreOnboardingResult, nextStoreForOnboarding, skipStoreForOnboarding, awaitPersonalHistoryCompletion, findResumablePersonalHistory, confirmStoreOnboardingOnce,
 } from '../onboarding/onboardingStoreConnections.js'
 import HistoricalImportProgress from './HistoricalImportProgress.jsx'
 import AhImportOutcome, { AH_REASON_LABELS, AH_SOURCE_DIAGNOSTIC_LABELS } from './AhImportOutcome.jsx'
@@ -67,7 +67,11 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
     return () => window.removeEventListener('inhuis-native-shell-ready', refresh)
   }, [])
   const jumboAutomaticRunRef = useRef(null)
-  const [storeOnboarding, setStoreOnboarding] = useState(null)
+  const [storeOnboarding, setStoreOnboardingState] = useState(null)
+  // Long-lived browser handlers retain their run and ACK state. Read the latest
+  // server-confirmed onboarding state, not the render that installed a listener.
+  const storeOnboardingRef = useRef(null)
+  const onboardingConfirmationsRef = useRef(new Map())
   const [pendingStoreSelection, setPendingStoreSelection] = useState(null)
   const [storeOnboardingBusy, setStoreOnboardingBusy] = useState(false)
   const [personalImportWaiting, setPersonalImportWaiting] = useState(false)
@@ -340,9 +344,35 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
     }
   }
 
-  async function markOnboardingStoreResult(provider, result, queueId = null, runId = null, beforeAdvance = null) {
-    if (!onboardingMode) return
+  function setStoreOnboarding(next) {
+    const value = typeof next === 'function' ? next(storeOnboardingRef.current) : next
+    storeOnboardingRef.current = value
+    setStoreOnboardingState(value)
+  }
+
+  async function currentStoreOnboarding() {
+    if (!storeOnboardingRef.current) {
+      const progress = await fetchStoreOnboardingProgress()
+      setStoreOnboarding(previous => previous ?? progress)
+    }
+    return storeOnboardingRef.current
+  }
+
+  function markOnboardingStoreResult(provider, result, queueId = null, runId = null, beforeAdvance = null) {
+    if (!onboardingMode) return Promise.resolve(false)
+    const confirm = () => persistOnboardingStoreResult(provider, result, queueId, runId, beforeAdvance)
+    if (!['success', 'empty'].includes(result)) return confirm()
+    return confirmStoreOnboardingOnce(onboardingConfirmationsRef.current, provider, runId, confirm)
+  }
+
+  async function persistOnboardingStoreResult(provider, result, queueId, runId, beforeAdvance) {
+    let waitingForPersonalConfirmation = false
     try {
+      const current = await currentStoreOnboarding()
+      if (['success', 'empty'].includes(current?.results?.[provider])) {
+        // A late duplicate must neither overwrite confirmed success nor navigate twice.
+        return true
+      }
       // Only a household-bound import-run confirmation or AH credential finishes a store.
       if (provider === 'ah' && result === 'success') {
         setActiveProvider('ah')
@@ -352,9 +382,11 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         if (synced === null || synced === undefined) return false
         if (!synced) result = 'failed'
       }
-      if (storeOnboarding?.personal && ['jumbo', 'lidl'].includes(provider) &&
+      if (current?.personal === true && ['jumbo', 'lidl'].includes(provider) &&
           ['success', 'empty'].includes(result)) {
-        // Only a completed current personal queue may advance to the next retailer.
+        // Keep the entire poll-and-confirm sequence busy, including the final POST.
+        waitingForPersonalConfirmation = true
+        resumedPersonalRunRef.current.add(provider + ':' + runId)
         setPersonalImportWaiting(true)
         setActiveProvider(provider)
         const showProgress = progress => {
@@ -371,21 +403,19 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
             setLidlWebProgress(message)
           }
         }
-        try {
-          const progress = await awaitPersonalHistoryCompletion(provider, runId, { onProgress: showProgress })
-          queueId = progress.queue_id
-          if (provider === 'jumbo') setJumboPhase('completed')
-          else setLidlPhase('completed')
-        } finally {
-          setPersonalImportWaiting(false)
-        }
+        const progress = await awaitPersonalHistoryCompletion(provider, runId, { onProgress: showProgress })
+        queueId = progress.queue_id
       }
       const confirmed = await saveStoreOnboardingResult(provider, result, queueId, runId)
-      if (beforeAdvance) {
-        if (confirmed.results?.[provider] !== result) throw new Error('Het winkelresultaat is niet bevestigd.')
-        beforeAdvance()
+      if (['success', 'empty'].includes(result) && confirmed.results?.[provider] !== result) {
+        throw new Error('Het winkelresultaat is niet bevestigd.')
       }
       setStoreOnboarding(confirmed)
+      if (waitingForPersonalConfirmation) {
+        if (provider === 'jumbo') setJumboPhase('completed')
+        else setLidlPhase('completed')
+      }
+      if (beforeAdvance) beforeAdvance()
       setPendingStoreSelection(null)
       const next = nextStoreForOnboarding(confirmed.selected, confirmed.results, provider)
       if (next) {
@@ -394,7 +424,8 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         launchConfirmedOnboardingStore(confirmed)
       } else {
         setActiveProvider('')
-        if (confirmed.selected.every(code => ['success', 'empty'].includes(confirmed.results[code]))) {
+        if (confirmed.selected.every(code => ['success', 'empty'].includes(confirmed.results[code])) &&
+            (confirmed.personal !== true || confirmed.pending === false)) {
           onFinish?.()
         }
         // Failed retailers stay visible: explicit Retry or Dashboard, no loop.
@@ -402,11 +433,15 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       return true
     } catch (err) {
       setActiveProvider('')
-      showFeedback({
-        variant: 'error', title: 'Winkelonboarding',
-        message: normalizeErrorMessage(err?.message) || 'Het winkelresultaat kon niet worden bevestigd.',
-      })
+      if (lidlImportPageMountedRef.current) {
+        showFeedback({
+          variant: 'error', title: 'Winkelonboarding',
+          message: normalizeErrorMessage(err?.message) || 'Het winkelresultaat kon niet worden bevestigd.',
+        })
+      }
       return false
+    } finally {
+      if (waitingForPersonalConfirmation) setPersonalImportWaiting(false)
     }
   }
 
@@ -459,7 +494,8 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         launchConfirmedOnboardingStore(confirmed)
       } else {
         setActiveProvider('')
-        if (confirmed.selected.every(code => ['success', 'empty'].includes(confirmed.results[code]))) {
+        if (confirmed.selected.every(code => ['success', 'empty'].includes(confirmed.results[code])) &&
+            (confirmed.personal !== true || confirmed.pending === false)) {
           onFinish?.()
         }
       }
@@ -1083,6 +1119,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
           if (onboardingMode) {
             await markOnboardingStoreResult('jumbo', run.queued.length ? 'success' : 'empty',
               run.queued[0] || null, run.runId)
+            return
           }
           await refreshHistoricalProgress()
           showFeedback({ variant: 'success', title: 'Jumbo-historie ontvangen', message })
@@ -1287,8 +1324,9 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       }
 
       if (data.type === 'inhuis:lidl-complete') {
-        if (!lidlOnboardingRun) return
+        if (!lidlOnboardingRun || lidlOnboardingRun.completing) return
         const completedRun = lidlOnboardingRun
+        completedRun.completing = true
         if (lidlCounts.failed === 0 && lidlCounts.queued === 0) {
           try {
             await refreshLatestImportDates({ resetPeriods: true })
@@ -1334,14 +1372,14 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
             if (onboardingMode) {
               // Close the native retailer handoff after safe receipt transfer.
               // Personal Kassa processing may continue while Inhuis is visible.
-              if (storeOnboarding?.personal) finishNative()
-              const saved = await markOnboardingStoreResult('lidl', lidlCounts.queued ? 'success' : 'empty',
+              const current = await currentStoreOnboarding()
+              if (cancelled || lidlOnboardingRun !== completedRun || expectedLidlWindowRef.current !== event.source) return
+              if (current?.personal === true) finishNative()
+              await markOnboardingStoreResult('lidl', lidlCounts.queued ? 'success' : 'empty',
                 lidlOnboardingQueueIdRef.current, completedRun.id, finishNative)
-              if (!saved) {
-                // An unfinished personal Kassa queue is not an unsuccessful Lidl transfer.
-                if (storeOnboarding?.personal) return
-                throw new Error('Lidl-onboarding is niet bevestigd.')
-              }
+              // The central confirmation owns the result and any error feedback.
+              // Never publish a second transfer warning after a completed scan.
+              return
             } else finishNative()
           } catch (error) {
             if (cancelled || lidlOnboardingRun !== completedRun || expectedLidlWindowRef.current !== event.source) return
@@ -1369,6 +1407,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       }
 
       if (data.type === 'inhuis:lidl-error') {
+        if (lidlOnboardingRun?.completing) return
         if (onboardingMode) void markOnboardingStoreResult('lidl', 'failed')
         const message = String(data.message || 'De Lidl-webimport is mislukt.')
         setLidlPhase('failed')

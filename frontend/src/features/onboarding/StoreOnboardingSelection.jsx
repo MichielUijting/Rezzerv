@@ -45,10 +45,10 @@ export default function StoreOnboardingSelection({
             })}
           </tbody>
         </table>
-        <div className="rz-store-onboarding-actions">
-          <Button type="button" variant="secondary" disabled={busy} onClick={onLater} data-testid="onboarding-stores-later">{hasResults ? 'Naar dashboard' : 'Later koppelen'}</Button>
-          {remaining.length > 0 && <Button type="button" disabled={busy} onClick={hasResults ? onRetry : onStart} data-testid="onboarding-stores-start">{hasFailures ? 'Mislukte of overige winkels koppelen' : hasResults ? 'Overige winkels koppelen' : 'Geselecteerde winkels koppelen'}</Button>}
-        </div>
+        {!busy && <div className="rz-store-onboarding-actions">
+          <Button type="button" variant="secondary" onClick={onLater} data-testid="onboarding-stores-later">{hasResults ? 'Naar dashboard' : 'Later koppelen'}</Button>
+          {remaining.length > 0 && <Button type="button" onClick={hasResults ? onRetry : onStart} data-testid="onboarding-stores-start">{hasFailures ? 'Mislukte of overige winkels koppelen' : hasResults ? 'Overige winkels koppelen' : 'Geselecteerde winkels koppelen'}</Button>}
+        </div>}
       </section>
     </Card>
   )

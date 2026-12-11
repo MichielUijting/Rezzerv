@@ -4,7 +4,7 @@ import {
   shouldOfferStoreConnectionOnboarding,
   filterOnboardingReceiptStores,
   hasStoreOnboardingToResume,
-  nextStoreForOnboarding, skipStoreForOnboarding, awaitPersonalHistoryCompletion, findResumablePersonalHistory,
+  nextStoreForOnboarding, skipStoreForOnboarding, awaitPersonalHistoryCompletion, findResumablePersonalHistory, confirmStoreOnboardingOnce,
 } from '../src/features/onboarding/onboardingStoreConnections.js'
 import { detectMobileRetailerEnvironment } from '../src/features/storeConnections/retailerMobileEnvironment.js'
 
@@ -320,7 +320,8 @@ assert.match(connections, /startNativeLidlTransport/)
 assert.match(connections, /inhuis-lidl-native-message/)
 assert.match(connections, /nativeAutomatic=\{nativeJumbo\}/)
 
-assert.match(connections, /if \(beforeAdvance\) \{\s+if \(confirmed.results\?\.\[provider\] !== result\) throw new Error[^\n]+\s+beforeAdvance\(\)/)
+assert.match(connections, /if \(\['success', 'empty'\]\.includes\(result\) && confirmed\.results\?\.\[provider\] !== result\)/)
+assert.match(connections, /if \(beforeAdvance\) beforeAdvance\(\)/)
 assert.match(connections, /completedRun\.id, finishNative\)/)
 
 // Native onboarding must actually launch each retailer after the bridge and
@@ -414,3 +415,38 @@ await assert.rejects(() => findResumablePersonalHistory(resumeState, {
   fetchProgress: async () => { throw new Error('status niet beschikbaar') },
 }), /status niet beschikbaar/)
 assert.match(connections, /await findResumablePersonalHistory\(confirmed\)/)
+
+
+// A native completion and the resume effect may observe the same durable run.
+// They must share one completion, not POST competing results or navigate twice.
+{
+  const inFlight = new Map()
+  let release
+  let confirmations = 0
+  const first = confirmStoreOnboardingOnce(inFlight, 'lidl', 'same-run', () => {
+    confirmations++
+    return new Promise(resolve => { release = resolve })
+  })
+  const resumed = confirmStoreOnboardingOnce(inFlight, 'lidl', 'same-run', () => {
+    confirmations++
+    throw Error('duplicate confirmation')
+  })
+  assert.equal(first, resumed)
+  await Promise.resolve()
+  assert.equal(confirmations, 1)
+  release(true)
+  assert.equal(await resumed, true)
+  assert.equal(inFlight.size, 0)
+  await assert.rejects(confirmStoreOnboardingOnce(inFlight, 'lidl', 'retry-run',
+    () => { throw Error('real failure') }), /real failure/)
+  assert.equal(inFlight.size, 0)
+  assert.equal(await confirmStoreOnboardingOnce(inFlight, 'lidl', 'retry-run', () => true), true)
+}
+assert.match(connections, /storeOnboardingRef\.current = value/)
+assert.match(connections, /const current = await currentStoreOnboarding\(\)/)
+assert.match(connections, /confirmStoreOnboardingOnce\(onboardingConfirmationsRef\.current, provider, runId, confirm\)/)
+assert.match(connections, /completedRun\.completing = true/)
+assert.match(connections, /confirmed\.personal !== true \|\| confirmed\.pending === false/)
+assert.doesNotMatch(connections, /Lidl-onboarding is niet bevestigd\./)
+assert.match(choice, /\{!busy && <div className="rz-store-onboarding-actions">/)
+console.log('PERSONAL_ONBOARDING_SINGLE_CONFIRMATION_GREEN')
