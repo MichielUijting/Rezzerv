@@ -720,12 +720,30 @@ def read_historical_stock_completion(conn, *, household_id: str, calculated=None
     rows = conn.execute(text("""
         SELECT b.household_article_id, b.quantity, b.first_current_purchase_date,
                e.id AS event_id, e.quantity AS event_quantity,
-               e.effective_at AS event_effective_at
+               e.effective_at AS event_effective_at,
+               i.id AS projection_id, i.aantal AS projection_quantity,
+               EXISTS (
+                   SELECT 1 FROM inventory_events later
+                   WHERE later.household_id=b.household_id
+                     AND (later.household_article_id=b.household_article_id
+                          OR later.article_id=b.household_article_id)
+                     AND later.id<>b.inventory_event_id
+               ) AS has_other_events,
+               EXISTS (
+                   SELECT 1 FROM inventory other
+                   WHERE other.household_id=b.household_id
+                     AND other.household_article_id=b.household_article_id
+                     AND other.id IS DISTINCT FROM b.inventory_id
+               ) AS has_other_stock
         FROM household_historical_auto_stock_baselines b
         LEFT JOIN inventory_events e ON e.id=b.inventory_event_id
           AND e.household_id=b.household_id
           AND e.household_article_id=b.household_article_id
           AND e.event_type='baseline' AND e.source=:source
+        LEFT JOIN inventory i ON i.id=b.inventory_id
+          AND i.household_id=b.household_id
+          AND i.household_article_id=b.household_article_id
+          AND i.space_id IS NULL AND i.sublocation_id IS NULL
         WHERE b.household_id=:household_id
     """), {"household_id": owner, "source": SOURCE}).mappings().all()
     baselines = {str(row["household_article_id"]): row for row in rows}
@@ -737,6 +755,17 @@ def read_historical_stock_completion(conn, *, household_id: str, calculated=None
                 or int(row["quantity"]) != qty or int(row["event_quantity"]) != qty
                 or str(row["first_current_purchase_date"])[:10] != cutoff
                 or str(row["event_effective_at"])[:10] != cutoff):
+            incomplete += 1
+            continue
+        # A fresh baseline must also have its actual inventory projection.
+        # Once later business events exist, opening stock and current stock
+        # can legitimately differ; preserve the later history.
+        if not row["has_other_events"] and (
+            row["has_other_stock"]
+            or (qty > 0 and (not row["projection_id"] or row["projection_quantity"] is None
+                             or int(row["projection_quantity"]) != qty))
+            or (qty == 0 and row["projection_id"] is not None)
+        ):
             incomplete += 1
     # Stale positive opening stock must not count as a complete projection.
     incomplete += sum(int(row["quantity"]) != 0

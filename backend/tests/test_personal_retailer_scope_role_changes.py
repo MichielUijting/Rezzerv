@@ -1,5 +1,6 @@
 """Personal retailer credentials remain isolated across canonical membership changes."""
-from types import SimpleNamespace
+import sys
+from types import ModuleType, SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -47,11 +48,16 @@ def _configure(monkeypatch, *, role_key, manage=False, onboarded=False,
     mock_engine = MagicMock()
     mock_engine.connect.return_value = _Context(conn)
     monkeypatch.setattr(routes, "engine", mock_engine)
-    from app import main
-    monkeypatch.setattr(
-        main, "require_household_context",
-        lambda _: {"display_role": display_role, "active_household_id": "home", "user_id": "user-1"},
-    )
+    # This unit contract already substitutes the resolved runtime session.
+    # Do not import/bootstrap the full OCR application just to replace that
+    # dependency: the normal full-stack authorities test the real main module.
+    import app
+    main = ModuleType("app.main")
+    main.require_household_context = lambda _: {
+        "display_role": display_role, "active_household_id": "home", "user_id": "user-1",
+    }
+    monkeypatch.setitem(sys.modules, "app.main", main)
+    monkeypatch.setattr(app, "main", main, raising=False)
     monkeypatch.setattr(
         routes, "household_context_from_runtime_context",
         lambda _: SimpleNamespace(active_household_id="home"),

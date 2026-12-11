@@ -112,6 +112,12 @@ def _require_final_historical_stock(conn, household_id, state):
     proof = read_historical_stock_completion(conn, household_id=household_id)
     if proof["complete"]:
         return
+    if proof.get("reason") == "source_not_ready":
+        raise ValueError(
+            "Historische voorraad nog niet volledig verwerkt: "
+            "de volledige historische bron kon nog niet betrouwbaar worden gecontroleerd. "
+            "De bonnen blijven bewaard."
+        )
     unlinked = int(proof.get("unresolved_identity_lines", 0))
     unknown = int(proof.get("unproven_quantity_lines", 0)) + int(proof.get("missing_source_lines", 0))
     baselines = int(proof.get("incomplete_baselines", 0))
