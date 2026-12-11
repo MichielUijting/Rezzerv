@@ -7,6 +7,8 @@ closed in the same transaction.
 from __future__ import annotations
 
 import hashlib
+import logging
+from time import monotonic
 from uuid import uuid4
 
 from sqlalchemy import text
@@ -20,6 +22,7 @@ from app.services.retailer_account_secure_store import _fernet
 # allow the base64 overhead without introducing a silent regression.
 MAX_STAGED_RECEIPT_BYTES = 12 * 1024 * 1024
 MAX_STAGED_JUMBO_BATCH = 10
+LOGGER = logging.getLogger(__name__)
 
 
 def known_lidl_receipts(
@@ -98,6 +101,7 @@ def stage_confirmed_receipts(
         raise ValueError("Ongeldige of te grote bevestigde bonnenbatch")
     if (user_id is None) != (run_id is None):
         raise ValueError("Persoonlijke winkelimport vereist een exacte importregistratie")
+    started = monotonic()
     checked = [_checked_receipt(envelope) for envelope in envelopes]
     identities = [(envelope.provider, envelope.external_receipt_id) for envelope in envelopes]
     if len(set(identities)) != len(identities):
@@ -109,8 +113,10 @@ def stage_confirmed_receipts(
     # only for an idempotency comparison and never exposes receipt plaintext.
     encrypted = [_fernet().encrypt(body).decode("ascii") for body, _ in checked]
 
+    prepared = monotonic()
     results = []
     with engine.begin() as conn:
+        acquired = monotonic()
         owner = None
         if user_id is not None:
             from app.services.personal_retailer_history_service import (
@@ -119,6 +125,7 @@ def stage_confirmed_receipts(
             owner, _ = require_open_personal_history_run(
                 conn, household_id, user_id, next(iter(providers)), run_id,
             )
+        locked = monotonic()
         for envelope, (_, digest), ciphertext in zip(envelopes, checked, encrypted):
             queue_id = str(uuid4())
             row = conn.execute(text("""
@@ -153,4 +160,14 @@ def stage_confirmed_receipts(
             if owner is not None:
                 record_personal_queue(conn, owner, str(row["id"]))
             results.append({"queue_id": str(row["id"]), "status": str(row["status"])})
+        stored = monotonic()
+    committed = monotonic()
+    if providers == {"lidl"} and committed - started >= 1:
+        LOGGER.warning(
+            "Lidl ACK storage timing: prepare_ms=%d connection_ms=%d run_lock_ms=%d "
+            "store_ms=%d commit_ms=%d",
+            (prepared - started) * 1000, (acquired - prepared) * 1000,
+            (locked - acquired) * 1000, (stored - locked) * 1000,
+            (committed - stored) * 1000,
+        )
     return results

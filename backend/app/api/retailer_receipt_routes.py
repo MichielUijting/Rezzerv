@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import logging
+from time import monotonic
 from pathlib import Path
 from datetime import date
 from typing import Optional
@@ -45,7 +47,7 @@ from app.services.platform_feature_flag_service import (
 )
 from app.services.personal_retailer_history_service import (
     acknowledge_known_lidl_receipt, begin_personal_history, complete_personal_history,
-    personal_history_dates, read_personal_history_progress,
+    personal_history_dates, read_personal_history_progress, read_lidl_receipt_ack,
 )
 from app.services.retailer_history_progress import (
     load_retailer_history_progress,
@@ -57,6 +59,7 @@ from app.services.authorization_foundation_service import evaluate_household_per
 from app.services.authorization_membership_service import resolve_effective_household_role
 
 router = APIRouter(prefix="/api/receipts/retailers", tags=["receipts-retailers"])
+LOGGER = logging.getLogger(__name__)
 
 RECEIPT_STORAGE_ROOT = Path(os.getenv("RETAILER_RECEIPT_STORAGE_ROOT", "/app/data/retailer-receipts/raw"))
 
@@ -334,6 +337,36 @@ def confirm_known_lidl_browser_receipt(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+class LidlReceiptAckRequest(BaseModel):
+    run_id: str = Field(min_length=36, max_length=36)
+    receipt_id: str = Field(pattern=r"^[0-9]{8,40}$")
+    queue_id: str | None = Field(default=None, min_length=36, max_length=36)
+    envelope: RetailerReceiptEnvelope | None = None
+
+
+@router.post("/lidl/history/receipt-ack")
+def check_lidl_receipt_ack(
+    payload: LidlReceiptAckRequest,
+    authorization: Optional[str] = Header(None),
+    x_inhuis_expected_user: str | None = Header(default=None),
+    x_inhuis_expected_household: str | None = Header(default=None),
+    x_inhuis_retailer_run: str | None = Header(default=None),
+):
+    """Only read exact durable ACK evidence; never replay an import write."""
+    household_id, scope = _bound_retailer_scope(
+        authorization, x_inhuis_expected_user, x_inhuis_expected_household,
+    )
+    if not x_inhuis_retailer_run or x_inhuis_retailer_run != payload.run_id:
+        raise HTTPException(409, "Persoonlijke Lidl-importregistratie is gewijzigd.")
+    try:
+        return read_lidl_receipt_ack(
+            engine, household_id, scope["user_id"], run_id=payload.run_id,
+            receipt_id=payload.receipt_id, queue_id=payload.queue_id, envelope=payload.envelope,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 @router.post("/lidl/history/complete")
 def complete_lidl_browser_history(
     payload: LidlBrowserCompleteRequest,
@@ -407,13 +440,19 @@ def stage_structured_retailer_receipts(
     x_inhuis_retailer_run: str | None = Header(default=None),
 ):
     """Durably accept confirmed receipts for one exact personal import run."""
+    started = monotonic()
     household_id, scope = _bound_retailer_scope(authorization, x_inhuis_expected_user, x_inhuis_expected_household)
+    authorized = monotonic()
     try:
         rows = stage_confirmed_receipts(
             engine, household_id=household_id, envelopes=payload, run_id=x_inhuis_retailer_run, **scope,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    ended = monotonic()
+    if payload and payload[0].provider == "lidl" and ended - started >= 1:
+        LOGGER.warning("Lidl ACK route timing: scope_ms=%d staging_ms=%d",
+                       (authorized - started) * 1000, (ended - authorized) * 1000)
     return {"received": len(rows), "items": rows, "import_completed": False}
 
 

@@ -69,7 +69,8 @@ assert.match(appSource, /run.receiptPhase && run.recoveries < 3/)
 assert.match(appSource, /await InAppBrowser.show\(\{ id: run.id \}\)/)
 
 assert.match(appSource, /d.data.attempt_sequence === run.attemptSequence \+ 1/)
-assert.match(appSource, /Inhuis bevestigt de ontvangen Lidl-bon niet.', 30000/)
+assert.match(appSource, /Inhuis bevestigt de ontvangen Lidl-bon niet.', 90000/)
+assert.match(appSource, /Inhuis controleert eerder ontvangen Lidl-bon niet.', 90000/)
 
 assert.match(appSource, /run.watchdogGeneration !== generation/)
 assert.match(appSource, /stage === 'known-receipt-check'/)

@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+from time import monotonic
 
 from starlette.responses import JSONResponse
 
@@ -34,12 +36,23 @@ class MaintenanceAdmissionMiddleware:
         def reserve():
             with self.engine.begin() as conn:
                 return admit_operation(conn, kind=("http:"+scope["method"]+" "+scope["path"])[:100])
+        admission_started = monotonic()
         try:
             operation_id = await asyncio.to_thread(reserve)
         except Exception:
             response = JSONResponse(status_code=503, content={"detail":"Inhuis is tijdelijk geblokkeerd voor serveronderhoud. Niet-opgeslagen invoer is niet verwerkt.", "code":"INHUIS_MAINTENANCE"}, headers={"Retry-After":"15", "Cache-Control":"no-store"})
             await response(scope, receive, send)
             return
+        admission_elapsed = monotonic() - admission_started
+        if admission_elapsed >= 1 and scope["path"] in {
+            "/api/receipts/retailers/import-queue",
+            "/api/receipts/retailers/lidl/history/known-receipt",
+            "/api/receipts/retailers/lidl/history/receipt-ack",
+        }:
+            logging.getLogger(__name__).warning(
+                "Retailer ACK maintenance admission timing: admission_ms=%d",
+                admission_elapsed * 1000,
+            )
         token = _operation.set(operation_id)
         succeeded = False
         try:

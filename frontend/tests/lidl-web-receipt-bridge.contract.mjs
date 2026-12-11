@@ -6,6 +6,7 @@ import {
   LIDL_WEB_ORIGIN,
   buildLidlWebBookmarklet,
   buildLidlWebPageScript,
+  awaitLidlDurableAck,
 } from '../src/features/storeConnections/lidlWebReceiptBridge.js'
 
 assert.equal(LIDL_WEB_ORIGIN, 'https://www.lidl.nl')
@@ -79,7 +80,7 @@ assert.match(windowedScript, /pageNumber === 50/)
 assert.match(windowedScript, /if \(!explicitEnd\) throw new Error\('Lidl-historie kon niet volledig worden geladen/)
 
 assert.match(windowedScript, /last_imported_date/)
-assert.match(windowedScript, /const acknowledgement = waitForAck\(receipt.id, 30000\)\s+post\(\{ type: 'inhuis:lidl-receipt', receipt \}\)\s+await acknowledgement/)
+assert.match(windowedScript, /const acknowledgement = waitForAck\(receipt.id, 90000\)\s+post\(\{ type: 'inhuis:lidl-receipt', receipt \}\)\s+await acknowledgement/)
 
 
 
@@ -162,7 +163,7 @@ assert.match(nativeScript, /inhuis-native-lidl-ack/)
 assert.match(nativeScript, /native_request_id/)
 assert.match(nativeScript, /inhuis:lidl-receipt/)
 assert.match(nativeScript, /collectHistory/)
-assert.match(nativeScript, /const acknowledgement = waitForAck\(receipt.id, 30000\)\s+post\(\{ type: 'inhuis:lidl-receipt', receipt \}\)\s+await acknowledgement/)
+assert.match(nativeScript, /const acknowledgement = waitForAck\(receipt.id, 90000\)\s+post\(\{ type: 'inhuis:lidl-receipt', receipt \}\)\s+await acknowledgement/)
 assert.throws(() => buildLidlWebPageScript('https://inhuis.example', {}, 'bad'), /Ongeldige native/)
 
 assert.match(windowedScript, /if \(!explicitEnd\) throw new Error/)
@@ -205,3 +206,37 @@ assert.doesNotMatch(buildLidlWebPageScript('https://inhuis.example', {
   known_receipts: { '123456789012': 'private-queue-id' },
 }, nativeId), /private-queue-id|123456789012/)
 console.log('LIDL_PERSONAL_KNOWN_RECEIPT_CONFIRMATION_CONTRACT_GREEN')
+
+
+// Actual promise behavior: no duplicate write, positive durable proof only,
+// no wait for a late original response, bounded uncertain result.
+{
+  let writes = 0, reads = 0
+  const proof = { queue_id: 'synthetic-queue', status: 'pending' }
+  let finishOriginal
+  const original = new Promise(resolve => { finishOriginal = resolve })
+  const recovered = await awaitLidlDurableAck(
+    () => { writes++; return original },
+    async () => { reads++; return reads === 1 ? null : proof },
+    { intervalMs: 5, deadlineMs: 100 },
+  )
+  assert.equal(recovered, proof)
+  assert.equal(writes, 1)
+  assert.equal(reads, 2)
+  finishOriginal({ late: true })
+  assert.equal(await awaitLidlDurableAck(async () => proof, async () => {
+    throw Error('A fast ACK must not probe')
+  }, { intervalMs: 100, deadlineMs: 200 }), proof)
+  let attempts = 0
+  await assert.rejects(awaitLidlDurableAck(
+    () => { attempts++; return new Promise(() => {}) },
+    async () => null,
+    { intervalMs: 5, deadlineMs: 25 },
+  ), /nog niet worden bevestigd/)
+  assert.equal(attempts, 1)
+  await assert.rejects(awaitLidlDurableAck(async () => { throw Error('explicit rejection') },
+    async () => proof, { intervalMs: 100, deadlineMs: 200 }), /explicit rejection/)
+}
+assert.match(storeConnectionScreen, /\/lidl\/history\/receipt-ack/)
+assert.match(storeConnectionScreen, /run_id: receiptRun\.id, receipt_id: receiptId, envelope/)
+console.log('LIDL_DELAYED_DURABLE_ACK_CONTRACT_GREEN')

@@ -567,12 +567,12 @@ async function handleLidlMessage(event) {
       }
       if (d.data.type === 'inhuis:lidl-progress' && d.data.stage === 'known-receipt-check') {
         run.pendingReceiptId = String(d.data.receipt_id || '')
-        armLidlWatchdog(run, 'Inhuis controleert eerder ontvangen Lidl-bon niet.', 30000)
+        armLidlWatchdog(run, 'Inhuis controleert eerder ontvangen Lidl-bon niet.', 90000)
       }
       if (d.data.type === 'inhuis:lidl-receipt') {
         run.pendingReceiptId = String(d.data.receipt?.id || '')
         // Receipt delivery ends the load phase; server confirmation is separate.
-        armLidlWatchdog(run, 'Inhuis bevestigt de ontvangen Lidl-bon niet.', 30000)
+        armLidlWatchdog(run, 'Inhuis bevestigt de ontvangen Lidl-bon niet.', 90000)
       }
       if (d.data.type === 'inhuis:lidl-complete') {
         run.receiptPhase = false

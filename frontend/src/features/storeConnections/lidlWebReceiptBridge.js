@@ -1,6 +1,46 @@
 export const LIDL_WEB_ORIGIN = 'https://www.lidl.nl'
 export const LIDL_BOOKMARKLET_VERSION = 2
 
+// One write only. If its response is slow, independently read committed proof
+// for the same source and run. Never re-send the original import request.
+export async function awaitLidlDurableAck(send, probe, {
+  intervalMs = 25000, deadlineMs = 75000, onWaiting = () => {},
+} = {}) {
+  const controller = new AbortController()
+  let finished = false
+  let timer
+  let deadline
+  const recovery = new Promise((resolve, reject) => {
+    const schedule = () => {
+      timer = setTimeout(async () => {
+        if (finished) return
+        try {
+          onWaiting()
+          const confirmed = await probe(controller.signal)
+          if (finished) return
+          if (confirmed) {
+            resolve(confirmed)
+            return
+          }
+        } catch { /* No read result is not proof of receipt or non-receipt. */ }
+        if (!finished) schedule()
+      }, intervalMs)
+    }
+    schedule()
+    deadline = setTimeout(() => reject(new Error(
+      'De ontvangst van deze Lidl-bon kon nog niet worden bevestigd. Reeds opgeslagen bonnen blijven bewaard; hervat de import later.',
+    )), deadlineMs)
+  })
+  try {
+    return await Promise.race([Promise.resolve().then(send), recovery])
+  } finally {
+    finished = true
+    clearTimeout(timer)
+    clearTimeout(deadline)
+    controller.abort()
+  }
+}
+
 export const LIDL_HISTORY_URL =
   'https://www.lidl.nl/mre/purchase-history?client_id=NetherlandsEcommerceClient&country_code=nl&language=nl-NL&page=1'
 
@@ -513,7 +553,7 @@ function lidlWebPageRunner(INHUIS_ORIGIN, DATE_RANGE) {
             message: 'Lidl-bon ' + (imported + 1) + ' van ' + entries.length + ' lezen…',
           })
           if (nativeRequestId) {
-            const knownAck = waitForAck(entry.id, 30000)
+            const knownAck = waitForAck(entry.id, 90000)
             post({ type: 'inhuis:lidl-progress', stage: 'known-receipt-check', receipt_id: entry.id })
             if ((await knownAck).known === true) {
               imported += 1
@@ -539,8 +579,9 @@ function lidlWebPageRunner(INHUIS_ORIGIN, DATE_RANGE) {
             continue
           }
           // A receipt delivered near the deadline still needs its own durable ACK.
+          // Inhuis checks persisted evidence during the bounded confirmation window.
           // Never retry an uncertain write inside the browser: preserve the period.
-          const acknowledgement = waitForAck(receipt.id, 30000)
+          const acknowledgement = waitForAck(receipt.id, 90000)
           post({ type: 'inhuis:lidl-receipt', receipt })
           await acknowledgement
           if (isHistory) {

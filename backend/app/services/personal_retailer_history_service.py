@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 from sqlalchemy import text, bindparam
 from app.services.retailer_account_secure_store import _credential_scope
-from app.services.retailer_import_queue import known_lidl_receipts
+from app.services.retailer_import_queue import known_lidl_receipts, _checked_receipt
 
 PROVIDERS = {"jumbo", "lidl"}
 MAX_RECEIPTS = 2000
@@ -130,6 +130,52 @@ def acknowledge_known_lidl_receipt(
             return {"known": False, "queue_id": None}
         record_personal_queue(conn, owner, queue_id)
     return {"known": True, "queue_id": queue_id}
+
+
+def read_lidl_receipt_ack(engine, household_id, user_id, *, run_id, receipt_id,
+                          queue_id=None, envelope=None):
+    """Read committed evidence for the exact open personal run, without staging.
+
+    A new source must match the original staging digest; a known source must
+    match its previously selected queue UUID. An absent row is not a failure
+    or proof that the original request did not commit later.
+    """
+    if not re.fullmatch(r"[0-9]{8,40}", str(receipt_id or "")):
+        raise ValueError("Ongeldig Lidl-bonnummer")
+    if (queue_id is None) == (envelope is None):
+        raise ValueError("Exact Lidl-ontvangstbewijs vereist")
+    try:
+        if str(UUID(run_id)) != run_id or (queue_id is not None and str(UUID(queue_id)) != queue_id):
+            raise ValueError()
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise ValueError("Ongeldige Lidl-importidentiteit") from exc
+    if envelope is not None:
+        if envelope.provider != "lidl" or envelope.external_receipt_id != receipt_id:
+            raise ValueError("Lidl-bronidentiteit komt niet overeen")
+        _, digest = _checked_receipt(envelope)
+        selector = "AND q.payload_sha256=:digest"
+    else:
+        digest = None
+        selector = "AND q.id=:queue_id"
+    with engine.connect() as conn:
+        identity = _identity(conn, household_id, user_id, "lidl")
+        row = conn.execute(text(f"""
+            SELECT q.id,q.status
+            FROM personal_retailer_history_runs r
+            JOIN personal_retailer_history_queue a ON a.household_id=r.household_id
+              AND a.user_id=r.user_id AND a.provider=r.provider AND a.run_id=r.run_id
+            JOIN retailer_import_queue q ON q.id=a.queue_id
+              AND q.household_id=a.household_id AND q.provider=a.provider
+            WHERE r.household_id=:household_id AND r.user_id=:user_id
+              AND r.provider=:provider AND r.run_id=:run_id AND r.scan_complete=false
+              AND q.external_receipt_id=:receipt_id
+              AND q.status IN ('pending','processing','completed','review_required')
+              {selector}
+        """), {**identity, "run_id": run_id, "receipt_id": receipt_id,
+               "queue_id": queue_id, "digest": digest}).mappings().first()
+        if row is None:
+            return {"item": None}
+        return {"item": {"queue_id": str(row["id"]), "status": str(row["status"])}}
 
 
 def complete_personal_history(engine, household_id, user_id, provider, *, run_id, queue_ids, from_date=None, to_date=None):

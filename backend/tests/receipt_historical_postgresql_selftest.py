@@ -1024,6 +1024,10 @@ def _prove_pr745_personal_lidl_isolation(conn) -> None:
             with conn.begin_nested():
                 yield conn
 
+        @contextmanager
+        def connect(self):
+            yield conn
+
     db = FixtureEngine()
 
     def queue(owner, receipt, provider="lidl", status="pending"):
@@ -1124,6 +1128,12 @@ def _prove_pr745_personal_lidl_isolation(conn) -> None:
         provider="lidl", external_receipt_id=missing_id,
         receipt={"id": missing_id, "products": [{"name": "Synthetic", "quantity": 1}]},
     )
+    def probe(*, actor=user, owner=home, current=run, source=envelope):
+        return history.read_lidl_receipt_ack(
+            db, owner, actor, run_id=current, receipt_id=missing_id, envelope=source,
+        )
+
+    assert probe() == {"item": None}
     with patch.object(staging, "_fernet", return_value=Fernet(Fernet.generate_key())):
         added = staging.stage_confirmed_receipts(
             db, household_id=home, user_id=user, run_id=run, envelopes=[envelope],
@@ -1133,6 +1143,18 @@ def _prove_pr745_personal_lidl_isolation(conn) -> None:
         )
     new_q = added[0]["queue_id"]
     assert repeated == added and new_q != own_q
+    assert probe() == {"item": added[0]}
+    assert probe(actor=member, current=member_run) == {"item": None}
+    assert probe(actor=foreign_user, owner=foreign_home, current=other_run) == {"item": None}
+    assert probe(current=old) == {"item": None}
+    altered = envelope.model_copy(update={"receipt": {"id": missing_id, "products": [{"name": "Changed", "quantity": 1}]}})
+    assert probe(source=altered) == {"item": None}
+    assert history.read_lidl_receipt_ack(
+        db, home, user, run_id=run, receipt_id=receipt, queue_id=own_q,
+    ) == {"item": {"queue_id": own_q, "status": "pending"}}
+    assert history.read_lidl_receipt_ack(
+        db, home, user, run_id=run, receipt_id=receipt, queue_id=foreign_q,
+    ) == {"item": None}
     assert conn.execute(text("""
         SELECT COUNT(*) FROM retailer_import_queue
         WHERE household_id=:home AND provider='lidl' AND external_receipt_id=:receipt
@@ -1160,7 +1182,9 @@ def _prove_pr745_personal_lidl_isolation(conn) -> None:
     assert history.read_personal_history_progress(conn, home, member, "lidl")["scan_complete"] is False
     assert history.read_personal_history_progress(conn, foreign_home, foreign_user, "lidl")["scan_complete"] is False
     print("PR745_POSTGRESQL_PERSONAL_LIDL_ISOLATION_GREEN")
+    assert probe() == {"item": None}  # completed scan is no longer an open ACK authority
     print("PR745_POSTGRESQL_PERSONAL_LIDL_RESUME_GREEN")
+    print("PR745_POSTGRESQL_LIDL_DELAYED_ACK_EVIDENCE_GREEN")
 
 
 def main() -> None:

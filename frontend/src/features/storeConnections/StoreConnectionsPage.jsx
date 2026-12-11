@@ -14,6 +14,7 @@ import {
   LIDL_WEB_ORIGIN,
   buildLidlWebBookmarklet,
   buildLidlWebPageScript,
+  awaitLidlDurableAck,
 } from './lidlWebReceiptBridge.js'
 import {
   JUMBO_BOOKMARKLET_VERSION,
@@ -1252,10 +1253,20 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
               !receiptRun.queueIds.includes(queueId)) {
             const headers = await verifyRetailerQueueContext(receiptRun.expectedContext, receiptRun.id, () => fetchJson('/api/session'))
             if (cancelled || lidlOnboardingRun !== receiptRun || expectedLidlWindowRef.current !== event.source) return
-            const result = await fetchJson('/api/receipts/retailers/lidl/history/known-receipt', {
-              method: 'POST', headers,
-              body: JSON.stringify({ run_id: receiptRun.id, receipt_id: receiptId, queue_id: queueId }),
-            })
+            const body = JSON.stringify({ run_id: receiptRun.id, receipt_id: receiptId, queue_id: queueId })
+            const result = await awaitLidlDurableAck(
+              () => fetchJson('/api/receipts/retailers/lidl/history/known-receipt', {
+                method: 'POST', headers, body,
+              }),
+              async signal => {
+                if (cancelled || lidlOnboardingRun !== receiptRun || expectedLidlWindowRef.current !== event.source) return null
+                const proof = await fetchJson('/api/receipts/retailers/lidl/history/receipt-ack', {
+                  method: 'POST', headers, body, signal,
+                })
+                return proof?.item?.queue_id === queueId ? { known: true, queue_id: queueId } : null
+              },
+              { onWaiting: () => setLidlWebProgress('Inhuis controleert of de Lidl-bon veilig is ontvangen…') },
+            )
             if (cancelled || lidlOnboardingRun !== receiptRun || expectedLidlWindowRef.current !== event.source) return
             if (result?.known === true && result.queue_id === queueId) {
               receiptRun.queueIds.push(queueId)
@@ -1312,15 +1323,26 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
           if (!receiptRun) throw new Error('Lidl-import is niet meer aan een persoonlijke sessie gekoppeld.')
           const boundHeaders = await verifyRetailerQueueContext(receiptRun.expectedContext, receiptRun.id, () => fetchJson('/api/session'))
           if (cancelled || lidlOnboardingRun !== receiptRun || expectedLidlWindowRef.current !== event.source) return
-          const result = await fetchJson('/api/receipts/retailers/import-queue', {
-            method: 'POST', headers: boundHeaders,
-            body: JSON.stringify([{
-              schema_version: '1.0',
-              provider: 'lidl',
-              external_receipt_id: receiptId,
-              receipt,
-            }]),
-          })
+          const envelope = {
+            schema_version: '1.0',
+            provider: 'lidl',
+            external_receipt_id: receiptId,
+            receipt,
+          }
+          const result = await awaitLidlDurableAck(
+            () => fetchJson('/api/receipts/retailers/import-queue', {
+              method: 'POST', headers: boundHeaders, body: JSON.stringify([envelope]),
+            }),
+            async signal => {
+              if (cancelled || lidlOnboardingRun !== receiptRun || expectedLidlWindowRef.current !== event.source) return null
+              const proof = await fetchJson('/api/receipts/retailers/lidl/history/receipt-ack', {
+                method: 'POST', headers: boundHeaders, signal,
+                body: JSON.stringify({ run_id: receiptRun.id, receipt_id: receiptId, envelope }),
+              })
+              return proof?.item ? { received: 1, items: [proof.item], import_completed: false } : null
+            },
+            { onWaiting: () => setLidlWebProgress('Inhuis controleert of de Lidl-bon veilig is ontvangen…') },
+          )
           if (cancelled || lidlOnboardingRun !== receiptRun || expectedLidlWindowRef.current !== event.source) return
           if (result?.received !== 1 || result?.import_completed !== false ||
               result?.items?.length !== 1 || !result.items[0]?.queue_id ||
