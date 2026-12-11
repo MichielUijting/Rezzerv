@@ -113,3 +113,48 @@ def test_known_lidl_receipt_route_reuses_authoritative_context(monkeypatch):
     )
     assert result == {"known": True, "queue_id": payload.queue_id}
     assert seen == [("correct-household", "correct-user", payload.model_dump())]
+
+
+def test_lidl_receipt_ack_read_reuses_authoritative_context(monkeypatch):
+    seen = []
+
+    def check(auth, user, household):
+        if (user, household) != ("correct-user", "correct-household"):
+            raise HTTPException(status_code=409, detail="session changed")
+        return household
+
+    monkeypatch.setattr(routes, "_import_bound_household_id", check)
+    monkeypatch.setattr(routes, "_ah_account_scope",
+                        lambda _: ("correct-household", {"user_id": "correct-user"}))
+
+    def read(engine, home, user, **kwargs):
+        seen.append((home, user, kwargs))
+        return {"item": None}
+
+    monkeypatch.setattr(routes, "read_lidl_receipt_ack", read)
+    payload = routes.LidlReceiptAckRequest(
+        run_id="00000000-0000-4000-8000-000000000001",
+        receipt_id="123456789012",
+        queue_id="00000000-0000-4000-8000-000000000002",
+    )
+    for user, home, run in (
+        ("other-user", "correct-household", payload.run_id),
+        ("correct-user", "other-household", payload.run_id),
+        ("correct-user", "correct-household", None),
+        ("correct-user", "correct-household", "00000000-0000-4000-8000-000000000003"),
+    ):
+        with pytest.raises(HTTPException) as exc:
+            routes.check_lidl_receipt_ack(
+                payload, authorization="session", x_inhuis_expected_user=user,
+                x_inhuis_expected_household=home, x_inhuis_retailer_run=run,
+            )
+        assert exc.value.status_code == 409
+    assert seen == []
+    result = routes.check_lidl_receipt_ack(
+        payload, authorization="session",
+        x_inhuis_expected_user="correct-user",
+        x_inhuis_expected_household="correct-household",
+        x_inhuis_retailer_run=payload.run_id,
+    )
+    assert result == {"item": None}
+    assert seen == [("correct-household", "correct-user", payload.model_dump())]

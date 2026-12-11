@@ -5,7 +5,15 @@ const source = fs.readFileSync(new URL('../src/features/storeConnections/StoreCo
 
 // Transport ACK means durable receipt storage, not Kassa processing.
 assert.match(source, /let lidlCounts = \{ queued: 0, failed: 0 \}/)
-assert.match(source, /const result = await fetchJson\('\/api\/receipts\/retailers\/import-queue'/)
+const receiptHandler = source.slice(
+  source.indexOf("if (data.type === 'inhuis:lidl-receipt')"),
+  source.indexOf("if (data.type === 'inhuis:lidl-complete')"),
+)
+assert.match(receiptHandler, /const result = await awaitLidlDurableAck\(/)
+assert.match(receiptHandler, /\(\) => fetchJson\('\/api\/receipts\/retailers\/import-queue'/)
+assert.equal((receiptHandler.match(/\/api\/receipts\/retailers\/import-queue'/g) || []).length, 1)
+assert.match(receiptHandler, /\/lidl\/history\/receipt-ack/)
+assert.match(receiptHandler, /proof\?\.item \? \{ received: 1, items: \[proof\.item\], import_completed: false \} : null/)
 assert.match(source, /result\?\.received !== 1/)
 assert.match(source, /result\?\.import_completed !== false/)
 assert.match(source, /!result\.items\[0\]\?\.queue_id/)
