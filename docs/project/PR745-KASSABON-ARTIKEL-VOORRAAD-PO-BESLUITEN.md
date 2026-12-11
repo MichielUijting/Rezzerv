@@ -114,3 +114,19 @@ Acceptatie moet aantonen: alle betrouwbare fysieke voorraadregels verwerkt; geen
 Praktijkproeven: (A) 37 oorspronkelijke bonnen en 13 ontbrekende huishoudartikelrelaties in het bestaande testhuishouden, hercontrole voorraad/classificatie/cadans/Bijna op; (B) volledig nieuw huishouden met AH, Jumbo en Lidl, onafhankelijke automatische voorraad en Werkvoorraad. Eerst gerichte bestaande unit-/PostgreSQL-/authorization-/frontendcontracttests, daarna verplichte normale/preflightgates, definitieve versiesync en F7 Full **uitsluitend op de definitieve SHA**. PR blijft Draft tot de gates groen zijn. Merge en productieacties vereisen elk hun eigen expliciete PO-GO.
 
 **Normatieve samenhang:** [Artikelidentiteit](ARTICLE-IDENTITY-FUNCTIONAL-DESIGN-v2.md), [Artikelbeheer-Werkvoorraad](ARTIKELBEHEER-WERKPROCES-EN-WERKVOORRAAD-ONTWERP.md), [GPC/CBS/synoniemen](GPC-CBS-SYNONIEMEN-GECOMBINEERDE-CLASSIFICATIE.md), [PR732 autoriteitsmatrix](../architecture/pr732-article-catalog-authority-map.md), [huishoudartikel-SSOT](../architecture/household-article-single-source-contract.md), [post-commit-herkenning](../architecture/article-recognition-postcommit.md), [security-rollen](../security/ROLLEN-EN-ACCOUNTMODEL-v2.0.md).
+
+### PO-verduidelijking 11 december 2026 — volledige synoniemafboeking
+
+Bij de modus `consume_all_existing_before_purchase` wordt alle oude voorraad
+van de bevestigde, actieve, eenduidige huishoudelijke synoniemgroep afgeboekt,
+zonder verpakkingsfactor. Aankopen op dezelfde productdag blijven behouden,
+elk in hun eigen huishoudartikel en eigen native voorraadeenheid (ook bewezen
+gewogen partijen). De volledige afboeking vraagt geen hoeveelheidsconversie.
+Bij afboeking ter grootte van de nieuwe aankoop blijft een bewezen
+gemeenschappelijke inhoudseenheid verplicht. Geen wijziging aan identiteit,
+expliciete artikelafwijkingen, direct verbruik, huishoudisolatie of
+bescherming van bestaande handmatige voorraad. Geldt historisch en live;
+de onafhankelijke controle rekent voor volledige vervanging de laatste
+productdag per huishoudartikel na en blijft bij ontbrekend bewijs fail-closed.
+Dit preciseert besluit 7B; andere hoeveelheidsconversies (o.a. Bijna op)
+worden niet versoepeld.

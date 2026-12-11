@@ -277,6 +277,16 @@ def _identity_evidence_for_line(row, articles, catalog_articles):
                   else "catalog_link_without_household_candidate")
 
 
+def _replacement_group_projection(members, purchases):
+    """Independent last-product-day native counts, without a content ratio."""
+    days = [day for member in members for day, _ in purchases.get(member, ())]
+    latest = max(days, default=None)
+    return {
+        member: sum(qty for day, qty in purchases.get(member, ()) if day == latest)
+        for member in members
+    }
+
+
 def _simple_daily_projection(purchases, mode):
     """Reference calculation, not the application's historical replay."""
     stock = 0
@@ -674,7 +684,9 @@ def audit(conn, *, source_roots=(Path("/app/data"),), household_id=None):
                 cadence_uncertainties[aid].add("confirmed_synonym_component_unverified")
             if article and (article.get("consumable") is False or article.get("consumable") == 0) and aid not in classification_origins:
                 reason = "legacy_false_consumable_provenance_unverified"
-            elif aid in synonym_articles:
+            elif aid in unresolved_synonym_articles:
+                reason = "confirmed_synonym_component_unverified"
+            elif aid in synonym_articles and _mode_for_article(article, household_mode) != "consume_all_existing_before_purchase":
                 reason = "confirmed_synonym_component_requires_package_factor_audit"
             elif has_overrides:
                 reason = "article_auto_consume_overrides_require_separate_verification"
@@ -736,14 +748,34 @@ def audit(conn, *, source_roots=(Path("/app/data"),), household_id=None):
             cadence_days[member].update(dates)
             cadence_uncertainties[member].update(blockers)
 
+    # Full replacement can be independently compared in native counts.
+    # A bad source/mode in any member blocks the entire group, not just that
+    # article. Confirmed central products absent from this household have no
+    # private stock; a lone valid member follows individual replacement.
+    group_expected = {}
+    for group in set(synonym_groups.values()):
+        if has_overrides or any(
+            _mode_for_article(articles.get(member), household_mode)
+            != "consume_all_existing_before_purchase" for member in group
+        ):
+            for member in group:
+                uncertainties[member].append("confirmed_synonym_component_requires_package_factor_audit")
+            continue
+        if any(uncertainties.get(member) for member in group):
+            for member in group:
+                uncertainties[member].append("confirmed_synonym_component_source_unverified")
+            continue
+        group_expected.update(_replacement_group_projection(group, purchases))
+
     comparisons = []
     for aid in sorted(set(purchases) | set(baseline_by_article) | set(current_by_article)
                       | set(events_by_article) | set(cadence_by_article) | set(cadence_days)
-                      | set(uncertainties) | set(cadence_uncertainties)):
+                      | set(uncertainties) | set(cadence_uncertainties) | set(group_expected)):
         article = articles.get(aid)
         mode = _mode_for_article(article, household_mode)
         expected = (
-            _simple_daily_projection(purchases.get(aid, []), mode)
+            (group_expected[aid] if aid in group_expected else
+             _simple_daily_projection(purchases.get(aid, []), mode))
             if aid not in uncertainties and not has_overrides
             else None
         )

@@ -383,6 +383,8 @@ def unproven_stock_evidence(comparisons):
         "fractional_count_without_package_evidence",
         "legacy_false_consumable_provenance_unverified",
         "confirmed_synonym_component_requires_package_factor_audit",
+        "confirmed_synonym_component_unverified",
+        "confirmed_synonym_component_source_unverified",
         "article_auto_consume_overrides_require_separate_verification",
         "classification_or_auto_mode_not_independently_verifiable",
         "outside_initial_stock_reference_window", "current_receipt_not_initial_historical_stock",

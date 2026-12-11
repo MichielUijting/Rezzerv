@@ -87,11 +87,6 @@ def plan_confirmed_synonym_deduction(
     group = confirmed_household_synonym_group(conn, household_id, purchased_article_id)
     if len(group) < 2 or purchased_article_id not in group:
         return None
-    verified = _verified_household_package_factors(conn, household_id, group)
-    if verified is None:
-        return None  # Never consume a differently sized package as one unit.
-    dimension, package_sizes = verified
-
     # Both article rows are locked in deterministic order before any group read.
     # The purchase route already owns the containing transaction.
     member_rows = []
@@ -116,6 +111,17 @@ def plan_confirmed_synonym_deduction(
     ):
         return None
     mode = modes[0]
+    if mode == AUTO_CONSUME_ALL_EXISTING:
+        # Full replacement needs only native old stock counts per article.
+        # These arithmetic weights count inventory units, not equal contents;
+        # no Catalogus size or cross-product conversion is inferred or stored.
+        dimension = "stock_units"
+        package_sizes = {member: Decimal(1) for member in group}
+    else:
+        verified = _verified_household_package_factors(conn, household_id, group)
+        if verified is None:
+            return None  # Partial deduction requires exact comparable contents.
+        dimension, package_sizes = verified
 
     # A group is not retroactively rewritten when a newer-dated receipt has
     # already been processed: keep the well-tested single-article fallback.
@@ -187,8 +193,9 @@ def plan_confirmed_synonym_deduction(
         if any(key not in observed_locations for key in protected_by_location):
             return None
 
-    # Aggregate in one exact common content unit (g/ml/pieces), not in
-    # package counts: 2 x 500 ml must equal 1 x 1 l for deduction planning.
+    # Partial deduction aggregates exact common contents (g/ml/pieces).
+    # Full replacement counts native old stock units only; each allocation
+    # remains article- and location-specific, with today's purchases reserved.
     total_pre = sum((pre[aid] * package_sizes[aid] for aid in group), Decimal(0))
     total_prior_purchases = sum((
         prior_purchased[aid] * package_sizes[aid] for aid in group

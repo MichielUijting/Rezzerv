@@ -395,3 +395,23 @@ def test_lidl_multipack_count_is_eligible_for_historical_bootstrap_and_replay():
         ("1", "2 x 500 g unknown"),
     ):
         assert source._stock_units(quantity, unit, digital_receipt=True) is None
+
+def test_full_replacement_group_admission_needs_no_package_factor(monkeypatch):
+    group = ("ha-1", "ha-2")
+    articles = {aid: {"global_product_id": "gp-" + aid,
+                      "global_product_status": "active",
+                      "default_inventory_handling": "STOCK"} for aid in group}
+    monkeypatch.setattr(source, "confirmed_household_synonym_group", lambda *args: group)
+    calls = []
+    monkeypatch.setattr(source, "_verified_household_package_factors",
+                        lambda *args: calls.append(args))
+    reset = "consume_all_existing_before_purchase"
+    partial = "consume_purchased_quantity"
+    def resolve(modes):
+        return source._confirmed_group_factors(None, owner="home", articles=articles,
+                                               modes=modes, candidates=set(group))
+    assert resolve(dict.fromkeys(group, reset)) == (dict.fromkeys(group, group), {})
+    assert not calls
+    assert resolve(dict.fromkeys(group, partial)) == ({}, {})
+    assert len(calls) == 1
+    assert resolve({"ha-1": reset, "ha-2": "none"}) == ({}, {})

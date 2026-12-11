@@ -364,3 +364,10 @@ def test_independent_explicit_count_units_are_not_mass_or_unknown():
         )
     for unit in ("unknown", "korting", "ml", "l"):
         assert classify_package_count("2", unit, digital=True)[0] is None
+
+def test_independent_group_replacement_uses_latest_day_native_counts():
+    from app.maintenance.pr732_independent_stock_audit import _replacement_group_projection
+    purchases = {"a": [("2026-01-01", 1)], "b": [("2026-02-01", 2), ("2026-02-01", 1)]}
+    assert _replacement_group_projection(("a", "b"), purchases) == {"a": 0, "b": 3}
+    purchases["a"].append(("2026-02-01", 4))
+    assert _replacement_group_projection(("a", "b"), purchases) == {"a": 4, "b": 3}

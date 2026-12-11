@@ -323,7 +323,16 @@ twee oude halve liters afboeken; een halve-liter-aankoop verwijdert nooit
 een hele liter door afronding. Afboeken gebeurt uitsluitend in hele bestaande
 voorraadregels met bijbehorende household-ID en voorraadlocatie, binnen de
 bestaande bontransactie. Ontbrekende, onvergelijkbare, ongeldige of extreme
-factoren leiden niet tot een onbetrouwbare groepsafboeking.
+factoren leiden niet tot een onbetrouwbare gedeeltelijke groepsafboeking.
+
+**PO-verduidelijking 11 december 2026:** alleen bij volledige afboeking
+(`consume_all_existing_before_purchase`) is geen inhoudsomrekening vereist.
+Bevestigde, actieve, eenduidige huishoudsynoniemen met dezelfde toepasselijke
+modus behouden hun eigen identiteit en native voorraadregels; alle oude
+voorraad wordt afgeboekt, aankopen van dezelfde productdag worden beschermd.
+Dezelfde regel geldt bij historische voorraadopbouw. Bij gedeeltelijke
+afboeking en overige hoeveelheidsconversies blijft de bestaande factorcontrole
+ongewijzigd. Geen geschatte verpakkingsgroottes.
 
 ### Volledige transitieve controle
 De centrale groepsprojectie bezoekt alle bevestigde synoniemranden, ook

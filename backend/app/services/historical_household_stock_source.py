@@ -171,11 +171,10 @@ def _resolve_article_from_line(line: dict, articles: dict, unique_catalog: dict)
 
 
 def _confirmed_group_factors(conn, *, owner, articles, modes, candidates):
-    """Resolve only confirmed edges and verified Catalogus pack contents.
+    """Resolve confirmed groups; conversion is required for partial deduction.
 
-    The existing live synonym auto-consume service is the authority. An
-    incomplete/ambiguous/override-conflicting component retains independent
-    article processing, never speculative cross-product deduction.
+    Incomplete identity or conflicting modes retain independent processing.
+    Full replacement needs no package factor because it removes all old units.
     """
     mapping = {}
     factors = {}
@@ -199,13 +198,16 @@ def _confirmed_group_factors(conn, *, owner, articles, modes, candidates):
             continue
         if len({modes[member] for member in group}) != 1:
             continue
-        verified = _verified_household_package_factors(conn, owner, group)
-        if verified is None:
-            continue
-        _, size_by_article = verified
+        size_by_article = {}
+        if modes[article_id] != AUTO_CONSUME_ALL_EXISTING:
+            verified = _verified_household_package_factors(conn, owner, group)
+            if verified is None:
+                continue
+            _, size_by_article = verified
         for member in group:
             mapping[member] = tuple(group)
-            factors[member] = size_by_article[member]
+            if member in size_by_article:
+                factors[member] = size_by_article[member]
     return mapping, factors
 
 
@@ -315,8 +317,11 @@ def _load_automatic_historical_stock(conn, *, household_id: str,
         conn, owner=owner, articles=articles, modes=modes,
         candidates={p["household_article_id"] for p in purchases},
     )
-    # A variable-weight party has no verified fixed package conversion factor.
-    unsafe_members = {member for aid in weighted_articles for member in groups.get(aid, (aid,))}
+    # Variable-weight parties cannot provide fixed conversion factors.
+    # Full replacement uses native parties and does not convert them.
+    unsafe_members = {member for aid in weighted_articles
+                      if modes[aid] != AUTO_CONSUME_ALL_EXISTING
+                      for member in groups.get(aid, (aid,))}
     groups = {aid: group for aid, group in groups.items() if aid not in unsafe_members}
     package_sizes = {aid: size for aid, size in package_sizes.items() if aid not in unsafe_members}
     result = replay_historical_stock(

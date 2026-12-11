@@ -75,7 +75,8 @@ def replay_historical_stock(
     purchase_date, quantity, receipt_id, line_id, raw_sha.
 
     synonym_groups map article ID -> the same confirmed component tuple,
-    package_sizes specify exact catalog quantity per package for each member.
+    package_sizes specify exact catalog quantity per package when conversion
+    is needed. Full replacement uses native counts without conversion.
     The source loader must deny ambiguous/incompatible groups before calling.
     The replay revalidates group consistency and does not equate names or SKUs.
     """
@@ -140,10 +141,11 @@ def replay_historical_stock(
             if member_modes not in ({AUTO_CONSUME_NONE}, {AUTO_CONSUME_PURCHASED_QUANTITY},
                                     {AUTO_CONSUME_ALL_EXISTING}):
                 raise ValueError("Synoniemgroep bevat afwijkende artikelinstellingen")
-            for member in group:
-                if member not in factors:
-                    raise ValueError("Ontbrekende Catalogusverpakking bij synoniemen")
-                _factor(factors[member])
+            if member_modes != {AUTO_CONSUME_ALL_EXISTING}:
+                for member in group:
+                    if member not in factors:
+                        raise ValueError("Ontbrekende Catalogusverpakking bij synoniemen")
+                    _factor(factors[member])
         group_key = tuple(group)
         grouped[group_key][day][article] += quantity
         # Preserve raw mass solely as source proof for replay fingerprinting.
@@ -196,7 +198,7 @@ def replay_historical_stock(
         sizes = {
             member: (_factor(factors[member]) if len(members) > 1 else Decimal("1"))
             for member in members
-        }
+        } if mode == AUTO_CONSUME_PURCHASED_QUANTITY else {}
         for day in sorted(per_day):
             buying = per_day[day]
             if mode == AUTO_CONSUME_ALL_EXISTING:

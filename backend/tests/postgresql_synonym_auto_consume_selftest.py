@@ -157,9 +157,12 @@ def main():
             ) ON COMMIT DROP
         """))
 
-        # All-existing mode: A purchase consumes old B stock at B's pantry
-        # and old A stock at A's fridge, never stock newly bought at A.
+        # All-existing mode: missing/incompatible Catalogus dimensions do
+        # not block removal of old native stock; partial mode still fails closed.
         seed(conn)
+        conn.execute(text("UPDATE global_products SET size_value=NULL,size_unit=NULL WHERE id='gp-b'"))
+        conn.execute(text("UPDATE global_products SET size_value=400,size_unit='g' WHERE id='gp-c'"))
+        assert plan(conn, article="ha-a", quantity=2, mode="consume_purchased_quantity") is None
         group = plan(conn, article="ha-a", quantity=2,
                      mode="consume_all_existing_before_purchase")
         assert group is not None and group["requested_deduction_quantity"] == 5, group

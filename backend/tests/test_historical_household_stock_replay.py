@@ -144,7 +144,7 @@ def test_unknown_article_mode_and_group_size_fail_closed():
     with pytest.raises(ValueError):
         replay(
             [receipt("2026-11-01", 1, line="x")],
-            {"h-a": RESET, "h-b": RESET},
+            {"h-a": MATCH, "h-b": MATCH},
             {"h-a": ("h-a", "h-b"), "h-b": ("h-a", "h-b")},
             {"h-a": 1},
         )
@@ -331,3 +331,15 @@ def test_two_members_late_history_and_shared_receipt_use_one_household_calendar(
     assert combined["purchase_cadences"]["h-a"] == combined["purchase_cadences"]["h-b"]
     assert combined["purchase_cadences"]["h-a"]["purchase_day_count"] == 5
     assert combined["purchase_cadences"]["h-a"]["average_repurchase_interval_days"] == 4
+
+def test_full_replacement_without_factors_keeps_native_latest_day_quantities():
+    group = {"h-a": ("h-a", "h-b"), "h-b": ("h-a", "h-b")}
+    events = [
+        receipt("2026-11-01", 1, line="old", article="h-a"),
+        receipt("2026-11-10", 2, line="new", article="h-b"),
+        receipt("2026-11-10", 1, line="same-day", article="h-b"),
+    ]
+    events[0]["original_weight"] = "0.616 kg"
+    result = replay(events, {"h-a": RESET, "h-b": RESET}, group)
+    assert result["quantities"] == {"h-a": 0, "h-b": 3}
+    assert replay(list(reversed(events)), {"h-a": RESET, "h-b": RESET}, group) == result
