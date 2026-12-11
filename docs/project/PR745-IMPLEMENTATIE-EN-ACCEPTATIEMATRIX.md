@@ -70,6 +70,26 @@ Aanvulling meetcontract (schema 2): M0 moet naast lege bedrijfstabellen één ca
 
 M0 controleert tevens de werkelijk opgeslagen huishoudstandaarden via de bestaande alleen-lezen configuratie- en onboardingautoriteit: Wat Inhuis, aantallen, locaties uit, bonverwerking/Bijna op/boodschappen aan, alle oude voorraad afboeken bij herhaalaankoop, voorspeltermijn 30 dagen en historische cutover. Afwijkingen blokkeren de schone nulmeting. M4 rapporteert of deze instellingen zijn gewijzigd. Een automatisch geopende volgende winkel met een lege, nog niet voltooide importcheckpoint sluit het AH-meetvenster niet. Geen nieuwe UI-stap of instellingenschrijver.
 
+### Correctie originele AH-PDF (praktijkproef stap 3)
+
+De bestaande connector vroeg `posReceiptPdf { url }` op. De openbare
+historische schema-export van 18 januari 2026 beschrijft `posReceiptPdf:
+PdfResponse` met `pdfBase64: String` (bron:
+https://github.com/gwillem/appie-go/blob/main/doc/graphql-schema-20260118.md).
+De connector vraagt daarom `pdfBase64` op voor dezelfde geauthenticeerde
+bon-ID, valideert de begrensde base64/PDF-bytes en gebruikt de bestaande
+`_sourcePdfDataUrl`-opslagroute. Geen URL-download, nieuwe importautoriteit
+of voorraadmutatie. Oude diagnostiekcodes blijven leesbaar; nieuwe
+HTTP-/documentfoutcodes zijn begrensd en bevatten geen providertekst.
+
+De eerder gemeten `query_failed` bewijst alleen dat de oorspronkelijke
+PDF-query faalde; de concrete actuele AH-response is niet beschikbaar.
+Het historische schema is extern contractbewijs, geen live bevestiging.
+De bestaande persoonlijke PDF-backfill blijft de herstelroute voor bekende
+bonnen zonder herimport. Een succesvolle echte AH-PDF-ophaalactie en
+duurzame opslag voor de vier ontbrekende bonnen moeten in de volgende
+praktijkproef worden vastgesteld. Geen gereconstrueerde PDF als bronbewijs.
+
 ## Gates
 
 Scope en resterende beslispunten sluiten; patchversie en versiesync definitief; normale/preflightchecks groen; Ready conform regels; F7 Full uitsluitend op definitieve kandidaat. Geen merge zonder expliciete PO-GO voor PR en SHA; geen release/deployment zonder eigen GO.

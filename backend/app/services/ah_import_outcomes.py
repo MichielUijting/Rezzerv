@@ -28,6 +28,10 @@ _PDF_RETRIEVAL_CODES = frozenset({
     "document_unavailable", "document_url_missing", "url_rejected",
     "download_http_rejected", "download_media_rejected", "download_size_rejected",
     "download_content_rejected", "download_failed",
+    # Retain historical URL/download codes for existing stored outcomes.
+    "document_base64_missing", "document_size_rejected", "document_content_rejected",
+    "query_http_bad_request", "query_http_auth_rejected", "query_http_rate_limited",
+    "query_http_server_error", "query_http_rejected",
 })
 _SOURCE_DIAGNOSTIC_CODES = _SOURCE_DIAGNOSTIC_CODES | frozenset(
     "pdf_retrieval_" + code for code in _PDF_RETRIEVAL_CODES

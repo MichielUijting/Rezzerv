@@ -249,3 +249,18 @@ def test_backfill_transport_observation_survives_backfill_only_save():
     assert outcome["source_diagnostics"] == [{"code": "backfill_pdf_retrieval_query_graphql_rejected", "count": 1}]
     assert outcome["source_pdf_backfill"]["unavailable"] == 1
     assert outcome["reasons"] == []
+
+
+def test_base64_pdf_transport_reasons_are_retained_without_raw_response():
+    from app.services.ah_import_outcomes import _reasons
+    observations = ["query_http_bad_request", "query_http_auth_rejected",
+                    "query_http_rate_limited", "query_http_server_error",
+                    "query_http_rejected", "document_base64_missing",
+                    "document_size_rejected", "document_content_rejected", "private-response"]
+    result = {"receipts": [{"pdf_retrieval_observation": code} for code in observations],
+              "source_pdf_backfill_observations": {code: 1 for code in observations}}
+    codes = _reasons(result, None)
+    for code in observations[:-1]:
+        assert codes["pdf_retrieval_" + code] == 1
+        assert codes["backfill_pdf_retrieval_" + code] == 1
+    assert not any("private-response" in code for code in codes)

@@ -392,47 +392,92 @@ def test_ah_return_payment_is_retained_and_requires_review_without_stock_line():
 
 
 def test_ah_original_pdf_is_requested_for_same_receipt_and_kept_separate():
+    import base64
     import json
     pdf = b"%PDF-1.4\nsynthetic source\n%%EOF\n"
     requests = []
     def handler(request):
         requests.append(request)
-        if request.method == "GET":
-            assert request.url.host == "documents.ah.nl"
-            assert "authorization" not in request.headers
-            assert "cookie" not in request.headers
-            return httpx.Response(200, headers={"Content-Type": "application/pdf"}, content=pdf)
+        assert request.method == "POST"
+        assert request.url.host == "api.ah.nl"
         payload = json.loads(request.content)
         assert request.headers["authorization"] == "Bearer synthetic-access"
         assert payload["variables"] == {"id": "synthetic-pdf"}
         if "posReceiptPdf" in payload["query"]:
-            assert "posReceiptPdf(id: $id) { url }" in payload["query"]
-            return httpx.Response(200, json={"data": {"posReceiptPdf": {"url": "https://documents.ah.nl/test.pdf"}}})
+            assert "posReceiptPdf(id: $id) { pdfBase64 }" in payload["query"]
+            return httpx.Response(200, json={"data": {"posReceiptPdf": {"pdfBase64": base64.b64encode(pdf).decode("ascii")}}})
         return httpx.Response(200, json={"data": {"posReceiptDetails": {"id": "synthetic-pdf", "products": [{"name": "Synthetic item", "quantity": 1, "amount": {"amount": 2}}]}}})
     client = AHReceiptClient(http_client=httpx.Client(transport=httpx.MockTransport(handler)))
     _, envelope = client.get_receipt_envelope(AHAccountSession("synthetic-access", "synthetic-refresh"), AHReceiptSummary("synthetic-pdf", "2026-01-01T10:00:00", 2))
-    assert len(requests) == 3
+    assert len(requests) == 2
     from app.services.retailer_receipt_import_service import _sanitize_envelope_and_snapshot
     sanitized, document = _sanitize_envelope_and_snapshot(envelope)
     assert document == pdf
     assert "_sourcePdfDataUrl" not in sanitized.receipt
-    assert "documents.ah.nl" not in repr(sanitized.receipt)
+    assert base64.b64encode(pdf).decode("ascii") not in repr(sanitized.receipt)
     assert len(sanitized.receipt["products"]) == 1
 
 
-def test_ah_pdf_url_rejects_untrusted_hosts_and_redirects():
-    from app.integrations.retailer_accounts.ah import _allowed_pdf_download_url
-    for value in (None, "http://documents.ah.nl/a.pdf", "https://ah.nl.evil.test/a.pdf",
-                  "https://127.0.0.1/a.pdf", "https://user:pass@ah.nl/a.pdf",
-                  "https://documents.ah.nl:8443/a.pdf", "https://documents.ah.nl/a.pdf#x"):
-        assert _allowed_pdf_download_url(value) is None
-    seen = []
+def test_ah_pdf_never_fetches_a_returned_url():
+    import json
+    requests = []
+
     def handler(request):
-        seen.append(str(request.url))
-        return httpx.Response(302, headers={"Location": "https://127.0.0.1/private"})
-    client = AHReceiptClient(http_client=httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=True))
-    assert client._download_receipt_pdf("https://documents.ah.nl/a.pdf") is None
-    assert seen == ["https://documents.ah.nl/a.pdf"]
+        requests.append(request)
+        assert request.method == "POST"
+        assert "pdfBase64" in json.loads(request.content)["query"]
+        return httpx.Response(200, json={"data": {"posReceiptPdf": {
+            "url": "https://127.0.0.1/private",
+        }}})
+
+    client = AHReceiptClient(http_client=httpx.Client(transport=httpx.MockTransport(handler)))
+    session = AHAccountSession("synthetic-access", "synthetic-refresh")
+    assert client.get_original_receipt_pdf_observation(session, "synthetic") == (
+        None, "document_base64_missing",
+    )
+    assert len(requests) == 1
+
+
+@pytest.mark.parametrize("value,expected", [
+    (None, "document_base64_missing"),
+    ("", "document_base64_missing"),
+    (42, "query_shape_unverified"),
+    ("not!base64", "document_content_rejected"),
+    ("bm90IGEgcGRm", "document_content_rejected"),
+    ("JVBERi0xLjQK", "document_content_rejected"),
+])
+def test_ah_pdf_base64_validation(value, expected):
+    from app.integrations.retailer_accounts.ah import _decode_original_pdf
+    assert _decode_original_pdf(value) == (None, expected)
+
+
+def test_ah_pdf_rejects_oversize_encoded_and_decoded_payload(monkeypatch):
+    import base64
+    from app.integrations.retailer_accounts import ah
+    monkeypatch.setattr(ah, "_MAX_RECEIPT_PDF_BYTES", 13)
+    # 16 bytes exceed the encoded cap; 14 bytes fit the encoded cap but
+    # exceed the decoded cap (base64 padding rounds to a multiple of four).
+    for value in (b"x" * 16, b"x" * 14):
+        assert ah._decode_original_pdf(base64.b64encode(value).decode("ascii")) == (
+            None, "document_size_rejected",
+        )
+
+
+@pytest.mark.parametrize("status,expected", [
+    (400, "query_http_bad_request"),
+    (401, "query_http_auth_rejected"),
+    (403, "query_http_auth_rejected"),
+    (429, "query_http_rate_limited"),
+    (503, "query_http_server_error"),
+    (404, "query_http_rejected"),
+])
+def test_ah_pdf_http_failures_are_distinguished_without_provider_details(status, expected):
+    def handler(request):
+        return httpx.Response(status, json={"error": "private provider detail"})
+
+    client = AHReceiptClient(http_client=httpx.Client(transport=httpx.MockTransport(handler)))
+    session = AHAccountSession("synthetic-access", "synthetic-refresh")
+    assert client.get_original_receipt_pdf_observation(session, "synthetic") == (None, expected)
 
 
 def test_ah_pdf_failure_does_not_discard_usable_receipt():
@@ -470,15 +515,13 @@ def test_ah_null_products_compares_basic_query_and_original_pdf_without_inventin
     calls = []
     def handler(request):
         calls.append(request)
-        if request.method == "GET":
-            assert "authorization" not in request.headers
-            return httpx.Response(200, headers={"Content-Type": "application/pdf"},
-                                  content=b"%PDF-1.4\n%%EOF\n")
+        assert request.method == "POST"
         body = json.loads(request.content)
         assert body["variables"] == {"id": "synthetic"}
         assert request.headers["authorization"] == "Bearer synthetic-access"
         if "posReceiptPdf" in body["query"]:
-            return httpx.Response(200, json={"data":{"posReceiptPdf":{"url":"https://documents.ah.nl/test.pdf"}}})
+            return httpx.Response(200, json={"data":{"posReceiptPdf":{
+                "pdfBase64": base64.b64encode(b"%PDF-1.4\n%%EOF\n").decode("ascii")}}})
         products = [{"name":"Synthetic", "quantity":1, "amount":{"amount":2}}] if "FetchReceiptBasic" in body["query"] else None
         return httpx.Response(200, json={"data":{"posReceiptDetails":{"id":"synthetic","memberId":"synthetic-member",
             "products":products,"payments":[{"amount":{"amount":2}}]}}})
@@ -491,7 +534,7 @@ def test_ah_null_products_compares_basic_query_and_original_pdf_without_inventin
     assert diagnostic["basic_query_status"] == "basic_query_has_products"
     assert diagnostic["original_pdf_available"] is True
     assert envelope.receipt["_sourcePdfDataUrl"].startswith("data:application/pdf;base64,")
-    assert len(calls) == 4
+    assert len(calls) == 3
 
 
 def test_ah_explicit_member_conflict_rejects_receipt_before_pdf_or_probe():
@@ -554,8 +597,9 @@ def test_ah_net_discount_needs_subtotal_evidence_and_consistent_discount_details
     ({"errors": [{"message": "private provider detail"}]}, "query_graphql_rejected"),
     ({"data": {}}, "query_shape_unverified"),
     ({"data": {"posReceiptPdf": None}}, "document_unavailable"),
-    ({"data": {"posReceiptPdf": {}}}, "document_url_missing"),
-    ({"data": {"posReceiptPdf": {"url": "https://untrusted.invalid/private"}}}, "url_rejected"),
+    ({"data": {"posReceiptPdf": {}}}, "document_base64_missing"),
+    ({"data": {"posReceiptPdf": {"url": "https://untrusted.invalid/private"}}}, "document_base64_missing"),
+    ({"data": {"posReceiptPdf": {"pdfBase64": "private-invalid-data!"}}}, "document_content_rejected"),
 ])
 def test_ah_pdf_retrieval_observations_do_not_expose_provider_details(response, expected):
     def handler(request):

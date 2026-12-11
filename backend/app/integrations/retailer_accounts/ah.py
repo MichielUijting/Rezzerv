@@ -9,6 +9,7 @@ The upstream AH API is undocumented and may change without notice.
 from __future__ import annotations
 
 import base64
+import binascii
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -73,25 +74,29 @@ _RECEIPT_BASIC_DETAILS_QUERY = """query FetchReceiptBasic($id: String!) {
 
 
 _RECEIPT_PDF_QUERY = """query FetchReceiptPdf($id: String!) {
-  posReceiptPdf(id: $id) { url }
+  posReceiptPdf(id: $id) { pdfBase64 }
 }"""
 _MAX_RECEIPT_PDF_BYTES = 8 * 1024 * 1024
 
 
-def _allowed_pdf_download_url(value: Any) -> httpx.URL | None:
-    if not isinstance(value, str) or len(value) > 8192:
-        return None
+def _decode_original_pdf(value: Any) -> tuple[str | None, str]:
+    # AH PdfResponse contains raw base64, not a document URL. Validate before
+    # forwarding bytes into the existing canonical source-PDF storage path.
+    if value is None or value == "":
+        return None, "document_base64_missing"
+    if not isinstance(value, str):
+        return None, "query_shape_unverified"
+    if len(value) > 4 * ((_MAX_RECEIPT_PDF_BYTES + 2) // 3):
+        return None, "document_size_rejected"
     try:
-        url = httpx.URL(value)
-        host = url.host.lower()
-        # Only the retailer's HTTPS domain is admitted. No guessed cloud
-        # storage host, IP literal, alternate port, credentials or redirect.
-        if (url.scheme != "https" or not (host == "ah.nl" or host.endswith(".ah.nl"))
-                or url.port not in (None, 443) or url.username or url.password or url.fragment):
-            return None
-        return url
-    except (httpx.InvalidURL, ValueError):
-        return None
+        pdf = base64.b64decode(value, validate=True)
+    except (ValueError, binascii.Error):
+        return None, "document_content_rejected"
+    if len(pdf) > _MAX_RECEIPT_PDF_BYTES:
+        return None, "document_size_rejected"
+    if not pdf.startswith(b"%PDF-") or not pdf.rstrip().endswith(b"%%EOF"):
+        return None, "document_content_rejected"
+    return "data:application/pdf;base64," + base64.b64encode(pdf).decode("ascii"), "retrieved"
 
 
 @dataclass(frozen=True)
@@ -183,38 +188,6 @@ class AHReceiptClient:
         if not isinstance(data, dict):
             raise ValueError("AH API gaf geen geldig object terug")
         return data
-
-    def _download_receipt_pdf(self, value: Any) -> str | None:
-        document, _ = self._download_receipt_pdf_observation(value)
-        return document
-
-    def _download_receipt_pdf_observation(self, value: Any) -> tuple[str | None, str]:
-        url = _allowed_pdf_download_url(value)
-        if url is None:
-            return None, "url_rejected"
-        # The provider returns a document URL, not a base64 scalar. Build the
-        # request without inherited cookies or bearer credentials; do not
-        # follow redirects or persist the URL. Bound the decoded response.
-        request = httpx.Request("GET", url, headers={"Accept": "application/pdf"})
-        response = self._client.send(request, stream=True, auth=None, follow_redirects=False)
-        try:
-            if response.status_code != 200:
-                return None, "download_http_rejected"
-            if response.headers.get("content-type", "").split(";")[0].strip().lower() not in {
-                "application/pdf", "application/octet-stream",
-            }:
-                return None, "download_media_rejected"
-            chunks = bytearray()
-            for chunk in response.iter_bytes(chunk_size=65536):
-                if len(chunks) + len(chunk) > _MAX_RECEIPT_PDF_BYTES:
-                    return None, "download_size_rejected"
-                chunks.extend(chunk)
-            pdf = bytes(chunks)
-            if not pdf.startswith(b"%PDF-") or not pdf.rstrip().endswith(b"%%EOF"):
-                return None, "download_content_rejected"
-            return "data:application/pdf;base64," + base64.b64encode(pdf).decode("ascii"), "retrieved"
-        finally:
-            response.close()
 
     @staticmethod
     def _session_from_token_payload(payload: dict[str, Any]) -> AHAccountSession:
@@ -325,6 +298,17 @@ class AHReceiptClient:
                 "/graphql", {"query": _RECEIPT_PDF_QUERY, "variables": {"id": receipt_id}},
                 access_token=session.access_token,
             )
+        except httpx.HTTPStatusError as exc:
+            status = exc.response.status_code
+            if status == 400:
+                return None, "query_http_bad_request"
+            if status in (401, 403):
+                return None, "query_http_auth_rejected"
+            if status == 429:
+                return None, "query_http_rate_limited"
+            if 500 <= status < 600:
+                return None, "query_http_server_error"
+            return None, "query_http_rejected"
         except (httpx.HTTPError, httpx.InvalidURL, ValueError):
             return None, "query_failed"
         if response.get("errors"):
@@ -337,12 +321,7 @@ class AHReceiptClient:
             return None, "document_unavailable"
         if not isinstance(document, dict):
             return None, "query_shape_unverified"
-        if not document.get("url"):
-            return None, "document_url_missing"
-        try:
-            return self._download_receipt_pdf_observation(document["url"])
-        except (httpx.HTTPError, httpx.InvalidURL, ValueError):
-            return None, "download_failed"
+        return _decode_original_pdf(document.get("pdfBase64"))
 
     def get_receipt_envelope(
         self,
