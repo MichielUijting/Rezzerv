@@ -373,3 +373,110 @@ def test_unproven_stock_evidence_preserves_counts_and_distinct_blockers():
                row["baseline_reasons"] == [] for row in result)
     assert "private" not in repr(result)
     assert unproven_stock_evidence([]) == []
+
+
+def _lidl_source_fixture():
+    import hashlib
+    import json
+    from app.integrations.retailer_receipts import RetailerReceiptEnvelope, normalize_retailer_receipt
+    from app.integrations.receipt_scanners.normalizer import canonical_to_receipt_parse_result
+
+    raw = json.dumps({
+        "provider": "lidl", "external_receipt_id": "synthetic",
+        "receipt": {"purchaseAt": "2026-01-01T10:00:00", "totalAmount": "4.98",
+                    "items": [{"name": "Appels 2 x 2,49 4,98 A",
+                               "quantity": 2, "unit": "stuk",
+                               "unitPrice": "2.49", "lineTotal": "4.98"}]},
+    }).encode()
+    sha = hashlib.sha256(raw).hexdigest()
+    parsed = canonical_to_receipt_parse_result(normalize_retailer_receipt(
+        RetailerReceiptEnvelope.model_validate_json(raw), scan_id="synthetic",
+        document_sha256=sha,
+    ))
+    row = {"sha256_hash": sha, "total_amount": parsed.total_amount,
+           "discount_total": parsed.discount_total}
+    assert len(parsed.lines) == 1
+    stored = {**parsed.lines[0], "corrected_raw_label": "Appels"}
+    assert stored["raw_label"] == "Appels 2 x 2,49 4,98 A"
+    assert stored["normalized_label"] == "Appels"
+    return raw, row, stored
+
+
+def test_lidl_label_only_source_value_can_be_proven_not_authorship():
+    from app.maintenance.clean_household_import_quality import compare_source
+    raw, row, stored = _lidl_source_fixture()
+    result = compare_source(raw, row, [stored], "lidl")
+    evidence = result["correction_fields"]
+    assert evidence["lidl_label_only_value_verified_against_retained_source"] == 1, result
+    assert evidence["correction_values_not_proven"] == 0
+    assert evidence["correction_origin_proven"] is False
+    assert "correction_fields_present_origin_unverified" not in result["reasons"]
+    assert result["differences"] == []
+    assert result["status"] == "conditional_match", result
+    assert result["independent_original_document_proven"] is False
+
+
+@pytest.mark.parametrize("changes", [
+    {"raw_label": "Appels 2 x 2,50 5,00 A"},
+    {"corrected_raw_label": "Appels biologisch"},
+    {"corrected_quantity": 3},
+    {"corrected_unit": "kg"},
+    {"corrected_line_total": 5},
+    {"quantity": 3},
+    {"unit_price": 2.50},
+    {"line_total": 5},
+    {"unit": "kg"},
+    {"line_role": "financial", "inventory_eligible": False},
+    {"normalized_label": "Appels biologisch"},
+    {"discount_amount": 1},
+])
+def test_lidl_changed_source_facts_or_other_corrections_remain_unproven(changes):
+    from app.maintenance.clean_household_import_quality import compare_source
+    raw, row, stored = _lidl_source_fixture()
+    result = compare_source(raw, row, [{**stored, **changes}], "lidl")
+    assert result["correction_fields"]["lidl_label_only_value_verified_against_retained_source"] == 0, result
+    assert result["correction_fields"]["correction_values_not_proven"] == 1
+    assert result["correction_fields"]["correction_origin_proven"] is False
+    assert "correction_fields_present_origin_unverified" in result["reasons"]
+    assert result["status"] != "conditional_match"
+
+
+def test_lidl_source_occurrences_cannot_be_reused_for_duplicate_corrections():
+    from app.maintenance.clean_household_import_quality import compare_source
+    raw, row, stored = _lidl_source_fixture()
+    result = compare_source(raw, row, [stored, dict(stored)], "lidl")
+    assert result["correction_fields"]["lidl_label_only_value_verified_against_retained_source"] == 0
+    assert result["correction_fields"]["correction_values_not_proven"] == 2
+    assert "product_facts" in result["differences"]
+    assert result["status"] == "review_difference"
+    # Deleted rows never consume a source occurrence or prove a correction.
+    result = compare_source(raw, row, [stored, dict(stored, is_deleted=True)], "lidl")
+    assert result["correction_fields"]["lidl_label_only_value_verified_against_retained_source"] == 1
+
+
+def test_lidl_label_proof_requires_verified_source_hash_and_matching_suffix():
+    from app.maintenance.clean_household_import_quality import compare_source, correction_field_evidence
+    raw, row, stored = _lidl_source_fixture()
+    assert compare_source(raw, {**row, "sha256_hash": "wrong"}, [stored], "lidl") == {
+        "status": "not_proven", "reasons": ["source_hash_mismatch"],
+    }
+    result = correction_field_evidence([stored], "lidl")
+    assert result["lidl_label_only_value_verified_against_retained_source"] == 0
+    assert result["correction_values_not_proven"] == 1
+    # Even identical stored/replayed facts cannot prove an inconsistent tail.
+    invalid = {**stored, "unit_price": 2.50}
+    result = correction_field_evidence([invalid], "lidl", source_lines=[invalid])
+    assert result["lidl_label_only_value_verified_against_retained_source"] == 0
+
+
+def test_lidl_financial_label_proof_never_promotes_a_deposit_to_stock():
+    from app.maintenance.clean_household_import_quality import correction_field_evidence
+    original = {"raw_label": "Statiegeld 0,25 A", "normalized_label": "Statiegeld",
+                "quantity": 1, "unit_price": 0.25, "line_total": 0.25,
+                "line_type": "deposit"}
+    stored = {**original, "line_role": "financial", "inventory_eligible": False,
+              "corrected_raw_label": "Statiegeld"}
+    evidence = correction_field_evidence([stored], "lidl", source_lines=[original])
+    assert evidence["lidl_label_only_value_verified_against_retained_source"] == 1
+    assert evidence["correction_origin_proven"] is False
+    assert stored["inventory_eligible"] is False

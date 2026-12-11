@@ -175,20 +175,51 @@ def compare(previous, current):
     }
 
 
-def correction_field_evidence(lines, provider):
+def _lidl_source_line_key(line):
+    """Match original source facts, never a household or Catalogus identity."""
+    from app.maintenance.ah_pdf_comparison import _label, _number
+    from app.receipt_ingestion.receipt_line_semantics import derive_receipt_line_semantics
+
+    semantics = derive_receipt_line_semantics(line)
+    raw = str(line.get("raw_label") or "")
+    label = _label(line.get("normalized_label") or line.get("raw_label"))
+    if not raw or not label or semantics["line_role"] not in {"product", "financial", "loyalty"}:
+        return None
+    values = tuple(_number(line.get(field)) for field in (
+        "quantity", "unit_price", "line_total", "discount_amount",
+    ))
+    if values[2] is None or (semantics["line_role"] == "product"
+                              and (values[0] is None or values[1] is None)):
+        return None
+    return (raw, label, semantics["line_role"], semantics["inventory_eligible"],
+            _label(line.get("unit")), *values)
+
+
+def correction_field_evidence(lines, provider, *, source_lines=None):
     """Describe populated fields without inventing their provenance.
 
     Historical Lidl normalization itself may write corrected_raw_label.
     A matching derived label is consistent with that operation, not proof
-    that it ran or that no person edited the line. Never clear a review flag
-    merely on the basis of this observation.
+    that it ran or that no person edited the line. A hash-verified replay
+    can additionally prove the *value* of a label-only correction, without
+    proving its historical author. Never change a stored review flag.
     """
     from app.integrations.retailer_receipts.normalizer import clean_lidl_transaction_label
+    from app.maintenance.ah_pdf_comparison import _label, _number
+
+    lines = list(lines)
+    source_counts = Counter()
+    stored_counts = Counter()
+    if provider == "lidl" and source_lines is not None:
+        source_counts = Counter(_lidl_source_line_key(line) for line in source_lines)
+        stored_counts = Counter(_lidl_source_line_key(line) for line in lines
+                                if not line.get("is_deleted"))
 
     fields = ("corrected_raw_label", "corrected_quantity", "corrected_unit", "corrected_line_total")
     counts = dict.fromkeys(fields, 0)
     populated_lines = 0
     lidl_label_consistent = 0
+    lidl_label_source_verified = 0
     other_populated_lines = 0
     for line in lines:
         if line.get("is_deleted"):
@@ -204,6 +235,21 @@ def correction_field_evidence(lines, provider):
             normalized, _, _, _ = clean_lidl_transaction_label(raw)
             if normalized and normalized != raw and line["corrected_raw_label"] == normalized:
                 lidl_label_consistent += 1
+                # A plausible suffix alone is not source proof. Require the
+                # same raw text, normalized description, structured role,
+                # unit and original numeric facts, with sufficient source
+                # occurrences for ALL active copies of that original key.
+                key = _lidl_source_line_key(line)
+                verified_name, _, _, suffix_total = clean_lidl_transaction_label(
+                    raw, quantity=_number(line.get("quantity")),
+                    unit_price=_number(line.get("unit_price")),
+                    line_total=_number(line.get("line_total")),
+                )
+                if (key is not None and suffix_total is not None
+                        and verified_name == line["corrected_raw_label"]
+                        and _label(verified_name) == key[1]
+                        and 0 < stored_counts[key] <= source_counts[key]):
+                    lidl_label_source_verified += 1
                 continue
         other_populated_lines += 1
     return {
@@ -211,6 +257,8 @@ def correction_field_evidence(lines, provider):
         "field_counts": counts,
         "lidl_label_only_consistent_with_historical_normalization": lidl_label_consistent,
         "other_populated_lines": other_populated_lines,
+        "lidl_label_only_value_verified_against_retained_source": lidl_label_source_verified,
+        "correction_values_not_proven": populated_lines - lidl_label_source_verified,
         "correction_origin_proven": False,
     }
 
@@ -261,9 +309,14 @@ def compare_source(raw, row, stored_lines, provider):
                            if line.line_type == kind and line.line_total is not None), Decimal("0")))
             for kind in sorted(component_counts)
         }
-        corrections = correction_field_evidence(active, provider)
-        if corrections["populated_lines"]:
+        corrections = correction_field_evidence(active, provider, source_lines=parsed.lines)
+        if corrections["correction_values_not_proven"]:
             missing.append("correction_fields_present_origin_unverified")
+        # A source-equivalent label-only correction cannot change the
+        # financial reconciliation. Keep authorship separately unproven,
+        # even if every corrected value matches the retained source.
+        # All existing source completeness, differences and review gates
+        # remain in force; this is never independent original-document proof.
         return {"status":"review_difference" if differences else
                 "not_proven" if missing else "conditional_match",
                 "differences":differences,"reasons":missing,

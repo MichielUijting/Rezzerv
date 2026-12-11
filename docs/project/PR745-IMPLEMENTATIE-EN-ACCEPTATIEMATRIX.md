@@ -143,6 +143,37 @@ PostgreSQL-auditfixture toetsen dit. De gezamenlijke praktijkproef moet
 vaststellen hoeveel van de zeven nog onbewezen zijn; geen correctie op
 werkelijke voorraad zonder individueel bewezen afwijking (27A/28A).
 
+### Bewijs Lidl-naamnormalisatie (praktijkproef stap 6)
+
+De praktijkmeting van 11 december toont 314 ingevulde naamcorrecties op
+32 Lidl-bonnen. Alle 314 zijn consistent met de bestaande technische
+transactiestaartherkenning, zonder andere ingevulde correctievelden.
+Dat is geen bewijs wie de correctie destijds heeft opgeslagen.
+
+De bestaande read-only bronvergelijking gebruikte al een SHA256-gecontroleerde
+retailer-envelop, maar de correctiecontrole keek alleen naar opgeslagen
+bontekst. Zij vergelijkt nu ook de oorspronkelijke tekst, genormaliseerde
+omschrijving, canonieke regelrol, voorraadgerechtigdheid, eenheid, aantal,
+prijs, bedrag en korting met de herhaalde canonieke bronwaarneming.
+De oorspronkelijke prijs-/hoeveelheidsstaart moet met de opgeslagen
+transactiegegevens overeenstemmen. Bronmultipliciteit voorkomt dat één
+bronregel meerdere opgeslagen regels ten onrechte legitimeert.
+Onbekende bronnen, afwijkende waarden en andere correctievelden blijven
+onbewezen. Een bronconforme naamcorrectie wijzigt geen financiële feiten;
+alleen wanneer alle overige bestaande bron- en financiële controles
+slagen kan de uitkomst conditioneel aansluiten. Het veld
+`correction_origin_proven` blijft false: historische auteursherkomst is
+niet met terugwerkende kracht bewijsbaar. De onafhankelijke originele
+documentcontrole blijft eveneens onveranderd.
+
+Geen productie-importcode, historische naamwriter, oorspronkelijke bon,
+handmatige correctie, artikelidentiteit, financiële gegevens of voorraad
+wordt gewijzigd. De bestaande praktijkmeting vermeldt afzonderlijk het
+aantal bronconforme correctiewaarden en het resterende onbewezen aantal.
+De gezamenlijke praktijkproef moet aantonen hoeveel van de 314 waarden
+daadwerkelijk bronconform zijn. Een groene synthetische test vervangt
+deze praktijkwaarneming niet.
+
 ## Gates
 
 Scope en resterende beslispunten sluiten; patchversie en versiesync definitief; normale/preflightchecks groen; Ready conform regels; F7 Full uitsluitend op definitieve kandidaat. Geen merge zonder expliciete PO-GO voor PR en SHA; geen release/deployment zonder eigen GO.
