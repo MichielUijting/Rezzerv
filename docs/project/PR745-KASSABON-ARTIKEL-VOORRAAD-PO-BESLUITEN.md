@@ -130,3 +130,22 @@ de onafhankelijke controle rekent voor volledige vervanging de laatste
 productdag per huishoudartikel na en blijft bij ontbrekend bewijs fail-closed.
 Dit preciseert besluit 7B; andere hoeveelheidsconversies (o.a. Bijna op)
 worden niet versoepeld.
+
+### PO-besluit 11 december 2026 — AH prijs en inbegrepen verpakkingsheffing (3A/3B)
+
+- 3A: ontbrekende stuksprijs bij een bewezen positief geheel aankoopantal en
+  betrouwbaar regelbedrag afleiden als regelbedrag gedeeld door aantal,
+  uitsluitend bij exacte representatie binnen bestaande prijsnauwkeurigheid.
+  Geen afleiding bij gewicht, onzekere eenheid, ontbrekend aantal, conflicterende
+  prijs- of kortingsinformatie. Een aangeleverde prijs blijft leidend. De
+  originele bron blijft ongewijzigd; een afgeleide prijs is geen afzonderlijke
+  bronobservatie of bewijs van de schapprijs.
+- 3B: AH `packageTax.name = INCL.HEF.SUP` is expliciet inbegrepen in het
+  artikelbedrag. Behoud deze per-artikelinformatie in de onveranderde digitale
+  bron; maak geen tweede verschuldigde financiële bonregel aan. Afzonderlijke
+  heffingen, statiegeld, koopzegels en kortingen behouden hun bestaande
+  verwerking en controles. Geen afleiding van de betekenis uit een sluitende
+  som alleen. Onbekende/conflicterende feiten blijven controleerbaar.
+- De onafhankelijke vergelijking met de originele PDF (3C) blijft een apart
+  bewijsdoel. Geen statusversoepeling, schemawijziging, historische automatische
+  reparatie, productiehandeling of echte praktijkbondata in de repository.

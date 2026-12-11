@@ -36,6 +36,7 @@ from app.integrations.retailer_receipts.contracts import RetailerReceiptEnvelope
 from app.receipt_ingestion.line_classifier import receipt_financial_candidate_line_type
 from app.receipt_ingestion.receipt_line_semantics import AH_TOTAL_COMPONENT_LINE_TYPES
 from app.receipt_ingestion.weight_detail import parse_weight_detail, confirmed_weight_continuation
+from app.services.receipt_weight_party import COUNT_UNITS
 
 _PROVIDER_NAMES = {
     "ah": "Albert Heijn",
@@ -317,6 +318,38 @@ def _line_type(item: dict[str, Any]) -> str:
     return "product"
 
 
+def _ah_derived_count_unit_price(item, quantity, line_total):
+    """Derive a per-purchased-unit line price, never a weight or shelf price.
+
+    Use the original count, before any compatibility default. Do not invent a
+    price for ambiguous line discounts, weighted goods, or a non-exact ratio.
+    The immutable retailer envelope retains the original absent price.
+    """
+    if (quantity is None or not 0 < quantity <= 10000
+            or quantity != quantity.to_integral_value()
+            or line_total is None or line_total < 0
+            or item.get("weight") is not None
+            or str(_first(item, "unit", "unitOfMeasure", "uom") or "").strip().lower() not in COUNT_UNITS):
+        return None
+    discount = _first(item, "discount_amount", "discountAmount", "discount", "priceDiscount")
+    if discount is not None and _decimal(discount) != 0:
+        return None
+    gross = _first(item, "gross_amount", "grossAmount", "originalAmount")
+    if gross is not None and _decimal(gross) != line_total:
+        return None
+    try:
+        # The persisted unit-price boundary supports four decimal places.
+        price = (line_total / quantity).quantize(Decimal("0.0001"))
+        return price if price * quantity == line_total else None
+    except ArithmeticError:
+        return None
+
+
+def _ah_package_tax_is_included(component):
+    """AH explicitly reports an INCLUDED SUP levy in this structured field."""
+    return isinstance(component, dict) and str(component.get("name") or "").strip().upper() == "INCL.HEF.SUP"
+
+
 def _normalize_line(item: dict[str, Any], index: int, *, provider: str = "", pdf_fallback: bool = False) -> ReceiptLineV1:
     product = _mapping(_first(item, "product", "article", "item"))
     label = (
@@ -326,11 +359,18 @@ def _normalize_line(item: dict[str, Any], index: int, *, provider: str = "", pdf
     )
     original_label = str(label).strip()
     quantity = _decimal(_first(item, "quantity", "count", "qty", "units"))
-    unit_price = _decimal(_first(item, "unit_price", "unitPrice", "currentUnitPrice", "pricePerUnit"))
+    price_observation = _first(item, "unit_price", "unitPrice", "currentUnitPrice", "pricePerUnit")
+    nested_price_observation = _first(product, "unitPrice", "price")
+    unit_price = _decimal(price_observation)
     if unit_price is None:
-        unit_price = _decimal(_first(product, "unitPrice", "price"))
+        unit_price = _decimal(nested_price_observation)
 
     line_total = _decimal(_first(item, "line_total", "lineTotal", "totalPrice", "total", "amount", "finalPrice"))
+    derived_ah_price = False
+    if (provider == "ah" and not pdf_fallback and _line_type(item) == "product"
+            and price_observation is None and nested_price_observation is None):
+        unit_price = _ah_derived_count_unit_price(item, quantity, line_total)
+        derived_ah_price = unit_price is not None
     if provider == "lidl":
         original = str(label).strip()
         clean, count, embedded_unit, embedded_total = clean_lidl_transaction_label(
@@ -404,7 +444,8 @@ def _normalize_line(item: dict[str, Any], index: int, *, provider: str = "", pdf
         confidence=LineConfidenceV1(
             description=1.0,
             quantity=1.0,
-            unit_price=1.0 if unit_price is not None else None,
+            # A calculated price is not an explicit scanner price observation.
+            unit_price=1.0 if unit_price is not None and not derived_ah_price else None,
             line_total=1.0 if line_total is not None else None,
             identifier=1.0 if identifiers is not None else None,
         ),
@@ -488,6 +529,11 @@ def normalize_retailer_receipt(
                     amount = _decimal(item[key])
                     if amount is None:
                         ah_financial_conflicts.append(key)
+                    elif key == "packageTax" and _ah_package_tax_is_included(item[key]):
+                        # The structured source explicitly says INCLUDED. Keep
+                        # the original per-product metadata in the retained
+                        # envelope; do not create a second payable fee row.
+                        continue
                     elif amount != 0:
                         components.append(amount)
                 explicit = [item for item in raw_lines if _line_type(item) == kind]
