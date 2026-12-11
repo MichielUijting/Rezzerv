@@ -92,7 +92,10 @@ def begin_lidl_browser_import(engine: Engine, household_id: str) -> dict:
         # Never transmit the household's complete receipt list to the retailer.
         known = {}
         if previous is not None and not previous.get("scan_complete"):
-            known = known_lidl_receipts(conn, household_id, limit=MAX_RECEIPTS)
+            known = known_lidl_receipts(
+                conn, household_id, user_id=None, limit=MAX_RECEIPTS,
+                legacy_household=True,
+            )
         state = {"run_id": run_id, "from_date": start.isoformat(),
                  "to_date": end.isoformat(), "scan_complete": False, "queue_ids": []}
         conn.execute(text("""

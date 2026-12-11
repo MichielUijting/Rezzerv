@@ -318,10 +318,13 @@ def confirm_known_lidl_browser_receipt(
     authorization: Optional[str] = Header(None),
     x_inhuis_expected_user: str | None = Header(default=None),
     x_inhuis_expected_household: str | None = Header(default=None),
+    x_inhuis_retailer_run: str | None = Header(default=None),
 ):
     household_id, scope = _bound_retailer_scope(
         authorization, x_inhuis_expected_user, x_inhuis_expected_household,
     )
+    if not x_inhuis_retailer_run or x_inhuis_retailer_run != payload.run_id:
+        raise HTTPException(409, "Persoonlijke Lidl-importregistratie is gewijzigd.")
     try:
         return acknowledge_known_lidl_receipt(
             engine, household_id, scope["user_id"], run_id=payload.run_id,

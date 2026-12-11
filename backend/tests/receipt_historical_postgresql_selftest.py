@@ -996,6 +996,121 @@ def _prove_pr732_independent_readonly_audit(conn):
     assert before == after == 0
     print("PR732_POSTGRESQL_READONLY_INDEPENDENT_RECONCILIATION_GREEN")
 
+def _prove_pr745_personal_lidl_isolation(conn) -> None:
+    """Real SQL, canonical membership checks, synthetic receipts; outer rollback."""
+    from contextlib import contextmanager
+    from app.services.consumer_account_provisioning import provision_new_consumer_account
+    from app.services import personal_retailer_history_service as history
+    from app.services.retailer_import_queue import known_lidl_receipts
+    from household_invitation_migrated_fixture import insert_user, insert_membership
+
+    def account():
+        return provision_new_consumer_account(
+            conn, email=_id() + "@example.invalid", password=_id(),
+            household_name="Lidl isolation CI " + _id(),
+        )
+
+    first, other = account(), account()
+    home, user = first.household_id, first.user_id
+    foreign_home, foreign_user = other.household_id, other.user_id
+    member, email = _id(), _id() + "@example.invalid"
+    insert_user(conn, user_id=member, email=email)
+    insert_membership(conn, membership_id=_id(), household_id=home,
+                      user_id=member, email=email, role="member")
+
+    class FixtureEngine:
+        @contextmanager
+        def begin(self):
+            with conn.begin_nested():
+                yield conn
+
+    db = FixtureEngine()
+
+    def queue(owner, receipt, provider="lidl", status="pending"):
+        qid = _id()
+        conn.execute(text("""
+            INSERT INTO retailer_import_queue
+                (id,household_id,provider,external_receipt_id,payload_sha256,payload_ciphertext,status)
+            VALUES (:id,:home,:provider,:receipt,:digest,'synthetic-ci-not-used',:status)
+        """), {"id": qid, "home": owner, "provider": provider,
+               "receipt": receipt, "digest": hashlib.sha256(qid.encode()).hexdigest(),
+               "status": status})
+        return qid
+
+    def attach(owner, actor, run, qid, provider="lidl"):
+        history.record_personal_queue(conn, {
+            "household_id": owner, "user_id": actor, "provider": provider, "run_id": run,
+        }, qid)
+
+    def rejected(call):
+        try:
+            call()
+        except ValueError:
+            return
+        raise AssertionError("Expected fail-closed personal Lidl scope")
+
+    old = history.begin_personal_history(db, home, user, "lidl")["run_id"]
+    member_run = history.begin_personal_history(db, home, member, "lidl")["run_id"]
+    other_run = history.begin_personal_history(db, foreign_home, foreign_user, "lidl")["run_id"]
+    # Same retailer ID in different households, and independent retailer IDs
+    # from two members of one shared household.
+    receipt = "123456789012"
+    own_q = queue(home, receipt)
+    member_q = queue(home, "123456789013")
+    foreign_q = queue(foreign_home, receipt)
+    jumbo_q = queue(home, "123456789014", provider="jumbo")
+    ambiguous_q = queue(home, "123456789015")
+    queue(home, "123456789015")
+    attach(home, user, old, own_q)
+    attach(home, member, member_run, member_q)
+    attach(foreign_home, foreign_user, other_run, foreign_q)
+    attach(home, user, old, ambiguous_q)
+    # Corrupted/mismatched linkage rows cannot expose another household or provider.
+    attach(home, user, old, foreign_q)
+    attach(home, user, old, jumbo_q)
+    assert known_lidl_receipts(conn, home, user_id=user) == {receipt: own_q}
+    assert known_lidl_receipts(conn, home, user_id=member) == {"123456789013": member_q}
+    assert known_lidl_receipts(conn, foreign_home, user_id=foreign_user) == {receipt: foreign_q}
+    rejected(lambda: known_lidl_receipts(conn, home, user_id=None))
+    rejected(lambda: history.begin_personal_history(db, home, foreign_user, "lidl"))
+
+    resumed = history.begin_personal_history(db, home, user, "lidl")
+    run = resumed["run_id"]
+    assert resumed["known_receipts"] == {receipt: own_q}
+
+    def confirm(qid, rid=receipt, actor=user, owner=home, current=run):
+        return history.acknowledge_known_lidl_receipt(
+            db, owner, actor, run_id=current, receipt_id=rid, queue_id=qid,
+        )
+
+    rejected(lambda: confirm(own_q, current=old))
+    rejected(lambda: confirm(own_q, actor=member))
+    rejected(lambda: confirm(own_q, actor=foreign_user, owner=foreign_home))
+    assert confirm(foreign_q) == {"known": False, "queue_id": None}
+    assert confirm(member_q, "123456789013") == {"known": False, "queue_id": None}
+    assert confirm(jumbo_q, "123456789014") == {"known": False, "queue_id": None}
+    assert confirm(ambiguous_q, "123456789015") == {"known": False, "queue_id": None}
+    assert confirm(own_q) == {"known": True, "queue_id": own_q}
+    assert confirm(own_q) == {"known": True, "queue_id": own_q}
+
+    # A malicious completion cannot substitute another member's queue or add
+    # a receipt absent from the current run. Only the exact own receipt passes.
+    def finish(ids):
+        return history.complete_personal_history(
+            db, home, user, "lidl", run_id=run, queue_ids=ids,
+            from_date=date.fromisoformat(resumed["from_date"]),
+            to_date=date.fromisoformat(resumed["to_date"]),
+        )
+    rejected(lambda: finish([member_q]))
+    rejected(lambda: finish([own_q, foreign_q]))
+    assert finish([own_q])["staged_receipts"] == 1
+    assert history.read_personal_history_progress(conn, home, user, "lidl")["queue_completed"] is False
+    rejected(lambda: confirm(own_q))
+    assert history.read_personal_history_progress(conn, home, member, "lidl")["scan_complete"] is False
+    assert history.read_personal_history_progress(conn, foreign_home, foreign_user, "lidl")["scan_complete"] is False
+    print("PR745_POSTGRESQL_PERSONAL_LIDL_ISOLATION_GREEN")
+
+
 def main() -> None:
     if os.environ.get("GITHUB_ACTIONS") != "true":
         raise RuntimeError("Deze DML-test mag uitsluitend in de geïsoleerde GitHub CI draaien")
@@ -1626,6 +1741,9 @@ def main() -> None:
                         new_id=_id)
                     ah_duplicate_savepoint.rollback()
 
+                with conn.begin_nested() as personal_lidl_savepoint:
+                    _prove_pr745_personal_lidl_isolation(conn)
+                    personal_lidl_savepoint.rollback()
                 with conn.begin_nested() as multipack_savepoint:
                     _prove_pr745_lidl_multipack_bootstrap(conn)
                     multipack_savepoint.rollback()

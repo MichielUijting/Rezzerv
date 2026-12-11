@@ -23,18 +23,26 @@ MAX_STAGED_JUMBO_BATCH = 10
 
 
 def known_lidl_receipts(
-    conn, household_id: str, *, user_id: str | None = None,
+    conn, household_id: str, *, user_id: str | None,
     receipt_id: str | None = None, limit: int = 2000,
+    legacy_household: bool = False,
 ) -> dict[str, str]:
     """Reuse durable Lidl queue identities; personal callers require own ACK evidence.
 
-    The legacy household caller deliberately has no personal scope. Never use
-    that mode from a personal API. A lookup is not a new run acknowledgement.
+    The retained household caller must explicitly opt in to legacy scope.
+    A missing or malformed personal owner never selects household-wide data.
+    A lookup is not a new run acknowledgement.
     """
-    if not household_id or household_id == "0" or user_id == "":
+    if (not isinstance(household_id, str) or not household_id
+            or household_id != household_id.strip() or household_id == "0"):
+        raise ValueError("Ongeldige Lidl-herkenningsscope")
+    if legacy_household:
+        if user_id is not None:
+            raise ValueError("Ongeldige Lidl-herkenningsscope")
+    elif not isinstance(user_id, str) or not user_id or user_id != user_id.strip():
         raise ValueError("Ongeldige Lidl-herkenningsscope")
     scope = ""
-    if user_id is not None:
+    if not legacy_household:
         scope = """
           AND EXISTS (
             SELECT 1 FROM personal_retailer_history_queue a

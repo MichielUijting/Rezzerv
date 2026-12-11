@@ -220,6 +220,13 @@ def test_known_lidl_ack_revalidates_current_run_and_own_queue_before_attach(monk
 
 def test_known_lidl_selector_is_bounded_and_does_not_accept_empty_personal_scope():
     conn = _ResumeConnection()
+    for user in (None, "", " ", " user-a", "user-a ", 123):
+        with pytest.raises(ValueError, match="scope"):
+            staging.known_lidl_receipts(conn, "home-a", user_id=user)
+    for home in (None, "", "0", " home-a", "home-a "):
+        with pytest.raises(ValueError, match="scope"):
+            staging.known_lidl_receipts(conn, home, user_id="user-a")
     with pytest.raises(ValueError, match="scope"):
-        staging.known_lidl_receipts(conn, "home-a", user_id="")
+        staging.known_lidl_receipts(conn, "home-a", user_id="user-a", legacy_household=True)
+    assert conn.queries == []
     assert staging.known_lidl_receipts(conn, "home-a", user_id="user-a", limit=0) == {}

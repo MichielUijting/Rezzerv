@@ -91,6 +91,17 @@ def test_known_lidl_receipt_route_reuses_authoritative_context(monkeypatch):
             routes.confirm_known_lidl_browser_receipt(
                 payload, authorization="session",
                 x_inhuis_expected_user=user, x_inhuis_expected_household=home,
+                x_inhuis_retailer_run=payload.run_id,
+            )
+        assert exc.value.status_code == 409
+    assert seen == []
+    for supplied_run in (None, "", "00000000-0000-4000-8000-000000000003"):
+        with pytest.raises(HTTPException) as exc:
+            routes.confirm_known_lidl_browser_receipt(
+                payload, authorization="session",
+                x_inhuis_expected_user="correct-user",
+                x_inhuis_expected_household="correct-household",
+                x_inhuis_retailer_run=supplied_run,
             )
         assert exc.value.status_code == 409
     assert seen == []
@@ -98,6 +109,7 @@ def test_known_lidl_receipt_route_reuses_authoritative_context(monkeypatch):
         payload, authorization="session",
         x_inhuis_expected_user="correct-user",
         x_inhuis_expected_household="correct-household",
+        x_inhuis_retailer_run=payload.run_id,
     )
     assert result == {"known": True, "queue_id": payload.queue_id}
     assert seen == [("correct-household", "correct-user", payload.model_dump())]
