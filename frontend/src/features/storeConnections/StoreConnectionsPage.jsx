@@ -355,7 +355,11 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       const progress = await fetchStoreOnboardingProgress()
       setStoreOnboarding(previous => previous ?? progress)
     }
-    return storeOnboardingRef.current
+    const current = storeOnboardingRef.current
+    if (current?.available !== true || !Array.isArray(current.selected) || !current.results) {
+      throw new Error('De actuele winkelonboarding kon niet worden gecontroleerd.')
+    }
+    return current
   }
 
   function markOnboardingStoreResult(provider, result, queueId = null, runId = null, beforeAdvance = null) {
@@ -406,7 +410,9 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         const progress = await awaitPersonalHistoryCompletion(provider, runId, { onProgress: showProgress })
         queueId = progress.queue_id
       }
+      if (!lidlImportPageMountedRef.current) return false
       const confirmed = await saveStoreOnboardingResult(provider, result, queueId, runId)
+      if (!lidlImportPageMountedRef.current) return false
       if (['success', 'empty'].includes(result) && confirmed.results?.[provider] !== result) {
         throw new Error('Het winkelresultaat is niet bevestigd.')
       }
@@ -1153,6 +1159,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
 
       if (data.type === 'inhuis:lidl-handshake') {
         if (!expectedLidlWindowRef.current || event.source !== expectedLidlWindowRef.current) return
+        if (lidlOnboardingRun?.completing && event.source === lidlSourceWindow) return
         lidlOnboardingRun = null
         lidlSourceWindow = null
         lidlOnboardingQueueIdRef.current = null
@@ -1212,6 +1219,9 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       }
 
       if (!lidlSourceWindow || event.source !== lidlSourceWindow || event.source !== expectedLidlWindowRef.current) return
+      // The terminal scan message owns the remainder of this run. Late relay
+      // messages must not restart progress, enqueue receipts or publish errors.
+      if (lidlOnboardingRun?.completing) return
 
       if (data.type === 'inhuis:lidl-progress' && data.stage === 'known-receipt-check') {
         if (!lidlOnboardingRun || event.source !== nativeLidlTransportRef.current) return
@@ -1324,7 +1334,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       }
 
       if (data.type === 'inhuis:lidl-complete') {
-        if (!lidlOnboardingRun || lidlOnboardingRun.completing) return
+        if (!lidlOnboardingRun) return
         const completedRun = lidlOnboardingRun
         completedRun.completing = true
         if (lidlCounts.failed === 0 && lidlCounts.queued === 0) {
@@ -1407,7 +1417,6 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       }
 
       if (data.type === 'inhuis:lidl-error') {
-        if (lidlOnboardingRun?.completing) return
         if (onboardingMode) void markOnboardingStoreResult('lidl', 'failed')
         const message = String(data.message || 'De Lidl-webimport is mislukt.')
         setLidlPhase('failed')
@@ -1435,7 +1444,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
   // receipt handlers and import period are ready. Never auto-open a popup
   // in Chrome, a PWA or the iOS probe.
   useEffect(() => {
-    if (!onboardingMode || !nativeJumbo || !nativeJumboShell() || isLoading ||
+    if (!onboardingMode || !nativeJumbo || !nativeJumboShell() || isLoading || personalImportWaiting ||
         !storeOnboarding?.available || !storeOnboarding.selected.includes(activeProvider) ||
         ['success', 'empty'].includes(storeOnboarding.results?.[activeProvider]) ||
         !['jumbo', 'lidl'].includes(activeProvider) ||
@@ -1462,7 +1471,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         }
       })
     }
-  }, [onboardingMode, nativeJumbo, isLoading, activeProvider, storeOnboarding, lidlWindow, lidlWindowSaving])
+  }, [onboardingMode, nativeJumbo, isLoading, activeProvider, storeOnboarding, lidlWindow, lidlWindowSaving, personalImportWaiting])
 
   useEffect(() => {
     const hash = String(window.location.hash || '')
@@ -1885,12 +1894,12 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         {activeProvider === 'jumbo' && jumboPhase ? (
           <Card><ImportProgress store="Jumbo" phase={jumboPhase} message={jumboPocProgress}
             processed={jumboProgress?.processed} total={jumboProgress?.total}
-            counts={jumboProgress?.counts} counterLabel="ontvangen" testId="jumbo-poc-progress" /></Card>
+            counts={jumboProgress?.counts} counterLabel={personalImportWaiting ? 'verwerkt' : 'ontvangen'} testId="jumbo-poc-progress" /></Card>
         ) : null}
         {activeProvider === 'lidl' && lidlPhase ? (
           <Card><ImportProgress store="Lidl" phase={lidlPhase} message={lidlWebProgress}
             processed={lidlTransferProgress?.processed} total={lidlTransferProgress?.total}
-            counts={lidlCountsView} counterLabel="ontvangen" testId={onboardingMode ? 'lidl-onboarding-progress' : 'lidl-web-progress'} /></Card>
+            counts={lidlCountsView} counterLabel={personalImportWaiting ? 'verwerkt' : 'ontvangen'} testId={onboardingMode ? 'lidl-onboarding-progress' : 'lidl-web-progress'} /></Card>
         ) : null}
         {!onboardingMode ? <Card>
           <div data-testid="receipt-connections-overview" style={{ display: 'grid', gap: '12px', minWidth: 0 }}>
@@ -1970,7 +1979,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         </Card>
         ) : null}
 
-        {activeProvider === 'jumbo' && !(onboardingMode && nativeJumbo) ? (
+        {activeProvider === 'jumbo' && !(onboardingMode && nativeJumbo) && !personalImportWaiting ? (
         <Card>
           <RetailerReceiptPanel
             retailer="Jumbo"
@@ -2051,7 +2060,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         </Card>
         ) : null}
 
-        {activeProvider === 'lidl' && !(onboardingMode && nativeJumbo) ? (
+        {activeProvider === 'lidl' && !(onboardingMode && nativeJumbo) && !personalImportWaiting ? (
         <Card>
           <RetailerReceiptPanel
             retailer="Lidl"

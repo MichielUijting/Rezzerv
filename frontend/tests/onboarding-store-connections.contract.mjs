@@ -450,3 +450,7 @@ assert.match(connections, /confirmed\.personal !== true \|\| confirmed\.pending 
 assert.doesNotMatch(connections, /Lidl-onboarding is niet bevestigd\./)
 assert.match(choice, /\{!busy && <div className="rz-store-onboarding-actions">/)
 console.log('PERSONAL_ONBOARDING_SINGLE_CONFIRMATION_GREEN')
+
+assert.match(nativeAuto, /isLoading \|\| personalImportWaiting \|\|/)
+assert.match(connections, /if \(lidlOnboardingRun\?\.completing\) return/)
+assert.match(connections, /counterLabel=\{personalImportWaiting \? 'verwerkt' : 'ontvangen'\}/)

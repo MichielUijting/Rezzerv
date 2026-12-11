@@ -46,6 +46,14 @@ reguliere pagina Instellingen → Winkelkoppelingen. Boven de tabel staat één 
 - De oranje dashboard-introductieoverlay inclusief pijl is volledig verwijderd;
   afronding gaat rechtstreeks naar het dashboard zonder introductietrigger.
   Eventuele afzonderlijke onboardingpijlen blijven buiten deze correctie.
+- Bij een actieve winkelimport blijft de tabel zichtbaar met de bestaande
+  voortgangsbalk, maar worden de keuze- en dashboardacties tijdelijk verborgen.
+  Na veilige ontvangst toont de teller het aantal in Kassa **verwerkte** bonnen.
+  Een reeds gescande persoonlijke import wordt hervat zonder de winkelbrowser
+  opnieuw te openen. Pas na serverbevestiging van alle geselecteerde resultaten
+  volgt automatisch het dashboard; een echte fout blijft via de centrale
+  feedback zichtbaar. Buiten actieve verwerking blijft de expliciete keuze
+  om later te koppelen beschikbaar.
 
 ## Snelle onboarding op één scherm — 23 november 2026
 
