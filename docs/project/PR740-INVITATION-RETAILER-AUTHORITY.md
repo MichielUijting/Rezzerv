@@ -37,7 +37,7 @@ F7 exact-candidate en een lokale PO-proef volgens de repositoryregels.
   100 bonnen wordt een volgende lege pagina gecontroleerd. De veiligheidsgrens
   is 5.000 bonnen; overschrijding of overlappende pagina's faalt zichtbaar
   zonder vals voltooiingsbewijs. Vernieuwde OAuth-sessies worden per pagina
-  veilig vastgelegd. Latere losse synchronisaties blijven incrementeel.
+  veilig vastgelegd. Latere losse synchronisaties blijven normaal incrementeel; zie de afzonderlijke uitzondering voor bewezen gedeeltelijke AH-ontvangst hieronder.
   Alleen een aantoonbaar complete eerste scan mag het AH-onboardingbewijs
   opslaan.
 - Jumbo en Lidl gebruiken een server-side gebonden persoonlijke run-ID,
@@ -101,3 +101,7 @@ SHA geldt nooit als F7-bewijs voor de definitieve kandidaat.
 ## PR745: nieuwe eerste beheerder
 
 Nieuwe reguliere registraties en quick-start van een nieuw huishouden seeden de bestaande persoonlijke winkelonboarding met de server-side gebruikersidentiteit. Daarmee gebruikt ook de eerste beheerder de bestaande persoonlijke AH-/Jumbo-/Lidl-autoriteit en de eenmalige onboardingstatus, niet de legacy huishoudcredential. Reeds bestaande legacy koppelingen worden niet gemigreerd, verwijderd of overschreven. Voorraad blijft huishoudgebonden. Gerichte registratie-, contract- en browserregressie en echte twee-account-praktijkproef vereist.
+
+## PR745: gedeeltelijke AH-ontvangst
+
+Een volledig geïnventariseerde persoonlijke AH-historie kan een afzonderlijk, server-side bewezen gedeeltelijk resultaat krijgen als minstens één bon ontvangen/bekend is en de overige afwijzingen uitsluitend toegestane inhoudelijke bronfouten zijn. De exacte persoonlijke credential blijft de bewijsautoriteit. Een gedeeltelijk resultaat bewijst niet dat alle bonnen geïmporteerd zijn. De finale historische voorraadcontrole blijft onverkort vereist; na geslaagde verwerking volgt automatische onboardingafronding met waarschuwing. De reguliere AH-achtergrondimport wacht tot persoonlijke onboarding is afgerond en herhaalt bij gedeeltelijk bewijs de volledige historie voor dezelfde credential. Andere leden en Jumbo/Lidl behouden hun eigen bestaande autoriteit. Nieuwe expliciete OAuth-login verwijdert het eerdere bewijs; cookies zijn geïsoleerd per poging.
