@@ -1,6 +1,6 @@
 // Shared, accessible progress presentation for supported digital receipt imports.
 // Totals are shown only when the provider has supplied a trustworthy count.
-export default function ImportProgress({ store, phase, message, processed, total, counts, testId, counterLabel = 'verwerkt' }) {
+export default function ImportProgress({ store, phase, message, processed, total, counts, testId, counterLabel = 'verwerkt', counterUnit = 'bonnen' }) {
   if (!message && !phase) return null
   const hasTotal = Number.isSafeInteger(total) && total >= 0
   const hasProcessed = Number.isSafeInteger(processed) && processed >= 0
@@ -12,18 +12,19 @@ export default function ImportProgress({ store, phase, message, processed, total
     importing: 'Bonnen verwerken',
     queued: 'Veilig ontvangen, verwerking volgt',
     completed: 'Afgerond',
+    partial: 'Deels geslaagd',
     failed: 'Mislukt',
   }
   return (
     <div className="rz-inline-feedback" role="status" aria-live="polite" data-testid={testId} style={{ display: 'grid', gap: 6 }}>
       <strong>{store} — {headings[phase] || 'Importstatus'}</strong>
       {hasTotal && hasProcessed ? (
-        <div data-testid={testId + '-counter'}>{processed} van {total} bonnen {counterLabel}</div>
+        <div data-testid={testId + '-counter'}>{processed} van {total} {counterUnit} {counterLabel}</div>
       ) : hasProcessed ? (
-        <div data-testid={testId + '-counter'}>{processed} bonnen {counterLabel} (totaal nog onbekend)</div>
+        <div data-testid={testId + '-counter'}>{processed} {counterUnit} {counterLabel} (totaal nog onbekend)</div>
       ) : null}
       {fraction !== null ? (
-        <progress value={processed} max={total} aria-label={store + ': bonnen ' + counterLabel} style={{ width: '100%', accentColor: 'var(--color-ui-primary)' }} />
+        <progress value={processed} max={total} aria-label={store + ': ' + counterUnit + ' ' + counterLabel} style={{ width: '100%', accentColor: 'var(--color-ui-primary)' }} />
       ) : ['fetching', 'validating', 'importing', 'queued'].includes(phase) ? (
         <progress aria-label={store + ': bonnen ophalen'} style={{ width: '100%', accentColor: 'var(--color-ui-primary)' }} />
       ) : null}

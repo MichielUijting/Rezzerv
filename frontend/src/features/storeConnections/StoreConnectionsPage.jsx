@@ -37,7 +37,7 @@ import ImportProgress from './ImportProgress.jsx'
 import StoreOnboardingSelection from '../onboarding/StoreOnboardingSelection.jsx'
 import {
   fetchStoreOnboardingProgress, saveStoreOnboardingSelection,
-  saveStoreOnboardingResult, nextStoreForOnboarding, skipStoreForOnboarding, awaitPersonalHistoryCompletion, findResumablePersonalHistory, confirmStoreOnboardingOnce, AutoImportPausedError, awaitHistoricalStockConfirmation,
+  saveStoreOnboardingResult, nextStoreForOnboarding, skipStoreForOnboarding, awaitPersonalHistoryCompletion, findResumablePersonalHistory, confirmStoreOnboardingOnce, AutoImportPausedError, awaitHistoricalStockConfirmation, isFinishedStoreResult, describeAhPartial,
 } from '../onboarding/onboardingStoreConnections.js'
 import HistoricalImportProgress from './HistoricalImportProgress.jsx'
 import AhImportOutcome, { AH_REASON_LABELS, AH_SOURCE_DIAGNOSTIC_LABELS } from './AhImportOutcome.jsx'
@@ -138,7 +138,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       waiting: 'Verbinding maken', fetching: 'Bonnen ophalen',
       validating: 'Controleren', importing: 'Verwerken',
       queued: 'Veilig ontvangen',
-      completed: 'Afgerond', failed: 'Controle nodig',
+      completed: 'Afgerond', partial: 'Deels geslaagd', failed: 'Controle nodig',
     }
     const overview = deriveReceiptConnectionOverview(rows, ahConnection, latestSyncDates).map(row => ({
       ...row,
@@ -373,10 +373,22 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
     setSetupHelpStore('')
   }
 
+  function finishConfirmedOnboarding(confirmed) {
+    if (confirmed?.results?.ah === 'partial') {
+      showFeedback({
+        key: 'ah-onboarding-partial', variant: 'warning',
+        title: 'Albert Heijn deels geslaagd',
+        message: 'Albert Heijn is gekoppeld. ' + describeAhPartial(confirmed.ah_initial_history_proof),
+        detail: 'De beginvoorraad van de ontvangen aankopen is gecontroleerd. De ontbrekende bonnen worden bij een volgende synchronisatie opnieuw geprobeerd. Je hoeft niet opnieuw in te loggen.',
+      })
+    }
+    onFinish?.()
+  }
+
   function markOnboardingStoreResult(provider, result, queueId = null, runId = null, beforeAdvance = null) {
     if (!onboardingMode) return Promise.resolve(false)
     const confirm = () => persistOnboardingStoreResult(provider, result, queueId, runId, beforeAdvance)
-    if (!['success', 'empty'].includes(result)) return confirm()
+    if (!isFinishedStoreResult(result)) return confirm()
     return confirmStoreOnboardingOnce(onboardingConfirmationsRef.current, provider, runId, confirm)
   }
 
@@ -385,7 +397,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
     try {
       const expectedContext = snapshotJumboImportContext(readStoredAuthContext())
       const current = await currentStoreOnboarding()
-      if (['success', 'empty'].includes(current?.results?.[provider])) {
+      if (isFinishedStoreResult(current?.results?.[provider])) {
         // A late duplicate must neither overwrite confirmed success nor navigate twice.
         return true
       }
@@ -397,10 +409,18 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         const synced = await syncAhReceipts()
         if (synced === null || synced === undefined) return false
         if (!synced) result = 'failed'
-        else resumedPersonalRunRef.current.add('ah:confirmed')
+        else {
+          if (synced === 'partial') result = 'partial'
+          resumedPersonalRunRef.current.add('ah:confirmed')
+          waitingForPersonalConfirmation = true
+          setPersonalImportWaiting(true)
+          setAhPhase('importing')
+          setAhProgress(null)
+          setAhSyncProgress('Bonnen ontvangen. Inhuis verwerkt en controleert de beginvoorraad…')
+        }
       }
       if (current?.personal === true && ['jumbo', 'lidl'].includes(provider) &&
-          ['success', 'empty'].includes(result)) {
+          isFinishedStoreResult(result)) {
         // Keep the entire poll-and-confirm sequence busy, including the final POST.
         waitingForPersonalConfirmation = true
         resumedPersonalRunRef.current.add(provider + ':' + runId)
@@ -434,7 +454,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         () => saveStoreOnboardingResult(provider, result, queueId, runId), {
           canContinue: () => lidlImportPageMountedRef.current &&
             jumboImportContextMatches(expectedContext, readStoredAuthContext()),
-          onWaiting: status => {
+          onWaiting: (status, stockProgress) => {
             waitingForPersonalConfirmation = true
             setPersonalImportWaiting(true)
             setActiveProvider(provider)
@@ -451,21 +471,27 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
               setJumboPocProgress(message)
             } else if (provider === 'ah') {
               setAhPhase('importing')
-              setAhProgress(null)
-              setAhSyncProgress(message)
+              const total = stockProgress?.physical_lines
+              const linked = stockProgress?.linked_lines
+              const measured = Number.isSafeInteger(total) && total >= 0 &&
+                Number.isSafeInteger(linked) && linked >= 0 && linked <= total
+              setAhProgress(measured ? { processed: linked, total, unit: 'artikelregels', label: 'gekoppeld' } : null)
+              const baselines = stockProgress?.incomplete_baselines
+              setAhSyncProgress(message + (Number.isSafeInteger(baselines) && baselines > 0
+                ? ' ' + baselines + ' beginvoorraadposities nog niet bevestigd.' : ''))
             }
           },
         },
       )
       if (!lidlImportPageMountedRef.current) return false
-      if (['success', 'empty'].includes(result) && confirmed.results?.[provider] !== result) {
+      if (isFinishedStoreResult(result) && confirmed.results?.[provider] !== result) {
         throw new Error('Het winkelresultaat is niet bevestigd.')
       }
       setStoreOnboarding(confirmed)
       if (waitingForPersonalConfirmation) {
         if (provider === 'jumbo') setJumboPhase('completed')
         else if (provider === 'lidl') setLidlPhase('completed')
-        else if (provider === 'ah') setAhPhase('completed')
+        else if (provider === 'ah') setAhPhase(result === 'partial' ? 'partial' : 'completed')
       }
       if (beforeAdvance) beforeAdvance()
       setPendingStoreSelection(null)
@@ -476,9 +502,9 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         launchConfirmedOnboardingStore(confirmed)
       } else {
         setActiveProvider('')
-        if (confirmed.selected.every(code => ['success', 'empty'].includes(confirmed.results[code])) &&
+        if (confirmed.selected.every(code => isFinishedStoreResult(confirmed.results[code])) &&
             (confirmed.personal !== true || confirmed.pending === false)) {
-          onFinish?.()
+          finishConfirmedOnboarding(confirmed)
         }
         // Failed retailers stay visible: explicit Retry or Dashboard, no loop.
       }
@@ -513,8 +539,8 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         // A confirmed personal AH history can resume the same final check
         // after a page interruption without another login or receipt import.
         if (storeOnboarding.selected.includes('ah') &&
-            !['success', 'empty'].includes(storeOnboarding.results?.ah) &&
-            ahConnection?.full_history_confirmed === true &&
+            !isFinishedStoreResult(storeOnboarding.results?.ah) &&
+            (ahConnection?.full_history_confirmed === true || ahConnection?.initial_history_proof?.status === 'partial') &&
             !resumedPersonalRunRef.current.has('ah:confirmed')) {
           resumedPersonalRunRef.current.add('ah:confirmed')
           await markOnboardingStoreResult('ah', 'success')
@@ -534,12 +560,12 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
     }
     void resumeConfirmedHistory()
     return () => { cancelled = true }
-  }, [onboardingMode, storeOnboarding, activeProvider, personalImportWaiting, storeOnboardingBusy, isLoading, ahBusy, ahConnection?.full_history_confirmed])
+  }, [onboardingMode, storeOnboarding, activeProvider, personalImportWaiting, storeOnboardingBusy, isLoading, ahBusy, ahConnection?.full_history_confirmed, ahConnection?.initial_history_proof?.status])
 
   // Checkbox clicks never call the backend, open a browser or navigate.
   function chooseOnboardingStore(provider, checked) {
     if (!storeOnboarding?.available || storeOnboardingBusy ||
-        ['success', 'empty'].includes(storeOnboarding.results?.[provider])) return
+        isFinishedStoreResult(storeOnboarding.results?.[provider])) return
     setPendingStoreSelection(previous => {
       const current = previous ?? storeOnboarding.selected
       return ['ah', 'jumbo', 'lidl'].filter(code =>
@@ -565,9 +591,9 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         launchConfirmedOnboardingStore(confirmed)
       } else {
         setActiveProvider('')
-        if (confirmed.selected.every(code => ['success', 'empty'].includes(confirmed.results[code])) &&
+        if (confirmed.selected.every(code => isFinishedStoreResult(confirmed.results[code])) &&
             (confirmed.personal !== true || confirmed.pending === false)) {
-          onFinish?.()
+          finishConfirmedOnboarding(confirmed)
         }
       }
     } catch (err) {
@@ -588,7 +614,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
     url.searchParams.delete('inhuis_setup')
     window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash)
     if (['jumbo', 'lidl'].includes(provider) && storeOnboarding.selected.includes(provider) &&
-        !['success', 'empty'].includes(storeOnboarding.results[provider])) {
+        !isFinishedStoreResult(storeOnboarding.results[provider])) {
       setActiveProvider(provider)
       setSetupHelpStore(provider)
     }
@@ -1553,7 +1579,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
     if (!onboardingMode || !nativeJumbo || !nativeJumboShell() || isLoading || personalImportWaiting ||
         !storeOnboarding?.available || storeOnboarding.auto_import_enabled === false ||
         !storeOnboarding.selected.includes(activeProvider) ||
-        ['success', 'empty'].includes(storeOnboarding.results?.[activeProvider]) ||
+        isFinishedStoreResult(storeOnboarding.results?.[activeProvider]) ||
         !['jumbo', 'lidl'].includes(activeProvider) ||
         nativeAutoOpenedRef.current === activeProvider) return
     if (activeProvider === 'lidl' && (!lidlWindow || lidlWindowSaving)) return
@@ -1736,6 +1762,21 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
     }
   }
 
+  function restoreAhHistoryProof(status) {
+    if (status?.full_history_confirmed === true) {
+      setAhPhase('completed')
+      setAhSyncProgress('Volledige AH-historie door Inhuis bevestigd.')
+      return true
+    }
+    const proof = status?.initial_history_proof
+    if (proof?.status === 'partial') {
+      setAhPhase('partial')
+      setAhSyncProgress(describeAhPartial(proof))
+      return 'partial'
+    }
+    return null
+  }
+
   async function recoverAhOnboardingProof() {
     // Read-only recovery: a lost response must never manufacture success or
     // cause a second import. Only the server's personal full-history proof counts.
@@ -1743,11 +1784,8 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       for (let attempt = 0; attempt < 12 && ahSyncPageMountedRef.current; attempt += 1) {
         try {
           const status = await loadAhStatus()
-          if (status?.full_history_confirmed === true) {
-            setAhPhase('completed')
-            setAhSyncProgress('Volledige AH-historie door Inhuis bevestigd.')
-            return true
-          }
+          const confirmed = restoreAhHistoryProof(status)
+          if (confirmed !== null) return confirmed
         } catch { /* transient read failure is not an import failure */ }
         if (attempt < 11) await new Promise(resolve => window.setTimeout(resolve, 5000))
       }
@@ -1766,11 +1804,8 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
     try {
       if (onboardingMode) {
         const status = await loadAhStatus()
-        if (status?.full_history_confirmed === true) {
-          setAhPhase('completed')
-          setAhSyncProgress('Volledige AH-historie door Inhuis bevestigd.')
-          return true
-        }
+        const confirmed = restoreAhHistoryProof(status)
+        if (confirmed !== null) return confirmed
         // The flag can change while the user is in the AH login browser.
         // Do not start a new automatic first sync in that case.
         const current = await fetchStoreOnboardingProgress()
@@ -1818,20 +1853,28 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       if (Number.isSafeInteger(found) && found >= 0 && Number.isSafeInteger(processed + skipped) && processed + skipped >= 0 && processed + skipped <= found) {
         setAhProgress({ processed: processed + skipped, total: found })
       }
-      setAhPhase(failed ? 'failed' : 'completed')
+      setAhPhase(failed ? (processed + skipped > 0 ? 'partial' : 'failed') : 'completed')
       setAhSyncProgress(summary + (failureDiagnosis ? ' ' + failureDiagnosis : '') + (lineDiagnostic ? ' ' + lineDiagnostic : ''))
       if (!ahSyncPageMountedRef.current) return
-      if (!onboardingMode || failed) showFeedback({
+      const status = await loadAhStatus()
+      const partialConfirmed = status?.initial_history_proof?.status === 'partial'
+      // The warning is displayed after stock processing and automatic
+      // navigation, not as a blocking popup while processing continues.
+      if (!onboardingMode || (failed && !partialConfirmed)) showFeedback({
         key: 'ah-receipt-sync',
         variant: failed ? 'warning' : 'success',
-        title: failed ? 'AH-synchronisatie deels gelukt' : 'AH-synchronisatie afgerond',
+        title: failed ? (processed + skipped > 0 ? 'AH-synchronisatie deels gelukt' : 'AH-synchronisatie mislukt') : 'AH-synchronisatie afgerond',
         message: summary,
         detail: failed
           ? failureDiagnosis + (lineDiagnostic ? ' ' + lineDiagnostic : '') + ' Mislukte bonnen worden bij een volgende synchronisatie opnieuw geprobeerd.'
           : processed ? 'De nieuwe bonnen staan nu in Kassa.' : 'Er waren geen nieuwe bonnen om te verwerken.',
       })
-      await loadAhStatus()
       await refreshHistoricalProgress()
+      if (onboardingMode) {
+        if (status?.full_history_confirmed === true) return true
+        if (partialConfirmed) return 'partial'
+        return false
+      }
       return failed === 0
     } catch (err) {
       if (err instanceof AutoImportPausedError) throw err
@@ -1957,7 +2000,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
     // selection must not force the user back to onboarding at next login.
     // Previously confirmed stores stay intact; settings can reconnect others.
     const completed = storeOnboarding.selected.filter(code =>
-      ['success', 'empty'].includes(storeOnboarding.results?.[code]))
+      isFinishedStoreResult(storeOnboarding.results?.[code]))
     if (completed.length === storeOnboarding.selected.length && !storeOnboarding.personal) {
       onFinish?.()
       return
@@ -1972,7 +2015,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       )
       setStoreOnboarding(confirmed)
       setPendingStoreSelection(null)
-      onFinish?.()
+      finishConfirmedOnboarding(confirmed)
     } catch (error) {
       showFeedback({ variant: 'error', title: 'Winkels later koppelen',
         message: normalizeErrorMessage(error?.message) ||
@@ -2023,6 +2066,8 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
             <StoreOnboardingSelection
               selected={visibleOnboardingSelection}
               results={storeOnboarding.results}
+              processingProvider={personalImportWaiting && activeProvider === 'ah' && ahPhase === 'importing' ? 'ah' : ''}
+              ahPartialProof={storeOnboarding.ah_initial_history_proof}
               importPaused={storeOnboarding.auto_import_enabled === false}
               busy={storeOnboardingBusy || personalImportWaiting || isLoading || ahBusy || jumboImportBusy || lidlWindowSaving || (nativeJumbo && ((activeProvider === 'jumbo' && jumboPhase !== 'failed') || (activeProvider === 'lidl' && lidlPhase !== 'failed')))}
               onSelect={chooseOnboardingStore}
@@ -2046,7 +2091,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         {activeProvider === 'ah' && ahPhase ? (
           <Card><ImportProgress store="Albert Heijn" phase={ahPhase} message={ahSyncProgress}
             processed={ahProgress?.processed} total={ahProgress?.total}
-            counts={ahCounts} testId="ah-sync-progress" /></Card>
+            counts={ahCounts} counterUnit={ahProgress?.unit} counterLabel={ahProgress?.label} testId="ah-sync-progress" /></Card>
         ) : null}
         {activeProvider === 'jumbo' && jumboPhase ? (
           <Card><ImportProgress store="Jumbo" phase={jumboPhase} message={jumboPocProgress}

@@ -16,6 +16,7 @@ import {
   shouldOfferStoreConnectionOnboarding,
   fetchStoreOnboardingProgress,
   hasStoreOnboardingToResume,
+  isFinishedStoreResult,
 } from '../../features/onboarding/onboardingStoreConnections.js'
 import PlatformCapabilityPage from '../../features/platform/PlatformCapabilityPage.jsx'
 import IpOwnerSuperusersPage from '../../features/platform/IpOwnerSuperusersPage.jsx'
@@ -173,7 +174,7 @@ function SettingsStoreConnectionsRoute() {
     let cancelled = false
     fetchStoreOnboardingProgress().then(progress => {
       if (cancelled) return
-      if (hasStoreOnboardingToResume(progress) && progress.selected.includes('ah') && progress.results?.ah !== 'success') {
+      if (hasStoreOnboardingToResume(progress) && progress.selected.includes('ah') && !isFinishedStoreResult(progress.results?.ah)) {
         const outcome = new URLSearchParams(window.location.search).get('ah')
         navigate('/onboarding/winkels?ah=' + encodeURIComponent(outcome), { replace: true })
       } else {

@@ -4,7 +4,7 @@ import {
   shouldOfferStoreConnectionOnboarding,
   filterOnboardingReceiptStores,
   hasStoreOnboardingToResume,
-  nextStoreForOnboarding, skipStoreForOnboarding, awaitPersonalHistoryCompletion, findResumablePersonalHistory, confirmStoreOnboardingOnce, AutoImportPausedError, awaitHistoricalStockConfirmation,
+  nextStoreForOnboarding, skipStoreForOnboarding, awaitPersonalHistoryCompletion, findResumablePersonalHistory, confirmStoreOnboardingOnce, AutoImportPausedError, awaitHistoricalStockConfirmation, isFinishedStoreResult, describeAhPartial,
 } from '../src/features/onboarding/onboardingStoreConnections.js'
 import { detectMobileRetailerEnvironment } from '../src/features/storeConnections/retailerMobileEnvironment.js'
 
@@ -179,7 +179,7 @@ assert.match(secureAhStore, /WHERE u\.id = :user_id AND hm\.household_id = :hous
 assert.match(secureAhStore, /return "personal_retailer_account_credentials", " AND user_id = :user_id", params/)
 assert.match(connections, /onboarding=true/)
 assert.match(router, /function SettingsStoreConnectionsRoute/)
-assert.match(router, /progress\.results\?\.ah !== 'success'/)
+assert.match(router, /!isFinishedStoreResult\(progress.results\?\.ah\)/)
 assert.match(connections, /event\.source !== expectedLidlWindowRef\.current/)
 console.log('ONBOARDING_STORE_CONNECTIONS_CONTRACT_GREEN')
 
@@ -320,7 +320,7 @@ assert.match(connections, /startNativeLidlTransport/)
 assert.match(connections, /inhuis-lidl-native-message/)
 assert.match(connections, /nativeAutomatic=\{nativeJumbo\}/)
 
-assert.match(connections, /if \(\['success', 'empty'\]\.includes\(result\) && confirmed\.results\?\.\[provider\] !== result\)/)
+assert.match(connections, /if \(isFinishedStoreResult\(result\) && confirmed\.results\?\.\[provider\] !== result\)/)
 assert.match(connections, /if \(beforeAdvance\) beforeAdvance\(\)/)
 assert.match(connections, /completedRun\.id, finishNative\)/)
 
@@ -536,3 +536,32 @@ console.log('HISTORICAL_STOCK_COMPLETION_CONFIRMATION_GREEN')
   assert.match(connections, /await confirmRegularHistory\('jumbo', reserved.run_id, run.expectedContext\)/)
   assert.doesNotMatch(connections, /automatisch zodra onderhoud (dit|dat) toestaat/)
 }
+
+assert.equal(isFinishedStoreResult('partial'), true)
+assert.equal(isFinishedStoreResult('failed'), false)
+assert.equal(hasStoreOnboardingToResume({available: true, selected: ['ah'], results: {ah: 'partial'}}), false)
+assert.equal(nextStoreForOnboarding(['ah', 'jumbo'], {ah: 'partial'}, 'ah', true), 'jumbo')
+assert.equal(nextStoreForOnboarding(['ah'], {ah: 'partial'}, 'ah', true), '')
+assert.equal(describeAhPartial({status: 'partial', found: 431, failed: 8}), '423 kassabonnen ontvangen · 8 nog niet verwerkt.')
+assert.equal(describeAhPartial({status: 'partial', found: 1, failed: 2}), 'Niet alle AH-kassabonnen konden worden verwerkt.')
+assert.match(choice, /partial: 'Deels geslaagd'/)
+assert.match(choice, /processing: 'Bezig met verwerken'/)
+assert.match(style, /tr\[data-result="partial"\]/)
+assert.match(connections, /if \(synced === 'partial'\) result = 'partial'/)
+assert.match(connections, /if \(partialConfirmed\) return 'partial'/)
+assert.match(connections, /if \(!onboardingMode \|\| \(failed && !partialConfirmed\)\) showFeedback/)
+assert.match(connections, /finishConfirmedOnboarding\(confirmed\)/)
+assert.match(connections, /key: 'ah-onboarding-partial', variant: 'warning'/)
+assert.match(connections, /stockProgress\?\.physical_lines/)
+assert.match(connections, /unit: 'artikelregels', label: 'gekoppeld'/)
+{
+  let attempts = 0, observed = null
+  const proof = {physical_lines: 4093, linked_lines: 974, incomplete_baselines: 1}
+  await awaitHistoricalStockConfirmation(async () => {
+    if (++attempts === 1) throw Object.assign(new Error('Verwerken'), {stockProcessing: 'processing', stockProgress: proof})
+    return {results: {ah: 'partial'}, pending: false}
+  }, {canContinue: () => true, delay: async () => {}, onWaiting: (status, counts) => { observed = {status, counts} }})
+  assert.deepEqual(observed, {status: 'processing', counts: proof})
+  assert.equal(attempts, 2)
+}
+console.log('PERSONAL_AH_PARTIAL_AND_STOCK_PROGRESS_GREEN')

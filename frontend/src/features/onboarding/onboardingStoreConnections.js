@@ -2,6 +2,18 @@
 // Browser bookmarklets are not evidence of a connected retailer account.
 const ONBOARDING_RECEIPT_STORES = new Set(['ah', 'lidl', 'jumbo'])
 
+export function isFinishedStoreResult(result) {
+  return ['success', 'empty', 'partial'].includes(result)
+}
+
+export function describeAhPartial(proof) {
+  if (proof?.status === 'partial' && Number.isSafeInteger(proof.found) &&
+      Number.isSafeInteger(proof.failed) && proof.failed > 0 && proof.failed < proof.found) {
+    return (proof.found - proof.failed) + ' kassabonnen ontvangen · ' + proof.failed + ' nog niet verwerkt.'
+  }
+  return 'Niet alle AH-kassabonnen konden worden verwerkt.'
+}
+
 export function shouldOfferStoreConnectionOnboarding(onboarding) {
   return onboarding?.onboarding_status === 'completed'
     && onboarding?.can_manage === true
@@ -30,6 +42,7 @@ async function storeOnboardingRequest(path, method = 'GET', body) {
     if (response.status === 409 && detail?.code === 'historical_stock_processing' &&
         ['processing', 'maintenance_paused'].includes(detail.status)) {
       error.stockProcessing = detail.status
+      error.stockProgress = detail.stock_progress
     }
     throw error
   }
@@ -66,7 +79,7 @@ export async function awaitHistoricalStockConfirmation(confirm, {
     } catch (error) {
       if (!canContinue()) break
       if (!['processing', 'maintenance_paused'].includes(error?.stockProcessing)) throw error
-      onWaiting(error.stockProcessing)
+      onWaiting(error.stockProcessing, error.stockProgress)
       await delay(2000)
     }
   }
@@ -77,7 +90,7 @@ export function hasStoreOnboardingToResume(state) {
   return state?.available === true
     && (state.personal === true ? state.pending === true : (
       Array.isArray(state.selected)
-      && state.selected.some(code => !['success', 'empty'].includes(state?.results?.[code]))
+      && state.selected.some(code => !isFinishedStoreResult(state?.results?.[code]))
     ))
 }
 
@@ -92,7 +105,7 @@ export async function findResumablePersonalHistory(state, {
 } = {}) {
   if (state?.personal !== true || state.pending !== true) return null
   for (const provider of state.selected || []) {
-    if (!['jumbo', 'lidl'].includes(provider) || ['success', 'empty'].includes(state.results?.[provider])) continue
+    if (!['jumbo', 'lidl'].includes(provider) || isFinishedStoreResult(state.results?.[provider])) continue
     const progress = await fetchProgress(provider)
     if (!progress || typeof progress.scan_complete !== 'boolean') throw new Error('De opgeslagen winkelimport kon niet worden gecontroleerd.')
     if (progress.scan_complete !== true) continue
