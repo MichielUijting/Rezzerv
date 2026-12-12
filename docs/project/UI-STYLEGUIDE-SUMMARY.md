@@ -2224,7 +2224,7 @@ In Instellingen → Winkelkoppelingen gebruikt AH naast Nu synchroniseren een be
 ### Android-winkelonboarding — 12 december 2026 (PR745)
 
 - Inhuis toont uitsluitend de eigen canonieke header, zonder native browser-X erboven; de Android-statusbalkruimte blijft behouden. Externe winkels behouden de bestaande browserbediening en veilige terugkeer.
-- Na de eerste terugkeer vanuit Lidl blijft het Inhuis-voortgangsscherm stabiel. Het verborgen winkelvenster behoudt de viewport via de gepinde browsercomponent (8.27.9); de watchdog mag het niet automatisch zichtbaar maken of herladen. Een daadwerkelijke vastloper stopt veilig, met de bestaande hervatbare periode en ontvangen bonnen intact. Geen garantie op voltooiing zonder fysieke Android-proef.
+- PO-correctie 12 december 2026: de laatste Lidl-specifieke browserwijzigingen zijn teruggedraaid naar de eerdere kandidaat bb2707ef. De oorspronkelijke browseropening en begrensde watchdog-herstelroute zijn hersteld; bij herstel kan het winkelvenster tijdelijk zichtbaar worden. De wens van een stabiel Inhuis-scherm blijft open voor een afzonderlijk bewezen oplossing. De eigen Inhuis-header zonder native X blijft behouden.
 - De bestaande voortgangscomponent volgt bevestigde verwerking, zonder standaard onderhoudsmelding bij normale verwerking. Echte onderhoudspauzes en fouten blijven onderscheiden.
 
 

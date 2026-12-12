@@ -1,5 +1,5 @@
 import { Capacitor } from '@capacitor/core'
-import { InAppBrowser, InvisibilityMode, ToolBarType } from '@capgo/capacitor-inappbrowser'
+import { InAppBrowser, ToolBarType } from '@capgo/capacitor-inappbrowser'
 import {
   stores, isHistoryUrl, probeScript, acceptEvidence, canBeginLidlImport, jumboStateScript,
   acceptJumboState, jumboTransition, jumboOpenLoginScript, acceptJumboAction,
@@ -382,9 +382,17 @@ function armLidlWatchdog(run, message, delay = 60000) {
   run.watchdogGeneration = generation
   run.watchdog = setTimeout(async () => {
     if (lidl !== run || run.finished || run.watchdogGeneration !== generation) return
-    // Never take over the Inhuis screen to recover background rendering.
-    // The pinned browser's FAKE_VISIBLE mode retains the hidden viewport.
-    // A real stall remains a bounded, resumable failure, not a screen switch.
+    // Recover a stalled hidden WebView without discarding the current runner.
+    if (run.receiptPhase && run.recoveries < 3) {
+      run.recoveries += 1
+      try {
+        await InAppBrowser.show({ id: run.id })
+        if (lidl !== run || run.finished || !run.receiptPhase || run.watchdogGeneration !== generation) return
+        run.hidden = false
+        armLidlWatchdog(run, message)
+        return
+      } catch { /* Fall through to a bounded failure. */ }
+    }
     run.failed = true
     await transmitLidlToInhuis(run, {
       type: 'inhuis:lidl-error', request_id: run.requestId, message,
@@ -457,7 +465,7 @@ async function handleInhuisLidlMessage(d) {
       requestId: crypto.randomUUID(), lidlOrigin: false,
       historyReached: false, handshakeSent: false, scriptInjected: false,
       inspecting: false, failed: false, finished: false,
-      receiptPhase: false, completing: false, confirmedReceipts: new Set(), pendingReceiptId: null, attemptSequence: 0,
+      receiptPhase: false, completing: false, recoveries: 0, confirmedReceipts: new Set(), pendingReceiptId: null, attemptSequence: 0,
     }
     lidl = run
     say('Lidl openen. Je meldt je uitsluitend bij de officiële Lidl-website aan.')
@@ -466,7 +474,6 @@ async function handleInhuisLidlMessage(d) {
         url: lidlStore.url, javascriptBridgeOrigins: [lidlStore.origin],
         allowScreenshotsFromWebPage: false, preventDeeplink: true,
         persistWebViewData: true, visibleTitle: true, openBlankTargetInWebView: true,
-        invisibilityMode: InvisibilityMode.FAKE_VISIBLE,
       })
       if (lidl !== run || typeof browser?.id !== 'string' || !browser.id) {
         throw Error('Lidl browservenster kon niet veilig worden geopend')
@@ -524,6 +531,7 @@ async function handleInhuisLidlMessage(d) {
     }
     if (cmd.ok && cmd.known !== false && cmd.receipt_id === run.pendingReceiptId && !run.confirmedReceipts.has(cmd.receipt_id)) {
       run.confirmedReceipts.add(cmd.receipt_id)
+      run.recoveries = 0
       armLidlWatchdog(run, 'Binnen 60 seconden geen volgende Lidl-bon bevestigd. De periode blijft hervatbaar.')
     }
     try { await InAppBrowser.executeScript({ id: run.id, code }) } catch { /* Pending receipt times out. */ }
@@ -555,6 +563,7 @@ async function handleLidlMessage(event) {
           run.receiptPhase && d.data.attempt_sequence === run.attemptSequence + 1) {
         // A new attempt is distinct from an arbitrary status message.
         run.attemptSequence = d.data.attempt_sequence
+        run.recoveries = 0
         armLidlWatchdog(run, 'Binnen 60 seconden geen volgende Lidl-bon ontvangen. De periode blijft hervatbaar.')
       }
       if (d.data.type === 'inhuis:lidl-progress' && d.data.stage === 'known-receipt-check') {
@@ -571,7 +580,7 @@ async function handleLidlMessage(event) {
         run.completing = true
         armLidlWatchdog(run, 'Inhuis bevestigt de volledige Lidl-import niet.', 90000)
       }
-      if (d.data.type === 'inhuis:lidl-progress' && !run.hidden && !run.hiding) {
+      if (d.data.type === 'inhuis:lidl-progress' && !run.hidden && !run.hiding && run.recoveries === 0) {
         // One hide operation per transition, even if progress events overlap.
         run.hiding = true
         try {
