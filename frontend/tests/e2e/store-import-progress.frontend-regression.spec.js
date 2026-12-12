@@ -695,16 +695,32 @@ for (const width of [390, 500, 896]) {
 test('Android onboarding AH callback advances to Jumbo and ignores stale Lidl handshake', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await mockStorePage(page)
+  // A connected account alone is not evidence of imported history. The
+  // server has already committed the personal full-history proof here.
+  let proof = false
+  let scans = 0
+  await page.route('**/api/receipts/retailers/ah/status', route =>
+    route.fulfill({ json: { connected: true, full_history_confirmed: proof,
+      initial_history_proof: proof ? { status: 'success' } : null } }))
+  await page.route('**/api/receipts/retailers/ah/sync', route => {
+    expect(route.request().postDataJSON().full_history).toBe(true)
+    scans++
+    proof = true
+    return route.fulfill({ json: { receipts_found: 4, receipts_processed: 4,
+      receipts_skipped_known: 0, receipts_failed: 0, errors: [] } })
+  })
   // The real server canonicalizes selections to AH, Jumbo, Lidl.
   let progress = { available: true, selected: ['ah', 'jumbo', 'lidl'], results: {} }
   await page.route('**/api/onboarding/stores', route => route.fulfill({ json: progress }))
   await page.route('**/api/onboarding/stores/result', route => {
     const payload = route.request().postDataJSON()
+    if (payload.provider === 'ah' && payload.result === 'success') expect(proof).toBe(true)
     progress = { ...progress, results: { ...progress.results, [payload.provider]: payload.result } }
     return route.fulfill({ json: progress })
   })
   await page.goto('/onboarding/winkels?ah=connected')
   await expect(page.getByTestId('onboarding-store-row-ah')).toHaveAttribute('data-result', 'success')
+  expect(scans).toBe(1)
   await expect(page.getByTestId('jumbo-receipt-poc')).toBeVisible()
   await page.evaluate(() => window.dispatchEvent(new MessageEvent('message', {
     origin: 'https://www.lidl.nl', data: { type: 'inhuis:lidl-handshake' }, source: window,
@@ -725,6 +741,30 @@ test('Android onboarding AH callback advances to Jumbo and ignores stale Lidl ha
   await expect(page.getByTestId('jumbo-receipt-poc')).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(391)
 })
+test('AH onboarding never confirms success without server history proof', async ({ page }) => {
+  await mockStorePage(page)
+  let progress = { available: true, personal: true, pending: true,
+    selected: ['ah'], results: {}, auto_import_enabled: true }
+  const results = []
+  await page.route('**/api/onboarding/stores', route => route.fulfill({ json: progress }))
+  await page.route('**/api/receipts/retailers/ah/status', route =>
+    route.fulfill({ json: { connected: true, full_history_confirmed: false,
+      initial_history_proof: null } }))
+  await page.route('**/api/receipts/retailers/ah/sync', route =>
+    route.fulfill({ json: { receipts_found: 4, receipts_processed: 4,
+      receipts_skipped_known: 0, receipts_failed: 0, errors: [] } }))
+  await page.route('**/api/onboarding/stores/result', route => {
+    const payload = route.request().postDataJSON()
+    results.push(payload.result)
+    progress = { ...progress, results: { ah: payload.result } }
+    return route.fulfill({ json: progress })
+  })
+  await page.goto('/onboarding/winkels?ah=connected')
+  await expect(page.getByTestId('onboarding-store-row-ah')).toHaveAttribute('data-result', 'failed')
+  expect(results).toEqual(['failed'])
+  await expect(page).toHaveURL(/\/onboarding\/winkels(?:\?.*)?$/)
+})
+
 
 test('Onboarding does not launch Lidl before selection acknowledgement', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
