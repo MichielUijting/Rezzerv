@@ -130,11 +130,21 @@ test('Jumbo refuses unbound legacy receipt results without staging', async ({ pa
 
 
 for (const width of [1280, 390]) {
-  test(`Jumbo confirms durable receipt staging without claiming processing at ${width}px`, async ({ page }) => {
+  test(`Jumbo confirms durable receipt staging and actual processing at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 844 })
     await mockStorePage(page)
     let calls = 0
     let release
+    let processed = false
+    let progressReads = 0
+    await page.route('**/api/receipts/retailers/personal-history/progress?provider=jumbo', route => {
+      progressReads++
+      return route.fulfill({ json: {
+        run_id: runId, scan_complete: true, total: 2, processed: processed ? 2 : 1,
+        queue_completed: processed, review_required: 0, auto_import_enabled: true,
+        maintenance_paused: false,
+      } })
+    })
     await page.route('**/api/receipts/retailers/import-queue', async route => {
       calls += 1
       expect(route.request().postDataJSON()).toHaveLength(2)
@@ -165,10 +175,16 @@ for (const width of [1280, 390]) {
     await expect(page.getByTestId('jumbo-confirm-import')).toBeDisabled()
     await expect.poll(() => typeof release).toBe('function')
     release()
-    await expect(status).toContainText('Veilig ontvangen, verwerking volgt')
-    await expect(status).toContainText('2 bonnen veilig ontvangen')
-    await expect(status).not.toContainText('bonnen verwerkt')
+    await expect(status).toContainText('Bonnen verwerken')
+    await expect(status).toContainText('1 van 2 bonnen verwerkt')
+    await expect(status).not.toContainText('Afgerond')
+    await expect(status).not.toContainText('onderhoud')
     await expect(preview).toHaveCount(0)
+    expect(calls).toBe(1)
+    processed = true
+    await expect(status).toContainText('Afgerond')
+    await expect(status).toContainText('2 van 2 bonnen verwerkt in Kassa')
+    expect(progressReads).toBeGreaterThanOrEqual(2)
     expect(calls).toBe(1)
   })
 }

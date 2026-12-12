@@ -13,14 +13,19 @@ class _Result:
         return self
     def all(self):
         return self.rows
+    def scalar_one_or_none(self):
+        return self.rows[0] if self.rows else None
 
 
 class _Conn:
     def __init__(self):
         self.captured = []
-    def execute(self, query, params):
+        self.maintenance_state = "normal"
+    def execute(self, query, params=None):
         sql = " ".join(str(query).split()).upper()
         self.captured.append((sql, params))
+        if sql == "SELECT STATE FROM MAINTENANCE_CONTROL WHERE ID=1":
+            return _Result([self.maintenance_state])
         assert "HOUSEHOLD_ID=:HOUSEHOLD_ID" in sql
         if "OWNER.USER_ID = :USER_ID" in sql:
             assert "FROM PERSONAL_RETAILER_HISTORY_QUEUE OWNER" in sql
@@ -68,8 +73,10 @@ def test_missing_personal_scope_cannot_read_household_receipt_status(monkeypatch
 
 
 @pytest.mark.parametrize("enabled", [False, True])
-def test_personal_progress_exposes_current_worker_availability_after_scope(monkeypatch, enabled):
+@pytest.mark.parametrize("maintenance_state,paused", [("normal", False), ("announced", False), ("draining", True)])
+def test_personal_progress_exposes_current_worker_availability_after_scope(monkeypatch, enabled, maintenance_state, paused):
     eng = _Engine()
+    eng.conn.maintenance_state = maintenance_state
     monkeypatch.setattr(routes, "engine", eng)
     monkeypatch.setattr(routes, "_ah_account_scope", lambda _: ("home-1", {"user_id": "member-1"}))
     calls = []
@@ -94,7 +101,8 @@ def test_personal_progress_exposes_current_worker_availability_after_scope(monke
     assert result["queue_completed"] is False
     assert result["processed"] == 31 and result["run_id"] == "run-1"
     assert calls == ["scoped-progress", "flag"]
-    assert eng.conn.captured == []
+    assert result["maintenance_paused"] is paused
+    assert eng.conn.captured == [("SELECT STATE FROM MAINTENANCE_CONTROL WHERE ID=1", None)]
 
 
 def test_personal_progress_does_not_expose_flag_without_personal_scope(monkeypatch):

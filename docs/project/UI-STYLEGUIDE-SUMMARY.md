@@ -2219,3 +2219,10 @@ De expliciete PO-uitzondering op de bestaande desktop-only exportregel geldt uit
 ### AH-historie en originele bronbon — 5 december 2026
 
 In Instellingen → Winkelkoppelingen gebruikt AH naast Nu synchroniseren een bestaande secundaire Button met **Volledige historie controleren**. Deze expliciete actie hergebruikt de volledige server-side historische scan en voegt ontbrekende originele PDF's toe waar de opgeslagen bonidentiteit aantoonbaar overeenkomt. De gewone synchronisatie blijft incrementeel. De centrale feedback onderscheidt nieuwe bonnen van aanvullende bronbestanden; ontbrekende PDF's zijn geen mislukte aankopen. Geen nieuw navigatiepatroon.
+
+
+### Android-winkelonboarding — 12 december 2026 (PR745)
+
+- Inhuis toont uitsluitend de eigen canonieke header, zonder native browser-X erboven; de Android-statusbalkruimte blijft behouden. Externe winkels behouden de bestaande browserbediening en veilige terugkeer.
+- Na de eerste terugkeer vanuit Lidl blijft het Inhuis-voortgangsscherm stabiel. Het verborgen winkelvenster behoudt de viewport via de gepinde browsercomponent (8.27.9); de watchdog mag het niet automatisch zichtbaar maken of herladen. Een daadwerkelijke vastloper stopt veilig, met de bestaande hervatbare periode en ontvangen bonnen intact. Geen garantie op voltooiing zonder fysieke Android-proef.
+- De bestaande voortgangscomponent volgt bevestigde verwerking, zonder standaard onderhoudsmelding bij normale verwerking. Echte onderhoudspauzes en fouten blijven onderscheiden.

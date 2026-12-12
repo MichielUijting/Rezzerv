@@ -12,6 +12,7 @@ from typing import Optional
 import httpx
 from fastapi import APIRouter, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
+from sqlalchemy import text
 
 from app.db import engine
 from app.api.receipt_ah_oauth_proxy_routes import (
