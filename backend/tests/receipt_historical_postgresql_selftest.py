@@ -667,6 +667,7 @@ def _prove_pr745_lidl_multipack_bootstrap(conn):
     """Prove the existing historical writer links, counts and reuses a bundle."""
     from app.services.historical_household_stock_writer import (
         refresh_automatic_historical_stock, read_historical_stock_completion,
+        read_historical_stock_processing, record_historical_stock_failure,
     )
 
     home = _seed_household(conn)
@@ -749,6 +750,54 @@ def _prove_pr745_lidl_multipack_bootstrap(conn):
     assert again["stock_completion"]["complete"] is True, again
     assert again["created"] == again["revised"] == 0, again
     assert owned_state() == (2, 2, 2)
+    # A reliable source with an unproved count stays visibly incomplete.
+    # Only an actual completed worker pass on the same revision is review.
+    uncertain, _ = _seed_receipt(
+        conn, household_id=home, provider_id=provider, connection_id=connection,
+        store="Lidl", purchase_date=cutoff - timedelta(days=3),
+        approved=False, with_line=True,
+    )
+    conn.execute(text("""
+        UPDATE receipt_sources rs SET source_path='lidl'
+        FROM raw_receipts rr JOIN receipt_tables rt ON rt.raw_receipt_id=rr.id
+        WHERE rt.id=:receipt AND rr.source_id=rs.id
+          AND rr.household_id=:home AND rs.household_id=:home
+    """), {"receipt": uncertain, "home": home})
+    conn.execute(text("""
+        UPDATE receipt_table_lines
+        SET raw_label='CI uncertain amount', normalized_label='ci uncertain amount',
+            quantity=1, unit='onbekend', external_article_code='ci-uncertain-proof',
+            line_role='product', inventory_eligible=1
+        WHERE receipt_table_id=:receipt
+    """), {"receipt": uncertain})
+    def processing():
+        return read_historical_stock_processing(conn, household_id=home)
+    proof = read_historical_stock_completion(conn, household_id=home)
+    assert proof["complete"] is False and proof["unproven_quantity_lines"] == 1, proof
+    assert processing() in {"processing", "maintenance_paused"}, proof
+    report = refresh_automatic_historical_stock(conn, household_id=home)
+    assert not report["stock_completion"]["complete"], report
+    assert processing() == "review_required", report
+    # Simulate the evidence available after rolling back a failed pass.
+    record_historical_stock_failure(conn, household_id=home,
+                                    attempt_evidence={"source_revision": proof["processing_source_revision"]})
+    assert processing() == "processing_failed"
+    conn.execute(text("""
+        UPDATE receipt_table_lines SET raw_label='CI revised uncertain amount'
+        WHERE receipt_table_id=:receipt
+    """), {"receipt": uncertain})
+    assert processing() in {"processing", "maintenance_paused"}
+    # A stale failure marker may not classify a new revision.
+    record_historical_stock_failure(conn, household_id=home,
+                                    attempt_evidence={"source_revision": proof["processing_source_revision"]})
+    assert processing() in {"processing", "maintenance_paused"}
+    conn.execute(text("""
+        UPDATE receipt_table_lines SET unit='stuk' WHERE receipt_table_id=:receipt
+    """), {"receipt": uncertain})
+    recovered = refresh_automatic_historical_stock(conn, household_id=home)
+    assert recovered["stock_completion"]["complete"] is True, recovered
+    assert processing() == "complete"
+    assert owned_state() == (3, 2, 3)
     print("PR745_LIDL_MULTIPACK_BOOTSTRAP_IDEMPOTENT_GREEN")
     print("PR745_HISTORICAL_STOCK_COMPLETION_GUARD_GREEN")
 

@@ -27,6 +27,8 @@ from app.services.synonym_auto_consume_identity import (
 
 MAX_AUTO_STOCK_PER_ARTICLE = 1000000
 SOURCE = "historical_auto_stock"
+# Private household setting, not a second stock writer or a new job queue.
+_STOCK_REVIEW_KEY = "historical_stock_review_revision_v1"
 
 
 def _locked_cutover(conn, owner: str):
@@ -709,7 +711,8 @@ def read_historical_stock_completion(conn, *, household_id: str, calculated=None
     if status == "legacy_not_enabled":
         return {"complete": True, "applicable": False, "reason": "legacy_not_enabled"}
     if status != "calculated":
-        return {"complete": False, "applicable": True, "reason": "source_not_ready"}
+        return {"complete": False, "applicable": True, "reason": "source_not_ready",
+                "source_status": status}
     coverage = calculated["article_coverage"]
     expected = calculated["quantities"]
     # Coverage is based on the exact historical purchase source, not a count
@@ -775,10 +778,76 @@ def read_historical_stock_completion(conn, *, household_id: str, calculated=None
         "complete": complete, "applicable": True,
         "reason": "complete" if complete else "pending_or_review",
         **coverage, "incomplete_baselines": incomplete,
+        "processing_source_revision": calculated.get("processing_source_revision"),
     }
 
 
-def refresh_automatic_historical_stock(conn, *, household_id: str) -> dict:
+def _stock_review_revision(proof):
+    if not proof.get("processing_source_revision") or proof.get("complete"):
+        return None
+    return sha256(json.dumps(proof, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def read_historical_stock_processing(conn, *, household_id: str, proof=None) -> str:
+    """Distinguish a committed worker result from an unfinished projection.
+
+    A stale review marker cannot classify a new or changed receipt as an error.
+    Missing/uncertain proof is never successful completion.
+    """
+    if proof is None:
+        proof = read_historical_stock_completion(conn, household_id=household_id)
+    if proof["complete"]:
+        return "complete"
+    if proof.get("source_status") == "source_limit_reached":
+        return "review_required"
+    revision = _stock_review_revision(proof)
+    if revision:
+        stored = conn.execute(text("""
+            SELECT setting_value FROM household_settings
+            WHERE household_id = :household_id AND setting_key = :setting_key
+        """), {"household_id": household_id, "setting_key": _STOCK_REVIEW_KEY}).scalar_one_or_none()
+        if stored == revision:
+            return "review_required"
+        if stored == "failed:" + revision:
+            return "processing_failed"
+    maintenance = conn.execute(text("SELECT state FROM maintenance_control WHERE id=1")).scalar_one_or_none()
+    return "processing" if maintenance in {"normal", "announced"} else "maintenance_paused"
+
+
+def _record_historical_stock_processing(conn, owner, proof, *, failed=False):
+    revision = _stock_review_revision(proof)
+    if revision is None:
+        if proof["complete"]:
+            conn.execute(text("""
+                DELETE FROM household_settings
+                WHERE household_id=:household_id AND setting_key=:setting_key
+            """), {"household_id": owner, "setting_key": _STOCK_REVIEW_KEY})
+        return
+    conn.execute(text("""
+        INSERT INTO household_settings (id, household_id, setting_key, setting_value, updated_at)
+        VALUES (:id, :household_id, :setting_key, :revision, CURRENT_TIMESTAMP)
+        ON CONFLICT (household_id, setting_key) DO UPDATE SET
+          setting_value=EXCLUDED.setting_value, updated_at=CURRENT_TIMESTAMP
+        WHERE household_settings.setting_value IS DISTINCT FROM EXCLUDED.setting_value
+    """), {"id": uuid4().hex, "household_id": owner, "setting_key": _STOCK_REVIEW_KEY,
+           "revision": ("failed:" if failed else "") + revision})
+
+
+def record_historical_stock_failure(conn, *, household_id, attempt_evidence):
+    """Record a rolled-back worker failure only for the same observed source.
+
+    A new import or changed source after the failure must not inherit it.
+    No exception contents, source rows or credentials enter the marker.
+    """
+    revision = attempt_evidence.get("source_revision")
+    if not revision:
+        return
+    proof = read_historical_stock_completion(conn, household_id=household_id)
+    if not proof["complete"] and proof.get("processing_source_revision") == revision:
+        _record_historical_stock_processing(conn, household_id, proof, failed=True)
+
+
+def refresh_automatic_historical_stock(conn, *, household_id: str, attempt_evidence=None) -> dict:
     """ONE writer-operation transaction. No global session or browser identity.
 
     The worker derives household_id only from persistent cutover rows. Locks
@@ -795,6 +864,8 @@ def refresh_automatic_historical_stock(conn, *, household_id: str) -> dict:
     # Prove a complete readable source before any repair, default-setting
     # write, article bootstrap, baseline expiration or cadence deletion.
     preflight = load_automatic_historical_stock(conn, household_id=owner)
+    if attempt_evidence is not None:
+        attempt_evidence["source_revision"] = preflight.get("processing_source_revision")
     if preflight.get("status") != "calculated":
         return {"status": "not_ready", "created": 0, "revised": 0, "skipped": 0,
                 "source_status": preflight.get("status")}
@@ -899,6 +970,10 @@ def refresh_automatic_historical_stock(conn, *, household_id: str) -> dict:
     cadence = _sync_historical_purchase_cadences(
         conn, owner=owner, calculated=calculated,
     )
+    completion = read_historical_stock_completion(conn, household_id=owner, calculated=calculated)
+    # This marker is committed atomically with the existing worker's stock
+    # result. A rolled-back/unfinished pass cannot publish a review outcome.
+    _record_historical_stock_processing(conn, owner, completion)
     return {
         "status": "applied" if quantities else "no_trusted_matches",
         "created": created, "revised": revised,
@@ -907,8 +982,6 @@ def refresh_automatic_historical_stock(conn, *, household_id: str) -> dict:
         "canonical_repair": recovered,
         "repair_evidence": calculated.get("repair_evidence", {}),
         # "applied" describes this writer pass, not complete purchase coverage.
-        "stock_completion": read_historical_stock_completion(
-            conn, household_id=owner, calculated=calculated,
-        ),
+        "stock_completion": completion,
         **cadence,
     }

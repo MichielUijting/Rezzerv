@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from decimal import Decimal
+from hashlib import sha256
 import json
 
 from sqlalchemy import text
@@ -340,6 +341,13 @@ def _load_automatic_historical_stock(conn, *, household_id: str,
         **result,
         "repair_evidence": repair_evidence,
         "article_coverage": coverage,
+        # The replay fingerprint omits unresolved lines. For processing-status
+        # evidence include ALL source rows, including those not yet linked,
+        # plus the canonical replay. Never store or expose the source content.
+        "processing_source_revision": sha256(json.dumps({
+            "rows": sorted((dict(row) for row in source), key=lambda row: str(row["line_id"])),
+            "replay": result["source_fingerprint"],
+        }, sort_keys=True, default=str, separators=(",", ":")).encode("utf-8")).hexdigest(),
         "status": "calculated",
         "source_rows": len(source),
         "excluded_untrusted_rows": excluded,

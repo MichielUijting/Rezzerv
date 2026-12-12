@@ -34,7 +34,7 @@ from app.services.platform_feature_flag_service import (
     FEATURE_FLAG_RETAILER_AUTO_IMPORT, is_platform_feature_enabled,
 )
 from app.services.store_onboarding_progress_service import (
-    read_store_onboarding, record_store_result, update_store_selection,
+    read_store_onboarding, record_store_result, update_store_selection, HistoricalStockProcessing,
 )
 from app.services.server_session_service import (
     SESSION_COOKIE_NAME,
@@ -295,6 +295,11 @@ def create_household_onboarding_router(engine: Engine) -> APIRouter:
                     conn, str(context.active_household_id), payload.selected, **scope,
                 )
                 return _store_onboarding_payload(conn, state)
+            except HistoricalStockProcessing as exc:
+                raise HTTPException(status_code=409, detail={
+                    "code": "historical_stock_processing", "status": exc.status,
+                    "message": str(exc),
+                }) from exc
             except ValueError as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
 
@@ -312,6 +317,11 @@ def create_household_onboarding_router(engine: Engine) -> APIRouter:
                     queue_id=payload.queue_id, run_id=payload.run_id, **scope,
                 )
                 return _store_onboarding_payload(conn, state)
+            except HistoricalStockProcessing as exc:
+                raise HTTPException(status_code=409, detail={
+                    "code": "historical_stock_processing", "status": exc.status,
+                    "message": str(exc),
+                }) from exc
             except ValueError as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
 

@@ -232,8 +232,10 @@ def get_personal_history_progress(provider: str = Query(...), authorization: Opt
         raise HTTPException(status_code=403, detail="Persoonlijke winkelimport vereist")
     with engine.connect() as conn:
         progress = read_personal_history_progress(conn, household_id, scope["user_id"], provider)
+        maintenance_state = conn.execute(text("SELECT state FROM maintenance_control WHERE id=1")).scalar_one_or_none()
         return {
             **progress,
+            "maintenance_paused": maintenance_state not in {"normal", "announced"},
             "auto_import_enabled": is_platform_feature_enabled(conn, FEATURE_FLAG_RETAILER_AUTO_IMPORT),
         }
 

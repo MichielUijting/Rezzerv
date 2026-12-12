@@ -138,7 +138,7 @@ assert.match(mobileHelp, /onOpenStore/)
 assert.match(connections, /skipCurrentOnboardingStore/)
 assert.match(connections, /async function finishGuidance\(\)/)
 assert.match(connections, /const completed = storeOnboarding\.selected\.filter\(code =>/)
-assert.match(connections, /await saveStoreOnboardingSelection\(completed\)/)
+assert.match(connections, /await awaitHistoricalStockConfirmation\(\s*\(\) => saveStoreOnboardingSelection\(completed\)/)
 assert.match(connections, /saveStoreOnboardingSelection\(skipStoreForOnboarding/)
 assert.match(connections, /detectMobileRetailerEnvironment/)
 assert.match(connections, /onOpenStore=\{\(\) =>/)
@@ -491,17 +491,19 @@ console.log('PERSONAL_ONBOARDING_PAUSED_IMPORT_GREEN')
   let calls = 0, waits = 0
   const complete = await awaitHistoricalStockConfirmation(async () => {
     calls++
-    if (calls === 1) throw new Error('Historische voorraad nog niet volledig verwerkt: 1 artikelregel')
+    if (calls <= 18) throw Object.assign(new Error('Voorraad wordt verwerkt'), {
+      stockProcessing: calls === 1 ? 'maintenance_paused' : 'processing',
+    })
     return {pending: false}
   }, {canContinue: () => true, delay: async () => { waits++ }})
   assert.deepEqual(complete, {pending: false})
-  assert.equal(calls, 2)
-  assert.equal(waits, 1)
+  assert.equal(calls, 19, 'Normal processing must outlive the former 15 retries')
+  assert.equal(waits, 18)
   let active = true
   calls = 0
   await assert.rejects(awaitHistoricalStockConfirmation(async () => {
     calls++
-    throw new Error('Historische voorraad nog niet volledig verwerkt: 1 artikelregel')
+    throw Object.assign(new Error('Voorraad wordt verwerkt'), {stockProcessing: 'processing'})
   }, {canContinue: () => active, delay: async () => { active = false }}), /sessie is gewijzigd/)
   assert.equal(calls, 1)
   await assert.rejects(awaitHistoricalStockConfirmation(async () => {
@@ -511,7 +513,26 @@ console.log('PERSONAL_ONBOARDING_PAUSED_IMPORT_GREEN')
   await assert.rejects(awaitHistoricalStockConfirmation(async () => {
     calls++
     throw new Error('Historische voorraad nog niet volledig verwerkt: conflict')
-  }, {canContinue: () => true, attempts: 2, delay: async () => {}}), /conflict/)
-  assert.equal(calls, 2)
+  }, {canContinue: () => true, delay: async () => { throw Error('Must not retry a committed review') }}), /conflict/)
+  assert.equal(calls, 1)
 }
 console.log('HISTORICAL_STOCK_COMPLETION_CONFIRMATION_GREEN')
+
+// Regular imports share the exact run status and automatically resume after maintenance.
+{
+  let reads = 0
+  const complete = await awaitPersonalHistoryCompletion('lidl', 'regular-run', {
+    waitWhilePaused: true, delay: async () => {},
+    fetchProgress: async () => {
+      reads++
+      return {run_id: 'regular-run', scan_complete: true, total: 32,
+        processed: reads > 91 ? 32 : 31, queue_completed: reads > 91,
+        review_required: 0, maintenance_paused: reads <= 90, auto_import_enabled: reads > 90}
+    },
+  })
+  assert.equal(complete.queue_completed, true)
+  assert.equal(reads, 92)
+  assert.match(connections, /await confirmRegularHistory\('lidl', completedRun.id, completedRun.expectedContext\)/)
+  assert.match(connections, /await confirmRegularHistory\('jumbo', reserved.run_id, run.expectedContext\)/)
+  assert.doesNotMatch(connections, /automatisch zodra onderhoud (dit|dat) toestaat/)
+}

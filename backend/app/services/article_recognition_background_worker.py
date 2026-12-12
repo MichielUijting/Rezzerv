@@ -69,7 +69,7 @@ def perform_recognition_pass(conn, *, classification_after: str = "") -> dict:
     # household repurchase settings. Each household is its own savepoint so
     # a failed/untrusted stock projection cannot roll back identity matching.
     from app.services.historical_household_stock_writer import (
-        refresh_automatic_historical_stock,
+        refresh_automatic_historical_stock, record_historical_stock_failure,
     )
     historic_households = conn.execute(text("""
         SELECT hrc.household_id
@@ -103,9 +103,10 @@ def perform_recognition_pass(conn, *, classification_after: str = "") -> dict:
         historical["status"] = "checked"
         for household_id in historic_households:
             savepoint = conn.begin_nested()
+            attempt_evidence = {}
             try:
                 report = refresh_automatic_historical_stock(
-                    conn, household_id=str(household_id),
+                    conn, household_id=str(household_id), attempt_evidence=attempt_evidence,
                 )
                 savepoint.commit()
                 historical["processed"] += 1
@@ -116,6 +117,16 @@ def perform_recognition_pass(conn, *, classification_after: str = "") -> dict:
                 historical["failed"] += 1
                 # Never log receipt content or household identifiers.
                 LOG.warning("Automatische historische voorraad niet afgerond (%s)", type(error).__name__)
+                # The failed stock writes were rolled back. Persist only a
+                # safe marker of that same attempted source, in its own savepoint.
+                # A failed evidence read must not abort other households.
+                try:
+                    with conn.begin_nested():
+                        record_historical_stock_failure(
+                            conn, household_id=str(household_id), attempt_evidence=attempt_evidence,
+                        )
+                except Exception as marker_error:
+                    LOG.warning("Historische verwerkingsstatus niet bevestigd (%s)", type(marker_error).__name__)
 
     # Catalogus classification changes also apply to already linked legacy
     # households without a cutover. The private worker derives ownership from

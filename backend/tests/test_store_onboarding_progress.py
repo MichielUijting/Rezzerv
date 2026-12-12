@@ -11,6 +11,7 @@ from unittest.mock import patch as mock_patch
 
 from app.services.store_onboarding_progress_service import (
     confirm_personal_ah_sync, read_store_onboarding, record_store_result, seed_store_onboarding,
+    HistoricalStockProcessing,
     update_store_selection,
 )
 
@@ -321,10 +322,24 @@ class StoreOnboardingProgressTests(unittest.TestCase):
         with mock_patch("app.services.historical_household_stock_writer.read_historical_stock_completion",
                         return_value={"complete": False, "unresolved_identity_lines": 2,
                                       "incomplete_baselines": 1}) as checked:
-            with self.assertRaisesRegex(ValueError, "2 artikelregels zonder geldige huishoudartikelkoppeling"):
-                record_store_result(self.conn, "first", provider="ah", result="success",
-                                    user_id="invitee")
-            checked.assert_called_once_with(self.conn, household_id="first")
+            with mock_patch("app.services.historical_household_stock_writer.read_historical_stock_processing",
+                            return_value="processing"):
+                with self.assertRaises(HistoricalStockProcessing) as pending:
+                    record_store_result(self.conn, "first", provider="ah", result="success",
+                                        user_id="invitee")
+                self.assertEqual(pending.exception.status, "processing")
+            with mock_patch("app.services.historical_household_stock_writer.read_historical_stock_processing",
+                            return_value="maintenance_paused"):
+                with self.assertRaises(HistoricalStockProcessing) as paused:
+                    record_store_result(self.conn, "first", provider="ah", result="success",
+                                        user_id="invitee")
+                self.assertEqual(paused.exception.status, "maintenance_paused")
+            with mock_patch("app.services.historical_household_stock_writer.read_historical_stock_processing",
+                            return_value="review_required"):
+                with self.assertRaisesRegex(ValueError, "2 artikelregels zonder geldige huishoudartikelkoppeling"):
+                    record_store_result(self.conn, "first", provider="ah", result="success",
+                                        user_id="invitee")
+            self.assertEqual(checked.call_count, 3)
         state = read_store_onboarding(self.conn, "first", user_id="invitee")
         self.assertTrue(state["pending"])
         self.assertEqual(state["results"], {})

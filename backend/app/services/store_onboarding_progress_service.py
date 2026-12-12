@@ -100,6 +100,15 @@ def _write(conn, household_id: str, state: dict, user_id: str | None = None) -> 
     return state
 
 
+class HistoricalStockProcessing(ValueError):
+    """Retryable processing state, not a completed import or a review error."""
+
+    def __init__(self, status):
+        self.status = status
+        super().__init__("De historische voorraad wordt nog verwerkt." if status == "processing"
+                         else "De historische voorraadverwerking is tijdelijk gepauzeerd wegens onderhoud.")
+
+
 def _require_final_historical_stock(conn, household_id, state):
     # Store account/scan success is distinct from full opening-stock coverage.
     # Only the last selected result (or explicit skip after an actual import)
@@ -108,10 +117,17 @@ def _require_final_historical_stock(conn, household_id, state):
         result == "success" for result in state["results"].values()
     ):
         return
-    from app.services.historical_household_stock_writer import read_historical_stock_completion
+    from app.services.historical_household_stock_writer import (
+        read_historical_stock_completion, read_historical_stock_processing,
+    )
     proof = read_historical_stock_completion(conn, household_id=household_id)
     if proof["complete"]:
         return
+    status = read_historical_stock_processing(conn, household_id=household_id, proof=proof)
+    if status == "processing_failed":
+        raise ValueError("De automatische historische voorraadverwerking is mislukt. De bonnen blijven bewaard. Controleer Historische aankopen.")
+    if status != "review_required":
+        raise HistoricalStockProcessing(status)
     if proof.get("reason") == "source_not_ready":
         raise ValueError(
             "Historische voorraad nog niet volledig verwerkt: "
@@ -121,8 +137,8 @@ def _require_final_historical_stock(conn, household_id, state):
     unlinked = int(proof.get("unresolved_identity_lines", 0))
     unknown = int(proof.get("unproven_quantity_lines", 0)) + int(proof.get("missing_source_lines", 0))
     baselines = int(proof.get("incomplete_baselines", 0))
-    # Stable prefix allows bounded client rechecks while the existing worker
-    # finishes. No identity/receipt data is exposed in the error message.
+    # The worker has committed this exact incomplete outcome. Do not retry
+    # it as ordinary progress or expose receipt/identity data in the error.
     raise ValueError(
         "Historische voorraad nog niet volledig verwerkt: "
         f"{unlinked} artikelregels zonder geldige huishoudartikelkoppeling, "

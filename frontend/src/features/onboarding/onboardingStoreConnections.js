@@ -24,7 +24,15 @@ async function storeOnboardingRequest(path, method = 'GET', body) {
     ...(body ? { body: JSON.stringify(body) } : {}),
   })
   const payload = await response.json().catch(() => ({}))
-  if (!response.ok) throw new Error(payload?.detail || 'Winkelonboarding opslaan of ophalen mislukt.')
+  if (!response.ok) {
+    const detail = payload?.detail
+    const error = new Error(typeof detail === 'string' ? detail : detail?.message || 'Winkelonboarding opslaan of ophalen mislukt.')
+    if (response.status === 409 && detail?.code === 'historical_stock_processing' &&
+        ['processing', 'maintenance_paused'].includes(detail.status)) {
+      error.stockProcessing = detail.status
+    }
+    throw error
+  }
   return payload
 }
 
@@ -44,24 +52,25 @@ export function saveStoreOnboardingResult(provider, result, queueId = null, runI
   })
 }
 
-// Only the specific final stock-evidence rejection is retryable. The
-// previous scan and receipt writes are never repeated. Stop on account change.
+// Only the server's explicit processing status is retryable. The previous
+// scan and receipt writes are never repeated. A completed review is not retryable.
 export async function awaitHistoricalStockConfirmation(confirm, {
   canContinue = () => false, onWaiting = () => {},
-  delay = ms => new Promise(resolve => setTimeout(resolve, ms)), attempts = 15,
+  delay = ms => new Promise(resolve => setTimeout(resolve, ms)),
 } = {}) {
-  for (let attempt = 0; attempt < attempts; attempt++) {
-    if (!canContinue()) throw new Error('De Inhuis-sessie is gewijzigd; de bevestiging is veilig gestopt.')
+  while (canContinue()) {
     try {
-      return await confirm()
+      const confirmed = await confirm()
+      if (!canContinue()) break
+      return confirmed
     } catch (error) {
-      if (!String(error?.message || '').startsWith('Historische voorraad nog niet volledig verwerkt:') ||
-          attempt === attempts - 1) throw error
-      onWaiting()
+      if (!canContinue()) break
+      if (!['processing', 'maintenance_paused'].includes(error?.stockProcessing)) throw error
+      onWaiting(error.stockProcessing)
       await delay(2000)
     }
   }
-  throw new Error('Historische voorraad is nog niet volledig verwerkt.')
+  throw new Error('De Inhuis-sessie is gewijzigd; de bevestiging is veilig gestopt.')
 }
 
 export function hasStoreOnboardingToResume(state) {
@@ -125,11 +134,13 @@ export async function awaitPersonalHistoryCompletion(provider, runId, {
   fetchProgress = code => storeOnboardingRequest('/api/receipts/retailers/personal-history/progress?provider=' + encodeURIComponent(code)),
   onProgress = () => {},
   delay = ms => new Promise(resolve => setTimeout(resolve, ms)),
-  attempts = 90,
+  attempts = Infinity, canContinue = () => true, waitWhilePaused = false,
 } = {}) {
   if (!['jumbo', 'lidl'].includes(provider) || !runId) throw new Error('Geen geldige persoonlijke import.')
   for (let attempt = 0; attempt < attempts; attempt++) {
+    if (!canContinue()) throw new Error('De Inhuis-sessie is gewijzigd; de verwerking is veilig gestopt.')
     const progress = await fetchProgress(provider)
+    if (!canContinue()) throw new Error('De Inhuis-sessie is gewijzigd; de verwerking is veilig gestopt.')
     if (progress?.run_id !== runId || progress?.scan_complete !== true) {
       throw new Error('Deze persoonlijke import is niet meer actueel. Controleer de winkelkoppeling.')
     }
@@ -138,7 +149,7 @@ export async function awaitPersonalHistoryCompletion(provider, runId, {
       throw new Error('Controleer eerst de kassabonnen die aandacht vereisen in Kassa.')
     }
     if (progress.queue_completed === true) return progress
-    if (progress.auto_import_enabled === false) throw new AutoImportPausedError()
+    if (progress.auto_import_enabled === false && !waitWhilePaused) throw new AutoImportPausedError()
     if (attempt < attempts - 1) await delay(2000)
   }
   throw new Error('De bonnen worden nog verwerkt. De voortgang is bewaard; hervat de onboarding later.')
