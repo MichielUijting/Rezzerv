@@ -106,6 +106,10 @@ def canonical_to_receipt_parse_result(value: CanonicalReceiptV1) -> ReceiptParse
             else "OTHER_REVIEW"
             for item in receipt.warnings if isinstance(item, dict)
         })
+    if value.provider is not None and value.provider.code == "retailer-lidl":
+        parser_diagnostics = dict(parser_diagnostics or summarize_lines_parser_diagnostics(lines))
+        parser_diagnostics["lidl_net_amounts_source"] = True
+        parser_diagnostics["lidl_financial_review"] = bool(value.quality is None or value.quality.requires_review)
     canonical_parse_status = "review_needed"
     if value.quality is not None and value.quality.requires_review is False:
         canonical_parse_status = "approved"

@@ -1,5 +1,7 @@
 # PR #732 / Artikelbeheer / Catalogus — één functionele autoriteit
 
+**Normatieve aanvulling (9 december 2026):** [PR #745 PO-besluiten](../project/PR745-KASSABON-ARTIKEL-VOORRAAD-PO-BESLUITEN.md) preciseren huishoudartikelidentiteit, expliciet bevestigde Catalogus-verbruiksvoorrang (13B) en gerichte Frontteam-Matchen-bevoegdheid (23A). Deze aanvulling vervangt alleen tegenstrijdige historische beperkingen; behoud dezelfde functionele autoriteiten en canonieke schrijfroutes.
+
 Status: architectuur- en code-reviewcontract voor Draft PR #732, 29 november 2026.
 TEST_LEVEL_PROVISIONAL: L
 Dit document verduidelijkt de bestaande bindende identiteit-/huishoudcontracten; het verleent geen nieuwe rechten en keurt geen dataherstel goed.
@@ -17,7 +19,7 @@ Een functionaliteit heeft één autoritatieve **beslissing** en één canonieke 
 | Bonregel naar huishoudartikel | `receipt_stock_review_service.resolve_stock_household_article`, de bestaande canonieke `household_articles.id`-schrijfroute | Roept dezelfde resolver aan voor historische én actuele regels |
 | Catalogus-product-synoniemen | `article_synonym_service`, aantoonbaar bevestigde relaties; huishoudaggregatie via `synonym_auto_consume_identity` en `synonym_auto_consume_service` | Leest bevestigde relaties/verpakkingsfactoren; maakt geen synoniem |
 | Productclassificatie | Bestaande GS1 GPC-/CBS-authorities in Artikelbeheer/Catalogus | Wijzigt geen GS1-/CBS-classificaties; de producttaxonomie is uitsluitend een conservatieve verbruiks-*hint* |
-| Huishoudspecifieke `consumable` en instellingen | `household_consumable_review`, `temporary_consumable_automation_policy`, `product_day_auto_consume_service` | Hergebruikt de huishoudbeslissing en overschrijft geen expliciete of onbekende legacy-keuze |
+| Huishoudspecifieke `consumable` en instellingen | `household_consumable_review`, `temporary_consumable_automation_policy`, `product_day_auto_consume_service` | Hergebruikt de huishoudbeslissing; PR #745/13B geeft uitsluitend een bevestigde Catalogus-verbruiksclassificatie voorrang op een afwijkende huishoudwaarde, met bewijs en audit |
 | Historische fysieke bonregels en inleesperiode | Bestaande receipt-/queue-/statusautoriteiten, geen zichtbare fictieve Kassa-goedkeuring | Alleen PR #732-specifieke orchestratie en historiedatum; bronbon blijft onveranderd |
 | Historische automatische voorraad en aankoopcadans | `historical_household_stock_source` + `historical_household_stock_replay` + `historical_household_stock_writer` | Eén idempotente huishoudgebonden onderhoudstransactie, geen parallelle voorraadwriter |
 | Bewezen oude huishoudartikel-doublures | `historical_household_duplicate_repair` in de bestaande onderhoudstransactie | Alleen aantoonbaar veilige gevallen, zonder enige centrale Catalogusmutatie |
@@ -27,7 +29,7 @@ Een functionaliteit heeft één autoritatieve **beslissing** en één canonieke 
 1. `catalog_identity_live_repair_service` koppelt een **centraal product** aan een huishoudartikel; de nieuwe historische doublure-reparatie richt zich op **twee reeds bestaande huishoudartikelen** met verwijzingen, handmatige instellingen en voorraad. Dat zijn verschillende schrijftaken. Zij mogen uitsluitend gedeelde bewijs- en lock-/veiligheidsprimitieven hergebruiken, niet één generieke willekeurige merge.
 2. `receipt_stock_review_service._confirmed_catalog_product_for_receipt` is uitsluitend nog een compatibiliteitsadapter naar **`catalog_identity_resolution_service.resolve_strict_confirmed_receipt_identity`**. Die vereist de bestaande exacte **winkel + bontekst + code**-bevestiging en barcodeconsistentie. `resolve_catalog_identity` ondersteunt aanvullend bepaalde **code-only** of GTIN-routes. Beide beslissingen zijn nu in dezelfde Catalogusservice gehuisvest, maar worden **niet** ten onrechte één ruimere kassabonroute. Gerichte negatieve tests borgen dit onderscheid.
 3. Bonnaamalias, winkeltaxonomiesynoniem en **bevestigd Catalogus-productsynoniem** zijn verschillende typen kennis. Geen daarvan mag op naam alleen een Catalogusproduct of huishoudartikel afdwingen.
-4. `consumable` (huishoudelijke verbruikseigenschap) is geen GS1 GPC- of CBS-classificatie; ontbrekende herkomst van een vroegere `false` mag nooit door taxonomie worden overschreven.
+4. `consumable` (huishoudelijke verbruikseigenschap) is geen GS1 GPC- of CBS-classificatie. Taxonomie-hints overschrijven nooit een bekende huishoudclassificatie; alleen een **afzonderlijk bevestigde** Catalogus-verbruiksclassificatie heeft volgens PR #745/13B voorrang. Ontbrekend bewijs wist niets en alle andere huishoudinstellingen blijven staan.
 5. Een bronqueue-ACK, ontvangen bon, bevestigde productmatch en voltooide voorraadmutatie zijn afzonderlijke bewijzen; een eerder stadium mag geen later stadium simuleren.
 
 ## PR- en code-reviewregels
@@ -257,3 +259,6 @@ en zonder historische onboarding. De correctie verandert geen bestaande
 `global_products`, `household_articles` of voorraadrecords; bestaand
 onjuiste database-identiteiten vereisen een afzonderlijk bewijsgericht
 datacorrectieproces en mogen niet blind worden samengevoegd.
+
+
+**PR745, 12 december 2026:** het aanvullende PO-besluit 1B/4A/26A laat een afzonderlijke private huishoudidentiteit toe voor betrouwbare fysieke aankopen met een nog niet bewezen gelijkwaardige naamvariant bij dezelfde SKU. De bestaande `receipt_stock_review_service` blijft de enige autoriteit: exacte of beperkt aantoonbaar equivalente private labels, unieke doelselectie, barcodecontrole en dezelfde huishouden/SKU-lock; verschillende namen zonder gelijkwaardigheidsbewijs worden niet geforceerd gekoppeld. De bestaande strikte Catalogusautoriteit blijft ongewijzigd. Geen tweede herkenner of Werkvoorraad.

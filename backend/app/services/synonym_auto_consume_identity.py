@@ -53,6 +53,9 @@ def confirmed_household_synonym_group(
                 link.left_product_id = connected.product_id
                 OR link.right_product_id = connected.product_id
             )
+            -- The schema forbids NULL but not an empty confirmation actor.
+            -- An unconfirmed/legacy empty edge must never join stock or cadence.
+            WHERE TRIM(link.confirmed_by) <> ''
         )
         SELECT connected.product_id, gp.id AS existing_product_id,
                gp.status AS catalog_status

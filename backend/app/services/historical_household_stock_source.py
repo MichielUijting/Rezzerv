@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from decimal import Decimal
+from hashlib import sha256
 import json
 
 from sqlalchemy import text
@@ -52,7 +53,8 @@ _HISTORICAL_AUTO_SOURCE_SQL = _HISTORICAL_PRODUCT_LINES_SQL.replace(
     "rt.store_name, rr.sha256_hash,",
     "rt.store_name, rr.sha256_hash, rs.type AS source_type, rs.source_path AS source_provider, "
     "rtl.raw_label, rtl.corrected_raw_label, rtl.external_article_code, rtl.barcode, "
-    "rt.approved_at AS receipt_approved_at, rtl.is_validated AS line_is_validated,",
+    "rt.approved_at AS receipt_approved_at, rt.parse_status AS receipt_parse_status, "
+    "rtl.is_validated AS line_is_validated,",
 ).replace(
     "JOIN raw_receipts rr ON rr.id = rt.raw_receipt_id",
     "JOIN raw_receipts rr ON rr.id = rt.raw_receipt_id AND rr.household_id = rt.household_id "
@@ -107,7 +109,12 @@ def _setting_modes(conn, owner):
 def _effective_mode(article: dict, household_mode: str, overrides: dict) -> str:
     # Use the same classification decision as the live path, without writes.
     stored = article.get("consumable")
-    consumable = bool(stored) if stored is not None else infer_consumable_from_name(article.get("naam"))
+    # Positive seed evidence may classify an unknown food as Yes. A negative
+    # name hint is NOT a confirmed No: keep unknown for household automation.
+    consumable = (
+        bool(stored) if stored is not None
+        else (True if infer_consumable_from_name(article.get("naam")) else None)
+    )
     override = normalize_article_auto_consume_mode(overrides.get(str(article["id"])))
     return resolve_auto_consume_effective_mode(household_mode, override, consumable)
 
@@ -133,7 +140,12 @@ def _resolve_article_from_line(line: dict, articles: dict, unique_catalog: dict)
     requested = str(line.get("matched_article_id") or "").strip()
     explicit = str(line.get("explicit_household_article_id") or "").strip()
     pid = str(line.get("product_id") or "").strip()
+    claimed_pid = str(line.get("matched_global_product_id") or "").strip()
     status = str(line.get("article_match_status") or "").strip().lower()
+    # product_id is the LEFT JOIN result. A dangling stored Catalogus
+    # claim is not equivalent to a genuinely private household match.
+    if claimed_pid and claimed_pid != pid:
+        return None
     if requested and (requested != explicit or explicit not in articles):
         return None
     # A stored household ID is not proof that Kassa actually matched this line.
@@ -147,7 +159,10 @@ def _resolve_article_from_line(line: dict, articles: dict, unique_catalog: dict)
     if requested:
         article = articles[requested]
         linked = str(article.get("global_product_id") or "").strip()
-        if pid and linked and linked != pid:
+        # If both identities are supplied, the owned household article must
+        # actually carry the same Catalogus identity. An empty link is not
+        # evidence of agreement; do not silently repair it during replay.
+        if pid and linked != pid:
             return None
         return requested
     if not pid:
@@ -157,11 +172,10 @@ def _resolve_article_from_line(line: dict, articles: dict, unique_catalog: dict)
 
 
 def _confirmed_group_factors(conn, *, owner, articles, modes, candidates):
-    """Resolve only confirmed edges and verified Catalogus pack contents.
+    """Resolve confirmed groups; conversion is required for partial deduction.
 
-    The existing live synonym auto-consume service is the authority. An
-    incomplete/ambiguous/override-conflicting component retains independent
-    article processing, never speculative cross-product deduction.
+    Incomplete identity or conflicting modes retain independent processing.
+    Full replacement needs no package factor because it removes all old units.
     """
     mapping = {}
     factors = {}
@@ -185,13 +199,16 @@ def _confirmed_group_factors(conn, *, owner, articles, modes, candidates):
             continue
         if len({modes[member] for member in group}) != 1:
             continue
-        verified = _verified_household_package_factors(conn, owner, group)
-        if verified is None:
-            continue
-        _, size_by_article = verified
+        size_by_article = {}
+        if modes[article_id] != AUTO_CONSUME_ALL_EXISTING:
+            verified = _verified_household_package_factors(conn, owner, group)
+            if verified is None:
+                continue
+            _, size_by_article = verified
         for member in group:
             mapping[member] = tuple(group)
-            factors[member] = size_by_article[member]
+            if member in size_by_article:
+                factors[member] = size_by_article[member]
     return mapping, factors
 
 
@@ -232,6 +249,11 @@ def _load_automatic_historical_stock(conn, *, household_id: str,
     purchases = []
     weighted_articles = set()
     excluded = 0
+    # Distinguish reliable purchases left without a usable private identity
+    # from intentional exclusions. These are counts, not another matcher.
+    coverage = dict(physical_lines=0, linked_lines=0, direct_consumption_lines=0,
+                    unresolved_identity_lines=0, unproven_quantity_lines=0,
+                    missing_source_lines=0)
     for raw in source:
         row = dict(raw)
         day = _date(row.get("purchase_at"))
@@ -245,20 +267,35 @@ def _load_automatic_historical_stock(conn, *, household_id: str,
         if semantics.get("line_role") != "product" or not semantics.get("inventory_eligible"):
             excluded += 1
             continue
-        quantity = _stock_units(row.get("quantity"), row.get("unit"),
-                                digital_receipt=_is_digital_purchase(row))
+        digital = _is_digital_purchase(row)
+        if digital:
+            coverage["physical_lines"] += 1
+        quantity = _stock_units(row.get("quantity"), row.get("unit"), digital_receipt=digital)
         if quantity is None:
+            if digital:
+                coverage["unproven_quantity_lines"] += 1
+            excluded += 1
+            continue
+        if not row.get("sha256_hash"):
+            if digital:
+                coverage["missing_source_lines"] += 1
             excluded += 1
             continue
         article_id = _resolve_article_from_line(row, articles, by_catalog)
+        # A Catalogus fallback may support a read-only replay but cannot prove
+        # that the purchase itself has been attached to the household article.
+        if digital:
+            if not article_id or str(row.get("matched_article_id") or "") != article_id:
+                coverage["unresolved_identity_lines"] += 1
+            else:
+                coverage["linked_lines"] += 1
         if article_id is None:
             excluded += 1
             continue
         article = articles[article_id]
         if str(article.get("default_inventory_handling") or "STOCK").upper() == "DIRECT_CONSUMPTION":
-            excluded += 1
-            continue
-        if not row.get("sha256_hash"):
+            if digital and str(row.get("matched_article_id") or "") == article_id:
+                coverage["direct_consumption_lines"] += 1
             excluded += 1
             continue
         # Unproven precise source mass is NOT a verified fixed package factor.
@@ -281,8 +318,11 @@ def _load_automatic_historical_stock(conn, *, household_id: str,
         conn, owner=owner, articles=articles, modes=modes,
         candidates={p["household_article_id"] for p in purchases},
     )
-    # A variable-weight party has no verified fixed package conversion factor.
-    unsafe_members = {member for aid in weighted_articles for member in groups.get(aid, (aid,))}
+    # Variable-weight parties cannot provide fixed conversion factors.
+    # Full replacement uses native parties and does not convert them.
+    unsafe_members = {member for aid in weighted_articles
+                      if modes[aid] != AUTO_CONSUME_ALL_EXISTING
+                      for member in groups.get(aid, (aid,))}
     groups = {aid: group for aid, group in groups.items() if aid not in unsafe_members}
     package_sizes = {aid: size for aid, size in package_sizes.items() if aid not in unsafe_members}
     result = replay_historical_stock(
@@ -300,6 +340,14 @@ def _load_automatic_historical_stock(conn, *, household_id: str,
     return {
         **result,
         "repair_evidence": repair_evidence,
+        "article_coverage": coverage,
+        # The replay fingerprint omits unresolved lines. For processing-status
+        # evidence include ALL source rows, including those not yet linked,
+        # plus the canonical replay. Never store or expose the source content.
+        "processing_source_revision": sha256(json.dumps({
+            "rows": sorted((dict(row) for row in source), key=lambda row: str(row["line_id"])),
+            "replay": result["source_fingerprint"],
+        }, sort_keys=True, default=str, separators=(",", ":")).encode("utf-8")).hexdigest(),
         "status": "calculated",
         "source_rows": len(source),
         "excluded_untrusted_rows": excluded,

@@ -97,3 +97,7 @@ kan bereiken of dat een echt AH/Jumbo/Lidl-account op de testdag succesvol
 bonnen teruglevert. Die proef vergt de werkende, niet-destructief bewaarde
 lokale runtime en afzonderlijk bewijs. Een Draft-groene check van een eerdere
 SHA geldt nooit als F7-bewijs voor de definitieve kandidaat.
+
+## PR745: nieuwe eerste beheerder
+
+Nieuwe reguliere registraties en quick-start van een nieuw huishouden seeden de bestaande persoonlijke winkelonboarding met de server-side gebruikersidentiteit. Daarmee gebruikt ook de eerste beheerder de bestaande persoonlijke AH-/Jumbo-/Lidl-autoriteit en de eenmalige onboardingstatus, niet de legacy huishoudcredential. Reeds bestaande legacy koppelingen worden niet gemigreerd, verwijderd of overschreven. Voorraad blijft huishoudgebonden. Gerichte registratie-, contract- en browserregressie en echte twee-account-praktijkproef vereist.

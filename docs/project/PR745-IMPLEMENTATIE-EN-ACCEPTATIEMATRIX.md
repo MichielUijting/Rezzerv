@@ -1,0 +1,242 @@
+# PR745 — implementatie- en acceptatiematrix
+
+Status: Draft. Normatieve bron: [dertig PO-besluiten](PR745-KASSABON-ARTIKEL-VOORRAAD-PO-BESLUITEN.md). Deze matrix is een technisch controlepunt, geen verklaring van volledige acceptatie. Code aanwezig betekent niet dat alle routes op de definitieve kandidaat bewezen zijn. Geen wijzigingen aan echte gebruikersdata of productie uitgevoerd.
+
+## Besluiten en bewijs
+
+| Besluit | Bestaande autoriteit / implementatie | Nog aan te tonen / open |
+|---|---|---|
+| 1B | receipt_stock_review_service: bewezen winkel + technisch opgeschoonde naam bij ontbrekend nummer; aparte identiteit zonder bewijs; bestaande aanmaakroute | Meerdere echte bonnen; foto-/handmatige bronroutes afzonderlijk |
+| 2B | Exacte winkel-SKU en conflictcontrole; ontbrekend nummer is geen bewijs van bekend nummer | Geen samensmelting bij re-import; gemengde historische conflicten blijven geblokkeerd |
+| 3B | Bestaande Lidl-transactienormalisatie plus witruimte/case; bronregels niet overschreven | Prijs-/hoeveelheidvarianten bij alle relevante bronformaten; behoud betekenisvolle variant |
+| 4A | Canonieke household article-aanmaak voor betrouwbare digitale bron en voorraadketen | Foto/manual en locatieplichtige Uitpakken-route; fysieke bronbewijscontrole; geen verlies van regels bij conflict |
+| 5A | catalog_identity_resolution_service, proven_exact_receipt_name_service en bevestigde familie-identiteit | Verschillende winkels, gelijke naam, uitsluitend bewezen Catalogus-ID; regressie op definitieve SHA |
+| 6A | historical_household_duplicate_repair en bestaande canonieke identiteit | Samenvoeging van twee werkelijk bewezen identiteiten met behoud van voorraad, correcties en instellingen; geen mutatie zonder databesluit |
+| 7B | synonym_auto_consume_identity/service, article_synonym_service, almost_out_group_service | Verschillende globale IDs, bewezen omrekenfactoren, voorraad en ritme in praktijk |
+| 8A | Bestaande synonym_product_family_rules en bevestigingsroute | Geen automatische bevestiging buiten goedgekeurde veilige regels |
+| 9C | Bestaande GS1/GPC- en CBS-classificatieautoriteiten | Onafhankelijke per-systeemkeuze en annulering |
+| 10A | Nieuwe catalog_consumable_classification_service, bestaande household_consumable_review en synoniemovername; actor/bewijs/historie | Exacte match, bestaande en nieuwe synoniemrelaties; directe/historische/achtergrondketen; geen onbedoelde overname |
+| 11B | Uitgebreide bestaande synonym_classification_review_service en classificatie-overlay | Ja/Nee-conflict afzonderlijk van GS1 en CBS; annuleren zonder wijzigingen; mobiele/desktoptest |
+| 12B | Bestaande product_taxonomy_store.infer_food_consumable_from_seed | Geen uitbreiding tot onbewezen centrale bevestiging |
+| 13B | Bevestigde Cataloguswaarde heeft voorrang via bestaande huishoudelijke service; eerdere waarde in historie | Handmatig Ja/Nee, onbekende Cataloguswaarde, behoud minimum/afboekafwijking; alle aanroepers en historische praktijk |
+| 14A | product_day_auto_consume_service.resolve_auto_consume_effective_mode | Onbekend volgt huishouden tenzij afwijking; aankoopherhaling |
+| 15A | Bestaande huishoudautomatisering en productdagafboeking | Werkelijke standaard bij aanmaken nieuw huishouden: oude voorraad nul, nieuwe erbij |
+| 16A | Expliciet False/0 blokkeert automatische afboeking behalve expliciete positieve artikelafwijking | Herhaalaankoop en afzonderlijke override |
+| 17A | Bestaande product_day_auto_consume_service en historische replay | Meerdere bonnen/winkels op dezelfde dag tellen één productdag |
+| 18A | Bestaande receipt_weight_party en fysieke hoeveelheidverwerking | Los gewogen versus verpakt; originele hoeveelheid/gewicht behouden |
+| 19A | historical_household_purchase_cadence | Eerste herhaalaankoop op andere dag geeft interval |
+| 20A | Bestaande historische bron/replay en cadansservice | Alle betrouwbare historische en actuele aankopen, matches/synoniemen; maximaal één aankoopdag |
+| 21A | almost_out_query_prefetch, almost_out_group_service, huishoudelijke voorraadidentiteit | Zonder Catalogus-ID toch Bijna op conform regels |
+| 22A | Bestaande historische cadans en bevestigde identiteits-/synoniemroutes | Herberekening na bevestiging over volledige betrouwbare geschiedenis |
+| 23A | Bestaande platformpermissies en Frontteam-route; geen verruiming conflictcorrectie | Vier reguliere functies voor bevoegde rollen; negatieve rechtenchecks |
+| 24A | Bestaande article_recognition_background_worker, begrensde classificatiepagina's van 200 | Nieuwe bron/relatie, sweep bij 405 huishoudens en foutenisolatie; gerichte CI nog vereist |
+| 25A | article_workqueue_service: centrale read-only bronprojectie, gedeelde technische bonnaamnormalisatie; Werkvoorraad gebruikt bestaande identification-workqueue-route | Tests van tien technische varianten, verschillende SKU's/winkels, verpakking/variant en tegenstrijdige claims; gerichte CI en werkelijke huishoudenproef nog vereist |
+| 26A | Canonieke voorraadroute zonder verplichte Catalogusmatch; nieuwe nummerloze digitale route | Werkvoorraad mag fysieke voorraad niet blokkeren; onzekere/mengidentiteiten en foto-/handmatige routes nog open |
+| 27A | Bestaande historische reparatie-/auditroute, originele bron ongemoeid | Read-only actuele Driel-diagnose; onafhankelijke berekening; veilige idempotente herstelproef |
+| 28A | Bestaande historische correctiebescherming, classificatiehistorie voor 13B | Behoud correcties en latere acties bij echte gegevens; conflicten afzonderlijk |
+| 29A | Bestaande onafhankelijke PR745-audit onderscheidt fysieke verwerking en Catalogusachterstand | Aantallen in beide praktijkproeven objectief vaststellen |
+| 30A | Praktijkproef A Driel en B nieuw huishouden | Beide nog uit te voeren; geen historische aantallen als actueel bewijs |
+
+## Gecontroleerd CI-bewijs op a0e5f9cb8c29de1caa89e0a4c36b2d2579b99989
+
+- Receipt inventory chain merge gate: geslaagd (48292098118).
+- PR732 historical household repair PostgreSQL contract: geslaagd (48292098085), inclusief gerepareerd testcontract en nieuwe nummerloze identiteitsproeven.
+- CBS classification authority contracts: geslaagd (48292097937).
+- Article synonyms A-B-C (48292098028): PostgreSQL-job geslaagd; browserjob 3 geslaagd, 1 gefaald. Desktop paginering 52 px verschoven door extra actieknop. Gerichte CSS-correctie in dezelfde commit als deze matrix; resultaat nog te bewijzen, testcriterium ongewijzigd.
+- F7 Full overgeslagen wegens Draft. Andere CI-resultaten niet als finaal bewijs overgenomen. Iedere nieuwe head vereist eigen kandidaatbewijs.
+
+## Praktijkacceptatie
+
+A: identificeer actuele Driel-runtime en database read-only; verifieer originele bonnen, fysieke regels, voorraadboekingen, dagritme, verbruiksclassificaties, handmatige correcties, Bijna op en centrale werkvoorraad onafhankelijk. De historische diagnose (37 bonnen, 13 ontbrekende relaties) is geen actuele nulmeting. Eerst rapport, pas na afzonderlijke benodigde toestemming eventuele echte gegevensreparatie.
+
+B:
+- M0: leeg nieuw huishouden en beheerder, nulmeting.
+- M1: meting na AH-koppeling; geen nieuwe verplichte tussenstap of overlay in onboarding.
+- M2: beheerder koppelt AH, Jumbo, Lidl; historie, voorraad, ritme, Bijna op en centrale werkvoorraad.
+- M3: uitnodiging van tweede lid; eigen onboarding en winkelaccounts; gezamenlijke huishoudvoorraad zonder dubbele artikelidentiteiten; afzonderlijke persoonlijke koppelingen.
+- M4: opnieuw synchroniseren zonder nieuwe aankopen; geen dubbelen of voorraad-/ritmeverandering zonder nieuwe bron of expliciete correctie.
+
+Alle vijf meetmomenten zijn verplicht voor praktijkacceptatie. De bestaande read-only kwaliteitsmeting blijft observaties bewaren wanneer de automatische overgang een afzonderlijke M1-meting onmogelijk maakte; ontbrekende meetmomenten blijven cumulatief zichtbaar en blokkeren volledige praktijkacceptatie. De M4-vergelijking rapporteert technische synchronisatieboekhouding afzonderlijk van persisterende bon-, artikel- en voorraadfeiten. Een onveranderde fingerprint of complete meetreeks is nog geen onafhankelijke fysieke juistheidsverklaring. De nieuwe gerichte regressietests zijn nog niet op de nieuwe kandidaat bewezen.
+
+De eerste beheerder van een nieuw huishouden krijgt via dezelfde bestaande autoriteit als een genodigde een persoonlijke winkelonboarding; legacy koppelingen blijven ongemoeid. Registratie-, contract- en browserregressie zijn aangepast (mobiele fallback op afzonderlijke nieuwe registratie, niet door heropening van afgeronde onboarding). Werkelijke winkelaccounts en gedeelde voorraad nog te bewijzen.
+
+De read-only M1-wachter wordt automatisch gestart na het wegschrijven van M0. Hij observeert uitsluitend een bevestigde persoonlijke AH-import zonder bondata of importwachtrij van andere winkels. De venstercontrole en meting gebruiken dezelfde repeatable-read transactie. Geen extra UI-stap, write of wachttijd in onboarding. Als het venster niet is waargenomen, wordt M1 niet achteraf geconstrueerd. PR745-meetscript hergebruikt de bestaande Compose/read-only route en controleert de remote kandidaat plus draaiende bronbestanden; uitvoering op Windows nog onbewezen.
+
+Elke meting gebruikt tevens de bestaande onafhankelijke PR732-audit, expliciet begrensd tot hetzelfde huishouden en dezelfde bronroots. De geaggregeerde bewijsvelden onderscheiden ontbrekende huishoudartikelen van ontbrekende Cataloguskoppelingen, voorraad-, gebeurtenis-, cadans- en minimumdrempelafwijkingen en onbewezen prognoses. Ontbrekende cutover wordt expliciet onbewezen gerapporteerd; geen persoonsgegevens of bronpaden toegevoegd. Geen volledige Bijna-op-UI-acceptatie of onafhankelijke bewijsclaim voor alle actuele aankopen.
+
+De echte Windows-/Docker-runtime, winkelaccounts en oorspronkelijke bonnen zijn niet vanuit de GitHub-connector toegankelijk. Gebruik de canonieke PO-testscriptgenerator en het bij de actuele kandidaat behorende Windows-uitgiftebewijs; geen handgemaakt onbewezen script. Normale start uitsluitend via start.bat. Geen alternatieve container-/databaseorchestratie.
+
+Aanvulling meetcontract (schema 2): M0 moet naast lege bedrijfstabellen één canonieke beheerder met nog niet begonnen persoonlijke onboarding hebben. M1/M2 bewaken dezelfde gebruiker en hetzelfde lidmaatschap; M3/M4 eisen daarnaast een tweede regulier lid met een geaccepteerde uitnodiging van de beheerder. De eigen opgeslagen AH-syncmarker en uitkomst, selectie, eindstatus en Jumbo/Lidl-run/queuevoltooiing worden per lid beoordeeld via de bestaande autoriteiten. Fouten of ontbrekend bewijs blijven cumulatief zichtbaar; een later groen meetmoment wist ze niet. Lege winkelhistorie is onderscheiden van externe accountbinding. Er worden geen namen, e-mails, tokens of winkelaccount-ID's toegevoegd. Een logische PostgreSQL-database-/schemafingerprint met Alembic-revisies blokkeert vergelijking bij afwijking, maar bewijst niet de fysieke volume-identiteit; de echte Driel-/Docker-identiteit blijft afzonderlijk te controleren. Ook werkelijke winkelaccountverschillen, automatische browserovergangen, daadwerkelijke herhaalde sync en onafhankelijke bron-/voorraadjuistheid blijven afzonderlijk te bewijzen. Bestaande read-only meetroute behouden; geen nieuwe schrijfroute. Gerichte tests voor identiteitscontinuïteit, ontbrekende persoonlijke import, uitnodigingsbewijs, gedeeltelijke import, databaseverschil en cumulatieve meetfouten toegevoegd aan de bestaande PR732-testset.
+
+M0 controleert tevens de werkelijk opgeslagen huishoudstandaarden via de bestaande alleen-lezen configuratie- en onboardingautoriteit: Wat Inhuis, aantallen, locaties uit, bonverwerking/Bijna op/boodschappen aan, alle oude voorraad afboeken bij herhaalaankoop, voorspeltermijn 30 dagen en historische cutover. Afwijkingen blokkeren de schone nulmeting. M4 rapporteert of deze instellingen zijn gewijzigd. Een automatisch geopende volgende winkel met een lege, nog niet voltooide importcheckpoint sluit het AH-meetvenster niet. Geen nieuwe UI-stap of instellingenschrijver.
+
+### Correctie originele AH-PDF (praktijkproef stap 3)
+
+De bestaande connector vroeg `posReceiptPdf { url }` op. De openbare
+historische schema-export van 18 januari 2026 beschrijft `posReceiptPdf:
+PdfResponse` met `pdfBase64: String` (bron:
+https://github.com/gwillem/appie-go/blob/main/doc/graphql-schema-20260118.md).
+De connector vraagt daarom `pdfBase64` op voor dezelfde geauthenticeerde
+bon-ID, valideert de begrensde base64/PDF-bytes en gebruikt de bestaande
+`_sourcePdfDataUrl`-opslagroute. Geen URL-download, nieuwe importautoriteit
+of voorraadmutatie. Oude diagnostiekcodes blijven leesbaar; nieuwe
+HTTP-/documentfoutcodes zijn begrensd en bevatten geen providertekst.
+
+De eerder gemeten `query_failed` bewijst alleen dat de oorspronkelijke
+PDF-query faalde; de concrete actuele AH-response is niet beschikbaar.
+Het historische schema is extern contractbewijs, geen live bevestiging.
+De bestaande persoonlijke PDF-backfill blijft de herstelroute voor bekende
+bonnen zonder herimport. Een succesvolle echte AH-PDF-ophaalactie en
+duurzame opslag voor de vier ontbrekende bonnen moeten in de volgende
+praktijkproef worden vastgesteld. Geen gereconstrueerde PDF als bronbewijs.
+
+### Historische Lidl-artikelkoppelingen (praktijkproef stap 4)
+
+De meting van 11 december toont 16 fysieke Lidl-regels zonder huishoudartikel
+(313 fysieke regels, 297 gekoppeld). De meting bevat geen regelgebonden
+eenheids- of resolveruitkomst; een exacte oorzaak voor alle 16 is niet bewezen.
+
+Aantoonbare codeafwijking: de Lidl-browseradapter kan een expliciete
+multi-pack-aanduiding zoals `4 x 1.5 l` als eenheid bewaren. De reguliere
+hoeveelheidsautoriteit accepteerde die, maar de historische tak van dezelfde
+functie wees ze af vóór de bestaande huishoudartikelresolver. Die historische
+tak accepteert nu de reeds aanwezige beperkte multi-pack-grammatica, uitsluitend
+voor digitale bonnen met een positief geheel aantal. De binnenverpakking wordt
+niet vermenigvuldigd. Geen uitbreiding naar willekeurige eenheden, geen
+verandering van SKU-, naam-, Catalogus- of huishoudisolatieregels.
+
+De bestaande historische writer en baselineherberekening blijven de enige
+schrijfroutes. De onafhankelijke audit controleert multi-pack-aantallen zelf,
+en de bestaande praktijkmeting geeft geaggregeerde hoeveelheids-/identiteits-
+en bronobservaties voor resterende ongekoppelde fysieke regels, zonder
+artikelnaam, SKU, bronpad of privé-ID. Dit is geen bewijs van de destijds
+uitgevoerde writer-route. Regressie: bestaande hoeveelheidstests, onafhankelijke
+audit en PostgreSQL bootstrap/herhaling zonder extra artikel/voorraadevent.
+Werkelijke koppeling van de 16 regels moet met de volgende gezamenlijke
+praktijkproef worden vastgesteld; geen lokale datamutatie vanuit GitHub.
+
+### Onafhankelijke voorraadcontrole (praktijkproef stap 5)
+
+De praktijkmeting van 11 december rapporteert 229 voorraadregels en 229 events,
+222 conditioneel aansluitende voorraadvergelijkingen, zeven onbewezen
+baseline-/actuele voorraadvergelijkingen en nul aangetoonde afwijkingen.
+De geaggregeerde oude meting bevat niet de onzekerheden per vergelijking.
+De concrete oorzaak van alle zeven kan daaruit niet worden afgeleid.
+
+Aantoonbare auditafwijking: de onafhankelijke hoeveelheidscontrole beperkte
+expliciete teleenheden tot stuk/stuks, terwijl de historische productie-
+autoriteit ook fysieke verpakkingsnamen (bijv. fles, pot, doos) aanvaardt.
+De audit erkent die expliciete eenheden en de bestaande meervoudige
+massa-eenheden nu zelfstandig; een positief geheel aantal verpakkingen
+blijft vereist. Er wordt geen productievoorraadberekening hergebruikt in
+de onafhankelijke referentie, geen onbekende eenheid geaccepteerd en
+geen voorraad- of bonrecord aangepast. De correctie uit stap 4 blijft intact.
+
+De bestaande praktijkmeting neemt een geaggregeerde uitsplitsing van
+onbewezen voorraadvergelijkingen op (één telling per vergelijking, met
+vaste status-/redencombinaties, zonder privé-ID's of broninhoud). Onzekerheid
+door een bron, classificatie, override of grootboek blijft expliciet;
+onbekend bewijs wordt niet groen gemaakt. De teller is een vergelijking
+per huishoudartikel, niet noodzakelijk één fysieke voorraadlocatie.
+Gerichte hoeveelheidstests, privacycontract en de bestaande read-only
+PostgreSQL-auditfixture toetsen dit. De gezamenlijke praktijkproef moet
+vaststellen hoeveel van de zeven nog onbewezen zijn; geen correctie op
+werkelijke voorraad zonder individueel bewezen afwijking (27A/28A).
+
+### Bewijs Lidl-naamnormalisatie (praktijkproef stap 6)
+
+De praktijkmeting van 11 december toont 314 ingevulde naamcorrecties op
+32 Lidl-bonnen. Alle 314 zijn consistent met de bestaande technische
+transactiestaartherkenning, zonder andere ingevulde correctievelden.
+Dat is geen bewijs wie de correctie destijds heeft opgeslagen.
+
+De bestaande read-only bronvergelijking gebruikte al een SHA256-gecontroleerde
+retailer-envelop, maar de correctiecontrole keek alleen naar opgeslagen
+bontekst. Zij vergelijkt nu ook de oorspronkelijke tekst, genormaliseerde
+omschrijving, canonieke regelrol, voorraadgerechtigdheid, eenheid, aantal,
+prijs, bedrag en korting met de herhaalde canonieke bronwaarneming.
+De oorspronkelijke prijs-/hoeveelheidsstaart moet met de opgeslagen
+transactiegegevens overeenstemmen. Bronmultipliciteit voorkomt dat één
+bronregel meerdere opgeslagen regels ten onrechte legitimeert.
+Onbekende bronnen, afwijkende waarden en andere correctievelden blijven
+onbewezen. Een bronconforme naamcorrectie wijzigt geen financiële feiten;
+alleen wanneer alle overige bestaande bron- en financiële controles
+slagen kan de uitkomst conditioneel aansluiten. Het veld
+`correction_origin_proven` blijft false: historische auteursherkomst is
+niet met terugwerkende kracht bewijsbaar. De onafhankelijke originele
+documentcontrole blijft eveneens onveranderd.
+
+Geen productie-importcode, historische naamwriter, oorspronkelijke bon,
+handmatige correctie, artikelidentiteit, financiële gegevens of voorraad
+wordt gewijzigd. De bestaande praktijkmeting vermeldt afzonderlijk het
+aantal bronconforme correctiewaarden en het resterende onbewezen aantal.
+De gezamenlijke praktijkproef moet aantonen hoeveel van de 314 waarden
+daadwerkelijk bronconform zijn. Een groene synthetische test vervangt
+deze praktijkwaarneming niet.
+
+### Catalogus en Werkvoorraad (praktijkproef stap 7)
+
+De meting van 11 december toont 333 fysieke regels (AH 12, Jumbo 8,
+Lidl 313), alle zonder opgeslagen Catalogusreferentie op de bonregel.
+Dit bewijst geen 333 ontbrekende centrale taken of 333 verkeerde imports
+(25A/26A/29A). De oorspronkelijke meting geeft geen actuele centrale
+Catalogusinhoud of bewijsuitkomst per bronidentiteit. De bestaande
+post-commit-worker en centrale, ontdubbelde Werkvoorraad blijven leidend.
+
+Twee concrete codeafwijkingen zijn hersteld: de historische Catalogus-
+hersteladapter sloot ontbrekende winkelnummers uit vóór de al bestaande
+strikte, expliciet bevestigde lege-code-tuplecontrole; en de historische
+writer bewaarde bij bootstrap/herstel alleen het huishoudartikel-ID,
+niet de bewezen centrale bonregelreferentie. De bestaande herstelroute
+laat nu de strikte reader beslissen over lege codes. Dezelfde writer vult
+alleen een ontbrekende centrale bonregelreferentie wanneer de exacte
+bronidentiteit overeenkomt met het bestaande actieve Catalogusanker
+van het juiste huishouden. Geen naam-only fallback, nieuwe Catalogus-
+producten, barcodeafleiding of nieuwe Werkvoorraad. Tegenstrijdig of
+ontbrekend bewijs blijft onbeslist; bestaande matches worden niet
+overschreven. Bestaande merge-, manual-history- en household-guards
+blijven gelden. Nieuwe read-only praktijkmeting splitst ontbrekende
+bonregelreferenties uit naar ontbrekend huishoudartikel, ontbrekend
+Catalogusanker of alleen ontbrekende bonregelprojectie, naast aantallen
+bronbarcodes/winkelnummers (geen identiteitbewijs op zichzelf).
+Werkelijke centrale herkenbaarheid blijft te meten op de lokale brondata.
+
+De rode gerichte test uit stap 6 gebruikte een verschil van precies
+één cent, dat het bestaande contract toestaat. Alleen de negatieve
+testfixture gebruikt nu twee cent; geen wijziging van de tolerantie.
+Gerichte PostgreSQL-proof controleert het expliciet bevestigde lege
+winkeltuple, uitsluiting van een genummerde fallback, behoud van de
+oorspronkelijke huishoud-ID/voorraad en isolatie van een ander huishouden.
+
+## Gates
+
+Scope en resterende beslispunten sluiten; patchversie en versiesync definitief; normale/preflightchecks groen; Ready conform regels; F7 Full uitsluitend op definitieve kandidaat. Geen merge zonder expliciete PO-GO voor PR en SHA; geen release/deployment zonder eigen GO.
+
+### Lidl-hervatting: herstelstap 1 (11 december)
+De bekende-bonherkenning uit PR732 gebruikt opnieuw dezelfde duurzame Lidl-wachtrijautoriteit. Bij een onderbroken automatische persoonlijke scan worden alleen eigen eerdere bevestigde queue-identiteiten als hint gelezen; bij meerdere opgeslagen versies van dezelfde bon volgt de normale detaillezing. De bestaande native known-receipt-check gebruikt de hint pas na serverbevestiging en registratie op de actuele persoonlijke run. Geen complete lijst van bonidentiteiten naar de Lidl-WebView, geen automatische toewijzing van bonnen van andere leden, geen gewijzigde timers of tweede import-/voorraadroute. Volledig afgeronde scans en handmatige perioden behouden de normale detaillezing. De exacte oorzaak van de waargenomen trage HTTP-antwoorden blijft afzonderlijk te onderzoeken; functionele acceptatie, versieafronding en finale gates blijven open.
+
+### Lidl-hervatting: herstelstap 2 (11 december)
+De gedeelde bekende-bonzoeker vereist expliciete persoonlijke gebruikersscope; alleen de historische huishoudservice kiest bewust de legacy-modus. Ontbrekende, lege of niet-canonieke identiteiten blokkeren vóór de query. De persoonlijke bevestigingsroute vereist naast de backend-gecontroleerde gebruiker en het huishouden ook dezelfde run-ID in de bestaande importheader en aanvraagbody. De bestaande database- en actuele-runcontrole blijft verplicht. De geïsoleerde DML-only PostgreSQL-ketentest controleert twee echte gebruikers in één huishouden en een derde in een ander huishouden, gelijke externe bon-ID's, foutieve historische koppelingen, winkelisolatie, meerdere bronversies, herhaalde ACK, verouderde run en onjuiste voltooiing. Alleen synthetische gegevens, rollback; geen productiegegevens of nieuwe autorisatieroute. Technisch bewijs op de nieuwe kandidaat moet nog worden uitgevoerd.
+
+### Lidl-hervatting: herstelstap 3 (11 december)
+De bestaande persoonlijke voortgangsautoriteit telt bij een onvoltooide Lidl-scan de daadwerkelijk gecommitte ACK-rijen van de actuele gebruiker, het huishouden en de run, niet de nog lege finale manifestlijst. Dit is ontvangen-tot-nu-toe, niet het verwachte bronbonnentotaal en geen scanvoltooiing. Onder de bestaande run-lock blokkeert begin het vervangen van een volledig ontvangen scan zolang de canonieke verwerking niet is afgerond; dezelfde voortgangsautoriteit blijft beslissend. De bestaande automatische hervatting behoudt de oudste begindatum en persoonlijke eerdere ACK-identiteiten over meerdere mislukte herstarts. De frontend hervat een volledig ontvangen onboarding-scan langs de bestaande voortgangsroute. De echte PostgreSQL-proef is uitgebreid met verlies van respons na opslag, herhaalde herstart over een kalendergrens, normale staging van een ontbrekende bon, idempotente herlevering, ontbrekende bon in de finale manifestlijst en bescherming van een volledig ontvangen maar nog niet verwerkte scan. Geen wijziging aan timers, AH/Jumbo, schema, voorraad of productiegegevens; handmatige periodekeuze behoudt de bestaande semantiek, behoudens bescherming van een nog niet verwerkte volledige scan. Volledige bronhistorie blijft afhankelijk van de bestaande browsercontrole; eerdere eigen ACK-identiteiten alleen zijn geen bewijs dat een bon in een nieuwe bronlijst voorkomt. De live oorzaak van de vertragingen is nog niet bewezen.
+
+### Lidl-hervatting: herstelstap 4 (11 december)
+De eerder waargenomen succesvolle HTTP-antwoorden na 40–53 seconden vallen buiten de oude ACK-grens van 30 seconden. De exacte serverinterne oorzaak is niet historisch bewezen. De bestaande bonoverdracht verstuurt nog steeds precies één muterend verzoek; bij vertraagde respons controleert Inhuis na 25 seconden en vervolgens begrensd de gecommitte persoonlijke ACK-rij op de actuele open run, exacte bonidentiteit en identieke bronhash of reeds geselecteerde queue-ID. Afwezig of onzeker bewijs is geen succesvolle ACK; expliciete fouten worden niet stil herhaald. De bevestigingshulp eindigt uiterlijk na 75 seconden; de browser/native ontvangstgrens is 90 seconden, zodat de controle kan afronden. De bestaande 60-seconden-bondetail/volgende-bonbewaking blijft behouden. Fase-tijdlogs meten trage onderhoudstoelating, autorisatie, voorbereiding, verbinding, run-lock, opslag en commit zonder boninhoud, IDs of credentials te loggen. De PostgreSQL-proef en de bestaande browsercontracttest krijgen exacte bron-, scope-, vertraagde/ontbrekende bevestigings- en late-responscontroles. Geen tweede stagingroute, geen schemawijziging, geen wijziging aan AH/Jumbo-functionaliteit. De vertraagde-ACK-afhandeling is een gerichte robuustheidsreparatie, geen claim dat de onderliggende latentie is verdwenen; native APK-herbouw en functionele PO-acceptatie blijven open.
+
+### Lidl-hervatting: herstelstap 5 (11 december)
+De bestaande winkelonboardingworkflow draait de eerder alleen native uitgevoerde Lidl-bridge- en feedbackcontracten en de persoonlijke backendcontracten in de functionele fase (Node/Python, geen APK/SDK/emulator). De bestaande PostgreSQL-workflow eist voortaan alle drie expliciete Lidl-bewijsregels en behoudt alle eerdere bewijsregels en rollback. De relevante service-, bridge-, native bronprotocol- en testpaden zijn opgenomen in de bestaande workflowtriggers, zonder een nieuwe testworkflow. Een onbereikbare of tijdelijk falende ACK-leesroute krijgt aanvullende begrensde browserproeven: maximaal één opslagverzoek, geen parallelle probe, annulering van de overbodige leesaanvraag, geen succes bij afwezig bewijs, herstel bij aantoonbaar positief bewijs. Native bronprotocolcontrole is geen native runtimebewijs; volledige Android/iOS- en definitieve F7/PO-acceptatie blijven volgens de bestaande fasegates. Technische bewijsvoering op de nieuwe kandidaat moet nog worden uitgevoerd.
+
+### Lidl-hervatting: herstelstap 6 – testkandidaat (11 december)
+De CI-policy vereist voor de gewijzigde gerouteerde onboardingworkflow een traceerbare optimalisatiereview. Deze is aangevuld zonder gates of dekking te wijzigen. Voor de volgende lokale functionele praktijkproef zijn de zes canonieke serverversiebestanden gesynchroniseerd op 1.12.484; wegens wijziging aan native runtime is de zelfstandige Android-packageversie met lockfile verhoogd naar 1.12.473. Dit is een testkandidaat in Draft, geen release of Ready-besluit. Android test-APK uitsluitend via de eigenaar-commentaarroute na groene exacte preflight. De resterende live-latentie en functionele acceptatie blijven open.
+
+### Gerichte Lidl-doorlooptijdoptimalisatie (11 december)
+TEST_LEVEL_PROVISIONAL: L — browserbridge, persoonlijke autorisatie, duurzame worker en gedeelde onderhoudstoelating. Native nieuwe scans met een expliciet lege bekende-bonnenmap slaan de afzonderlijke negatieve bekendheidsroundtrip over; maximaal één bondetail wordt alvast alleen-lezen opgehaald tijdens de duurzame ACK van de huidige bon. Hervatte scans met bekende bonnen behouden de bestaande exacte bevestigingsroute. Geen tweede write, geen disclosure van bekende bon-ID's, geen wijziging aan bronbewijs, bonidentiteit of voltooiingscriteria. Iframe-load/DOM-events maken de detailcontrole minder afhankelijk van achtergrondtimers; onveranderde ongeldige markup wordt niet telkens geparsed, expliciete herlogin en ongeldige bronidentiteit stoppen direct. Tijdelijk onleesbare details behouden de bestaande begrensde herstelpogingen. De native handshake-poll stopt na succes, overlappende hide-aanroepen en dubbele berichtserialisatie vervallen; de bestaande verborgen winkelbrowser en veiligheidswatchdogs blijven. Per bon vervalt de extra HTTP-sessieaanvraag, niet de lokale contextcontrole, serverautorisatie of exacte run-lock. Backend runtimecontext wordt eenmaal opgehaald, canoniek lidmaatschap en permissions blijven verplicht. Na gecommitte staging wekt de route de bestaande worker onmiddellijk; vijfsecondenfallback, onderhoudscontrole en enkelvoudige claim blijven. Normale toelatingen gebruiken een gedeelde control-row-lock zoals de write barrier; onderhoudstransities blijven exclusief. Toegevoegde functionele contracten bewijzen lookahead, private scope, workerwake en PostgreSQL-lockcompatibiliteit. Geen schemawijziging, nieuwe worker, parallelle voorraadmutatie of productieactie. Doorlooptijdwinst op het fysieke toestel is nog niet bewezen; geen extra PO-diagnose vereist voor deze implementatie.
+
+### Gerichte CI-reparatie Lidl-versnelling
+De twee rode gerouteerde controles op 447456dc faalden op exact dezelfde bestaande presence-only beveiligingsassertie (lidl-web-receipt-bridge.contract.mjs). Historie- en detailcontrole delen nu één bestaande toegestane DOM-aanwezigheidsselector; er is geen wachtwoordwaarde-, cookie-, storage- of formulieruitlezing toegevoegd. De oorspronkelijke beveiligingsassertie blijft ongewijzigd en wordt aangevuld met een uitvoerbare proef die iedere toegang tot eigenschappen van het gevonden formulierelement laat falen. De eerder ingevoerde snelheidsmaatregelen en begrensde ontvangstbevestiging blijven behouden. Eerst de twee falende authorities hertesten via de bestaande Draft-router; geen aparte zware F7/native build op deze herstel-SHA.
+
+### Volledige huishoudartikelverwerking als finale onboardingvoorwaarde (11 december)
+TEST_LEVEL_PROVISIONAL: L — historische artikelidentiteit, canonieke voorraadwriter en persoonlijk onboardingresultaat. PO-verduidelijking 4A/26A: succesvolle bonontvangst is niet gelijk aan volledige aankoopverwerking. De bestaande resolver blijft nieuwe betrouwbare private identiteiten aanmaken zonder Cataloguskoppeling; een echte SKU-/naam-/GTIN- of ownershipbotsing blijft fail-closed, geen geforceerde match of spookartikel. De historische writer deelt dezelfde transactie-identiteitscache, koppelt alleen bij ongewijzigde bron en valideert exact één opgeslagen koppeling; een mislukte write rolt de nieuwe identiteit mee terug. De bestaande read-only replay telt fysieke digitale bronregels, ontbrekende/ongeldige huishoudartikelrelaties, ontbrekend hoeveelheids-/bronbewijs en directe consumptie afzonderlijk. Voltooiingsbewijs vergelijkt de canonieke berekening met daadwerkelijk vastgelegde baselinehoeveelheden en bijbehorende huishoudgebonden baseline-events; directe consumptie hoeft geen voorraadpositie te maken. Dit bewijs is geen onafhankelijke fysieke juistheidsverklaring, noch toestemming om latere handmatige voorraadcorrecties te herschrijven. Het laatste persoonlijke onboardingresultaat (ook afronding door overslaan na succesvolle import) wordt pas bevestigd als dit bewijs sluit; eerdere winkelovergangen en receipt/queue-ACK-semantiek blijven ongewijzigd. De bestaande feedbackroute meldt resterende regels en ontbrekende voorraadbewijzen, en de bestaande Historische aankopen-weergave toont de bronbonnen met onopgeloste regels. De frontend hercontroleert uitsluitend de specifieke nog-onvolledige finale bevestiging, begrensd en gebonden aan de lokale sessie; geen nieuwe winkelopening, scan of bonstaging. Na de grens blijft de concrete fout zichtbaar. De oorzaak van de 16 eerder waargenomen regels is niet regelgebonden bewezen; conflicten worden niet met een naamfallback omzeild. Gerichte PostgreSQL-proef controleert ontbrekend artikel vóór verwerking, automatische aanmaak, voorraad, idempotentie en een werkelijk conflict zonder nieuwe identiteit. Geen nieuwe tabel, voorraadwriter, productiemutatie of nieuwe CI-workflow. De werkelijke M2/M3-proef op de nieuwe kandidaat blijft vereist.
+
+Aanvulling controle: een ongewijzigde beginvoorraad moet ook daadwerkelijk een overeenkomstige locatievrije voorraadprojectie hebben (of geen fysieke positie bij nul). Bij latere events wordt de actuele voorraad niet verward met de beginvoorraad. De eerdere rode winkelonboardingauthority op 79e7ea8b faalde in de geisoleerde roltests door import van het gehele main/OCR-pakket (cv2 ontbreekt). De tests substitueren nu alleen de reeds gemockte sessieafhankelijkheid in hun eigen pytest-scope; dezelfde productie-router, canonical-role checks, negatieve identitytests en volledige PostgreSQL-authorities blijven intact. Geen extra OCR-dependency, gewijzigde CI-coverage of runtime-autorisatie.

@@ -99,6 +99,7 @@ def test_audit_checks_source_hash_and_counts_missing_and_different_pdfs(tmp_path
     report = audit(Conn(), household_id="house-a", roots=(tmp_path,),
                    parse_pdf=lambda data: parsed([line()]))
     assert report["receipt_count"] == 4
+    assert report["pdf_integrity_counts"] == {"missing": 1, "present_without_source_digest": 2, "source_unverified": 1}
     assert report["counts"] == {"pdf_missing": 1, "review_difference": 1,
                                  "not_comparable": 1, "conditional_match": 1}
     exceptions = {item["receipt_id"]: item for item in report["exceptions"]}
@@ -153,3 +154,43 @@ def test_review_replay_is_aggregate_only_and_independent_of_pdf(tmp_path):
     assert "private" not in repr(report).lower()
     assert report["writes_receipts"] is False
     assert report["writes_inventory"] is False
+
+def test_pdf_comparison_does_not_parse_a_changed_anchored_document(tmp_path):
+    import hashlib
+    import json
+    from app.maintenance.ah_pdf_comparison import audit
+
+    original = b"%PDF-1.4\nsynthetic\n%%EOF\n"
+    rows = []
+    for key in ("same", "changed"):
+        path = tmp_path / (key + ".json")
+        raw = json.dumps({"provider": "ah", "receipt": {
+            "_ah_pdf_sha256": hashlib.sha256(original).hexdigest()}}).encode()
+        path.write_bytes(raw)
+        Path = type(path)
+        Path(str(path) + ".source-preview.pdf").write_bytes(
+            original if key == "same" else b"%PDF-1.4\nchanged\n%%EOF\n")
+        rows.append({"id": key, "purchase_at": "2026-01-01",
+            "storage_path": str(path), "sha256_hash": hashlib.sha256(raw).hexdigest(),
+            "total_amount": 2, "discount_total": None, "approved_at": None})
+    class Result:
+        def __init__(self, value):
+            self.value = value
+        def mappings(self):
+            return self
+        def all(self):
+            return self.value
+    class Conn:
+        def execute(self, query, params):
+            assert str(query).strip().startswith("SELECT")
+            return Result(rows if "FROM receipt_tables rt" in str(query)
+                          else [line(line_role="product", inventory_eligible=True)])
+    calls = []
+    def parse_pdf(data):
+        calls.append(data)
+        return parsed([line()])
+    report = audit(Conn(), household_id="synthetic-house", roots=(tmp_path,), parse_pdf=parse_pdf)
+    assert calls == [original]
+    assert report["pdf_integrity_counts"] == {"verified_sha256": 1, "integrity_conflict": 1}
+    assert report["counts"] == {"conditional_match": 1, "not_comparable": 1}
+    assert report["exceptions"][0]["reasons"] == ["pdf_integrity_conflict"]

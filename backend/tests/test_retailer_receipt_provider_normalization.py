@@ -625,3 +625,35 @@ def test_provider_normalization_preserves_original_source_line(
     assert line.description == expected_description
     assert line.quantity == Decimal("1")
     assert line.line_total == Decimal("0.99")
+
+
+@pytest.mark.parametrize("total,header_discount,gross,line_total,discount,expected", [
+    ("4.00", "1.00", "5.00", "4.00", "1.00", "approved"),
+    ("4.00", "0.50", "5.00", "4.00", "1.00", "review_needed"),
+    ("4.00", "1.00", "6.00", "4.00", "1.00", "review_needed"),
+    ("5.00", "1.00", "5.00", "4.00", "1.00", "review_needed"),
+    ("5.00", "0.00", "5.00", "5.00", "0.00", "approved"),
+])
+def test_lidl_net_discount_is_not_applied_twice(total, header_discount, gross, line_total, discount, expected):
+    from app.receipt_ingestion.service_parts.receipt_result_helpers import (
+        determine_final_parse_status, _receipt_result_net_sum,
+    )
+    from app.services.retailer_import_quality import build_import_quality
+
+    canonical = normalize_retailer_receipt(RetailerReceiptEnvelope(
+        provider="lidl", external_receipt_id="synthetic-net-discount",
+        receipt={"dateTime": "2026-01-01T10:00:00", "totalAmount": total,
+                 "discountTotal": header_discount, "products": [
+                     {"name": "Synthetic", "quantity": 1, "unitPrice": gross,
+                      "grossAmount": gross, "lineTotal": line_total,
+                      "discountAmount": discount},
+                 ]}), scan_id="synthetic", document_sha256="a" * 64)
+    parsed = canonical_to_receipt_parse_result(canonical)
+    assert _receipt_result_net_sum(parsed) == Decimal(line_total)
+    assert determine_final_parse_status(parsed) == expected
+    assert parsed.discount_total == Decimal(header_discount)
+    assert parsed.lines[0]["discount_amount"] == float(discount)
+    quality = build_import_quality(parsed, "lidl")
+    assert quality["financial_check"] == (
+        "conditional_arithmetic_match" if expected == "approved" else "not_proven")
+    assert quality["original_document_independently_verified"] is False

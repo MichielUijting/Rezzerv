@@ -27,9 +27,14 @@ def production_function(name: str, **dependencies):
     assert len(matches) == 1, name
     node = copy.deepcopy(matches[0])
     node.decorator_list = []
+    helpers = []
+    if name in {"ensure_household_article_for_global_product", "set_household_article_global_product_id"}:
+        helper = next(n for n in source.body if isinstance(n, ast.FunctionDef)
+                      and n.name == "_apply_owned_catalog_consumable")
+        helpers.append(copy.deepcopy(helper))
     module = ast.fix_missing_locations(ast.Module(
         body=[ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")],
-                             level=0), node],
+                             level=0), *helpers, node],
         type_ignores=[],
     ))
     env = {
@@ -250,30 +255,49 @@ def test_deleted_live_alias_cannot_be_recreated():
 
 def test_existing_household_article_with_different_product_is_not_reassigned_by_name():
     calls = []
-    def execute(sql, _values):
-        calls.append(sql)
+    created = []
+    linked = []
+    old_article = {"id": "article-old", "global_product_id": "catalog-OTHER"}
+    def execute(sql, values):
+        calls.append((sql, values))
         if "FROM global_products" in sql:
             return Mapping({
-                "id": "catalog-1", "name": "Broccoli", "primary_gtin": "8712345678906",
+                "id": "catalog-1", "name": "Broccoli", "primary_gtin": None,
                 "brand": None, "category": None,
             })
-        raise AssertionError("No other database command should run after a name collision")
+        assert "UPDATE household_articles" in sql
+        assert values["id"] == "article-new"
+        return Mapping()
     conn = FakeConn(execute)
+    def create(_conn, household, name, **kwargs):
+        assert household == "household-1"
+        assert name == "Broccoli"
+        assert kwargs["force_distinct_identity"] is True
+        created.append("article-new")
+        return "article-new"
+    def link(_conn, article, product):
+        linked.append((article, product))
+        return product
     fn = production_function(
         "ensure_household_article_for_global_product",
         find_household_article_for_global_product=lambda *_: None,
         normalize_household_article_name=_same_name,
         normalize_barcode_value=_same_name,
-        get_household_article_row_by_name=lambda *_: {
-            "id": "article-old", "global_product_id": "catalog-OTHER",
-            "barcode": None,
-        },
+        get_household_article_row_by_name=lambda *_: old_article,
+        ensure_household_article=create,
+        infer_consumable_from_name=lambda *_: True,
+        get_household_article_row_by_id=lambda _conn, household, article: (
+            {"id": article, "global_product_id": None} if
+            household == "household-1" and article == "article-new" else None
+        ),
+        set_household_article_global_product_id=link,
+        normalize_optional_text_field=lambda value: value,
     )
-    with pytest.raises(HTTPException) as error:
-        fn(conn, "household-1", "catalog-1")
-    assert error.value.status_code == 409
-    assert not any("UPDATE" in sql or "INSERT" in sql for sql in calls)
-
+    assert fn(conn, "household-1", "catalog-1") == "article-new"
+    assert created == ["article-new"]
+    assert linked == [("article-new", "catalog-1")]
+    assert old_article["global_product_id"] == "catalog-OTHER"
+    assert len(calls) == 2
 
 def test_existing_product_is_reused_before_another_household_article_is_created():
     calls = []
@@ -286,8 +310,10 @@ def test_existing_product_is_reused_before_another_household_article_is_created(
         find_household_article_for_global_product=lambda *_: {"id": "canonical-id"},
     )
     assert fn(conn, "household-1", "catalog-1") == "canonical-id"
-    assert len(calls) == 1
+    assert len(calls) == 2
     assert "pg_advisory_xact_lock" in calls[0]
+    assert "global_product_consumable_decisions" in calls[1]
+    assert not any("INSERT INTO" in sql or "UPDATE household_articles" in sql for sql in calls)
 
 
 def test_canonical_product_barcode_mismatch_rejected_before_insert():
@@ -352,7 +378,13 @@ def test_import_create_article_reuses_a_valid_existing_source_and_never_recreate
     assert "resolve_household_article_selection_to_id(" in route
     assert "create_if_missing=False" in route
     assert 'if not article_option_id:' in route
-    assert "find_household_article_for_global_product(" in route
+    # The canonical ensure authority itself acquires the identity lock and
+    # reuses an existing product before allocating another household ID.
+    assert "ensure_household_article_for_global_product(" in route
+    ensure_start = source.index("def ensure_household_article_for_global_product(")
+    ensure_end = source.index("\n\ndef ", ensure_start + 1)
+    ensure = source[ensure_start:ensure_end]
+    assert ensure.index("find_household_article_for_global_product(") < ensure.index("ensure_household_article(")
     assert "Het bronartikel bestaat niet meer" in route
     assert route.index("if stored_article_id:") < route.index("ensure_household_article(")
 

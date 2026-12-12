@@ -7,6 +7,8 @@ Deze map is de leesbare ingang voor product, ontwikkeling, kwaliteit, release en
 
 ## Documenten
 
+**Aanvullende bindende PO-besluiten (9 december 2026):** [PR #745 — kassabonverwerking, huishoudartikelidentiteit, classificatie, Voorraad en Bijna op](PR745-KASSABON-ARTIKEL-VOORRAAD-PO-BESLUITEN.md). De daarin expliciet genoemde besluiten 13B en 23A vervangen oudere beperkingen. Dit is een functioneel contract, geen claim van voltooide runtimeimplementatie.
+
 **Actuele PO-richting voor productclassificatie (3 november 2026):** [GPC + CBS + artikelsynoniemen — gezamenlijk contract](GPC-CBS-SYNONIEMEN-GECOMBINEERDE-CLASSIFICATIE.md). De eerdere CBS-only/GPC-uitfaseerrichting is herroepen.
 
 1. [Productvisie en scope](PRODUCT-VISION.md)

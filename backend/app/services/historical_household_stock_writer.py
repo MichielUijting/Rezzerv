@@ -27,6 +27,8 @@ from app.services.synonym_auto_consume_identity import (
 
 MAX_AUTO_STOCK_PER_ARTICLE = 1000000
 SOURCE = "historical_auto_stock"
+# Private household setting, not a second stock writer or a new job queue.
+_STOCK_REVIEW_KEY = "historical_stock_review_revision_v1"
 
 
 def _locked_cutover(conn, owner: str):
@@ -333,15 +335,14 @@ def _project_historical_purchase_cadences(conn, *, owner: str, calculated: dict,
         raise ValueError("Koopritme mist de canonieke bronfingerprint of datumgrens")
 
     # Include owned, real current purchase events even for a new household
-    # with *no* historical bonnen. Never count a baseline, correction, or
+    # with *no* historical bonnen. Only a source-proven purchase_date may
+    # establish an occasion; event created_at is a processing timestamp.
+    # Never count a baseline, correction, or
     # inferred article-name match as a purchase occasion. The matching key
     # is always the exact active private household article ID.
     live_events = conn.execute(text("""
         SELECT e.id, e.household_article_id,
-               COALESCE(
-                   NULLIF(TRIM(CAST(e.purchase_date AS TEXT)), '')::date,
-                   CAST(e.created_at AS DATE)
-               ) AS purchase_day
+               NULLIF(TRIM(CAST(e.purchase_date AS TEXT)), '')::date AS purchase_day
         FROM inventory_events e
         JOIN household_articles ha
           ON ha.id = e.household_article_id
@@ -350,10 +351,7 @@ def _project_historical_purchase_cadences(conn, *, owner: str, calculated: dict,
         WHERE e.household_id = :household_id
           AND e.event_type IN ('purchase', 'auto_repurchase')
           AND COALESCE(e.quantity, 0) > 0
-          AND COALESCE(
-              NULLIF(TRIM(CAST(e.purchase_date AS TEXT)), '')::date,
-              CAST(e.created_at AS DATE)
-          ) >= CAST(:cutover AS DATE)
+          AND NULLIF(TRIM(CAST(e.purchase_date AS TEXT)), '')::date >= CAST(:cutover AS DATE)
         ORDER BY e.id
         LIMIT 20001
     """), {
@@ -369,8 +367,12 @@ def _project_historical_purchase_cadences(conn, *, owner: str, calculated: dict,
         if str(event["id"]) in diagnostic_excluded_events:
             continue
         article_id = str(event["household_article_id"])
+        # A processing timestamp is not an original purchase date. Even a
+        # legacy event without date evidence may not establish a repeat.
+        if not article_id or event["purchase_day"] is None:
+            continue
         day = str(event["purchase_day"])[:10]
-        if not article_id or not day:
+        if not day:
             continue
         live_by_article.setdefault(article_id, set()).add(day)
         live_proof.append((str(event["id"]), article_id, day))
@@ -502,6 +504,54 @@ def _sync_historical_purchase_cadences(conn, *, owner: str, calculated: dict) ->
     return {"cadences_written": written, "cadences_expired": int(removed.rowcount or 0)}
 
 
+def _persist_confirmed_historical_catalog_line(conn, *, owner, row, article_id, product_id, name):
+    """Fill a missing central reference only on the same proven owned anchor."""
+    if not product_id:
+        return 0
+    return int(conn.execute(text("""
+        UPDATE receipt_table_lines rtl
+        SET matched_global_product_id=:product_id
+        WHERE rtl.id=:line_id AND rtl.receipt_table_id=:receipt_id
+          AND rtl.matched_article_id=:article_id
+          AND rtl.matched_global_product_id IS NULL
+          AND rtl.article_match_status IN ('matched','product_matched')
+          AND COALESCE(rtl.is_deleted,FALSE)=FALSE
+          AND rtl.line_role='product' AND CAST(rtl.inventory_eligible AS INTEGER)=1
+          AND rtl.raw_label IS NOT DISTINCT FROM :raw_label
+          AND rtl.external_article_code IS NOT DISTINCT FROM :sku
+          AND rtl.barcode IS NOT DISTINCT FROM :barcode
+          AND (rtl.corrected_raw_label IS NOT DISTINCT FROM :corrected_label
+               OR (:had_no_correction AND rtl.corrected_raw_label=:name))
+          AND EXISTS (
+              SELECT 1 FROM receipt_tables rt
+              JOIN raw_receipts rr ON rr.id=rt.raw_receipt_id
+                   AND rr.household_id=rt.household_id
+              JOIN receipt_sources rs ON rs.id=rr.source_id
+                   AND rs.household_id=rt.household_id
+              JOIN household_receipt_history_cutovers hrc ON hrc.household_id=rt.household_id
+              JOIN household_articles ha ON ha.id=:article_id
+                   AND ha.household_id=rt.household_id
+              JOIN global_products gp ON gp.id=ha.global_product_id
+              WHERE rt.id=:receipt_id AND rt.household_id=:household_id
+                AND rt.deleted_at IS NULL AND rr.deleted_at IS NULL
+                AND rr.duplicate_of_raw_receipt_id IS NULL
+                AND COALESCE(rt.workflow_state,'active')='active'
+                AND rr.sha256_hash=:source_sha
+                AND rs.type='retailer_api' AND rs.source_path=:store
+                AND CAST(rt.purchase_at AS DATE)<hrc.first_current_purchase_date
+                AND LOWER(TRIM(COALESCE(rt.purchase_at_source,'')))<>'import_default'
+                AND COALESCE(ha.status,'active')='active'
+                AND ha.global_product_id=:product_id AND gp.status='active'
+          )
+    """), {"product_id": product_id, "line_id": row["line_id"],
+            "receipt_id": row["receipt_table_id"], "article_id": article_id,
+            "household_id": owner, "source_sha": row["sha256_hash"],
+            "store": row["source_provider"], "raw_label": row.get("raw_label"),
+            "sku": row.get("external_article_code"), "barcode": row.get("barcode"),
+            "corrected_label": row.get("corrected_raw_label"), "name": name,
+            "had_no_correction": row.get("corrected_raw_label") is None}).rowcount or 0)
+
+
 def _prepare_historical_article_links(conn, owner, cutoff):
     """Materialize private article identities, never invent a Catalogus match.
 
@@ -516,7 +566,9 @@ def _prepare_historical_article_links(conn, owner, cutoff):
         MAX_HISTORICAL_PURCHASE_LINES,
     )
     from app.services.receipt_historical_import_policy import historical_history_start_date
-    from app.services.receipt_stock_review_service import resolve_stock_household_article
+    from app.services.receipt_stock_review_service import (
+        resolve_stock_household_article, _confirmed_catalog_product_for_receipt,
+    )
     from app.integrations.retailer_receipts.normalizer import clean_lidl_transaction_label
 
     rows = conn.execute(text(_HISTORICAL_AUTO_SOURCE_SQL), {
@@ -534,8 +586,19 @@ def _prepare_historical_article_links(conn, owner, cutoff):
     normalize_stored_lidl_purchase_names(
         conn, household_id=owner, rows=rows,
     )
+    catalog_proofs = {}
+    def exact_product(row, name):
+        key = (row["source_provider"], str(row.get("external_article_code") or "").strip(),
+               name, str(row.get("barcode") or ""))
+        if key not in catalog_proofs:
+            catalog_proofs[key] = _confirmed_catalog_product_for_receipt(
+                conn, store=key[0], sku=key[1], name=key[2], barcode=key[3],
+            )
+        return catalog_proofs[key]
+
+    transaction_receipt_identities = {}
     for row in rows:
-        if row.get("matched_article_id") or not _is_digital_purchase(row):
+        if not _is_digital_purchase(row):
             continue
         if not row.get("sha256_hash") or not _stock_units(
             row.get("quantity"), row.get("unit"), digital_receipt=True,
@@ -554,6 +617,19 @@ def _prepare_historical_article_links(conn, owner, cutoff):
             name = clean_lidl_transaction_label(name)[0]
         if not name:
             continue
+        if row.get("matched_article_id"):
+            # A household anchor is not itself proof of a central receipt
+            # identity. The exact existing Catalogus reader must agree.
+            if (not row.get("matched_global_product_id")
+                    and row.get("article_product_id")
+                    and row.get("article_match_status") in {"matched", "product_matched"}):
+                product_id = exact_product(row, name)
+                if product_id and str(product_id) == str(row["article_product_id"]):
+                    _persist_confirmed_historical_catalog_line(
+                        conn, owner=owner, row=row, article_id=row["matched_article_id"],
+                        product_id=product_id, name=name,
+                    )
+            continue
         # Do not let a retailer SKU masquerade as a GTIN. No new central
         # product is created for a private, unidentified household article.
         article_id = resolve_stock_household_article(
@@ -566,26 +642,212 @@ def _prepare_historical_article_links(conn, owner, cutoff):
             },
             store_provider_code=row["source_provider"],
             allow_historical_bootstrap=True,
+            transaction_receipt_identities=transaction_receipt_identities,
         )
         if not article_id:
+            # The post-write coverage check records this as unresolved; never
+            # manufacture a second identity to make the import appear complete.
             continue
-        conn.execute(text("""
+        changed = conn.execute(text("""
             UPDATE receipt_table_lines
             SET matched_article_id = :article_id,
                 article_match_status = 'matched'
             WHERE id = :line_id AND receipt_table_id = :receipt_id
               AND matched_article_id IS NULL
+              AND COALESCE(is_deleted,FALSE)=FALSE
+              AND raw_label IS NOT DISTINCT FROM :raw_label
+              AND external_article_code IS NOT DISTINCT FROM :sku
+              AND barcode IS NOT DISTINCT FROM :barcode
+              AND (corrected_raw_label IS NOT DISTINCT FROM :corrected_label
+                   OR (:had_no_correction AND corrected_raw_label=:name))
               AND EXISTS (
                   SELECT 1 FROM receipt_tables rt
+                  JOIN raw_receipts rr ON rr.id=rt.raw_receipt_id
+                    AND rr.household_id=rt.household_id
+                  JOIN household_articles ha ON ha.id=:article_id
+                    AND ha.household_id=rt.household_id
                   WHERE rt.id = :receipt_id AND rt.household_id = :household_id
+                    AND rt.deleted_at IS NULL AND rr.deleted_at IS NULL
+                    AND rr.duplicate_of_raw_receipt_id IS NULL
+                    AND COALESCE(rt.workflow_state,'active')='active'
+                    AND rr.sha256_hash=:source_sha
+                    AND COALESCE(ha.status,'active')='active'
               )
         """), {
             "article_id": article_id, "line_id": row["line_id"],
             "receipt_id": row["receipt_table_id"], "household_id": owner,
+            "raw_label": row.get("raw_label"), "sku": row.get("external_article_code"),
+            "barcode": row.get("barcode"), "corrected_label": row.get("corrected_raw_label"),
+            "had_no_correction": row.get("corrected_raw_label") is None,
+            "name": name, "source_sha": row["sha256_hash"],
         })
+        if changed.rowcount != 1:
+            # Roll back creation with the stale source link, not an orphan.
+            raise ValueError("Historische bronregel gewijzigd tijdens huishoudartikelkoppeling")
+        if not row.get("matched_global_product_id"):
+            product_id = exact_product(row, name)
+            if product_id:
+                _persist_confirmed_historical_catalog_line(
+                    conn, owner=owner, row=row, article_id=article_id,
+                    product_id=product_id, name=name,
+                )
 
 
-def refresh_automatic_historical_stock(conn, *, household_id: str) -> dict:
+def read_historical_stock_completion(conn, *, household_id: str, calculated=None) -> dict:
+    """Read-only final stock evidence, not receipt-transfer or Catalogus status.
+
+    Compare the canonical replay to committed opening-stock records and their
+    original baseline events. Later stock adjustments are not overwritten or
+    mistaken for the initial purchase. The worker remains the sole writer.
+    """
+    owner = str(household_id or "").strip()
+    if not owner or owner == "0":
+        raise ValueError("Historische voorraadcontrole vereist regulier huishouden")
+    if calculated is None:
+        calculated = load_automatic_historical_stock(conn, household_id=owner)
+    if calculated.get("household_id") != owner:
+        raise ValueError("Historische voorraadcontrole heeft een afwijkend huishouden")
+    status = calculated.get("status")
+    if status == "legacy_not_enabled":
+        return {"complete": True, "applicable": False, "reason": "legacy_not_enabled"}
+    if status != "calculated":
+        return {"complete": False, "applicable": True, "reason": "source_not_ready",
+                "source_status": status}
+    coverage = calculated["article_coverage"]
+    expected = calculated["quantities"]
+    # Coverage is based on the exact historical purchase source, not a count
+    # of queue items, Catalogus products or current inventory rows.
+    unresolved = (coverage["unresolved_identity_lines"] +
+                  coverage["unproven_quantity_lines"] +
+                  coverage["missing_source_lines"])
+    rows = conn.execute(text("""
+        SELECT b.household_article_id, b.quantity, b.first_current_purchase_date,
+               e.id AS event_id, e.quantity AS event_quantity,
+               e.effective_at AS event_effective_at,
+               i.id AS projection_id, i.aantal AS projection_quantity,
+               EXISTS (
+                   SELECT 1 FROM inventory_events later
+                   WHERE later.household_id=b.household_id
+                     AND (later.household_article_id=b.household_article_id
+                          OR later.article_id=b.household_article_id)
+                     AND later.id<>b.inventory_event_id
+               ) AS has_other_events,
+               EXISTS (
+                   SELECT 1 FROM inventory other
+                   WHERE other.household_id=b.household_id
+                     AND other.household_article_id=b.household_article_id
+                     AND other.id IS DISTINCT FROM b.inventory_id
+               ) AS has_other_stock
+        FROM household_historical_auto_stock_baselines b
+        LEFT JOIN inventory_events e ON e.id=b.inventory_event_id
+          AND e.household_id=b.household_id
+          AND e.household_article_id=b.household_article_id
+          AND e.event_type='baseline' AND e.source=:source
+        LEFT JOIN inventory i ON i.id=b.inventory_id
+          AND i.household_id=b.household_id
+          AND i.household_article_id=b.household_article_id
+          AND i.space_id IS NULL AND i.sublocation_id IS NULL
+        WHERE b.household_id=:household_id
+    """), {"household_id": owner, "source": SOURCE}).mappings().all()
+    baselines = {str(row["household_article_id"]): row for row in rows}
+    cutoff = calculated["first_current_purchase_date"]
+    incomplete = 0
+    for aid, qty in expected.items():
+        row = baselines.get(aid)
+        if (not row or not row["event_id"] or row["event_quantity"] is None
+                or int(row["quantity"]) != qty or int(row["event_quantity"]) != qty
+                or str(row["first_current_purchase_date"])[:10] != cutoff
+                or str(row["event_effective_at"])[:10] != cutoff):
+            incomplete += 1
+            continue
+        # A fresh baseline must also have its actual inventory projection.
+        # Once later business events exist, opening stock and current stock
+        # can legitimately differ; preserve the later history.
+        if not row["has_other_events"] and (
+            row["has_other_stock"]
+            or (qty > 0 and (not row["projection_id"] or row["projection_quantity"] is None
+                             or int(row["projection_quantity"]) != qty))
+            or (qty == 0 and row["projection_id"] is not None)
+        ):
+            incomplete += 1
+    # Stale positive opening stock must not count as a complete projection.
+    incomplete += sum(int(row["quantity"]) != 0
+                      for aid, row in baselines.items() if aid not in expected)
+    complete = unresolved == 0 and incomplete == 0
+    return {
+        "complete": complete, "applicable": True,
+        "reason": "complete" if complete else "pending_or_review",
+        **coverage, "incomplete_baselines": incomplete,
+        "processing_source_revision": calculated.get("processing_source_revision"),
+    }
+
+
+def _stock_review_revision(proof):
+    if not proof.get("processing_source_revision") or proof.get("complete"):
+        return None
+    return sha256(json.dumps(proof, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def read_historical_stock_processing(conn, *, household_id: str, proof=None) -> str:
+    """Distinguish a committed worker result from an unfinished projection.
+
+    A stale review marker cannot classify a new or changed receipt as an error.
+    Missing/uncertain proof is never successful completion.
+    """
+    if proof is None:
+        proof = read_historical_stock_completion(conn, household_id=household_id)
+    if proof["complete"]:
+        return "complete"
+    if proof.get("source_status") == "source_limit_reached":
+        return "review_required"
+    revision = _stock_review_revision(proof)
+    if revision:
+        stored = conn.execute(text("""
+            SELECT setting_value FROM household_settings
+            WHERE household_id = :household_id AND setting_key = :setting_key
+        """), {"household_id": household_id, "setting_key": _STOCK_REVIEW_KEY}).scalar_one_or_none()
+        if stored == revision:
+            return "review_required"
+        if stored == "failed:" + revision:
+            return "processing_failed"
+    maintenance = conn.execute(text("SELECT state FROM maintenance_control WHERE id=1")).scalar_one_or_none()
+    return "processing" if maintenance in {"normal", "announced"} else "maintenance_paused"
+
+
+def _record_historical_stock_processing(conn, owner, proof, *, failed=False):
+    revision = _stock_review_revision(proof)
+    if revision is None:
+        if proof["complete"]:
+            conn.execute(text("""
+                DELETE FROM household_settings
+                WHERE household_id=:household_id AND setting_key=:setting_key
+            """), {"household_id": owner, "setting_key": _STOCK_REVIEW_KEY})
+        return
+    conn.execute(text("""
+        INSERT INTO household_settings (id, household_id, setting_key, setting_value, updated_at)
+        VALUES (:id, :household_id, :setting_key, :revision, CURRENT_TIMESTAMP)
+        ON CONFLICT (household_id, setting_key) DO UPDATE SET
+          setting_value=EXCLUDED.setting_value, updated_at=CURRENT_TIMESTAMP
+        WHERE household_settings.setting_value IS DISTINCT FROM EXCLUDED.setting_value
+    """), {"id": uuid4().hex, "household_id": owner, "setting_key": _STOCK_REVIEW_KEY,
+           "revision": ("failed:" if failed else "") + revision})
+
+
+def record_historical_stock_failure(conn, *, household_id, attempt_evidence):
+    """Record a rolled-back worker failure only for the same observed source.
+
+    A new import or changed source after the failure must not inherit it.
+    No exception contents, source rows or credentials enter the marker.
+    """
+    revision = attempt_evidence.get("source_revision")
+    if not revision:
+        return
+    proof = read_historical_stock_completion(conn, household_id=household_id)
+    if not proof["complete"] and proof.get("processing_source_revision") == revision:
+        _record_historical_stock_processing(conn, household_id, proof, failed=True)
+
+
+def refresh_automatic_historical_stock(conn, *, household_id: str, attempt_evidence=None) -> dict:
     """ONE writer-operation transaction. No global session or browser identity.
 
     The worker derives household_id only from persistent cutover rows. Locks
@@ -602,6 +864,8 @@ def refresh_automatic_historical_stock(conn, *, household_id: str) -> dict:
     # Prove a complete readable source before any repair, default-setting
     # write, article bootstrap, baseline expiration or cadence deletion.
     preflight = load_automatic_historical_stock(conn, household_id=owner)
+    if attempt_evidence is not None:
+        attempt_evidence["source_revision"] = preflight.get("processing_source_revision")
     if preflight.get("status") != "calculated":
         return {"status": "not_ready", "created": 0, "revised": 0, "skipped": 0,
                 "source_status": preflight.get("status")}
@@ -613,7 +877,9 @@ def refresh_automatic_historical_stock(conn, *, household_id: str) -> dict:
     )
     ensure_store_onboarding_prediction_defaults_if_missing(conn, owner)
     _prepare_historical_article_links(conn, owner, cutoff)
-    from app.services.household_consumable_review import fill_unknown_catalog_consumables
+    from app.services.household_consumable_review import (
+        fill_unknown_catalog_consumables, sync_confirmed_catalog_consumables,
+    )
     calculated = load_automatic_historical_stock(conn, household_id=owner)
     if calculated.get("status") != "calculated":
         # Repairs above may already have written within this transaction.
@@ -630,7 +896,8 @@ def refresh_automatic_historical_stock(conn, *, household_id: str) -> dict:
     )
     if recovered["merged"] or recovered.get("linked", 0):
         _prepare_historical_article_links(conn, owner, cutoff)
-    classified = fill_unknown_catalog_consumables(conn, household_id=owner)
+    classified = sync_confirmed_catalog_consumables(conn, household_id=owner)
+    classified += fill_unknown_catalog_consumables(conn, household_id=owner)
     if recovered["merged"] or recovered.get("linked", 0) or classified:
         # Rebuild from original receipts after all safe identity links changed.
         # A failed replay aborts the same outer maintenance transaction.
@@ -703,6 +970,10 @@ def refresh_automatic_historical_stock(conn, *, household_id: str) -> dict:
     cadence = _sync_historical_purchase_cadences(
         conn, owner=owner, calculated=calculated,
     )
+    completion = read_historical_stock_completion(conn, household_id=owner, calculated=calculated)
+    # This marker is committed atomically with the existing worker's stock
+    # result. A rolled-back/unfinished pass cannot publish a review outcome.
+    _record_historical_stock_processing(conn, owner, completion)
     return {
         "status": "applied" if quantities else "no_trusted_matches",
         "created": created, "revised": revised,
@@ -710,5 +981,7 @@ def refresh_automatic_historical_stock(conn, *, household_id: str) -> dict:
         "excluded_rows": calculated.get("excluded_untrusted_rows", 0),
         "canonical_repair": recovered,
         "repair_evidence": calculated.get("repair_evidence", {}),
+        # "applied" describes this writer pass, not complete purchase coverage.
+        "stock_completion": completion,
         **cadence,
     }

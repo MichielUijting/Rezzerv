@@ -78,7 +78,14 @@ def infer_consumable_from_name(article_name: str | None) -> bool:
     return infer_food_consumable_from_seed(article_name) is True
 
 
-def resolve_auto_consume_effective_mode(household_mode: str, article_override: str, consumable: bool) -> str:
+def resolve_auto_consume_effective_mode(
+    household_mode: str, article_override: str, consumable: bool | None,
+) -> str:
+    """One central policy for explicit Yes/No versus unknown classification.
+
+    Unknown follows the household mode; explicit No blocks automatic deduction
+    unless the article has its own explicit positive override (PO 14A/16A).
+    """
     effective_mode = household_mode
     if article_override == AUTO_CONSUME_PURCHASED_QUANTITY:
         effective_mode = AUTO_CONSUME_PURCHASED_QUANTITY
@@ -86,7 +93,11 @@ def resolve_auto_consume_effective_mode(household_mode: str, article_override: s
         effective_mode = AUTO_CONSUME_ALL_EXISTING
     elif article_override == AUTO_CONSUME_NONE:
         effective_mode = AUTO_CONSUME_NONE
-    if not consumable:
+    # PostgreSQL/SQLite household_articles.consumable is stored as integer
+    # 0/1; both 0 and False mean an explicit No, never unknown.
+    if (consumable is False or consumable == 0) and article_override not in {
+        AUTO_CONSUME_PURCHASED_QUANTITY, AUTO_CONSUME_ALL_EXISTING,
+    }:
         return AUTO_CONSUME_NONE
     return effective_mode if effective_mode in HOUSEHOLD_AUTO_CONSUME_ALLOWED else AUTO_CONSUME_NONE
 

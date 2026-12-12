@@ -81,8 +81,15 @@ def stock_units_for_receipt(quantity_raw, unit_raw, *, historical=False,
         return None  # Invalid mass may never fall back to a package count.
     if historical:
         valid_count_unit = unit in (COUNT_UNITS - {""})
+        # A digital retailer can supply a multi-pack description separately
+        # from the purchased quantity (Lidl's "4 x 1.5 l"). Historical
+        # bootstrap and replay must accept the existing explicit grammar too.
+        # The inner pack size never multiplies the number purchased.
         valid_digital_package = digital_receipt and (
-            not unit or (len(unit) <= 32 and PACKAGE_SIZE_LABEL.fullmatch(unit))
+            not unit or (len(unit) <= 32 and (
+                PACKAGE_SIZE_LABEL.fullmatch(unit)
+                or MULTIPACK_DESCRIPTION.fullmatch(unit)
+            ))
         )
         if not (valid_count_unit or valid_digital_package):
             return None

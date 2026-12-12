@@ -30,8 +30,11 @@ from app.services.receipt_historical_import_policy import (
     activate_cutover_for_new_onboarding,
 )
 from app.services.quick_start_onboarding_service import complete_default_wat_inhuis_onboarding
+from app.services.platform_feature_flag_service import (
+    FEATURE_FLAG_RETAILER_AUTO_IMPORT, is_platform_feature_enabled,
+)
 from app.services.store_onboarding_progress_service import (
-    read_store_onboarding, record_store_result, update_store_selection,
+    read_store_onboarding, record_store_result, update_store_selection, HistoricalStockProcessing,
 )
 from app.services.server_session_service import (
     SESSION_COOKIE_NAME,
@@ -224,7 +227,7 @@ def _store_onboarding_owner(conn, context: ServerSessionContext):
     if personal["available"]:
         return {"user_id": context.user_id}
     _require_manage_onboarding(conn, context)
-    return {}
+    return {"user_id": context.user_id}
 
 
 def _require_profile_follow_up(conn, *, household_id: str, primary_use_case: str) -> None:
@@ -258,6 +261,15 @@ def _public_onboarding_with_product_configuration(conn, state, *, can_manage: bo
     }
 
 
+def _store_onboarding_payload(conn, state: dict) -> dict:
+    # Only the availability bit is exposed, after existing user/household
+    # authorization. Never expose the platform administration registry.
+    return {
+        **state,
+        "auto_import_enabled": is_platform_feature_enabled(conn, FEATURE_FLAG_RETAILER_AUTO_IMPORT),
+    }
+
+
 def create_household_onboarding_router(engine: Engine) -> APIRouter:
     router = APIRouter()
 
@@ -267,7 +279,9 @@ def create_household_onboarding_router(engine: Engine) -> APIRouter:
         with engine.connect() as conn:
             context = _regular_household_context(conn, request)
             scope = _store_onboarding_owner(conn, context)
-            return read_store_onboarding(conn, str(context.active_household_id), **scope)
+            return _store_onboarding_payload(
+                conn, read_store_onboarding(conn, str(context.active_household_id), **scope),
+            )
 
     @router.put("/api/onboarding/stores/selection")
     def save_store_onboarding_selection(
@@ -277,9 +291,15 @@ def create_household_onboarding_router(engine: Engine) -> APIRouter:
             context = _regular_household_context(conn, request)
             scope = _store_onboarding_owner(conn, context)
             try:
-                return update_store_selection(
+                state = update_store_selection(
                     conn, str(context.active_household_id), payload.selected, **scope,
                 )
+                return _store_onboarding_payload(conn, state)
+            except HistoricalStockProcessing as exc:
+                raise HTTPException(status_code=409, detail={
+                    "code": "historical_stock_processing", "status": exc.status,
+                    "message": str(exc),
+                }) from exc
             except ValueError as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
 
@@ -291,11 +311,17 @@ def create_household_onboarding_router(engine: Engine) -> APIRouter:
             context = _regular_household_context(conn, request)
             scope = _store_onboarding_owner(conn, context)
             try:
-                return record_store_result(
+                state = record_store_result(
                     conn, str(context.active_household_id),
                     provider=payload.provider, result=payload.result,
                     queue_id=payload.queue_id, run_id=payload.run_id, **scope,
                 )
+                return _store_onboarding_payload(conn, state)
+            except HistoricalStockProcessing as exc:
+                raise HTTPException(status_code=409, detail={
+                    "code": "historical_stock_processing", "status": exc.status,
+                    "message": str(exc),
+                }) from exc
             except ValueError as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
 
@@ -325,7 +351,7 @@ def create_household_onboarding_router(engine: Engine) -> APIRouter:
                 state, configuration = complete_default_wat_inhuis_onboarding(
                     conn,
                     household_id=str(context.active_household_id),
-                    household_name=payload.household_name,
+                    household_name=payload.household_name, user_id=context.user_id,
                 )
             except ValueError as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc

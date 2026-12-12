@@ -32,6 +32,10 @@ from app.integrations.retailer_receipts import (
 )
 from app.services.receipt_service import ingest_receipt, reparse_receipt
 from app.services.jumbo_receipt_validation import validate_jumbo_receipt_for_import
+from app.integrations.retailer_receipts.source_document_evidence import (
+    expected_pdf_capture, late_pdf_capture_bytes, late_pdf_capture_path,
+    observe_original_pdf, original_pdf_path, read_bounded,
+)
 
 _PROVIDER_LABELS = {
     "ah": "Albert Heijn digitaal",
@@ -113,7 +117,7 @@ def _decode_source_pdf_data_url(value: Any) -> bytes | None:
 
 
 def _source_pdf_path(storage_path: Path) -> Path:
-    return Path(str(storage_path) + ".source-preview.pdf")
+    return original_pdf_path(storage_path)
 
 
 def _decode_source_snapshot_data_url(value: Any) -> bytes | None:
@@ -141,7 +145,9 @@ def _sanitize_envelope_and_snapshot(
     trusted_ah_pdf_fallback: bool = False,
 ) -> tuple[RetailerReceiptEnvelope, bytes | None]:
     receipt_payload = dict(envelope.receipt or {})
-    # The PDF hash is derived only from actual authenticated document bytes.
+    # Optional transport diagnostics do not belong to stable receipt identity.
+    receipt_payload.pop("_ah_pdf_retrieval_observation", None)
+    # Never trust a client-supplied digest; derive it from received document bytes.
     receipt_payload.pop("_ah_pdf_sha256", None)
     # External JSON cannot impersonate authenticated PDF recovery.
     if not trusted_ah_pdf_fallback or envelope.provider != "ah":
@@ -150,9 +156,12 @@ def _sanitize_envelope_and_snapshot(
     snapshot_bytes = _decode_source_snapshot_data_url(receipt_payload.pop(_SOURCE_SNAPSHOT_KEY, None))
     pdf_value = receipt_payload.pop(_SOURCE_PDF_KEY, None)
     if envelope.provider == "ah":
-        snapshot_bytes = _decode_source_pdf_data_url(pdf_value) or snapshot_bytes
-        if trusted_ah_pdf_fallback and receipt_payload.get("_ah_pdf_fallback_source") == "authenticated_original_pdf_v1" and snapshot_bytes:
-            receipt_payload["_ah_pdf_sha256"] = hashlib.sha256(snapshot_bytes).hexdigest()
+        pdf_bytes = _decode_source_pdf_data_url(pdf_value)
+        if pdf_bytes is not None:
+            snapshot_bytes = pdf_bytes
+            # Reuse the same digest field as authenticated PDF fallback.
+            # The raw envelope itself is protected by raw_receipts.sha256_hash.
+            receipt_payload["_ah_pdf_sha256"] = hashlib.sha256(pdf_bytes).hexdigest()
     sanitized = RetailerReceiptEnvelope(
         schema_version=envelope.schema_version,
         provider=envelope.provider,
@@ -164,6 +173,27 @@ def _sanitize_envelope_and_snapshot(
 
 def _source_preview_path(storage_path: Path) -> Path:
     return Path(str(storage_path) + ".source-preview.png")
+
+
+def _publish_create_only(path, content, root):
+    """Atomic, non-overwriting publication; existing different bytes fail closed."""
+    if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
+        return False
+    if path.exists():
+        return read_bounded(path, root) == content
+    temp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
+            temp_path = Path(handle.name)
+            handle.write(content)
+        try:
+            path.hardlink_to(temp_path)
+        except FileExistsError:
+            return read_bounded(path, root) == content
+        return True
+    finally:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
 
 
 def _store_source_preview(
@@ -182,7 +212,7 @@ def _store_source_preview(
         row = conn.execute(
             text(
                 """
-                SELECT storage_path
+                SELECT storage_path, sha256_hash
                 FROM raw_receipts
                 WHERE id = :raw_receipt_id
                   AND household_id = :household_id
@@ -210,22 +240,43 @@ def _store_source_preview(
         preview_path.resolve().relative_to(receipt_storage_root.resolve())
     except ValueError:
         return False
-    # Never overwrite an original PDF with a later, potentially different source.
-    if is_pdf and preview_path.exists():
-        return preview_path.is_file() and preview_path.read_bytes() == snapshot_bytes
+    if is_pdf:
+        try:
+            # Anchor the PDF to this exact verified, household-scoped source,
+            # including when the receipt was already imported before the PDF.
+            raw = read_bounded(storage_path, receipt_storage_root)
+            raw_sha = hashlib.sha256(raw).hexdigest()
+            if raw_sha != row["sha256_hash"]:
+                return False
+            envelope = json.loads(raw)
+            receipt = envelope.get("receipt")
+            if envelope.get("provider") != "ah" or not isinstance(receipt, dict):
+                return False
+            expected, _ = expected_pdf_capture(storage_path, receipt_storage_root, receipt, raw_sha)
+            observed = hashlib.sha256(snapshot_bytes).hexdigest()
+            if expected is not None and observed != expected:
+                return False
+            if preview_path.exists():
+                # Do not backfill a historical digest by hashing an old file,
+                # even if a later download happens to contain identical bytes.
+                return read_bounded(preview_path, receipt_storage_root) == snapshot_bytes
+            if expected is None:
+                # A genuine later download has no digest in the original
+                # JSON. Publish a distinct receipt-bound capture record BEFORE
+                # publishing the new PDF, so retries cannot replace evidence.
+                if not _publish_create_only(late_pdf_capture_path(storage_path),
+                        late_pdf_capture_bytes(raw_sha, observed), receipt_storage_root):
+                    return False
+            return _publish_create_only(preview_path, snapshot_bytes, receipt_storage_root)
+        except (ValueError, OSError, TypeError, KeyError, AttributeError):
+            return False
+    # Preserve the existing replaceable browser screenshot behavior.
     temp_path = None
     try:
         with tempfile.NamedTemporaryFile(dir=preview_path.parent, delete=False) as handle:
             temp_path = Path(handle.name)
             handle.write(snapshot_bytes)
-        if is_pdf:
-            # Atomic create-only publication; concurrent imports cannot overwrite.
-            try:
-                preview_path.hardlink_to(temp_path)
-            except FileExistsError:
-                return preview_path.is_file() and not preview_path.is_symlink() and preview_path.read_bytes() == snapshot_bytes
-        else:
-            temp_path.replace(preview_path)
+        temp_path.replace(preview_path)
         return True
     finally:
         if temp_path is not None:
@@ -430,13 +481,10 @@ def find_existing_ah_pdf_target(engine, receipt_storage_root, *, household_id, e
         pdf_path = _source_pdf_path(path)
         if pdf_path.exists() or pdf_path.is_symlink():
             return None
-        expected_pdf_sha256 = None
         receipt = payload.get("receipt")
-        if isinstance(receipt, dict) and receipt.get("_ah_pdf_fallback_source") == "authenticated_original_pdf_v1":
-            expected_pdf_sha256 = receipt.get("_ah_pdf_sha256")
-            if (not isinstance(expected_pdf_sha256, str) or len(expected_pdf_sha256) != 64
-                    or any(char not in "0123456789abcdef" for char in expected_pdf_sha256)):
-                return None
+        expected_pdf_sha256, _ = expected_pdf_capture(
+            path, receipt_storage_root, receipt if isinstance(receipt, dict) else {},
+            row["sha256_hash"])
     except (OSError, ValueError, TypeError, KeyError):
         return None
     return {"raw_receipt_id": str(row["id"]), "source_id": source_id,
@@ -529,13 +577,8 @@ def find_existing_ah_receipt(engine, receipt_storage_root, *, household_id, exte
             if payload.provider != "ah":
                 raise ValueError("invalid source")
             if payload.receipt.get("_ah_pdf_fallback_source"):
-                companion = _source_pdf_path(path)
-                if (companion.is_symlink() or not companion.is_file()
-                        or companion.stat().st_size > _MAX_SOURCE_SNAPSHOT_BYTES):
-                    raise ValueError("missing original PDF")
-                pdf = companion.read_bytes()
-                if (not pdf.startswith(b"%PDF-") or not pdf.rstrip().endswith(b"%%EOF")
-                        or hashlib.sha256(pdf).hexdigest() != payload.receipt.get("_ah_pdf_sha256")):
+                state, _ = observe_original_pdf(path, receipt_storage_root, payload.receipt, row["sha256_hash"])
+                if state != "verified_sha256":
                     raise ValueError("original PDF integrity mismatch")
         except (OSError, ValueError, TypeError, KeyError) as exc:
             raise ValueError("AH-bonidentiteit niet veilig vast te stellen") from exc

@@ -41,7 +41,7 @@ def test_independent_daily_replay_keeps_same_day_receipts_together():
     assert _simple_daily_projection(purchases, "unknown") is None
 
 
-def test_stored_consumable_false_never_overridden_by_food_name():
+def test_independent_stock_mode_distinguishes_explicit_no_from_unknown():
     assert _mode_for_article(
         {"consumable": False, "default_inventory_handling": "STOCK"},
         "consume_all_existing_before_purchase",
@@ -49,7 +49,7 @@ def test_stored_consumable_false_never_overridden_by_food_name():
     assert _mode_for_article(
         {"consumable": None, "default_inventory_handling": "STOCK"},
         "consume_all_existing_before_purchase",
-    ) is None
+    ) == "consume_all_existing_before_purchase"
     assert _mode_for_article(
         {"consumable": True, "default_inventory_handling": "DIRECT_CONSUMPTION"},
         "consume_all_existing_before_purchase",
@@ -168,3 +168,206 @@ def test_independent_bijna_op_minimum_threshold_is_narrow_and_proof_sensitive():
     assert independent_minimum_stock_evidence(**{**options, "minimum_stock": None})["comparison"] == "NOT_PROVEN_MINIMUM_STOCK_UNSET"
     assert independent_minimum_stock_evidence(**{**options, "has_synonym_group": True})["comparison"] == "NOT_PROVEN_SYNONYM_GROUP"
     assert independent_minimum_stock_evidence(**{**options, "ledger_status": "NOT_PROVEN_UNKNOWN_EVENT_TYPE"})["comparison"] == "NOT_PROVEN_STOCK_RECONSTRUCTION"
+
+
+def test_cadence_independent_of_stock_classification_and_same_day_duplicates():
+    from app.maintenance.pr732_independent_stock_audit import _conditional_cadence
+    days = ["2026-01-01", "2026-01-01", "2026-01-05", "2026-01-10"]
+    stored = {"purchase_day_count": 3, "first_purchase_date": "2026-01-01",
+              "last_purchase_date": "2026-01-10", "average_repurchase_interval_days": "4.500"}
+    assert _conditional_cadence(days, stored) == (4.5, True)
+    assert _conditional_cadence(days, stored, blocked=True) == (None, None)
+    assert _conditional_cadence(days[:2], stored) == (None, None)
+    assert _conditional_cadence(days, None) == (4.5, False)
+    assert _conditional_cadence(days, {**stored, "purchase_day_count": 2}) == (4.5, False)
+    assert _conditional_cadence(days, {**stored, "average_repurchase_interval_days": "NaN"}) == (4.5, False)
+
+
+def test_identity_evidence_distinguishes_missing_catalog_only_and_invalid_household_links():
+    from app.maintenance.pr732_independent_stock_audit import _identity_evidence_for_line
+    articles = {"owned": {"status": "active", "global_product_id": "p"},
+                "inactive": {"status": "inactive", "global_product_id": "p"}}
+    catalog = {"p": ["owned"]}
+    row = {"article_match_status": "matched", "matched_global_product_id": "p",
+           "matched_catalog_status": "active"}
+    assert _identity_evidence_for_line({}, articles, catalog) == (None, "no_household_or_catalog_link")
+    assert _identity_evidence_for_line(row, articles, catalog) == (None, "catalog_link_unique_household_candidate")
+    assert _identity_evidence_for_line(row, articles, {"p": ["owned", "other"]}) == (None, "catalog_link_multiple_household_candidates")
+    assert _identity_evidence_for_line({**row, "matched_article_id": "owned"}, articles, catalog) == ("owned", "persisted_household_match")
+    assert _identity_evidence_for_line({**row, "matched_article_id": "foreign"}, articles, catalog) == (None, "household_link_not_owned_or_missing")
+    assert _identity_evidence_for_line({**row, "matched_article_id": "inactive"}, articles, catalog) == (None, "household_link_inactive")
+    assert _identity_evidence_for_line({**row, "matched_article_id": "owned", "matched_global_product_id": "other"}, articles, catalog) == (None, "household_catalog_link_conflict_or_inactive")
+
+
+def test_source_proof_requires_matching_bytes_within_explicit_isolated_root(tmp_path):
+    import hashlib
+    from app.maintenance.pr732_independent_stock_audit import _receipt_file_proof
+    receipt = tmp_path / "synthetic.json"
+    receipt.write_bytes(b"synthetic")
+    digest = hashlib.sha256(b"synthetic").hexdigest()
+    assert _receipt_file_proof(receipt, digest) == "path_outside_backend_receipt_storage"
+    assert _receipt_file_proof(receipt, digest, source_roots=(tmp_path,)) == "source_sha256_verified"
+    receipt.write_bytes(b"changed")
+    assert _receipt_file_proof(receipt, digest, source_roots=(tmp_path,)) == "source_sha256_mismatch"
+
+
+class _SynonymAuditRows:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def mappings(self):
+        return self
+
+    def all(self):
+        return self.rows
+
+
+class _SynonymAuditConnection:
+    def __init__(self, links):
+        self.links = links
+
+    def execute(self, statement):
+        sql = str(statement)
+        assert "FROM article_synonym_links sl" in sql
+        assert "TRIM(sl.confirmed_by) <> ''" in sql
+        return _SynonymAuditRows([
+            link for link in self.links if str(link.get("confirmed_by") or "").strip()
+        ])
+
+
+def _synonym_link(a, b, actor="reviewer", left="active", right="active"):
+    return {
+        "left_product_id": a, "right_product_id": b,
+        "confirmed_by": actor, "left_status": left, "right_status": right,
+    }
+
+
+def _synonym_article(product):
+    return {"global_product_id": product, "status": "active"}
+
+
+def test_readonly_synonym_audit_unions_verified_transitive_purchase_days():
+    from app.maintenance.pr732_independent_stock_audit import (
+        independent_confirmed_synonym_groups, _conditional_cadence,
+    )
+    owned = {"a": _synonym_article("A"), "b": _synonym_article("B"),
+             "c": _synonym_article("C")}
+    db = _SynonymAuditConnection([
+        _synonym_link("A", "B"), _synonym_link("B", "C"),
+        _synonym_link("C", "D", actor=""),  # never accepted as confirmed
+    ])
+    groups, unresolved, linked = independent_confirmed_synonym_groups(db, owned)
+    assert groups == {"a": ("a", "b", "c"), "b": ("a", "b", "c"),
+                      "c": ("a", "b", "c")}
+    assert not unresolved and linked == {"a", "b", "c"}
+    dates = sorted({"2026-03-01", "2026-03-04", "2026-03-08"})
+    expected = {"purchase_day_count": 3, "average_repurchase_interval_days": "3.5",
+                "first_purchase_date": dates[0], "last_purchase_date": dates[-1]}
+    assert _conditional_cadence(dates, expected) == (3.5, True)
+
+
+def test_independent_synonym_audit_rejects_inactive_and_duplicate_identities():
+    from app.maintenance.pr732_independent_stock_audit import (
+        independent_confirmed_synonym_groups,
+    )
+    db = _SynonymAuditConnection([
+        _synonym_link("A", "B", right="inactive")
+    ])
+    owned = {"a": _synonym_article("A"), "b": _synonym_article("B")}
+    groups, unresolved, linked = independent_confirmed_synonym_groups(db, owned)
+    assert groups == {} and unresolved == {"a", "b"} and linked == {"a", "b"}
+    db = _SynonymAuditConnection([_synonym_link("A", "B")])
+    owned["a-duplicate"] = _synonym_article("A")
+    groups, unresolved, _ = independent_confirmed_synonym_groups(db, owned)
+    assert groups == {} and unresolved == {"a", "a-duplicate", "b"}
+
+
+def test_independent_synonym_audit_fails_closed_for_other_household():
+    from app.maintenance.pr732_independent_stock_audit import (
+        independent_confirmed_synonym_groups,
+    )
+    # The caller supplies only the owner-scoped household_articles result.
+    db = _SynonymAuditConnection([_synonym_link("A", "B")])
+    groups, unresolved, linked = independent_confirmed_synonym_groups(
+        db, {"my-a": _synonym_article("A")}
+    )
+    assert groups == {} and unresolved == set() and linked == {"my-a"}
+
+
+def test_independent_bijna_op_baseline_forecast_is_conditional_not_ui_proof():
+    from datetime import date
+    from app.maintenance.pr732_independent_stock_audit import (
+        independent_baseline_replacement_forecast as forecast,
+    )
+    purchase_days = [
+        ("2026-01-01", 2),
+        ("2026-01-11", 1),
+        ("2026-01-11", 2),
+    ]
+    args = {
+        "cadence_verified": True,
+        "current_stock": 3,
+        "minimum_stock": 1,
+        "mode": "consume_all_existing_before_purchase",
+        "horizon_days": 8,
+        "today": date(2026, 1, 12),
+    }
+    result = forecast(purchase_days, **args)
+    assert result["status"] == "CONDITIONAL_ORIGINAL_PURCHASE_FORECAST_NOT_UI_VERIFIED"
+    assert result["source_purchase_days"] == 2  # one repeat, not three
+    assert result["predicted_quantity_at_horizon"] == "0.300"
+    assert result["low_stock_at_horizon"] is True
+    assert forecast(purchase_days, **{**args, "horizon_days": 5})[
+        "low_stock_at_horizon"] is False
+    assert forecast(purchase_days, **{**args, "cadence_verified": False}) is None
+    assert forecast(purchase_days, **{**args, "mode": "none"}) is None
+    assert forecast(purchase_days, **{**args, "minimum_stock": None}) is None
+    assert forecast(purchase_days, **{**args, "today": date(2025, 12, 31)}) is None
+    assert forecast(purchase_days[:1], **args) is None
+
+
+def test_independent_multipack_count_is_not_inner_count_or_mass():
+    for quantity, unit, expected in (
+        ("2", "4 x 1.5 l", 2), ("3", "2 x 500 g", 3),
+        ("6", "10 st 5 l", 6), ("1", "4 x 1,5 l", 1),
+    ):
+        assert classify_package_count(quantity, unit, digital=True) == (
+            expected, "proven_count_of_packages",
+        )
+        assert classify_package_count(quantity, unit, digital=False)[0] is None
+    for quantity, unit in (("2.5", "4 x 1.5 l"), ("0", "2 x 500 g"),
+                           ("-1", "2 x 500 g"), ("1", "99 korting"),
+                           ("1", "2 x 500 g unknown")):
+        assert classify_package_count(quantity, unit, digital=True)[0] is None
+
+
+def test_independent_explicit_count_units_are_not_mass_or_unknown():
+    from app.services.receipt_weight_party import stock_units_for_receipt
+
+    # Compare independently calculated outputs, not the writer implementation
+    # inside the audit. Every explicit count must remain a count.
+    for unit in ("pak", "pakken", "verpakking", "verpakkingen", "blik",
+                 "blikken", "pot", "potten", "fles", "flessen", "zak", "zakken",
+                 "doos", "dozen", "rol", "rollen", "tube", "tubes", "bus",
+                 "bussen", "bak", "bakje", "bakjes", "tray", "trays", "set", "sets"):
+        for digital in (True, False):
+            assert classify_package_count("2", unit, digital=digital) == (
+                2, "proven_count_of_packages",
+            )
+            assert stock_units_for_receipt("2", unit, historical=True,
+                                          digital_receipt=digital) == 2
+            assert classify_package_count("2.5", unit, digital=digital)[0] is None
+            assert classify_package_count("0", unit, digital=digital)[0] is None
+    for unit in ("kilograms", "grams"):
+        assert classify_package_count("0.5", unit, digital=True) == (
+            1, "proven_weight_party",
+        )
+    for unit in ("unknown", "korting", "ml", "l"):
+        assert classify_package_count("2", unit, digital=True)[0] is None
+
+def test_independent_group_replacement_uses_latest_day_native_counts():
+    from app.maintenance.pr732_independent_stock_audit import _replacement_group_projection
+    purchases = {"a": [("2026-01-01", 1)], "b": [("2026-02-01", 2), ("2026-02-01", 1)]}
+    assert _replacement_group_projection(("a", "b"), purchases) == {"a": 0, "b": 3}
+    purchases["a"].append(("2026-02-01", 4))
+    assert _replacement_group_projection(("a", "b"), purchases) == {"a": 4, "b": 3}

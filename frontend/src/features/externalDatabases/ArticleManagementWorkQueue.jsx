@@ -55,7 +55,7 @@ async function readFullClassificationWorkQueue(signal) {
   return { products, tasks }
 }
 
-export default function ArticleManagementWorkQueue({ isPlatformSuperuser = false, onOpenTask }) {
+export default function ArticleManagementWorkQueue({ canMatch = false, onOpenTask }) {
   const [result, setResult] = useState(null)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
@@ -72,9 +72,9 @@ export default function ArticleManagementWorkQueue({ isPlatformSuperuser = false
       setSelectedKey('')
       try {
         // Both existing GETs enforce canonical platform permissions server-side.
-        // Opening this page never invokes the Superuser-only matching POST.
+        // Opening this page never invokes the matching POST.
         const [sourceResponse, classification, synonymResponse] = await Promise.all([
-          fetchJsonWithAuth('/api/external-databases/articles-overview', {
+          fetchJsonWithAuth('/api/cbs-classifications/identification-workqueue', {
             method: 'GET', signal: controller.signal,
           }),
           readFullClassificationWorkQueue(controller.signal),
@@ -86,15 +86,15 @@ export default function ArticleManagementWorkQueue({ isPlatformSuperuser = false
         if (!synonymResponse.ok) throw new Error('De synoniemtaken konden niet worden opgehaald.')
         const synonymAnalysis = await synonymResponse.json().catch(() => ({}))
         const source = await sourceResponse.json().catch(() => ({}))
-        if (!Array.isArray(source.items) || !Number.isSafeInteger(source.total)
-            || source.total !== source.items.length) {
+        if (!Array.isArray(source.source_items) || !Number.isSafeInteger(source.source_total)
+            || source.source_total !== source.source_items.length) {
           throw new Error('Het bonartikeloverzicht is onvolledig.')
         }
         const actor = readStoredAuthContext()
         const queue = projectArticleWorkQueue(
-          source.items, classification.products, classification.tasks,
+          source.source_items, classification.products, classification.tasks,
           {
-            isSuperuser: isPlatformSuperuser,
+            canMatch,
             canClassifyGpc: canCurrentUserPerform('gpc.update', actor),
             canClassifyCbs: canCurrentUserPerform('platform.external_products.link_existing', actor),
             canManageSynonyms: canCurrentUserPerform('platform.external_products.link_existing', actor),
@@ -113,7 +113,7 @@ export default function ArticleManagementWorkQueue({ isPlatformSuperuser = false
     }
     void load()
     return () => controller.abort()
-  }, [revision, isPlatformSuperuser])
+  }, [revision, canMatch])
 
   const rows = useMemo(() => (result?.tasks || [])
     .filter((task) => !activeType || task.type === activeType)
@@ -138,7 +138,7 @@ export default function ArticleManagementWorkQueue({ isPlatformSuperuser = false
         onClick={() => { setActiveType(''); setSelectedKey('') }}>
         Alle taken{result ? ': ' + result.tasks.length : ''}
       </Button>
-      {WORK_TYPES.filter((type) => type.key !== 'matching' || isPlatformSuperuser).map((type) =>
+      {WORK_TYPES.filter((type) => type.key !== 'matching' || canMatch).map((type) =>
         <Button key={type.key} variant={activeType === type.key ? 'primary' : 'secondary'}
           aria-pressed={activeType === type.key}
           onClick={() => { setActiveType(type.key); setSelectedKey('') }}>

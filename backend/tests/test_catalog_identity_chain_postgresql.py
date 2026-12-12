@@ -30,6 +30,7 @@ def _chain():
     conn = engine.connect()
     for sql in (
         "CREATE TEMP TABLE global_products (id TEXT PRIMARY KEY, name TEXT, primary_gtin TEXT, status TEXT, size_value NUMERIC, size_unit TEXT, variant TEXT)",
+        "CREATE TEMP TABLE global_product_consumable_decisions (global_product_id TEXT, version INTEGER, consumable BOOLEAN, confirmed_by TEXT, confirmed_at TIMESTAMPTZ)",
         "CREATE TEMP TABLE product_identities (id TEXT, global_product_id TEXT, identity_type TEXT, identity_value TEXT)",
         """CREATE TEMP TABLE external_article_product_links (
             id TEXT, retailer_code TEXT, receipt_text_normalized TEXT,
@@ -37,7 +38,7 @@ def _chain():
             status TEXT, confirmed_by TEXT, confirmed_at TIMESTAMP,
             source_candidate_id TEXT, created_at TIMESTAMP, updated_at TIMESTAMP
         )""",
-        "CREATE TEMP TABLE household_articles (id TEXT PRIMARY KEY, household_id TEXT, global_product_id TEXT, status TEXT)",
+        "CREATE TEMP TABLE household_articles (id TEXT PRIMARY KEY, household_id TEXT, global_product_id TEXT, status TEXT, consumable INTEGER)",
         "CREATE TEMP TABLE receipt_tables (id TEXT PRIMARY KEY, household_id TEXT, store_chain TEXT, store_name TEXT, deleted_at TIMESTAMP)",
         """CREATE TEMP TABLE receipt_table_lines (
             id TEXT PRIMARY KEY, receipt_table_id TEXT, barcode TEXT,

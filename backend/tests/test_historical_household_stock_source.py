@@ -23,7 +23,8 @@ class Rows:
 
 class Conn:
     def __init__(self, receipts, *, mode="consume_all_existing_before_purchase",
-                 overrides=None, consumable=1):
+                 overrides=None, consumable=1, article_name="Melk"):
+        self.article_name = article_name
         self.receipts = receipts
         self.queries = []
         self.consumable = consumable
@@ -52,7 +53,7 @@ class Conn:
             return Rows(self.receipts)
         if "FROM household_articles ha" in sql:
             return Rows([{
-                "id": "ha-1", "naam": "Melk", "global_product_id": "gp-1",
+                "id": "ha-1", "naam": self.article_name, "global_product_id": "gp-1",
                 "consumable": self.consumable, "default_inventory_handling": "STOCK",
                 "global_product_status": "active", "size_value": 1,
                 "size_unit": "l",
@@ -110,6 +111,12 @@ def test_article_override_and_consumable_precedence():
               overrides={"ha-1": "always_on"}), 4),
         (Conn(rows, mode="consume_all_existing_before_purchase", consumable=0), 7),
         (Conn(rows, mode="consume_all_existing_before_purchase", consumable=None), 4),
+        # A non-food name without Catalogus classification is UNKNOWN, not No.
+        (Conn(rows, mode="consume_all_existing_before_purchase",
+              consumable=None, article_name="Onbekend artikel"), 4),
+        # A separately configured positive article override beats explicit No.
+        (Conn(rows, mode="consume_all_existing_before_purchase",
+              consumable=0, overrides={"ha-1": "always_on"}), 4),
     ):
         result = source.load_automatic_historical_stock(case, household_id="home")
         assert result["quantities"]["ha-1"] == expected
@@ -251,24 +258,28 @@ def test_historical_stock_settings_do_not_import_application(monkeypatch):
     )
 
 
-def test_unknown_non_food_and_explicit_false_are_protected_by_shared_policy():
+def test_unknown_classification_follows_household_but_explicit_no_blocks():
     from app.services.product_day_auto_consume_service import resolve_auto_consume_effective_mode
     reset = "consume_all_existing_before_purchase"
     for article, expected in (
-        ({"id": "a", "naam": "Hamer", "consumable": None}, "none"),
+        ({"id": "a", "naam": "Hamer", "consumable": None}, reset),
         ({"id": "a", "naam": "Melk", "consumable": 0}, "none"),
         ({"id": "a", "naam": "Melk", "consumable": None}, reset),
         ({"id": "a", "naam": "Hamer", "consumable": 1}, reset),
     ):
         assert source._effective_mode(article, reset, {}) == expected
-        assert resolve_auto_consume_effective_mode(reset, "follow_household", expected == reset) == expected
+        assert resolve_auto_consume_effective_mode(
+            reset, "follow_household", article["consumable"],
+        ) == expected
 
 
-def test_unidentified_hardware_names_do_not_auto_expire_historical_stock():
+def test_unidentified_hardware_names_remain_unknown_not_implicitly_false():
     from app.services.product_day_auto_consume_service import AUTO_CONSUME_ALL_EXISTING
     for name in ("Waterkoker", "Melkopschuimer", "Kaasschaaf", "Eiersnijder"):
         unknown = {"id": "ha", "naam": name, "consumable": None}
-        assert source._effective_mode(unknown, AUTO_CONSUME_ALL_EXISTING, {}) == "none"
+        # Names alone are not verified No-classifications: PO 14A applies
+        # household automation to unknown; a user's explicit No still blocks.
+        assert source._effective_mode(unknown, AUTO_CONSUME_ALL_EXISTING, {}) == AUTO_CONSUME_ALL_EXISTING
         manual_yes = {**unknown, "consumable": 1}
         assert source._effective_mode(manual_yes, AUTO_CONSUME_ALL_EXISTING, {}) == AUTO_CONSUME_ALL_EXISTING
         manual_no = {**unknown, "consumable": 0}
@@ -340,3 +351,67 @@ def test_weight_corrected_on_same_receipt_line_changes_replay_proof_not_party_co
 def test_integral_gram_amount_with_identical_mass_label_is_one_party():
     assert source._stock_units("122", "122 g", digital_receipt=True) == 1
     assert source._stock_units("3", "500 g", digital_receipt=True) == 3
+
+
+def test_dangling_catalog_claim_cannot_be_reinterpreted_as_private_match():
+    dangling = line("2026-11-01", "dangling", 3)
+    dangling["product_id"] = None
+    dangling["product_status"] = None
+    good = line("2026-11-03", "good", 2)
+    result = source.load_automatic_historical_stock(Conn([dangling, good]), household_id="home")
+    assert result["excluded_untrusted_rows"] == 1
+    assert result["quantities"] == {"ha-1": 2}
+
+
+def test_explicit_private_household_link_cannot_admit_unattached_catalog_claim():
+    row = line("2026-11-01", "conflict", 3)
+    articles = {"ha-1": {"id": "ha-1", "global_product_id": None}}
+    assert source._resolve_article_from_line(row, articles, {}) is None
+    private = dict(row, product_id=None, matched_global_product_id=None)
+    assert source._resolve_article_from_line(private, articles, {}) == "ha-1"
+    assert source._resolve_article_from_line(row, {"ha-1": {"global_product_id": "gp-1"}}, {}) == "ha-1"
+
+
+def test_lidl_multipack_count_is_eligible_for_historical_bootstrap_and_replay():
+    from app.services.receipt_weight_party import stock_units_for_receipt
+
+    for quantity, unit, expected in (
+        ("2", "4 x 1.5 l", 2),
+        ("3", "2 x 500 g", 3),
+        ("6", "10 st 5 l", 6),
+        ("1", "4 x 1,5 l", 1),
+    ):
+        assert stock_units_for_receipt(quantity, unit) == expected
+        assert source._stock_units(quantity, unit, digital_receipt=True) == expected
+        assert source._stock_units(quantity, unit, digital_receipt=False) is None
+        row = line("2025-06-01", "lidl-multipack", quantity, unit=unit)
+        row.update(source_type="retailer_api", source_provider="lidl")
+        result = source.load_automatic_historical_stock(Conn([row]), household_id="home")
+        assert result["quantities"] == {"ha-1": expected}
+        assert result["excluded_untrusted_rows"] == 0
+    for quantity, unit in (
+        ("2.5", "4 x 1.5 l"), ("0", "2 x 500 g"), ("-1", "2 x 500 g"),
+        ("1", "99 korting"), ("1", "unknown"), (None, "2 x 500 g"),
+        ("1", "2 x 500 g unknown"),
+    ):
+        assert source._stock_units(quantity, unit, digital_receipt=True) is None
+
+def test_full_replacement_group_admission_needs_no_package_factor(monkeypatch):
+    group = ("ha-1", "ha-2")
+    articles = {aid: {"global_product_id": "gp-" + aid,
+                      "global_product_status": "active",
+                      "default_inventory_handling": "STOCK"} for aid in group}
+    monkeypatch.setattr(source, "confirmed_household_synonym_group", lambda *args: group)
+    calls = []
+    monkeypatch.setattr(source, "_verified_household_package_factors",
+                        lambda *args: calls.append(args))
+    reset = "consume_all_existing_before_purchase"
+    partial = "consume_purchased_quantity"
+    def resolve(modes):
+        return source._confirmed_group_factors(None, owner="home", articles=articles,
+                                               modes=modes, candidates=set(group))
+    assert resolve(dict.fromkeys(group, reset)) == (dict.fromkeys(group, group), {})
+    assert not calls
+    assert resolve(dict.fromkeys(group, partial)) == ({}, {})
+    assert len(calls) == 1
+    assert resolve({"ha-1": reset, "ha-2": "none"}) == ({}, {})

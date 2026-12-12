@@ -210,3 +210,57 @@ def test_original_scan_counts_include_zero_and_are_not_failures():
     assert outcome["scan_counts"] == {"receipts_found":5,"receipts_skipped_known":2,
                                      "receipts_skipped_household_known":0}
     assert outcome["reasons"] == []
+
+
+def test_pdf_retrieval_codes_are_separate_and_allowlisted():
+    db = FakeDB()
+    save_ah_outcome(FakeEngine(db), "house-a", "user-a", result={
+        "receipts_new": 3, "receipts_processed": 2, "receipts_failed": 1,
+        "receipts": [{"ingest": {"source_pdf_status": "unavailable"},
+                      "pdf_retrieval_observation": "url_rejected"},
+                     {"ingest": {"source_pdf_status": "unavailable"},
+                      "pdf_retrieval_observation": "private-unknown-value"}],
+        "errors": [{"reason_code": "ah_pdf_unavailable",
+                    "pdf_retrieval_observation": "query_graphql_rejected"}],
+    })
+    values = db.calls[0][1]
+    assert "private-unknown-value" not in repr(values)
+    db.row = {**values, "checked_at": datetime(2026, 12, 8, tzinfo=timezone.utc)}
+    outcome = read_ah_outcome(db, "house-a", "user-a")
+    assert outcome["reasons"] == [{"code": "ah_pdf_unavailable", "count": 1}]
+    assert {item["code"]: item["count"] for item in outcome["source_diagnostics"]} == {
+        "pdf_retrieval_query_graphql_rejected": 1, "pdf_retrieval_url_rejected": 1,
+    }
+
+
+def test_backfill_transport_observation_survives_backfill_only_save():
+    db = FakeDB()
+    save_ah_outcome(FakeEngine(db), "house-a", "user-a", result={
+        "receipts_new": 0, "receipts_processed": 0, "receipts_failed": 0,
+        "source_pdf_backfill": {"stored": 0, "unavailable": 1, "storage_failed": 0},
+        "source_pdf_backfill_observations": {"query_graphql_rejected": 1, "private-value": 1},
+    })
+    values = db.calls[0][1]
+    assert values["backfill_only"] is True
+    assert "private-value" not in repr(values)
+    assert "backfill_pdf_retrieval_query_graphql_rejected" in values["backfill_json"]
+    db.row = {**values, "checked_at": datetime(2026, 12, 8, tzinfo=timezone.utc)}
+    outcome = read_ah_outcome(db, "house-a", "user-a")
+    assert outcome["source_diagnostics"] == [{"code": "backfill_pdf_retrieval_query_graphql_rejected", "count": 1}]
+    assert outcome["source_pdf_backfill"]["unavailable"] == 1
+    assert outcome["reasons"] == []
+
+
+def test_base64_pdf_transport_reasons_are_retained_without_raw_response():
+    from app.services.ah_import_outcomes import _reasons
+    observations = ["query_http_bad_request", "query_http_auth_rejected",
+                    "query_http_rate_limited", "query_http_server_error",
+                    "query_http_rejected", "document_base64_missing",
+                    "document_size_rejected", "document_content_rejected", "private-response"]
+    result = {"receipts": [{"pdf_retrieval_observation": code} for code in observations],
+              "source_pdf_backfill_observations": {code: 1 for code in observations}}
+    codes = {item['code']: item['count'] for item in _reasons(result, None)}
+    for code in observations[:-1]:
+        assert codes["pdf_retrieval_" + code] == 1
+        assert codes["backfill_pdf_retrieval_" + code] == 1
+    assert not any("private-response" in code for code in codes)

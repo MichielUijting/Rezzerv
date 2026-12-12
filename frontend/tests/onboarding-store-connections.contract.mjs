@@ -4,7 +4,7 @@ import {
   shouldOfferStoreConnectionOnboarding,
   filterOnboardingReceiptStores,
   hasStoreOnboardingToResume,
-  nextStoreForOnboarding, skipStoreForOnboarding, awaitPersonalHistoryCompletion, findResumablePersonalHistory,
+  nextStoreForOnboarding, skipStoreForOnboarding, awaitPersonalHistoryCompletion, findResumablePersonalHistory, confirmStoreOnboardingOnce, AutoImportPausedError, awaitHistoricalStockConfirmation,
 } from '../src/features/onboarding/onboardingStoreConnections.js'
 import { detectMobileRetailerEnvironment } from '../src/features/storeConnections/retailerMobileEnvironment.js'
 
@@ -117,11 +117,13 @@ assert.match(routes, /run_id: str \| None = None/)
 assert.match(connections, /lidl\/history\/complete/)
 assert.match(connections, /jumbo\/history\/complete/)
 assert.match(connections, /onboardingMode \|\| jumboPeriodValid/)
-assert.match(connections, /onboardingMode \? undefined : JUMBO_ORDERS_URL/)
+assert.doesNotMatch(connections, /openHref=.*JUMBO_ORDERS_URL/)
+assert.match(connections, /jumboBrowserLaunchRef\.current = \{ window: tab, expectedContext, manualPeriod \}/)
+assert.match(connections, /bookmarklet=\{universalBookmarklet\}/)
 assert.match(connections, /onboardingMode=\{onboardingMode\}/)
 assert.match(choice, /empty: 'Geen kassabonnen'/)
 assert.match(progressBackend, /SETTING_KEY = "first_store_onboarding_v1"/)
-assert.match(defaults, /seed_store_onboarding\(conn, household_id\)/)
+assert.match(defaults, /seed_store_onboarding\(conn, household_id, user_id=user_id\)/)
 assert.match(router, /onFinish=\{\(\) => navigate\('\/home'/)
 assert.doesNotMatch(router, /wegwijs=1/)
 assert.doesNotMatch(home, /FirstUseDashboardGuide|first-use-dashboard-guide|wegwijs/)
@@ -136,7 +138,7 @@ assert.match(mobileHelp, /onOpenStore/)
 assert.match(connections, /skipCurrentOnboardingStore/)
 assert.match(connections, /async function finishGuidance\(\)/)
 assert.match(connections, /const completed = storeOnboarding\.selected\.filter\(code =>/)
-assert.match(connections, /await saveStoreOnboardingSelection\(completed\)/)
+assert.match(connections, /await awaitHistoricalStockConfirmation\(\s*\(\) => saveStoreOnboardingSelection\(completed\)/)
 assert.match(connections, /saveStoreOnboardingSelection\(skipStoreForOnboarding/)
 assert.match(connections, /detectMobileRetailerEnvironment/)
 assert.match(connections, /onOpenStore=\{\(\) =>/)
@@ -318,8 +320,9 @@ assert.match(connections, /startNativeLidlTransport/)
 assert.match(connections, /inhuis-lidl-native-message/)
 assert.match(connections, /nativeAutomatic=\{nativeJumbo\}/)
 
-assert.match(connections, /if \(beforeAdvance\) \{\s+if \(confirmed.results\?\.\[provider\] !== result\) throw new Error[^\n]+\s+beforeAdvance\(\)/)
-assert.match(connections, /lidlOnboardingRun.id, finishNative\)/)
+assert.match(connections, /if \(\['success', 'empty'\]\.includes\(result\) && confirmed\.results\?\.\[provider\] !== result\)/)
+assert.match(connections, /if \(beforeAdvance\) beforeAdvance\(\)/)
+assert.match(connections, /completedRun\.id, finishNative\)/)
 
 // Native onboarding must actually launch each retailer after the bridge and
 // persisted selection are ready, including a late bridge after AH navigation.
@@ -412,3 +415,124 @@ await assert.rejects(() => findResumablePersonalHistory(resumeState, {
   fetchProgress: async () => { throw new Error('status niet beschikbaar') },
 }), /status niet beschikbaar/)
 assert.match(connections, /await findResumablePersonalHistory\(confirmed\)/)
+
+
+// A native completion and the resume effect may observe the same durable run.
+// They must share one completion, not POST competing results or navigate twice.
+{
+  const inFlight = new Map()
+  let release
+  let confirmations = 0
+  const first = confirmStoreOnboardingOnce(inFlight, 'lidl', 'same-run', () => {
+    confirmations++
+    return new Promise(resolve => { release = resolve })
+  })
+  const resumed = confirmStoreOnboardingOnce(inFlight, 'lidl', 'same-run', () => {
+    confirmations++
+    throw Error('duplicate confirmation')
+  })
+  assert.equal(first, resumed)
+  await Promise.resolve()
+  assert.equal(confirmations, 1)
+  release(true)
+  assert.equal(await resumed, true)
+  assert.equal(inFlight.size, 0)
+  await assert.rejects(confirmStoreOnboardingOnce(inFlight, 'lidl', 'retry-run',
+    () => { throw Error('real failure') }), /real failure/)
+  assert.equal(inFlight.size, 0)
+  assert.equal(await confirmStoreOnboardingOnce(inFlight, 'lidl', 'retry-run', () => true), true)
+}
+assert.match(connections, /storeOnboardingRef\.current = value/)
+assert.match(connections, /const current = await currentStoreOnboarding\(\)/)
+assert.match(connections, /confirmStoreOnboardingOnce\(onboardingConfirmationsRef\.current, provider, runId, confirm\)/)
+assert.match(connections, /completedRun\.completing = true/)
+assert.match(connections, /confirmed\.personal !== true \|\| confirmed\.pending === false/)
+assert.doesNotMatch(connections, /Lidl-onboarding is niet bevestigd\./)
+assert.match(choice, /\{!busy && <div className="rz-store-onboarding-actions">/)
+console.log('PERSONAL_ONBOARDING_SINGLE_CONFIRMATION_GREEN')
+
+assert.match(nativeAuto, /isLoading \|\| personalImportWaiting \|\|/)
+assert.match(connections, /if \(lidlOnboardingRun\?\.completing\) return/)
+assert.match(connections, /counterLabel=\{personalImportWaiting \? 'verwerkt' : 'ontvangen'\}/)
+
+
+// A paused worker must not spend the full polling timeout, mark the store
+// failed, or discard an already scanned history.
+for (const provider of ['jumbo', 'lidl']) {
+  let reads = 0
+  let delays = 0
+  const paused = { run_id: 'paused-run', scan_complete: true, total: 32, processed: 31,
+    review_required: 0, queue_completed: false, auto_import_enabled: false }
+  await assert.rejects(awaitPersonalHistoryCompletion(provider, 'paused-run', {
+    fetchProgress: async () => { reads++; return paused },
+    delay: async () => { delays++ },
+  }), AutoImportPausedError)
+  assert.equal(reads, 1)
+  assert.equal(delays, 0)
+  const finished = await awaitPersonalHistoryCompletion(provider, 'paused-run', {
+    fetchProgress: async () => ({ ...paused, processed: 32, queue_completed: true, queue_id: 'q' }),
+  })
+  assert.equal(finished.queue_completed, true, 'Already completed work remains confirmable while paused')
+  const resumed = await awaitPersonalHistoryCompletion(provider, 'paused-run', {
+    attempts: 2, delay: async () => {},
+    fetchProgress: async () => ({ ...paused, auto_import_enabled: true,
+      processed: ++reads === 2 ? 31 : 32, queue_completed: reads === 3, queue_id: 'q' }),
+  })
+  assert.equal(resumed.queue_completed, true)
+}
+assert.match(routes, /"auto_import_enabled": is_platform_feature_enabled\(conn, FEATURE_FLAG_RETAILER_AUTO_IMPORT\)/)
+assert.match(connections, /confirmed\.auto_import_enabled === false/)
+assert.match(connections, /err instanceof AutoImportPausedError/)
+assert.match(choice, /store-onboarding-import-paused/)
+console.log('PERSONAL_ONBOARDING_PAUSED_IMPORT_GREEN')
+
+// Only re-confirm the final persisted result, never the retailer or receipt write.
+{
+  let calls = 0, waits = 0
+  const complete = await awaitHistoricalStockConfirmation(async () => {
+    calls++
+    if (calls <= 18) throw Object.assign(new Error('Voorraad wordt verwerkt'), {
+      stockProcessing: calls === 1 ? 'maintenance_paused' : 'processing',
+    })
+    return {pending: false}
+  }, {canContinue: () => true, delay: async () => { waits++ }})
+  assert.deepEqual(complete, {pending: false})
+  assert.equal(calls, 19, 'Normal processing must outlive the former 15 retries')
+  assert.equal(waits, 18)
+  let active = true
+  calls = 0
+  await assert.rejects(awaitHistoricalStockConfirmation(async () => {
+    calls++
+    throw Object.assign(new Error('Voorraad wordt verwerkt'), {stockProcessing: 'processing'})
+  }, {canContinue: () => active, delay: async () => { active = false }}), /sessie is gewijzigd/)
+  assert.equal(calls, 1)
+  await assert.rejects(awaitHistoricalStockConfirmation(async () => {
+    throw new Error('Importregistratie ongeldig')
+  }, {canContinue: () => true, delay: async () => { throw new Error('No retry') }}), /Importregistratie ongeldig/)
+  calls = 0
+  await assert.rejects(awaitHistoricalStockConfirmation(async () => {
+    calls++
+    throw new Error('Historische voorraad nog niet volledig verwerkt: conflict')
+  }, {canContinue: () => true, delay: async () => { throw Error('Must not retry a committed review') }}), /conflict/)
+  assert.equal(calls, 1)
+}
+console.log('HISTORICAL_STOCK_COMPLETION_CONFIRMATION_GREEN')
+
+// Regular imports share the exact run status and automatically resume after maintenance.
+{
+  let reads = 0
+  const complete = await awaitPersonalHistoryCompletion('lidl', 'regular-run', {
+    waitWhilePaused: true, delay: async () => {},
+    fetchProgress: async () => {
+      reads++
+      return {run_id: 'regular-run', scan_complete: true, total: 32,
+        processed: reads > 91 ? 32 : 31, queue_completed: reads > 91,
+        review_required: 0, maintenance_paused: reads <= 90, auto_import_enabled: reads > 90}
+    },
+  })
+  assert.equal(complete.queue_completed, true)
+  assert.equal(reads, 92)
+  assert.match(connections, /await confirmRegularHistory\('lidl', completedRun.id, completedRun.expectedContext\)/)
+  assert.match(connections, /await confirmRegularHistory\('jumbo', reserved.run_id, run.expectedContext\)/)
+  assert.doesNotMatch(connections, /automatisch zodra onderhoud (dit|dat) toestaat/)
+}

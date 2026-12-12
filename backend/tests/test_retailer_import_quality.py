@@ -45,3 +45,31 @@ def test_other_retailer_arithmetic_is_only_conditional():
     quality=build_import_quality(parsed(parser_diagnostics={}),"jumbo")
     assert quality["financial_check"]=="conditional_arithmetic_match"
     assert not quality["original_document_independently_verified"]
+
+
+def test_financial_deposit_koopzegel_payment_and_discount_never_book_stock():
+    from app.receipt_ingestion.receipt_line_semantics import derive_receipt_line_semantics
+    # Synthetic contracts for discounts, statiegeld, koopzegels, charges and
+    # payment totals across AH/Jumbo/Lidl. No labels or real receipt data.
+    financial_types = {
+        "discount", "deposit", "fee", "shipping", "subtotal",
+        "total", "tax", "payment", "loyalty",
+    }
+    for line_type in sorted(financial_types):
+        semantics = derive_receipt_line_semantics({
+            "line_type": line_type, "raw_label": "opaque synthetic",
+            "quantity": 1, "unit_price": 1, "line_total": 1,
+        })
+        assert semantics["inventory_eligible"] is False
+        assert semantics["line_role"] != "product"
+        sample = parsed(lines=[
+            {"line_type": "product", "raw_label": "synthetic physical item",
+             "quantity": 1, "unit_price": 2, "line_total": 2},
+            {"line_type": line_type, "raw_label": "synthetic nonphysical",
+             "quantity": 1, "unit_price": 1, "line_total": 1},
+        ])
+        for retailer in ("ah", "jumbo", "lidl"):
+            result = build_import_quality(sample, retailer)
+            assert result["line_roles"]["product"] == 1
+            assert sum(result["line_roles"].values()) == 2
+            assert result["original_document_independently_verified"] is False

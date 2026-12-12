@@ -207,7 +207,8 @@ def _pdf_backfill_key(external_id: str) -> str:
 
 
 def _run_ah_pdf_backfill(engine, root, *, household_id, user_id, client, session,
-                         summaries, known_ids, full_history, recent_limit):
+                         summaries, known_ids, full_history, recent_limit,
+                         retrieval_observations=None):
     counts = {"stored": 0, "unavailable": 0, "storage_failed": 0}
     candidates = [item for item in summaries if item.receipt_id in known_ids] if full_history else []
     if full_history and not candidates:
@@ -256,7 +257,14 @@ def _run_ah_pdf_backfill(engine, root, *, household_id, user_id, client, session
                 if target is None:
                     # Present, ambiguous or absent local identity: no download.
                     continue
-                document = client.get_original_receipt_pdf(session, summary.receipt_id)
+                observe = getattr(client, "get_original_receipt_pdf_observation", None)
+                if callable(observe):
+                    document, observation = observe(session, summary.receipt_id)
+                    if retrieval_observations is not None and isinstance(observation, str):
+                        retrieval_observations[observation] = retrieval_observations.get(observation, 0) + 1
+                else:
+                    # Compatibility for older/injected clients: no invented transport reason.
+                    document = client.get_original_receipt_pdf(session, summary.receipt_id)
             except Exception:
                 status = "storage_failed"
             else:
@@ -382,6 +390,7 @@ def sync_ah_receipts(
                 session, envelope = active_client.get_receipt_envelope(session, summary)
                 save_ah_session(engine, household_id, session, **({'user_id': user_id} if user_id is not None else {}))
                 stage = "import"
+                pdf_observation = envelope.receipt.get("_ah_pdf_retrieval_observation")
                 needs_pdf = not (
                     isinstance(envelope.receipt.get("products"), list)
                     and any(isinstance(item, dict) for item in envelope.receipt["products"])
@@ -405,6 +414,7 @@ def sync_ah_receipts(
                         "date_time": summary.date_time,
                         "total_amount": summary.total_amount,
                         "ingest": result,
+                        "pdf_retrieval_observation": pdf_observation,
                     }
                 )
             except Exception as exc:
@@ -415,6 +425,10 @@ def sync_ah_receipts(
                         "transaction_type": None,  # AH does not supply a verified type in the current contract.
                         "error": str(exc),
                         "stage": stage,
+                        "pdf_retrieval_observation": (
+                            envelope.receipt.get("_ah_pdf_retrieval_observation")
+                            if envelope is not None else None
+                        ),
                         "error_type": type(exc).__name__,
                         "reason_code": _safe_ah_import_failure_reason(exc, stage),
                         "structure_diagnostic": (
@@ -433,12 +447,13 @@ def sync_ah_receipts(
         # Original-document recovery only; no reparse, stock or approval writes.
         pdf_backfill = {"stored": 0, "unavailable": 0, "storage_failed": 0}
         pdf_backfill_deferred = False
+        pdf_backfill_observations = {}
         if full_history or repair_history_pdf:
             pdf_backfill, pdf_backfill_deferred = _run_ah_pdf_backfill(
                 engine, receipt_storage_root, household_id=household_id, user_id=user_id,
                 client=active_client, session=session, summaries=summaries,
                 known_ids=known_ids | household_known_ids, full_history=full_history,
-                recent_limit=limit,
+                recent_limit=limit, retrieval_observations=pdf_backfill_observations,
             )
 
         if completed_ids:
@@ -462,6 +477,7 @@ def sync_ah_receipts(
             "receipts": imported,
             "source_pdf_backfill": pdf_backfill,
             "source_pdf_backfill_deferred": pdf_backfill_deferred,
+            "source_pdf_backfill_observations": pdf_backfill_observations,
             "errors": errors,
             "persistence": "encrypted_database",
             "last_sync_at": ah_session_status(engine, household_id, **({"user_id": user_id} if user_id is not None else {})).get("last_sync_at"),

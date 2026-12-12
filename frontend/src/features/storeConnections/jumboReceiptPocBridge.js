@@ -526,10 +526,11 @@ export function buildJumboPocBookmarklet(inhuisCallbackUrl, dateRange, options =
   })()
   const checkedRange = jumboDateWindow(range.from_date, range.to_date)
   const automatic = options.automatic === true
+  const manualBridge = !automatic && options.manualBridge === true
   const nativeBridge = automatic && options.nativeBridge === true
   const requestId = String(options.requestId || '')
   const openerOrigin = String(options.inhuisOrigin || '')
-  if (automatic && (!/^[A-Za-z0-9-]{15,72}$/.test(requestId) ||
+  if ((automatic || manualBridge) && (!/^[A-Za-z0-9-]{15,72}$/.test(requestId) ||
       !/^https?:\/\/[^/]+$/.test(openerOrigin) ||
       !callbackUrl.startsWith(openerOrigin + '/'))) {
     throw new Error('Jumbo-automatisering mist een geldige Inhuis-handshake.')
@@ -537,7 +538,9 @@ export function buildJumboPocBookmarklet(inhuisCallbackUrl, dateRange, options =
 
   const retSource = automatic
     ? 'const ret=o=>{const opener=NATIVE?window.__inhuisNativeJumboOpener:window.opener;if(opener)opener.postMessage({type:"inhuis:jumbo-error",request_id:Q,version:V,source_origin:location.origin,error:String(o.error||"Jumbo-import afgebroken.")},O);};'
-    : 'const ret=o=>{show("Resultaat gereed; terug naar Inhuis…");if(encodeURIComponent(JSON.stringify(o)).length>48000)o={version:V,ok:false,source_origin:location.origin,error:"Te veel bongegevens voor veilige overdracht. Kies een kortere Jumbo-periode."};location.href=C+P+encodeURIComponent(JSON.stringify(o));};'
+    : manualBridge
+      ? 'const ret=o=>{show("Resultaat gereed; keer terug naar Inhuis.");if(window.opener)window.opener.postMessage({...o,type:"inhuis:jumbo-preview",request_id:Q},O);};'
+      : 'const ret=o=>{show("Resultaat gereed; terug naar Inhuis…");if(encodeURIComponent(JSON.stringify(o)).length>48000)o={version:V,ok:false,source_origin:location.origin,error:"Te veel bongegevens voor veilige overdracht. Kies een kortere Jumbo-periode."};location.href=C+P+encodeURIComponent(JSON.stringify(o));};'
 
   const bookmarkletSource = (
     '(async()=>{' +

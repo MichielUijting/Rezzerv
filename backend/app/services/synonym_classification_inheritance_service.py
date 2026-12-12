@@ -43,6 +43,43 @@ def _rows(conn, sql, ids):
     ).mappings().all()
 
 
+def propagate_consumable_for_groups(conn, links, affected, actor_id):
+    """Only confirmed links and explicit central decisions; never infer Ja/Nee."""
+    from app.services.catalog_consumable_classification_service import (
+        read_catalog_consumable, copy_catalog_consumable,
+    )
+    report = {"consumable_inherited": 0, "conflicts": []}
+    for group in _components(links, affected):
+        if len(group) < 2:
+            continue
+        active = _rows(conn, """
+            SELECT id FROM global_products WHERE id IN :ids
+              AND LOWER(COALESCE(status, 'active'))='active' ORDER BY id
+        """ + (" FOR UPDATE" if conn.dialect.name == "postgresql" else ""), group)
+        values = [read_catalog_consumable(conn, row["id"]) for row in active]
+        known = [row for row in values if row["consumable"] is not None]
+        if len({row["consumable"] for row in known}) > 1:
+            first = known[0]
+            other = next(row for row in known if row["consumable"] != first["consumable"])
+            report["conflicts"].append({"system": "CON", "product_ids": list(group)})
+            record_sync_event(conn, source_id=first["global_product_id"],
+                              target_id=other["global_product_id"], system="CON",
+                              code="yes" if first["consumable"] else "no",
+                              reference=str(other["version"]), decision_version=first["version"],
+                              status="conflict", reason="Afwijkende bevestigde verbruikswaarden; expliciete keuze vereist.",
+                              actor_id=actor_id)
+            continue
+        if not known:
+            continue
+        source = known[0]
+        for target in values:
+            if target["consumable"] is None:
+                report["consumable_inherited"] += copy_catalog_consumable(
+                    conn, source_id=source["global_product_id"], target_id=target["global_product_id"],
+                    source_version=source["version"], target_version=target["version"], actor_id=actor_id)
+    return report
+
+
 def propagate_confirmed_classifications(conn, links, affected, actor_id):
     """Fill only missing values, with an independent conflict decision per taxonomy.
 
@@ -210,4 +247,8 @@ def propagate_confirmed_classifications(conn, links, affected, actor_id):
                     actor_id=actor_id,
                 )
                 report["cbs_inherited"] += 1
+    consumable = propagate_consumable_for_groups(conn, links, affected, actor_id)
+    if consumable["consumable_inherited"]:
+        report["consumable_inherited"] = consumable["consumable_inherited"]
+    report["conflicts"].extend(consumable["conflicts"])
     return report

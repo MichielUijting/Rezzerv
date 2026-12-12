@@ -11,6 +11,7 @@ from unittest.mock import patch as mock_patch
 
 from app.services.store_onboarding_progress_service import (
     confirm_personal_ah_sync, read_store_onboarding, record_store_result, seed_store_onboarding,
+    HistoricalStockProcessing,
     update_store_selection,
 )
 
@@ -73,6 +74,10 @@ class HouseholdBoundConnection:
                 return _Result(rowcount=0)
             self.settings[key] = params["setting_value"]
             return _Result(rowcount=1)
+        if "FROM HOUSEHOLD_RECEIPT_HISTORY_CUTOVERS" in sql:
+            # Legacy/no-cutover unit fixture. The real PostgreSQL proof below
+            # exercises the historical writer on a fresh cutover.
+            return _Result(None)
         if "FROM PERSONAL_RETAILER_HISTORY_RUNS" in sql:
             assert "HOUSEHOLD_ID=:HOUSEHOLD_ID" in sql
             assert "USER_ID=:USER_ID" in sql
@@ -308,6 +313,42 @@ class StoreOnboardingProgressTests(unittest.TestCase):
         self.assertEqual(saved["results"], {"jumbo": "success"})
         self.assertFalse(saved["pending"])
         self.assertEqual(read_store_onboarding(self.conn, "first")["results"], {})
+
+    def test_final_personal_success_waits_for_historical_article_and_stock_proof(self):
+        seed_store_onboarding(self.conn, "first", user_id="invitee")
+        update_store_selection(self.conn, "first", ["ah"], user_id="invitee")
+        self.conn.personal_credentials.add(("first", "invitee"))
+        confirm_personal_ah_sync(self.conn, "first", "invitee")
+        with mock_patch("app.services.historical_household_stock_writer.read_historical_stock_completion",
+                        return_value={"complete": False, "unresolved_identity_lines": 2,
+                                      "incomplete_baselines": 1}) as checked:
+            with mock_patch("app.services.historical_household_stock_writer.read_historical_stock_processing",
+                            return_value="processing"):
+                with self.assertRaises(HistoricalStockProcessing) as pending:
+                    record_store_result(self.conn, "first", provider="ah", result="success",
+                                        user_id="invitee")
+                self.assertEqual(pending.exception.status, "processing")
+            with mock_patch("app.services.historical_household_stock_writer.read_historical_stock_processing",
+                            return_value="maintenance_paused"):
+                with self.assertRaises(HistoricalStockProcessing) as paused:
+                    record_store_result(self.conn, "first", provider="ah", result="success",
+                                        user_id="invitee")
+                self.assertEqual(paused.exception.status, "maintenance_paused")
+            with mock_patch("app.services.historical_household_stock_writer.read_historical_stock_processing",
+                            return_value="review_required"):
+                with self.assertRaisesRegex(ValueError, "2 artikelregels zonder geldige huishoudartikelkoppeling"):
+                    record_store_result(self.conn, "first", provider="ah", result="success",
+                                        user_id="invitee")
+            self.assertEqual(checked.call_count, 3)
+        state = read_store_onboarding(self.conn, "first", user_id="invitee")
+        self.assertTrue(state["pending"])
+        self.assertEqual(state["results"], {})
+        with mock_patch("app.services.historical_household_stock_writer.read_historical_stock_completion",
+                        return_value={"complete": True}):
+            state = record_store_result(self.conn, "first", provider="ah", result="success",
+                                        user_id="invitee")
+        self.assertFalse(state["pending"])
+        self.assertEqual(state["results"], {"ah": "success"})
 
     def test_no_result_for_unselected_store(self):
         with self.assertRaisesRegex(ValueError, "Kies deze winkel"):

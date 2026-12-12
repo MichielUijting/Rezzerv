@@ -8,7 +8,7 @@ Reads the running backend's configured PostgreSQL, never a substitute DB.
 """
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import date
 from decimal import Decimal, InvalidOperation
 import hashlib
@@ -25,7 +25,20 @@ _PACK_LABEL = re.compile(
     r"^\d+(?:[.,]\d+)?\s*(?:kg|g|gram|l|liter|ml|cl|dl|st|stuk|stuks)$",
     re.I,
 )
-_PIECES = {"st", "stuk", "stuks", "pcs", "piece", "pieces"}
+# Independent dimensional evidence, not an import of the production quantity
+# function. A count of bundles is distinct from the size of each bundle.
+_MULTIPACK_LABEL = re.compile(
+    r"^\d+\s*(?:st|stuk|stuks|x)\s*\d+(?:[.,]\d+)?\s*(?:ml|cl|dl|l|liter|g|kg)$", re.I,
+)
+# Explicit count units: a pot, bottle or box is a physical purchased unit,
+# just like a piece. Keep the audit implementation independent of the writer.
+_PIECES = {
+    "st", "stuk", "stuks", "pcs", "piece", "pieces",
+    "pak", "pakken", "verpakking", "verpakkingen", "blik", "blikken",
+    "pot", "potten", "fles", "flessen", "zak", "zakken", "doos", "dozen",
+    "rol", "rollen", "tube", "tubes", "bus", "bussen", "bak", "bakje",
+    "bakjes", "tray", "trays", "set", "sets",
+}
 _MODES = {
     "none", "consume_purchased_quantity", "consume_all_existing_before_purchase",
 }
@@ -42,7 +55,7 @@ def classify_package_count(quantity, unit, *, digital):
     if not amount.is_finite() or amount <= 0 or amount > 10000:
         return None, "invalid_quantity"
     label = str(unit or "").strip().lower()
-    if label in {"kg", "kilogram", "g", "gram"}:
+    if label in {"kg", "kilogram", "kilograms", "g", "gram", "grams"}:
         return 1, "proven_weight_party"
     weighted = re.fullmatch(r"([0-9]+(?:[.,][0-9]+)?)\s*(kg|g|gram|kilogram)", label)
     # Independently prove a repeat of the exact mass value, including 122 g.
@@ -50,7 +63,9 @@ def classify_package_count(quantity, unit, *, digital):
     if weighted and amount == Decimal(weighted.group(1).replace(",", ".")):
         return 1, "proven_weight_party"
     permitted = label in _PIECES or (
-        digital and (not label or bool(_PACK_LABEL.fullmatch(label)))
+        digital and (not label or (len(label) <= 32 and bool(
+            _PACK_LABEL.fullmatch(label) or _MULTIPACK_LABEL.fullmatch(label)
+        )))
     )
     if not permitted:
         return None, "weight_volume_or_unknown_stock_unit"
@@ -59,12 +74,12 @@ def classify_package_count(quantity, unit, *, digital):
     return int(amount), "proven_count_of_packages"
 
 
-def _receipt_file_proof(filename, stored_sha):
+def _receipt_file_proof(filename, stored_sha, *, source_roots=(Path("/app/data"),)):
     """Only read files from their stored path; never modify or relocate them."""
     if not filename:
         return "no_source_file_path"
     path = Path(str(filename)).resolve()
-    if not path.is_relative_to(Path("/app/data")):
+    if not any(path.is_relative_to(Path(root).resolve()) for root in source_roots):
         return "path_outside_backend_receipt_storage"
     if not path.is_file():
         return "source_file_not_readable_in_backend"
@@ -90,9 +105,186 @@ def _mode_for_article(article, household_mode):
     stored = article.get("consumable")
     if stored is False or stored == 0:
         return "none"
-    if stored is None:
-        return None
+    # Unknown is not explicit No: by PO #745 / 14A the household setting
+    # applies unless a separate article override exists. Overrides are still
+    # marked unverified by the caller, never silently assumed absent.
     return household_mode if household_mode in _MODES else None
+
+
+def _conditional_cadence(purchase_days, stored, *, blocked=False):
+    """Check the purchase calendar independently of uncertain stock policy.
+
+    Only previously admitted, household-owned physical source observations
+    enter purchase_days. Unverified synonym components and incomplete source
+    evidence still block the comparison. A stored interval is never an input
+    to the reference calculation.
+    """
+    days = sorted(set(purchase_days))
+    if blocked or len(days) < 2:
+        return None, None
+    first, last = date.fromisoformat(days[0]), date.fromisoformat(days[-1])
+    expected = round((last - first).days / (len(days) - 1), 3)
+    if stored is None:
+        return expected, False
+    try:
+        actual = Decimal(str(stored["average_repurchase_interval_days"]))
+        count = Decimal(str(stored["purchase_day_count"]))
+        matches = (
+            actual.is_finite() and count.is_finite()
+            and count == len(days)
+            and str(stored["first_purchase_date"])[:10] == days[0]
+            and str(stored["last_purchase_date"])[:10] == days[-1]
+            and abs(actual - Decimal(str(expected))) < Decimal("0.0005")
+        )
+    except (KeyError, ValueError, TypeError, InvalidOperation):
+        matches = False
+    return expected, matches
+
+
+def independent_baseline_replacement_forecast(
+    purchases, *, cadence_verified, current_stock, minimum_stock,
+    mode, horizon_days, today,
+):
+    """Conditional Bijna op projection from independent original purchase days.
+
+    This is deliberately separate from the runtime forecast service; it never
+    reads stored predicted values. Only an untouched replacement-policy opening
+    stock and independently verified purchase calendar can enter this proof.
+    A forecast here is NOT proof that the Bijna op API displays the same item.
+    """
+    if not cadence_verified or mode != "consume_all_existing_before_purchase":
+        return None
+    days = sorted({str(day)[:10] for day, _ in purchases})
+    if len(days) < 2:
+        return None
+    try:
+        horizon = int(horizon_days)
+        stock = Decimal(str(current_stock))
+        threshold = Decimal(str(minimum_stock))
+        latest = date.fromisoformat(days[-1])
+        first = date.fromisoformat(days[0])
+        now = today if isinstance(today, date) else date.fromisoformat(str(today)[:10])
+        interval = Decimal((latest - first).days) / Decimal(len(days) - 1)
+        latest_quantity = sum(
+            (Decimal(str(quantity)) for day, quantity in purchases
+             if str(day)[:10] == days[-1]),
+            Decimal(0),
+        )
+        if (horizon <= 0 or now < latest or interval <= 0
+                or not all(v.is_finite() for v in (stock, threshold, latest_quantity))
+                or stock < 0 or threshold < 0 or latest_quantity <= 0):
+            return None
+        elapsed = Decimal((now - latest).days)
+        daily = latest_quantity / interval
+        horizon_stock = stock - daily * (elapsed + horizon)
+        return {
+            "status": "CONDITIONAL_ORIGINAL_PURCHASE_FORECAST_NOT_UI_VERIFIED",
+            "predicted_quantity_at_horizon": str(round(horizon_stock, 3)),
+            "low_stock_at_horizon": horizon_stock <= threshold,
+            "source_purchase_days": len(days),
+            "latest_source_purchase_date": days[-1],
+        }
+    except (ValueError, TypeError, ArithmeticError, InvalidOperation, OverflowError):
+        return None
+
+
+def independent_confirmed_synonym_groups(conn, articles):
+    """Independently read verified product edges, then scope to owned articles.
+
+    This audit never calls the production synonym resolver. Catalogus edges
+    without a nonblank confirmation, inactive products, duplicate private
+    representations and oversized components cannot establish a calendar.
+    Return (safe membership, unresolved private members, linked members).
+    """
+    rows = conn.execute(text("""
+        SELECT sl.left_product_id, sl.right_product_id, sl.confirmed_by,
+               lp.status AS left_status, rp.status AS right_status
+        FROM article_synonym_links sl
+        LEFT JOIN global_products lp ON lp.id = sl.left_product_id
+        LEFT JOIN global_products rp ON rp.id = sl.right_product_id
+        WHERE TRIM(sl.confirmed_by) <> ''
+        ORDER BY sl.left_product_id, sl.right_product_id
+    """)).mappings().all()
+    graph = defaultdict(set)
+    invalid = set()
+    for row in rows:
+        left, right = str(row["left_product_id"]), str(row["right_product_id"])
+        graph[left].add(right)
+        graph[right].add(left)
+        if (str(row.get("left_status") or "").lower() != "active"
+                or str(row.get("right_status") or "").lower() != "active"):
+            invalid.update((left, right))
+    by_product = defaultdict(list)
+    for aid, article in articles.items():
+        pid = str(article.get("global_product_id") or "").strip()
+        if pid and str(article.get("status") or "active").lower() == "active":
+            by_product[pid].append(aid)
+
+    groups = {}
+    unresolved = set()
+    linked = {aid for pid in graph for aid in by_product.get(pid, ())}
+    seen = set()
+    for root in sorted(graph):
+        if root in seen:
+            continue
+        component = {root}
+        pending = [root]
+        while pending:
+            node = pending.pop()
+            seen.add(node)
+            for neighbor in graph[node] - component:
+                component.add(neighbor)
+                pending.append(neighbor)
+        members = {aid for pid in component for aid in by_product.get(pid, ())}
+        if (len(component) > 200 or component & invalid
+                or any(len(by_product.get(pid, ())) > 1 for pid in component)):
+            unresolved.update(members)
+            continue
+        if len(members) >= 2:
+            value = tuple(sorted(members))
+            for aid in members:
+                groups[aid] = value
+    return groups, unresolved, linked
+
+
+def _identity_evidence_for_line(row, articles, catalog_articles):
+    """Classify persisted identity evidence, never create or confirm a match."""
+    aid = str(row.get("matched_article_id") or "").strip()
+    pid = str(row.get("matched_global_product_id") or "").strip()
+    if aid:
+        article = articles.get(aid)
+        if not article:
+            return None, "household_link_not_owned_or_missing"
+        if str(article.get("status") or "active").lower() != "active":
+            return None, "household_link_inactive"
+        if str(row.get("article_match_status") or "").lower() not in {"matched", "product_matched"}:
+            return None, "household_link_match_status_unconfirmed"
+        if pid and (str(article.get("global_product_id") or "") != pid
+                    or str(row.get("matched_catalog_status") or "").lower() != "active"):
+            return None, "household_catalog_link_conflict_or_inactive"
+        return aid, "persisted_household_match"
+    if not pid:
+        return None, "no_household_or_catalog_link"
+    if (str(row.get("article_match_status") or "").lower() not in {"matched", "product_matched"}
+            or str(row.get("matched_catalog_status") or "").lower() != "active"):
+        return None, "catalog_link_unconfirmed_or_inactive"
+    # Runtime may use one uniquely owned active article for a matched
+    # Catalogus identity. Report the candidate, but do not use it as
+    # independent proof of a persisted household link.
+    count = len(catalog_articles.get(pid, ()))
+    return None, ("catalog_link_unique_household_candidate" if count == 1
+                  else "catalog_link_multiple_household_candidates" if count > 1
+                  else "catalog_link_without_household_candidate")
+
+
+def _replacement_group_projection(members, purchases):
+    """Independent last-product-day native counts, without a content ratio."""
+    days = [day for member in members for day, _ in purchases.get(member, ())]
+    latest = max(days, default=None)
+    return {
+        member: sum(qty for day, qty in purchases.get(member, ()) if day == latest)
+        for member in members
+    }
 
 
 def _simple_daily_projection(purchases, mode):
@@ -288,8 +480,10 @@ def list_audit_households(conn):
     ]
 
 
-def _household(conn):
-    chosen = str(os.environ.get("REZZERV_AUDIT_HOUSEHOLD_ID") or "").strip()
+def _household(conn, household_id=None):
+    chosen = str(household_id if household_id is not None else (os.environ.get("REZZERV_AUDIT_HOUSEHOLD_ID") or "")).strip()
+    if household_id is not None and not chosen:
+        raise ValueError("Explicit household required")
     possible = [item["id"] for item in list_audit_households(conn)]
     if chosen:
         if chosen not in possible:
@@ -303,12 +497,14 @@ def _household(conn):
     return possible[0], 1
 
 
-def audit(conn):
+def audit(conn, *, source_roots=(Path("/app/data"),), household_id=None):
+    # The normal runtime keeps its original storage boundary. Isolated
+    # caller-owned CI fixture storage can be admitted explicitly.
     database = conn.execute(text("""
         SELECT current_database() AS database,
                current_user AS runtime_role
     """)).mappings().one()
-    owner, total_historical_households = _household(conn)
+    owner, total_historical_households = _household(conn, household_id)
     cutoff = conn.execute(text("""
         SELECT first_current_purchase_date
         FROM household_receipt_history_cutovers
@@ -322,6 +518,11 @@ def audit(conn):
         WHERE household_id=:owner
     """), {"owner": owner}).mappings().all()
     articles = {str(r["id"]): dict(r) for r in article_rows}
+    catalog_articles = defaultdict(list)
+    for aid, article in articles.items():
+        pid = str(article.get("global_product_id") or "").strip()
+        if pid and str(article.get("status") or "active").lower() == "active":
+            catalog_articles[pid].append(aid)
     settings_rows = conn.execute(text("""
         SELECT setting_key, setting_value
         FROM household_settings WHERE household_id=:owner AND setting_key IN
@@ -350,7 +551,8 @@ def audit(conn):
                rtl.line_index, rtl.raw_label, rtl.corrected_raw_label,
                rtl.line_role, rtl.inventory_eligible, rtl.is_deleted,
                rtl.article_match_status, rtl.matched_article_id,
-               rtl.matched_global_product_id, rtl.external_article_code,
+               rtl.matched_global_product_id, gp.status AS matched_catalog_status,
+               rtl.external_article_code,
                rtl.barcode, rtl.quantity, rtl.corrected_quantity,
                rtl.unit, rtl.corrected_unit
         FROM receipt_table_lines rtl
@@ -359,6 +561,7 @@ def audit(conn):
              AND rr.household_id=rt.household_id
         LEFT JOIN receipt_sources rs ON rs.id=rr.source_id
              AND rs.household_id=rt.household_id
+        LEFT JOIN global_products gp ON gp.id=rtl.matched_global_product_id
         WHERE rt.household_id=:owner
         ORDER BY rt.purchase_at NULLS FIRST, rt.id, rtl.line_index, rtl.id
     """), {"owner": owner}).mappings().all()
@@ -374,13 +577,9 @@ def audit(conn):
         WHERE b.household_id=:owner
     """), {"owner": owner}).mappings().all()
     baseline_by_article = {str(r["household_article_id"]): dict(r) for r in baselines}
-    synonym_articles = set(str(x) for x in conn.execute(text("""
-        SELECT DISTINCT ha.id FROM household_articles ha
-        JOIN article_synonym_links sl
-          ON sl.left_product_id=ha.global_product_id
-          OR sl.right_product_id=ha.global_product_id
-        WHERE ha.household_id=:owner AND sl.confirmed_by IS NOT NULL
-    """), {"owner": owner}).scalars().all())
+    synonym_groups, unresolved_synonym_articles, synonym_articles = (
+        independent_confirmed_synonym_groups(conn, articles)
+    )
     current_rows = conn.execute(text("""
         SELECT id, household_article_id, aantal, status,
                space_id, sublocation_id
@@ -418,6 +617,10 @@ def audit(conn):
     cadence_by_article = {str(r["household_article_id"]): dict(r) for r in cadence_rows}
     outcomes = []
     purchases = defaultdict(list)
+    cadence_days = defaultdict(set)
+    cadence_uncertainties = defaultdict(set)
+    identity_counts = Counter()
+    classification_counts = Counter()
     uncertainties = defaultdict(list)
     files = {}
     seen_source_hash = {}
@@ -426,18 +629,15 @@ def audit(conn):
         rid = str(r["receipt_id"])
         line_id = str(r["line_id"])
         if rid not in files:
-            files[rid] = _receipt_file_proof(r.get("storage_path"), r.get("sha256_hash"))
+            files[rid] = _receipt_file_proof(r.get("storage_path"), r.get("sha256_hash"),
+                                             source_roots=source_roots)
         day = str(r.get("purchase_at") or "")[:10]
         in_initial_window = bool(day) and history_start <= day < str(cutoff)[:10]
         aid = str(r.get("matched_article_id") or "")
         article = articles.get(aid)
         product = str(r.get("matched_global_product_id") or "")
-        proven_identity = (
-            bool(article)
-            and str(article.get("status") or "active").lower() == "active"
-            and str(r.get("article_match_status") or "").lower() in {"matched", "product_matched"}
-            and (not product or str(article.get("global_product_id") or "") == product)
-        )
+        resolved_aid, identity_reason = _identity_evidence_for_line(r, articles, catalog_articles)
+        proven_identity = resolved_aid is not None
         digital = r.get("source_type") == "retailer_api" and r.get("retailer_code") in ("ah", "jumbo", "lidl")
         qty, dimension = classify_package_count(
             r.get("corrected_quantity") if r.get("corrected_quantity") is not None else r.get("quantity"),
@@ -464,22 +664,50 @@ def audit(conn):
             reason = "nonphysical_or_nonstock_line"
         elif not r.get("sha256_hash"):
             reason = "missing_original_source_hash"
+        elif files[rid] != "source_sha256_verified":
+            reason = "original_source_file_unverified"
+        elif not (str(r.get("parse_status") or "").lower() in {"parsed", "approved"}
+                  or digital and str(r.get("parse_status") or "").lower() in {"partial", "review_needed"}):
+            reason = "historical_parse_status_ineligible"
         elif not proven_identity:
             reason = "unverified_household_or_catalog_identity"
         elif qty is None:
             reason = dimension
         elif _mode_for_article(article, household_mode) == "direct_consumption":
             reason = "explicit_direct_consumption"
-        elif article and (article.get("consumable") is False or article.get("consumable") == 0) and aid not in classification_origins:
-            reason = "legacy_false_consumable_provenance_unverified"
-        elif aid in synonym_articles:
-            reason = "confirmed_synonym_component_unverified"
-        elif has_overrides:
-            reason = "article_auto_consume_overrides_require_separate_verification"
-        elif _mode_for_article(article, household_mode) is None:
-            reason = "classification_or_auto_mode_not_independently_verifiable"
-        else:
-            purchases[aid].append((day, qty))
+
+        # The eligible purchase calendar does not depend on the stock deduction
+        # mode. Confirmed synonym membership is still unresolved by this audit.
+        if reason is None:
+            cadence_days[aid].add(day)
+            if aid in unresolved_synonym_articles:
+                cadence_uncertainties[aid].add("confirmed_synonym_component_unverified")
+            if article and (article.get("consumable") is False or article.get("consumable") == 0) and aid not in classification_origins:
+                reason = "legacy_false_consumable_provenance_unverified"
+            elif aid in unresolved_synonym_articles:
+                reason = "confirmed_synonym_component_unverified"
+            elif aid in synonym_articles and _mode_for_article(article, household_mode) != "consume_all_existing_before_purchase":
+                reason = "confirmed_synonym_component_requires_package_factor_audit"
+            elif has_overrides:
+                reason = "article_auto_consume_overrides_require_separate_verification"
+            elif _mode_for_article(article, household_mode) is None:
+                reason = "classification_or_auto_mode_not_independently_verifiable"
+                classification_counts["consumable_unknown" if article.get("consumable") is None
+                                      else "household_mode_unverified"] += 1
+            else:
+                purchases[aid].append((day, qty))
+        elif aid and reason not in {
+            "nonphysical_or_nonstock_line", "deleted_source_line",
+            "duplicate_original_receipt", "explicit_direct_consumption",
+            "outside_initial_stock_reference_window", "current_receipt_not_initial_historical_stock",
+            "historical_parse_status_ineligible",
+        }:
+            cadence_uncertainties[aid].add(reason)
+        if (in_initial_window and str(r.get("line_role") or "").lower() == "product"
+                and r.get("inventory_eligible") and not r.get("is_deleted")
+                and not r.get("deleted_receipt") and not r.get("deleted_raw")
+                and not r.get("duplicate_of_raw_receipt_id") and prior_receipt == rid):
+            identity_counts[(str(r.get("retailer_code") or "unknown"), identity_reason)] += 1
         if aid and reason not in {"nonphysical_or_nonstock_line", "deleted_source_line", "duplicate_original_receipt", "explicit_direct_consumption"}:
             if reason:
                 uncertainties[aid].append(reason)
@@ -491,7 +719,13 @@ def audit(conn):
             "source_sha256": r.get("sha256_hash"), "source_file_check": files[rid],
             "household_article_id": aid or None,
             "linked_catalog_product": product or None,
+            "physical_stock_eligible": bool(
+                str(r.get("line_role") or "").lower() == "product"
+                and r.get("inventory_eligible")
+                and not (r.get("deleted_receipt") or r.get("deleted_raw") or r.get("is_deleted"))
+            ),
             "identity_proof": "persisted_match_not_independent_confirmation" if proven_identity else "unverified",
+            "identity_evidence_reason": identity_reason,
             "quantity_original": str(r.get("quantity")), "unit_original": r.get("unit"),
             "quantity_corrected": str(r.get("corrected_quantity")) if r.get("corrected_quantity") is not None else None,
             "unit_corrected": r.get("corrected_unit"),
@@ -502,12 +736,46 @@ def audit(conn):
             "reason": reason,
         })
 
+    # Independent calendar union: each confirmed, unambiguous product group
+    # shares a purchase day, including purchases of its other members.
+    # Propagate any failed source proof to every member, not only its origin.
+    for group in set(synonym_groups.values()):
+        dates = set().union(*(cadence_days.get(member, set()) for member in group))
+        blockers = set().union(
+            *(cadence_uncertainties.get(member, set()) for member in group)
+        )
+        for member in group:
+            cadence_days[member].update(dates)
+            cadence_uncertainties[member].update(blockers)
+
+    # Full replacement can be independently compared in native counts.
+    # A bad source/mode in any member blocks the entire group, not just that
+    # article. Confirmed central products absent from this household have no
+    # private stock; a lone valid member follows individual replacement.
+    group_expected = {}
+    for group in set(synonym_groups.values()):
+        if has_overrides or any(
+            _mode_for_article(articles.get(member), household_mode)
+            != "consume_all_existing_before_purchase" for member in group
+        ):
+            for member in group:
+                uncertainties[member].append("confirmed_synonym_component_requires_package_factor_audit")
+            continue
+        if any(uncertainties.get(member) for member in group):
+            for member in group:
+                uncertainties[member].append("confirmed_synonym_component_source_unverified")
+            continue
+        group_expected.update(_replacement_group_projection(group, purchases))
+
     comparisons = []
-    for aid in sorted(set(purchases) | set(baseline_by_article) | set(current_by_article) | set(events_by_article)):
+    for aid in sorted(set(purchases) | set(baseline_by_article) | set(current_by_article)
+                      | set(events_by_article) | set(cadence_by_article) | set(cadence_days)
+                      | set(uncertainties) | set(cadence_uncertainties) | set(group_expected)):
         article = articles.get(aid)
         mode = _mode_for_article(article, household_mode)
         expected = (
-            _simple_daily_projection(purchases.get(aid, []), mode)
+            (group_expected[aid] if aid in group_expected else
+             _simple_daily_projection(purchases.get(aid, []), mode))
             if aid not in uncertainties and not has_overrides
             else None
         )
@@ -519,23 +787,17 @@ def audit(conn):
             and stored.get("event_quantity") is not None
             and Decimal(str(stored["event_quantity"])) == Decimal(str(stored["baseline_quantity"]))
         )
-        days = sorted({x for x, _ in purchases.get(aid, [])})
+        days = sorted(cadence_days.get(aid, ()))
         cadence = cadence_by_article.get(aid)
-        cadence_expected = None
-        cadence_matches = None
-        if len(days) >= 2 and expected is not None and aid not in synonym_articles:
-            first = date.fromisoformat(days[0])
-            last = date.fromisoformat(days[-1])
-            cadence_expected = round((last - first).days / (len(days) - 1), 3)
-            if cadence:
-                cadence_matches = (
-                    int(cadence["purchase_day_count"]) == len(days)
-                    and str(cadence["first_purchase_date"])[:10] == days[0]
-                    and str(cadence["last_purchase_date"])[:10] == days[-1]
-                    and abs(float(cadence["average_repurchase_interval_days"]) - cadence_expected) < 0.0005
-                )
-            else:
-                cadence_matches = False
+        cadence_expected, cadence_matches = _conditional_cadence(
+            days, cadence, blocked=bool(cadence_uncertainties.get(aid)),
+        )
+        baseline_blockers = set(uncertainties.get(aid, ()))
+        if expected is None:
+            if has_overrides:
+                baseline_blockers.add("article_auto_consume_overrides_require_separate_verification")
+            if mode not in _MODES:
+                baseline_blockers.add("classification_or_auto_mode_not_independently_verifiable")
         comparison_status = (
             "NOT_INDEPENDENTLY_PROVEN" if expected is None
             else "MATCH" if expected == (recorded if recorded is not None else 0)
@@ -563,6 +825,21 @@ def audit(conn):
             has_synonym_group=aid in synonym_articles,
             ledger_status=stock_verdict,
         )
+        prediction = None
+        if (str(settings.get("almost_out_prediction_enabled") or "").strip('"').lower()
+                in {"true", "1"}
+                and stock_verdict == "CONDITIONAL_MATCH_BASELINE_ONLY"
+                and aid not in synonym_articles and aid not in uncertainties
+                and not has_overrides and article):
+            prediction = independent_baseline_replacement_forecast(
+                purchases.get(aid, ()),
+                cadence_verified=cadence_matches is True,
+                current_stock=independently_expected_stock,
+                minimum_stock=article.get("min_stock"),
+                mode=mode,
+                horizon_days=settings.get("almost_out_prediction_days"),
+                today=date.today(),
+            )
         comparisons.append({
             "household_article_id": aid,
             "current_stock_snapshot": str(active_stock),
@@ -579,12 +856,16 @@ def audit(conn):
             "current_stock_reconciliation": stock_verdict,
             "conditional_expected_current_stock": str(independently_expected_stock) if independently_expected_stock is not None else None,
             "minimum_threshold_evidence": minimum_evidence,
-            "predictive_bijna_op_evidence": "NOT_INDEPENDENTLY_PROVEN_WITHOUT_FORECAST_AND_GROUP_PROVENANCE",
+            "predictive_bijna_op_evidence": (
+                prediction if prediction is not None
+                else "NOT_INDEPENDENTLY_PROVEN_WITHOUT_FORECAST_AND_GROUP_PROVENANCE"
+            ),
             "conditional_expected_baseline": expected,
             "stored_baseline": recorded,
             "baseline_event_integrity": baseline_event_consistent if stored else None,
             "comparison_status": comparison_status,
             "uncertainties": sorted(set(uncertainties.get(aid, []))),
+            "baseline_uncertainty_reasons": sorted(baseline_blockers) if expected is None else [],
             "protected_current_or_manual_events": aid in manual_history,
             "observed_historical_purchase_dates": days,
             "historical_cadence_stored": {
@@ -592,6 +873,7 @@ def audit(conn):
             } if cadence else None,
             "conditional_expected_cadence_days": cadence_expected,
             "conditional_cadence_matches": cadence_matches,
+            "cadence_uncertainties": sorted(cadence_uncertainties.get(aid, ())),
             "note": "Conditional replay only; confirmed synonyms, consumption provenance, current cadence and original barcode proof require further independent evidence.",
         })
 
@@ -613,6 +895,35 @@ def audit(conn):
         "inventory_events_examined": len(event_rows),
         "conditional_baseline_mismatches": sum(x["comparison_status"] == "MISMATCH" for x in comparisons),
         "conditional_cadence_mismatches": sum(x["conditional_cadence_matches"] is False for x in comparisons),
+        "conditional_cadence_matches": sum(x["conditional_cadence_matches"] is True for x in comparisons),
+        "stored_cadences_unverified": sum(x["historical_cadence_stored"] is not None
+                                          and x["conditional_cadence_matches"] is None for x in comparisons),
+        "independently_resolved_synonym_components": len(set(synonym_groups.values())),
+        "unresolved_synonym_members": len(unresolved_synonym_articles),
+        "identity_evidence_counts": [
+            {"provider": provider, "reason": reason, "lines": count}
+            for (provider, reason), count in sorted(identity_counts.items())
+        ],
+        # Independent, separate quality dimensions: Catalogus backlog is
+        # Artikelbeheer work, not a physical receipt import error (PO 29A).
+        "physical_source_lines_examined": sum(
+            bool(x["in_initial_historical_window"] and x["physical_stock_eligible"])
+            for x in outcomes
+        ),
+        "physical_lines_without_household_article": sum(
+            bool(x["in_initial_historical_window"] and x["physical_stock_eligible"]
+                 and not x["household_article_id"])
+            for x in outcomes
+        ),
+        "physical_lines_without_catalogus_link": sum(
+            bool(x["in_initial_historical_window"] and x["physical_stock_eligible"]
+                 and not x["linked_catalog_product"])
+            for x in outcomes
+        ),
+        "verified_original_source_files": sum(
+            proof == "source_sha256_verified" for proof in files.values()
+        ),
+        "classification_uncertainty_line_counts": dict(sorted(classification_counts.items())),
         "conditional_baselines_unverified": sum(x["comparison_status"] == "NOT_INDEPENDENTLY_PROVEN" for x in comparisons),
         "conditional_current_stock_matches": sum(x["current_stock_reconciliation"] == "CONDITIONAL_MATCH_BASELINE_ONLY" for x in comparisons),
         "conditional_current_stock_mismatches": sum(x["current_stock_reconciliation"] == "CONDITIONAL_MISMATCH_BASELINE_ONLY" for x in comparisons),
@@ -621,10 +932,15 @@ def audit(conn):
         "conditional_minimum_threshold_matches": sum(x["minimum_threshold_evidence"]["comparison"] == "CONDITIONAL_MINIMUM_THRESHOLD_MATCH" for x in comparisons),
         "conditional_minimum_threshold_mismatches": sum(x["minimum_threshold_evidence"]["comparison"] == "CONDITIONAL_MINIMUM_THRESHOLD_MISMATCH" for x in comparisons),
         "current_stock_not_independently_proven": sum(x["current_stock_reconciliation"].startswith("NOT_PROVEN") for x in comparisons),
+        "conditional_source_forecasts_not_ui_verified": sum(
+            isinstance(x["predictive_bijna_op_evidence"], dict)
+            for x in comparisons
+        ),
         "explicit_prediction_enabled": settings.get("almost_out_prediction_enabled", ""),
         "prediction_window_days": settings.get("almost_out_prediction_days", ""),
         "limitations": [
             "A persisted match is not independent Catalogus/GTIN identity proof.",
+            "Cadence is conditional on eligible source observations and verified household links; missing or unresolved links may hide further purchase days. Stock classification alone is not a cadence blocker.",
             "Source-file mismatches, missing files, weighted units, synonyms, explicit overrides and historical cutoffs require further cross-check.",
             "Current stock uses independent source-derived baseline, followed by only proven signed purchases, consumptions, manual adjustments and transfers. Unknown events fail closed; stored old/new event balances are NOT reused as expected values.",
             "A stored source-to-household match is not independent identity proof. A conditional event ledger match is not full practice acceptance.",

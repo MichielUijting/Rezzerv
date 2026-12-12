@@ -104,3 +104,60 @@ def test_financial_and_loyalty_rows_never_count_as_unlinked_articles():
     result = summarize_historical_repair_evidence([product, financial, loyalty], {})
     assert result["unlinked_digital_rows"] == 1
     assert result["repeated_sku_description_groups"] == 0
+
+
+def test_unlinked_digital_evidence_separates_parser_and_recorded_approval():
+    row = _row(day="2026-10-01", article=None)
+    parser_only = {**row, "receipt_parse_status": "approved"}
+    receipt_only = {**row, "source_provider": "ah",
+                    "receipt_parse_status": "parsed",
+                    "receipt_approved_at": "2026-10-01T10:00:00Z"}
+    both_invalid = {**parser_only, "source_provider": "jumbo",
+                    "matched_article_id": "not-owned",
+                    "receipt_approved_at": "2026-10-01T10:00:00Z"}
+    pending = {**row, "receipt_parse_status": "review_needed"}
+    owned = {**both_invalid, "matched_article_id": "owned"}
+    financial = {**both_invalid, "line_role": "financial", "inventory_eligible": False}
+    loyalty = {**both_invalid, "line_role": "loyalty", "inventory_eligible": False}
+    result = summarize_historical_repair_evidence(
+        [parser_only, receipt_only, both_invalid, pending, owned, financial, loyalty],
+        {"owned": {"naam": "Melk", "consumable": True}},
+    )
+    assert result["unlinked_digital_rows"] == 4
+    assert result["unlinked_digital_rows_by_provider"] == {"ah": 1, "jumbo": 1, "lidl": 2}
+    assert result["unlinked_digital_rows_parser_approved"] == 2
+    assert result["unlinked_digital_rows_receipt_approval_recorded"] == 2
+    assert result["unlinked_digital_rows_invalid_household_reference"] == 1
+    assert "not-owned" not in str(result)
+    assert result["physical_inventory_changed"] is False
+
+
+def test_unlinked_diagnostic_reveals_blockers_without_names_or_mutations():
+    approved = {
+        **_row(day="2026-10-01", sku="456", name="Melk 0,88 B", article=None),
+        "sha256_hash": "sha-a", "quantity": "1", "unit": "stuk",
+        "receipt_parse_status": "approved",
+    }
+    missing_hash = {**approved, "sha256_hash": None}
+    missing_quantity = {**approved, "quantity": "0.5", "unit": "stuk"}
+    inactive_claim = {
+        **approved, "matched_global_product_id": "gp-1",
+        "product_status": "inactive", "article_match_status": "unmatched",
+    }
+    candidate = {**approved, "raw_label": "Iets anders 0,88 B"}
+    result = summarize_historical_repair_evidence(
+        [approved, missing_hash, missing_quantity, inactive_claim, candidate],
+        {"existing": {"naam": "Melk", "consumable": None}},
+    )
+    counts = result["unlinked_writer_preflight_observations"]
+    assert result["unlinked_digital_rows"] == 5
+    assert counts["source_hash_missing"] == 1
+    assert counts["stock_quantity_not_proven"] == 1
+    assert counts["stored_catalog_claim_unusable"] == 1
+    assert counts["possible_household_name_collision"] == 4
+    assert counts["passes_basic_writer_preflight_only"] == 2
+    assert "sha-a" not in str(counts)
+    assert "456" not in str(counts)
+    assert "Melk" not in str(counts)
+    assert result["physical_inventory_changed"] is False
+    assert result["household_article_identities_changed"] is False

@@ -98,6 +98,9 @@ assert.match(realIdentityReviews.tasks.find(t => t.sourceId === 'saved-unrepaira
 const frontteam = projectArticleWorkQueue(source, products, tasks)
 assert.equal(frontteam.counts.matching, 0)
 assert.equal(frontteam.tasks.some((task) => task.area === 'matching'), false)
+const authorizedFrontteam = projectArticleWorkQueue(source, products, tasks, { canMatch: true })
+assert.equal(authorizedFrontteam.counts.matching, 1)
+assert.equal(authorizedFrontteam.tasks.find(task => task.area === 'matching').sourceId, 'a1')
 assert.equal(frontteam.tasks.filter((task) => task.type === 'classify').length, 2)
 assert.equal(frontteam.tasks.find((task) => task.sourceId === 'a2').type, 'identify')
 const cbsOnly = projectArticleWorkQueue(source, products, tasks, {
@@ -211,3 +214,14 @@ assert.match(classificationService, /len\(set\(product_ids\)\) != len\(product_i
 assert.match(classificationService, /bindparam\("product_ids", expanding=True\)/)
 
 console.log('ARTICLE_MANAGEMENT_WORKQUEUE_MODEL_GREEN')
+
+
+const groupedReview = projectArticleWorkQueue([{
+  id: 'group-representative', retailer_code: 'lidl', receipt_line_text: 'VERSE MELK',
+  receipt_article_number: '213', identity_status: 'review', workqueue_variant_count: 10,
+  workqueue_review_reason: 'Technische bronvarianten bevatten tegenstrijdige koppelgegevens.',
+}], [], [])
+assert.equal(groupedReview.tasks.length, 1)
+assert.equal(groupedReview.counts.review, 1)
+assert.match(groupedReview.tasks[0].reason, /Technische bronvarianten/)
+assert.equal(groupedReview.tasks[0].sourceId, 'group-representative')

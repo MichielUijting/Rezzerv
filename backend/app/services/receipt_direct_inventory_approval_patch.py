@@ -78,6 +78,7 @@ def _prepare_receipt_batch_for_direct_inventory(
     ).mappings().all()
 
     prepared_count = 0
+    transaction_receipt_identities = {}
     for line in lines:
         line_id = str(line.get("id") or "").strip()
         if not line_id:
@@ -95,6 +96,7 @@ def _prepare_receipt_batch_for_direct_inventory(
             line=line,
             store_provider_code=store_provider_code,
             allow_new_receipt_article=True,
+            transaction_receipt_identities=transaction_receipt_identities,
         )
         if not article_id:
             raise HTTPException(

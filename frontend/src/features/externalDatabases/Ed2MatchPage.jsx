@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import DataTable from '../../ui/DataTable'
 import Button from '../../ui/Button'
-import { fetchJsonWithAuth, readStoredAuthContext } from '../../lib/authSession'
+import { fetchJsonWithAuth, readStoredAuthContext, canCurrentUserPerform } from '../../lib/authSession'
 import { useAppFeedback } from '../../ui/AppFeedbackProvider.jsx'
 import Ed2CuratedMatchingBatch from './Ed2CuratedMatchingBatch'
 import Ed2CourgetteFamilyPanel from './Ed2CourgetteFamilyPanel'
@@ -60,7 +60,9 @@ function needsManualMatching(item) {
 
 export default function Ed2MatchPage({ initialReceiptItemId = '', forceNewCheckOnEntry = false }) {
   const { showFeedback } = useAppFeedback()
-  const isSuperuser = Boolean(readStoredAuthContext()?.is_platform_superuser)
+  const actor = readStoredAuthContext()
+  const canMatch = Boolean(actor?.is_platform_superuser || actor?.is_frontteam)
+    && canCurrentUserPerform('platform.external_products.link_existing', actor)
   const mountedRef = useRef(false)
   const inFlightRef = useRef(false)
   const [items, setItems] = useState([])
@@ -93,7 +95,7 @@ export default function Ed2MatchPage({ initialReceiptItemId = '', forceNewCheckO
   }, [initialReceiptItemId])
 
   const runAutomaticCheck = useCallback(async (forceNewCheck = false) => {
-    if (!isSuperuser || !mountedRef.current || inFlightRef.current) return false
+    if (!canMatch || !mountedRef.current || inFlightRef.current) return false
     inFlightRef.current = true
     setLoading(true)
     setAutoPhase('checking')
@@ -196,10 +198,10 @@ export default function Ed2MatchPage({ initialReceiptItemId = '', forceNewCheckO
       inFlightRef.current = false
       if (mountedRef.current) setLoading(false)
     }
-  }, [isSuperuser, showFeedback, reload, initialReceiptItemId])
+  }, [canMatch, showFeedback, reload, initialReceiptItemId])
 
   useEffect(() => {
-    if (!isSuperuser) return undefined
+    if (!canMatch) return undefined
     mountedRef.current = true
     // Delay one task to avoid duplicate POSTs in React StrictMode effect replay.
     const task = window.setTimeout(() => { void runAutomaticCheck(forceNewCheckOnEntry) }, 0)
@@ -207,7 +209,7 @@ export default function Ed2MatchPage({ initialReceiptItemId = '', forceNewCheckO
       mountedRef.current = false
       window.clearTimeout(task)
      }
-  }, [isSuperuser, runAutomaticCheck, forceNewCheckOnEntry])
+  }, [canMatch, runAutomaticCheck, forceNewCheckOnEntry])
 
   const leftRows = useMemo(() => items.filter(needsManualMatching), [items])
   const rightRows = useMemo(() => items.filter(confirmedTarget), [items])
@@ -290,7 +292,7 @@ export default function Ed2MatchPage({ initialReceiptItemId = '', forceNewCheckO
       </tr>} />
   }
 
-  if (!isSuperuser) return <p>Matchen is uitsluitend beschikbaar voor de Superuser.</p>
+  if (!canMatch) return <p>Matchen is beschikbaar voor bevoegde Superusers en Frontteamleden.</p>
 
   return <section aria-label="Bonartikelen matchen" data-testid="ed2-match-workspace">
     <h2>Matchen</h2>

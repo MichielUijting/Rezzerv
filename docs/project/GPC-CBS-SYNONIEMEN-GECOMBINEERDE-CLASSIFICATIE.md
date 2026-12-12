@@ -1,5 +1,7 @@
 # Inhuis — GPC, CBS en artikelsynoniemen: gezamenlijk classificatiecontract
 
+**Aanvullend PO-besluit 9 december 2026:** [PR #745 / 9C–13B](PR745-KASSABON-ARTIKEL-VOORRAAD-PO-BESLUITEN.md). GS1 GPC en CBS blijven twee onafhankelijke officiële autoriteiten. Verbruiksartikel Ja/Nee is daarvan onderscheiden: uitsluitend een **bevestigde** Catalogus-verbruiksclassificatie gaat vóór een eerdere huishoudelijke waarde (13B); ontbrekende/hintinformatie wist niets en overige huishoudinstellingen worden niet overschreven. Bevestigde verschillen in GS1/CBS vergen afzonderlijke bevoegde keuze (11B).
+
 **PO-besluit: 3 november 2026.** **TEST_LEVEL_PROVISIONAL: S** (documentatie en inventarisatie, geen runtimewijziging).
 
 **Status:** goedgekeurde functionele doelrichting; geen claim dat de hieronder beschreven automatische overname al in de runtime bestaat. Dit document **vervangt** de eerdere beslissing om GS1 GPC uit te faseren in `CBS-ECOICOPV2-CLASSIFICATIE-EN-UITFASERING-SHOPIFY-GS1.md`. Shopify blijft beoogd uit te faseren, maar uitsluitend na apart databehoud-, afhankelijkheids- en migratiebewijs. Totdat uitvoerings-PR's hun testen hebben doorlopen en zijn gemerged, blijft de actuele runtime- en security-authority ongewijzigd.

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import logging
+from time import monotonic
 from pathlib import Path
 from datetime import date
 from typing import Optional
@@ -10,6 +12,7 @@ from typing import Optional
 import httpx
 from fastapi import APIRouter, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
+from sqlalchemy import text
 
 from app.db import engine
 from app.api.receipt_ah_oauth_proxy_routes import (
@@ -40,24 +43,24 @@ from app.services.picnic_account_secure_store import (
 
 from app.services.retailer_receipt_import_service import import_retailer_receipt
 from app.services.retailer_import_queue import stage_confirmed_receipts
-from app.services.personal_retailer_history_service import begin_personal_history, complete_personal_history, personal_history_dates, read_personal_history_progress
-from app.services.retailer_receipt_import_dates import latest_retailer_import_dates
-from app.services.jumbo_history_import_service import (
-    begin_jumbo_history, complete_jumbo_history,
+from app.services.platform_feature_flag_service import (
+    FEATURE_FLAG_RETAILER_AUTO_IMPORT, is_platform_feature_enabled,
 )
-from app.services.lidl_browser_import_service import (
-    begin_lidl_browser_import, complete_lidl_browser_import,
+from app.services.personal_retailer_history_service import (
+    acknowledge_known_lidl_receipt, begin_personal_history, complete_personal_history,
+    personal_history_dates, read_personal_history_progress, read_lidl_receipt_ack,
 )
 from app.services.retailer_history_progress import (
     load_retailer_history_progress,
     load_retailer_history_evidence,
 )
-from app.services.lidl_import_window_service import get_window, save_window, complete_import
+from app.services.lidl_import_window_service import get_personal_window, save_personal_window
 from app.api.household_profile_routes import _context_and_membership
 from app.services.authorization_foundation_service import evaluate_household_permission
 from app.services.authorization_membership_service import resolve_effective_household_role
 
 router = APIRouter(prefix="/api/receipts/retailers", tags=["receipts-retailers"])
+LOGGER = logging.getLogger(__name__)
 
 RECEIPT_STORAGE_ROOT = Path(os.getenv("RETAILER_RECEIPT_STORAGE_ROOT", "/app/data/retailer-receipts/raw"))
 
@@ -71,34 +74,29 @@ class LidlImportWindowRequest(BaseModel):
 def get_lidl_import_window(
     automatic: bool = Query(default=False), authorization: Optional[str] = Header(None),
 ):
-    # Permission to edit household settings is not the same thing as ownership
-    # of the active retailer account. Keep the two signals separate.
-    household_id, personal_scope = _ah_account_scope(authorization)
-    with engine.connect() as conn:
-        context, membership_id = _context_and_membership(conn)
-        decision = evaluate_household_permission(
-            conn, household_id=str(context.active_household_id),
-            membership_id=membership_id, permission_key="household_settings.manage",
-        )
+    household_id, scope = _ah_account_scope(authorization)
+    if not scope.get("user_id"):
+        raise HTTPException(403, "Persoonlijke winkelkoppeling vereist.")
     return {
-        **get_window(engine, household_id, force_automatic=automatic),
-        "can_manage": bool(decision.allowed),
-        "personal_import": bool(personal_scope),
+        **get_personal_window(engine, household_id, scope["user_id"], force_automatic=automatic),
+        "can_manage": True,
+        "personal_import": True,
     }
 
 
 @router.put("/lidl/import-window")
-def update_lidl_import_window(payload: LidlImportWindowRequest):
-    with engine.connect() as conn:
-        context, membership_id = _context_and_membership(conn)
-        decision = evaluate_household_permission(
-            conn, household_id=str(context.active_household_id),
-            membership_id=membership_id, permission_key="household_settings.manage",
-        )
-        if not decision.allowed:
-            raise HTTPException(status_code=403, detail="Alleen een bevoegde beheerder kan de Lidl-importperiode wijzigen.")
+def update_lidl_import_window(
+    payload: LidlImportWindowRequest, authorization: Optional[str] = Header(None),
+    x_inhuis_expected_user: Optional[str] = Header(None),
+    x_inhuis_expected_household: Optional[str] = Header(None),
+):
+    household_id, scope = _bound_retailer_scope(
+        authorization, x_inhuis_expected_user, x_inhuis_expected_household,
+    )
     try:
-        return {**save_window(engine, str(context.active_household_id), payload.from_date, payload.to_date), "can_manage": True}
+        return {**save_personal_window(engine, household_id, scope["user_id"],
+                                       payload.from_date, payload.to_date),
+                "can_manage": True, "personal_import": True}
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -111,18 +109,8 @@ class LidlImportCompleteRequest(BaseModel):
 
 @router.post("/lidl/complete")
 def complete_lidl_import(payload: LidlImportCompleteRequest, authorization: Optional[str] = Header(None)):
-    household_id, personal_scope = _ah_account_scope(authorization)
-    if personal_scope:
-        # This compatibility route advances a shared household import checkpoint.
-        # Personal Lidl runs must use /lidl/history/complete instead.
-        raise HTTPException(status_code=403, detail="Gebruik de persoonlijke Lidl-importafronding.")
-    try:
-        return complete_import(
-            engine, household_id,
-            payload.last_imported_date, payload.from_date, payload.to_date,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    _ah_account_scope(authorization)
+    raise HTTPException(status_code=403, detail="Gebruik de persoonlijke Lidl-importafronding.")
 
 
 class AHConnectRequest(BaseModel):
@@ -148,12 +136,9 @@ def _check_expected_retailer_context(
     """Only a backend-confirmed matching user/household may accept a bound import.
 
     This is an extra context-match check, never a replacement for authentication.
-    Legacy browser and Lidl clients which send neither header keep the existing
-    authorization route. Partial headers and mismatches fail closed.
+    Missing or mismatched context fails closed for every browser/native import.
     """
     actual_household = str(runtime_context.get("active_household_id") or "").strip()
-    if expected_user is None and expected_household is None:
-        return actual_household
     actual_user = str(runtime_context.get("user_id") or "").strip()
     if (
         not expected_user or not expected_household
@@ -167,16 +152,15 @@ def _check_expected_retailer_context(
     return actual_household
 
 
-def _import_bound_household_id(
-    authorization: str | None, expected_user: str | None, expected_household: str | None,
-) -> str:
-    from app.main import require_household_context
-
-    runtime_context = require_household_context(authorization)
-    household_context = household_context_from_runtime_context(runtime_context)
-    _check_expected_retailer_context(runtime_context, expected_user, expected_household)
-    # The authorized household remains the backend-derived authority.
-    return household_context.active_household_id
+def _bound_retailer_scope(authorization, expected_user, expected_household):
+    # Resolve the current runtime context once. Both the expected identity
+    # check and the canonical membership/permission check remain mandatory.
+    household_id, scope = _ah_account_scope(
+        authorization, expected_context=(expected_user, expected_household),
+    )
+    if household_id != expected_household or scope.get("user_id") != expected_user or not expected_user:
+        raise HTTPException(409, "Inhuis-gebruiker of huishouden is veranderd; winkelimport veilig gestopt.")
+    return household_id, scope
 
 
 @router.get("/history-progress")
@@ -234,9 +218,9 @@ def get_retailer_history_evidence(
 @router.get("/last-updated")
 def get_retailer_import_dates(authorization: Optional[str] = Header(None)):
     household_id, scope = _ah_account_scope(authorization)
-    if scope:
-        return {"dates": personal_history_dates(engine, household_id, scope["user_id"])}
-    return {"dates": latest_retailer_import_dates(engine, household_id=household_id)}
+    if not scope.get("user_id"):
+        raise HTTPException(403, "Persoonlijke winkelkoppeling vereist.")
+    return {"dates": personal_history_dates(engine, household_id, scope["user_id"])}
 
 
 @router.get("/personal-history/progress")
@@ -245,10 +229,21 @@ def get_personal_history_progress(provider: str = Query(...), authorization: Opt
     if provider not in {"jumbo", "lidl"}:
         raise HTTPException(status_code=422, detail="Ongeldige winkel")
     household_id, scope = _ah_account_scope(authorization)
-    if not scope:
+    if not scope.get("user_id"):
         raise HTTPException(status_code=403, detail="Persoonlijke winkelimport vereist")
     with engine.connect() as conn:
-        return read_personal_history_progress(conn, household_id, scope["user_id"], provider)
+        progress = read_personal_history_progress(conn, household_id, scope["user_id"], provider)
+        maintenance_state = conn.execute(text("SELECT state FROM maintenance_control WHERE id=1")).scalar_one_or_none()
+        return {
+            **progress,
+            "maintenance_paused": maintenance_state not in {"normal", "announced"},
+            "auto_import_enabled": is_platform_feature_enabled(conn, FEATURE_FLAG_RETAILER_AUTO_IMPORT),
+        }
+
+
+class PersonalHistoryBeginRequest(BaseModel):
+    from_date: date | None = None
+    to_date: date | None = None
 
 
 class JumboHistoryCompleteRequest(BaseModel):
@@ -258,16 +253,15 @@ class JumboHistoryCompleteRequest(BaseModel):
 
 @router.post("/jumbo/history/begin")
 def begin_jumbo_history_import(
+    payload: PersonalHistoryBeginRequest | None = None,
     authorization: Optional[str] = Header(None),
     x_inhuis_expected_user: str | None = Header(default=None),
     x_inhuis_expected_household: str | None = Header(default=None),
 ):
-    household_id = _import_bound_household_id(authorization, x_inhuis_expected_user, x_inhuis_expected_household)
+    household_id, scope = _bound_retailer_scope(authorization, x_inhuis_expected_user, x_inhuis_expected_household)
     try:
-        _, scope = _ah_account_scope(authorization)
-        if scope:
-            return begin_personal_history(engine, household_id, scope["user_id"], "jumbo")
-        return begin_jumbo_history(engine, household_id)
+        return begin_personal_history(engine, household_id, scope["user_id"], "jumbo",
+            **(payload.model_dump() if payload else {}))
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -279,15 +273,10 @@ def complete_jumbo_history_import(
     x_inhuis_expected_user: str | None = Header(default=None),
     x_inhuis_expected_household: str | None = Header(default=None),
 ):
-    household_id = _import_bound_household_id(authorization, x_inhuis_expected_user, x_inhuis_expected_household)
+    household_id, scope = _bound_retailer_scope(authorization, x_inhuis_expected_user, x_inhuis_expected_household)
     try:
-        _, scope = _ah_account_scope(authorization)
-        if scope:
-            return complete_personal_history(engine, household_id, scope["user_id"], "jumbo",
-                run_id=payload.run_id, queue_ids=payload.queue_ids,)
-        return complete_jumbo_history(
-            engine, household_id, run_id=payload.run_id, queue_ids=payload.queue_ids,
-        )
+        return complete_personal_history(engine, household_id, scope["user_id"], "jumbo",
+            run_id=payload.run_id, queue_ids=payload.queue_ids)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -301,17 +290,73 @@ class LidlBrowserCompleteRequest(BaseModel):
 
 @router.post("/lidl/history/begin")
 def begin_lidl_browser_history(
+    payload: PersonalHistoryBeginRequest | None = None,
     authorization: Optional[str] = Header(None),
     x_inhuis_expected_user: str | None = Header(default=None),
     x_inhuis_expected_household: str | None = Header(default=None),
 ):
-    household_id = _import_bound_household_id(authorization, x_inhuis_expected_user, x_inhuis_expected_household)
+    household_id, scope = _bound_retailer_scope(authorization, x_inhuis_expected_user, x_inhuis_expected_household)
     try:
-        # The browser must use the automatic historical range during onboarding.
-        _, scope = _ah_account_scope(authorization)
-        if scope:
-            return begin_personal_history(engine, household_id, scope["user_id"], "lidl")
-        return begin_lidl_browser_import(engine, household_id)
+        return begin_personal_history(engine, household_id, scope["user_id"], "lidl",
+            **(payload.model_dump() if payload else {}))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+class LidlKnownReceiptRequest(BaseModel):
+    run_id: str = Field(min_length=36, max_length=36)
+    receipt_id: str = Field(pattern=r"^[0-9]{8,40}$")
+    queue_id: str = Field(min_length=36, max_length=36)
+
+
+@router.post("/lidl/history/known-receipt")
+def confirm_known_lidl_browser_receipt(
+    payload: LidlKnownReceiptRequest,
+    authorization: Optional[str] = Header(None),
+    x_inhuis_expected_user: str | None = Header(default=None),
+    x_inhuis_expected_household: str | None = Header(default=None),
+    x_inhuis_retailer_run: str | None = Header(default=None),
+):
+    household_id, scope = _bound_retailer_scope(
+        authorization, x_inhuis_expected_user, x_inhuis_expected_household,
+    )
+    if not x_inhuis_retailer_run or x_inhuis_retailer_run != payload.run_id:
+        raise HTTPException(409, "Persoonlijke Lidl-importregistratie is gewijzigd.")
+    try:
+        return acknowledge_known_lidl_receipt(
+            engine, household_id, scope["user_id"], run_id=payload.run_id,
+            receipt_id=payload.receipt_id, queue_id=payload.queue_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+class LidlReceiptAckRequest(BaseModel):
+    run_id: str = Field(min_length=36, max_length=36)
+    receipt_id: str = Field(pattern=r"^[0-9]{8,40}$")
+    queue_id: str | None = Field(default=None, min_length=36, max_length=36)
+    envelope: RetailerReceiptEnvelope | None = None
+
+
+@router.post("/lidl/history/receipt-ack")
+def check_lidl_receipt_ack(
+    payload: LidlReceiptAckRequest,
+    authorization: Optional[str] = Header(None),
+    x_inhuis_expected_user: str | None = Header(default=None),
+    x_inhuis_expected_household: str | None = Header(default=None),
+    x_inhuis_retailer_run: str | None = Header(default=None),
+):
+    """Only read exact durable ACK evidence; never replay an import write."""
+    household_id, scope = _bound_retailer_scope(
+        authorization, x_inhuis_expected_user, x_inhuis_expected_household,
+    )
+    if not x_inhuis_retailer_run or x_inhuis_retailer_run != payload.run_id:
+        raise HTTPException(409, "Persoonlijke Lidl-importregistratie is gewijzigd.")
+    try:
+        return read_lidl_receipt_ack(
+            engine, household_id, scope["user_id"], run_id=payload.run_id,
+            receipt_id=payload.receipt_id, queue_id=payload.queue_id, envelope=payload.envelope,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -323,17 +368,10 @@ def complete_lidl_browser_history(
     x_inhuis_expected_user: str | None = Header(default=None),
     x_inhuis_expected_household: str | None = Header(default=None),
 ):
-    household_id = _import_bound_household_id(authorization, x_inhuis_expected_user, x_inhuis_expected_household)
+    household_id, scope = _bound_retailer_scope(authorization, x_inhuis_expected_user, x_inhuis_expected_household)
     try:
-        _, scope = _ah_account_scope(authorization)
-        if scope:
-            return complete_personal_history(engine, household_id, scope["user_id"], "lidl",
-                run_id=payload.run_id, queue_ids=payload.queue_ids, from_date=payload.from_date, to_date=payload.to_date,)
-        return complete_lidl_browser_import(
-            engine, household_id, run_id=payload.run_id,
-            queue_ids=payload.queue_ids, from_date=payload.from_date,
-            to_date=payload.to_date,
-        )
+        return complete_personal_history(engine, household_id, scope["user_id"], "lidl",
+            run_id=payload.run_id, queue_ids=payload.queue_ids, from_date=payload.from_date, to_date=payload.to_date)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -365,8 +403,17 @@ def list_retailer_receipt_providers(
 def import_structured_retailer_receipt(
     payload: RetailerReceiptEnvelope,
     authorization: Optional[str] = Header(None),
+    x_inhuis_expected_user: str | None = Header(default=None),
+    x_inhuis_expected_household: str | None = Header(default=None),
 ):
-    household_id = _authorized_household_id(authorization)
+    # Explicit structured receipt submission is not a persistent connection.
+    # It must nevertheless never accept a stale user's browser result.
+    if payload.provider in {"ah", "jumbo", "lidl"}:
+        household_id, _ = _bound_retailer_scope(
+            authorization, x_inhuis_expected_user, x_inhuis_expected_household,
+        )
+    else:
+        household_id = _authorized_household_id(authorization)
     try:
         return import_retailer_receipt(
             engine,
@@ -384,16 +431,29 @@ def stage_structured_retailer_receipts(
     authorization: Optional[str] = Header(None),
     x_inhuis_expected_user: str | None = Header(default=None),
     x_inhuis_expected_household: str | None = Header(default=None),
+    x_inhuis_retailer_run: str | None = Header(default=None),
+    request: Request = None,
 ):
-    """Durably accept confirmed receipts; does NOT claim Kassa completion."""
-    household_id = _import_bound_household_id(authorization, x_inhuis_expected_user, x_inhuis_expected_household)
+    """Durably accept confirmed receipts for one exact personal import run."""
+    started = monotonic()
+    household_id, scope = _bound_retailer_scope(authorization, x_inhuis_expected_user, x_inhuis_expected_household)
+    authorized = monotonic()
     try:
-        _, scope = _ah_account_scope(authorization)
         rows = stage_confirmed_receipts(
-            engine, household_id=household_id, envelopes=payload, **scope,
+            engine, household_id=household_id, envelopes=payload, run_id=x_inhuis_retailer_run, **scope,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    # stage_confirmed_receipts has committed before returning. A wake is only
+    # a scheduling hint: the durable queue and maintenance claim stay authoritative.
+    if request is not None:
+        notify = getattr(request.app.state, "retailer_import_notify", None)
+        if callable(notify):
+            notify()
+    ended = monotonic()
+    if payload and payload[0].provider == "lidl" and ended - started >= 1:
+        LOGGER.warning("Lidl ACK route timing: scope_ms=%d staging_ms=%d",
+                       (authorized - started) * 1000, (ended - authorized) * 1000)
     return {"received": len(rows), "items": rows, "import_completed": False}
 
 
@@ -407,6 +467,8 @@ def get_structured_retailer_receipt_queue_status(
     from sqlalchemy import text
 
     household_id, scope = _ah_account_scope(authorization)
+    if not scope.get("user_id"):
+        raise HTTPException(403, "Persoonlijke winkelkoppeling vereist.")
     candidates = ids.split(",")
     if not 1 <= len(candidates) <= 10:
         raise HTTPException(status_code=422, detail="Ongeldige bonnenbatch")
@@ -430,30 +492,29 @@ def get_structured_retailer_receipt_queue_status(
               AND owner.queue_id = retailer_import_queue.id
               AND owner.user_id = :user_id
           )
-        """ if scope else ""
+        """
         result = conn.execute(text(f"""
             SELECT id,provider,status,raw_receipt_id,last_error_code
             FROM retailer_import_queue
             WHERE household_id=:household_id AND id IN ({placeholders})
             {personal_owner}
         """), {"household_id": household_id,
-               **({"user_id": scope["user_id"]} if scope else {}),
+               "user_id": scope["user_id"],
                **{f"q{i}": value for i, value in enumerate(normalized)}}).mappings().all()
     return {"items": [dict(row) for row in result]}
 
 
-def _ah_account_scope(authorization: str | None) -> tuple[str, dict]:
-    """Select an authenticated person's own store scope across role changes.
+def _ah_account_scope(authorization: str | None, *, expected_context=None) -> tuple[str, dict]:
+    """Select the authenticated user's own retailer scope for every regular member.
 
-    A legacy household-wide AH credential is used only by an authorized admin
-    with no pre-existing personal retailer identity; it is never handed out to
-    a member simply because someone granted a settings permission.
+    The legacy household credential has no proven personal owner and must
+    never be used by a regular user, including a household administrator.
     """
-    from sqlalchemy import text
     from app.main import require_household_context
-    from app.services.store_onboarding_progress_service import read_store_onboarding
 
     runtime = require_household_context(authorization)
+    if expected_context is not None:
+        _check_expected_retailer_context(runtime, *expected_context)
     household_id = household_context_from_runtime_context(runtime).active_household_id
     with engine.connect() as conn:
         context, membership_id = _context_and_membership(conn)
@@ -478,20 +539,7 @@ def _ah_account_scope(authorization: str | None) -> tuple[str, dict]:
         )
         if not decision.allowed:
             raise HTTPException(status_code=403, detail="Winkelbeheerrechten ontbreken")
-        # A promoted member retains existing personal connections and import
-        # runs. No legacy administrator credential is silently assigned to them.
-        onboarded = read_store_onboarding(conn, str(household_id), user_id=user_id)
-        if onboarded.get("available") or conn.execute(text("""
-            SELECT 1 WHERE EXISTS (
-                SELECT 1 FROM personal_retailer_account_credentials
-                WHERE household_id=:household_id AND user_id=:user_id
-            ) OR EXISTS (
-                SELECT 1 FROM personal_retailer_history_runs
-                WHERE household_id=:household_id AND user_id=:user_id
-            )
-        """), {"household_id": str(household_id), "user_id": user_id}).scalar_one_or_none():
-            return household_id, {"user_id": user_id}
-    return household_id, {}
+        return household_id, {"user_id": user_id}
 
 
 @router.get("/ah/connect")

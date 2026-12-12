@@ -866,17 +866,21 @@ class Ed2ManualReceiptMatchRequest(BaseModel):
     target_receipt_item_id: str = Field(min_length=1, max_length=200)
 
 
-def _require_authorized_bonnaam_actor():
+def _require_authorized_bonnaam_actor(*, superuser_only: bool = False):
+    """Matchen is for authorized Frontteam/Superuser; barcode repair stays privileged."""
     actor = require_platform_permission_from_session("platform.external_products.link_existing")
-    if not actor.is_platform_superuser:
+    if not actor.is_platform_superuser and (
+        superuser_only or not actor.is_frontteam
+    ):
         raise HTTPException(status_code=403, detail=(
-            "Matchen is uitsluitend beschikbaar voor platform-Superusers."))
+            "Deze actie vereist een bevoegde Superuser"
+            if superuser_only else "Matchen vereist een bevoegde Superuser of Frontteamlid."))
     return actor
 
 
 @router.post("/ed2/manual-receipt-match/confirm")
 def confirm_ed2_manual_receipt_match(payload: Ed2ManualReceiptMatchRequest):
-    """Explicit Superuser selection of a source and a proven target receipt."""
+    """Explicit authorized Matchen selection of a source and a proven target."""
     actor = _require_authorized_bonnaam_actor()
     with engine.begin() as conn:
         try:
@@ -914,14 +918,14 @@ def auto_ed2_bonnamen_matchen():
         "limit_reached": bool(family.get("limit_reached") or general.get("limit_reached")),
     }
     # Expose a zero-write proof snapshot only to the already authorized
-    # Superuser route. A pass with writes is never a final workspace snapshot.
+    # Matchen route. A pass with writes is never a final workspace snapshot.
     if general.get("matching_overview") is not None:
         result["matching_overview"] = general["matching_overview"]
     return result
 
 
 def _background_match_pass(conn, actor_id, progress_callback):
-    # Use the same authorities as the existing Superuser-only automatic POST.
+    # Use the same central identity authorities as the authorized Matchen POST.
     family = automatically_match_curated_receipts(
         conn, actor_id=actor_id, progress_callback=progress_callback)
     general = automatically_match_proven_exact_names(
@@ -966,9 +970,7 @@ def auto_ed2_proven_exact_names():
     Only an explicit operator action writes centrally; never on page read.
     This does not create barcodes, household articles or synonym edges.
     """
-    actor = require_platform_permission_from_session("platform.external_products.link_existing")
-    if not actor.is_platform_superuser:
-        raise HTTPException(status_code=403, detail="Alleen Superusers mogen bonnamen matchen.")
+    actor = _require_authorized_bonnaam_actor()
     with engine.begin() as conn:
         try:
             return automatically_match_proven_exact_names(conn, actor_id=actor.user_id)
@@ -979,9 +981,7 @@ def auto_ed2_proven_exact_names():
 @router.post("/ed2/curated-matching-batch/auto")
 def auto_ed2_curated_matching_batch():
     """Auto-apply only unambiguous, independently sourced approved family matches."""
-    actor = require_platform_permission_from_session("platform.external_products.link_existing")
-    if not actor.is_platform_superuser:
-        raise HTTPException(status_code=403, detail="Alleen Superusers mogen centrale productmatches vastleggen.")
+    actor = _require_authorized_bonnaam_actor()
     with engine.begin() as conn:
         try:
             return automatically_match_curated_receipts(conn, actor_id=actor.user_id)
@@ -1004,9 +1004,7 @@ def preview_ed2_curated_matching_batch(
 
 @router.post("/ed2/curated-matching-batch/confirm")
 def confirm_ed2_curated_matching_batch(payload: Ed2CuratedMatchingBatchConfirmation):
-    actor = require_platform_permission_from_session("platform.external_products.link_existing")
-    if not actor.is_platform_superuser:
-        raise HTTPException(status_code=403, detail="Alleen Superusers mogen centrale matches vastleggen.")
+    actor = _require_authorized_bonnaam_actor()
     if not re.fullmatch(r"[0-9a-f]{64}", payload.fingerprint):
         raise HTTPException(status_code=422, detail="De vooraf beoordeelde matchinglijst ontbreekt.")
     with engine.begin() as conn:
@@ -1034,9 +1032,7 @@ def ed2_courgette_family_options(receipt_item_id: str = Query(..., min_length=1,
 
 @router.post("/ed2/courgette-family/confirm")
 def confirm_ed2_courgette_family(payload: Ed2CourgetteFamilyConfirmation):
-    actor = require_platform_permission_from_session("platform.external_products.link_existing")
-    if not actor.is_platform_superuser:
-        raise HTTPException(status_code=403, detail="Alleen Superusers mogen centrale matches bevestigen.")
+    actor = _require_authorized_bonnaam_actor()
     if not re.fullmatch(r"[0-9a-f]{64}", payload.fingerprint):
         raise HTTPException(status_code=422, detail="De kandidaatgegevens zijn onjuist.")
     if payload.match_mode not in {"same_product", "synonym_variant"}:
@@ -1072,7 +1068,7 @@ def list_ed2_manual_barcodes():
 @router.post("/ed2/manual-barcodes/conflicts/preview")
 def preview_ed2_barcode_conflict_resolution(payload: Ed2BarcodeConflictPreviewRequest):
     """Read-only Superuser preview for one exact retail receipt identity."""
-    _require_authorized_bonnaam_actor()
+    _require_authorized_bonnaam_actor(superuser_only=True)
     _ed2_barcode_tables_ready()
     if not {"product_identities", "auth_audit_log"}.issubset(_tables()):
         raise HTTPException(status_code=503, detail="Barcodecorrectie en audit zijn niet beschikbaar.")
@@ -1090,7 +1086,7 @@ def preview_ed2_barcode_conflict_resolution(payload: Ed2BarcodeConflictPreviewRe
 @router.post("/ed2/manual-barcodes/conflicts/confirm")
 def confirm_ed2_barcode_conflict_resolution(payload: Ed2BarcodeConflictConfirmRequest):
     """Exact preview fingerprint and database locks required for a mutation."""
-    actor = _require_authorized_bonnaam_actor()
+    actor = _require_authorized_bonnaam_actor(superuser_only=True)
     _ed2_barcode_tables_ready()
     if not {"product_identities", "auth_audit_log"}.issubset(_tables()):
         raise HTTPException(status_code=503, detail="Barcodecorrectie en audit zijn niet beschikbaar.")

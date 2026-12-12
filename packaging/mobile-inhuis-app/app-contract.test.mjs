@@ -65,11 +65,24 @@ assert.match(appSource, /code: shim \+ ';\\n' \+ script/)
 
 assert.match(appSource, /function armLidlWatchdog\(run, message, delay = 60000\)/)
 assert.match(appSource, /cmd.ok && cmd.known !== false && cmd.receipt_id === run.pendingReceiptId && !run.confirmedReceipts.has/)
-assert.match(appSource, /run.receiptPhase && run.recoveries < 3/)
-assert.match(appSource, /await InAppBrowser.show\(\{ id: run.id \}\)/)
+// Keep the retailer live but invisible after its first hide. A watchdog
+// failure may stop the resumable run; it must never reveal the shop again.
+const watchdog = appSource.slice(appSource.indexOf('function armLidlWatchdog('), appSource.indexOf('async function inspectLidl('))
+assert.doesNotMatch(watchdog, /InAppBrowser\.(show|reload|setUrl)\(/)
+assert.match(watchdog, /run\.failed = true/)
+assert.match(watchdog, /await closeLidl\(\)/)
+assert.doesNotMatch(appSource, /run\.recoveries/)
+const lidlOpen = appSource.slice(appSource.indexOf('url: lidlStore.url, javascriptBridgeOrigins:'), appSource.indexOf('run.id = browser.id', appSource.indexOf('url: lidlStore.url, javascriptBridgeOrigins:')))
+assert.match(lidlOpen, /invisibilityMode: InvisibilityMode\.FAKE_VISIBLE/)
+assert.doesNotMatch(lidlOpen, /toolbarType: ToolBarType\.BLANK/)
+const inhuisOpen = appSource.slice(appSource.indexOf('url: invitation?.url || origin'), appSource.indexOf('inhuis = { id: view.id'))
+assert.match(inhuisOpen, /toolbarType: ToolBarType\.BLANK/)
+assert.match(inhuisOpen, /enabledSafeTopMargin: true, useTopInset: true/)
+assert.equal((appSource.match(/toolbarType: ToolBarType\.BLANK/g) || []).length, 1)
 
 assert.match(appSource, /d.data.attempt_sequence === run.attemptSequence \+ 1/)
-assert.match(appSource, /Inhuis bevestigt de ontvangen Lidl-bon niet.', 30000/)
+assert.match(appSource, /Inhuis bevestigt de ontvangen Lidl-bon niet.', 90000/)
+assert.match(appSource, /Inhuis controleert eerder ontvangen Lidl-bon niet.', 90000/)
 
 assert.match(appSource, /run.watchdogGeneration !== generation/)
 assert.match(appSource, /stage === 'known-receipt-check'/)

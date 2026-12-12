@@ -14,6 +14,14 @@ STAGES = ("M0", "M1", "M2", "M3", "M4")
 MAX_RECEIPTS = 5000
 MAX_LINES = 100000
 
+# A successful no-purchase resync may legitimately create or update transport
+# bookkeeping. Keep those count deltas visible, but distinguish them from
+# persistent receipt, purchase, article and stock facts.
+_SYNC_BOOKKEEPING_COUNTS = frozenset({
+    "queue_items", "personal_runs", "ah_outcomes",
+    "household_jumbo_runs", "household_lidl_runs",
+})
+
 _COUNTS = """
 SELECT
  (SELECT COUNT(*) FROM raw_receipts WHERE household_id=:owner) AS raw_receipts,
@@ -51,6 +59,8 @@ SELECT rt.id AS receipt_id, rtl.id, rtl.line_role, rtl.inventory_eligible,
        rtl.line_total, rtl.discount_amount, rtl.quantity, rtl.unit_price,
        rtl.raw_label, rtl.normalized_label, rtl.unit,
        rtl.matched_article_id, ha.id AS own_article_id,
+       rtl.matched_global_product_id, ha.global_product_id AS own_catalog_product_id,
+       rtl.external_article_code, rtl.barcode,
        rtl.is_deleted, rtl.corrected_line_total, rtl.corrected_quantity,
        rtl.corrected_raw_label, rtl.corrected_unit,
        (SELECT COUNT(*) FROM inventory_events e
@@ -110,6 +120,8 @@ def compare(previous, current):
         raise ValueError("different household")
     if previous["schema"] != current["schema"]:
         raise ValueError("different report schema")
+    if previous.get("database_context") != current.get("database_context"):
+        raise ValueError("different logical database or schema")
     if previous.get("snapshot_sha256") != digest({k:v for k,v in previous.items() if k != "snapshot_sha256"}):
         raise ValueError("previous snapshot digest mismatch")
     # Automatic onboarding must never be interrupted merely to obtain M1.
@@ -120,15 +132,185 @@ def compare(previous, current):
         raise ValueError("M0 was not clean")
     if set(previous["counts"]) != set(current["counts"]):
         raise ValueError("different count coverage")
+    # A missing M1 must not block continued observations or be converted into
+    # a pass by later checkpoints. Carry the actual observed sequence forward.
+    prior_stages = previous.get("comparison", {}).get("observed_stages")
+    if prior_stages is None:
+        prior_stages = [previous["stage"]]
+    if (not isinstance(prior_stages, list) or not prior_stages
+            or any(stage not in STAGES for stage in prior_stages)
+            or prior_stages != [stage for stage in STAGES if stage in prior_stages]
+            or prior_stages[-1] != previous["stage"]):
+        raise ValueError("invalid observed measurement sequence")
+    observed_stages = [*prior_stages, current["stage"]]
+    missing_stages = [stage for stage in STAGES[:STAGES.index(current["stage"]) + 1]
+                      if stage not in observed_stages]
+    count_delta = {k: current["counts"][k] - previous["counts"][k] for k in current["counts"]}
+    business_counts_unchanged = all(delta == 0 for key, delta in count_delta.items()
+                                    if key not in _SYNC_BOOKKEEPING_COUNTS)
+    persisted_facts_unchanged = (current["receipt_fingerprints"] == previous["receipt_fingerprints"]
+                                 and current["stock_fingerprint"] == previous["stock_fingerprint"])
+    repeat = current["stage"] == "M4"
+    prior_requirements = previous.get("comparison", {}).get("stage_requirement_results")
+    if prior_requirements is None:
+        prior_requirements = {previous["stage"]: previous.get("onboarding_evidence", {}).get("stage_requirements_observed") is True}
+    stage_requirements = {**prior_requirements, current["stage"]: current.get("onboarding_evidence", {}).get("stage_requirements_observed") is True}
     return {
+        "stage_requirement_results": stage_requirements,
+        "household_defaults_unchanged": (current.get("household_defaults") == previous.get("household_defaults")) if repeat else None,
+        "all_onboarding_measurement_requirements_observed": repeat and not missing_stages and all(stage_requirements.get(stage) is True for stage in STAGES),
         "previous_stage": previous["stage"],
-        "m1_not_separately_observed": optional_m1,
-        "count_delta": {k: current["counts"][k] - previous["counts"][k] for k in current["counts"]},
+        "previous_snapshot_sha256": previous["snapshot_sha256"],
+        "observed_stages": observed_stages,
+        "missing_required_stages": missing_stages,
+        "all_required_measurements_observed": repeat and not missing_stages,
+        "m1_not_separately_observed": "M1" in missing_stages,
+        "count_delta": count_delta,
+        "sync_bookkeeping_count_delta": {key: delta for key, delta in count_delta.items()
+                                         if key in _SYNC_BOOKKEEPING_COUNTS},
         "receipt_records_added": len(set(current["receipt_fingerprints"]) - set(previous["receipt_fingerprints"])),
         "receipt_records_removed": len(set(previous["receipt_fingerprints"]) - set(current["receipt_fingerprints"])),
-        "repeat_unchanged": (current["counts"] == previous["counts"]
-                             and current["receipt_fingerprints"] == previous["receipt_fingerprints"]
-                             and current["stock_fingerprint"] == previous["stock_fingerprint"]) if current["stage"] == "M4" else None,
+        "repeat_unchanged": (all(delta == 0 for delta in count_delta.values())
+                             and persisted_facts_unchanged) if repeat else None,
+        "repeat_business_facts_unchanged": (business_counts_unchanged
+                                           and persisted_facts_unchanged) if repeat else None,
+    }
+
+
+def _lidl_source_line_key(line):
+    """Match original source facts, never a household or Catalogus identity."""
+    from app.maintenance.ah_pdf_comparison import _label, _number
+    from app.receipt_ingestion.receipt_line_semantics import derive_receipt_line_semantics
+
+    semantics = derive_receipt_line_semantics(line)
+    raw = str(line.get("raw_label") or "")
+    label = _label(line.get("normalized_label") or line.get("raw_label"))
+    if not raw or not label or semantics["line_role"] not in {"product", "financial", "loyalty"}:
+        return None
+    values = tuple(_number(line.get(field)) for field in (
+        "quantity", "unit_price", "line_total", "discount_amount",
+    ))
+    if values[2] is None or (semantics["line_role"] == "product"
+                              and (values[0] is None or values[1] is None)):
+        return None
+    return (raw, label, semantics["line_role"], semantics["inventory_eligible"],
+            _label(line.get("unit")), *values)
+
+
+def _lidl_verified_transaction_cleanup(raw, line):
+    """Audit the historical text cleanup without reinterpreting a purchase.
+
+    The printed tail may precede the separately observed discount, and a
+    weighed line prints an extended amount rather than the price per kg.
+    Reuse the producer's tail grammar; admit these alternatives only when
+    the existing numeric observations support them. The caller separately
+    requires a complete, occurrence-bounded match to the retained source.
+    """
+    from decimal import Decimal
+    from app.integrations.retailer_receipts.normalizer import clean_lidl_transaction_label
+    from app.maintenance.ah_pdf_comparison import _number
+    from app.services.receipt_weight_party import is_weight_party
+
+    quantity, price, net, discount = (_number(line.get(field)) for field in
+        ("quantity", "unit_price", "line_total", "discount_amount"))
+    # Never treat malformed, nonempty observations as missing facts.
+    if any(line.get(field) not in (None, "") and value is None
+           for field, value in zip(("quantity", "unit_price", "line_total", "discount_amount"),
+                                   (quantity, price, net, discount))):
+        return None
+    if net is None:
+        return None
+    if is_weight_party(quantity, line.get("unit")):
+        if price is None or price <= 0 or net < 0 or (discount is not None and discount < 0):
+            return None
+        gross = net + (discount or Decimal(0))
+        # The source normalization already verifies the weight continuation.
+        # Its existing cent tolerance covers rounded extended mass prices.
+        if abs(quantity * price - gross) > Decimal("0.011"):
+            return None
+        name, count, _, total = clean_lidl_transaction_label(raw, line_total=gross)
+        # A weight line is not a count-of-packages transaction tail.
+        return name if total is not None and count is None else None
+    name, _, _, total = clean_lidl_transaction_label(
+        raw, quantity=quantity, unit_price=price, line_total=net)
+    if total is not None:
+        return name
+    # A discount must actually reconcile the observed gross line; do not
+    # simply drop numeric constraints to make a label pass.
+    if (discount is None or discount <= 0 or quantity is None or price is None
+            or quantity <= 0 or quantity != quantity.to_integral_value()
+            or price <= 0 or net < 0):
+        return None
+    gross = net + discount
+    if abs(quantity * price - gross) > Decimal("0.01"):
+        return None
+    name, _, _, total = clean_lidl_transaction_label(
+        raw, quantity=quantity, unit_price=price, line_total=gross)
+    return name if total is not None else None
+
+
+def correction_field_evidence(lines, provider, *, source_lines=None):
+    """Describe populated fields without inventing their provenance.
+
+    Historical Lidl normalization itself may write corrected_raw_label.
+    A matching derived label is consistent with that operation, not proof
+    that it ran or that no person edited the line. A hash-verified replay
+    can additionally prove the *value* of a label-only correction, without
+    proving its historical author. Never change a stored review flag.
+    """
+    from app.integrations.retailer_receipts.normalizer import clean_lidl_transaction_label
+    lines = list(lines)
+    source_counts = Counter()
+    stored_counts = Counter()
+    if provider == "lidl" and source_lines is not None:
+        source_counts = Counter(_lidl_source_line_key(line) for line in source_lines)
+        stored_counts = Counter(_lidl_source_line_key(line) for line in lines
+                                if not line.get("is_deleted"))
+
+    fields = ("corrected_raw_label", "corrected_quantity", "corrected_unit", "corrected_line_total")
+    counts = dict.fromkeys(fields, 0)
+    populated_lines = 0
+    lidl_label_consistent = 0
+    lidl_label_source_verified = 0
+    other_populated_lines = 0
+    for line in lines:
+        if line.get("is_deleted"):
+            continue
+        present = [key for key in fields if line.get(key) is not None]
+        if not present:
+            continue
+        populated_lines += 1
+        for key in present:
+            counts[key] += 1
+        if provider == "lidl" and present == ["corrected_raw_label"]:
+            raw = " ".join(str(line.get("raw_label") or "").split())
+            normalized, _, _, _ = clean_lidl_transaction_label(raw)
+            if normalized and normalized != raw and line["corrected_raw_label"] == normalized:
+                lidl_label_consistent += 1
+                # A plausible suffix alone is not source proof. Require the
+                # same raw text, normalized description, structured role,
+                # unit and original numeric facts, with sufficient source
+                # occurrences for ALL active copies of that original key.
+                key = _lidl_source_line_key(line)
+                verified_name = _lidl_verified_transaction_cleanup(raw, line)
+                # The cleaned printed label and the structured source's
+                # (possibly longer) name are distinct observations. The key
+                # already requires the stored normalized name to agree with
+                # the retained canonical source, not with the printed label.
+                if (key is not None
+                        and verified_name == line["corrected_raw_label"]
+                        and 0 < stored_counts[key] <= source_counts[key]):
+                    lidl_label_source_verified += 1
+                continue
+        other_populated_lines += 1
+    return {
+        "populated_lines": populated_lines,
+        "field_counts": counts,
+        "lidl_label_only_consistent_with_historical_normalization": lidl_label_consistent,
+        "other_populated_lines": other_populated_lines,
+        "lidl_label_only_value_verified_against_retained_source": lidl_label_source_verified,
+        "correction_values_not_proven": populated_lines - lidl_label_source_verified,
+        "correction_origin_proven": False,
     }
 
 
@@ -169,15 +351,337 @@ def compare_source(raw, row, stored_lines, provider):
             missing.append("incomplete_line_evidence")
         if canonical.quality is None or canonical.quality.requires_review:
             missing.append("canonical_source_review")
-        if any(line.get(k) is not None for line in active for k in
-               ("corrected_line_total","corrected_quantity","corrected_raw_label","corrected_unit")):
-            missing.append("manual_corrections_present")
+        # Source-derived canonical line types are more precise than the stored
+        # broad financial role. Report amounts, never names or identifiers.
+        from collections import Counter
+        component_counts = Counter(line.line_type for line in canonical.receipt.lines)
+        component_amounts = {
+            kind: str(sum((line.line_total for line in canonical.receipt.lines
+                           if line.line_type == kind and line.line_total is not None), Decimal("0")))
+            for kind in sorted(component_counts)
+        }
+        corrections = correction_field_evidence(active, provider, source_lines=parsed.lines)
+        if corrections["correction_values_not_proven"]:
+            missing.append("correction_fields_present_origin_unverified")
+        # A source-equivalent label-only correction cannot change the
+        # financial reconciliation. Keep authorship separately unproven,
+        # even if every corrected value matches the retained source.
+        # All existing source completeness, differences and review gates
+        # remain in force; this is never independent original-document proof.
         return {"status":"review_difference" if differences else
                 "not_proven" if missing else "conditional_match",
                 "differences":differences,"reasons":missing,
+                "correction_fields":corrections,
+                "canonical_component_counts":dict(sorted(component_counts.items())),
+                "canonical_component_amounts":component_amounts,
                 "independent_original_document_proven":False}
     except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):
         return {"status":"not_proven","reasons":["source_replay_unavailable"]}
+
+
+def unlinked_physical_evidence(lines):
+    """Aggregate observed reasons, not a reconstruction of writer execution."""
+    quantity_reasons = {
+        "missing_or_boolean_quantity", "invalid_quantity", "proven_weight_party",
+        "weight_volume_or_unknown_stock_unit",
+        "fractional_count_without_package_evidence", "proven_count_of_packages",
+    }
+    identity_reasons = {
+        "no_household_or_catalog_link", "catalog_link_unconfirmed_or_inactive",
+        "catalog_link_unique_household_candidate", "catalog_link_multiple_household_candidates",
+        "catalog_link_without_household_candidate",
+    }
+    counts = Counter()
+    for line in lines:
+        if not (line.get("in_initial_historical_window")
+                and line.get("physical_stock_eligible")
+                and not line.get("household_article_id")):
+            continue
+        provider = line.get("retailer")
+        quantity = line.get("quantity_reason")
+        identity = line.get("identity_evidence_reason")
+        counts[(
+            provider if provider in PROVIDERS else "other",
+            quantity if quantity in quantity_reasons else "unverified",
+            identity if identity in identity_reasons else "unverified",
+            line.get("source_file_check") == "source_sha256_verified",
+        )] += 1
+    return [
+        {"provider": provider, "quantity_evidence": quantity,
+         "identity_evidence": identity, "source_verified": verified, "count": count}
+        for (provider, quantity, identity, verified), count in sorted(counts.items())
+    ]
+
+
+def unproven_stock_evidence(comparisons):
+    """One count per comparison, with only fixed diagnostic codes exported."""
+    verdicts = {
+        "NOT_PROVEN_SOURCE_IDENTITY_OR_MODE", "NOT_PROVEN_BASELINE_EVENT",
+        "NOT_PROVEN_BASELINE_MISMATCH", "NOT_PROVEN_DUPLICATE_EVENT_IDS",
+        "NOT_PROVEN_EVENT_ORDER", "NOT_PROVEN_INVALID_EVENT_QUANTITY",
+        "NOT_PROVEN_INCOMPATIBLE_EVENT_SIGN", "NOT_PROVEN_UNKNOWN_EVENT_TYPE",
+        "NOT_PROVEN_INVALID_STOCK_SNAPSHOT",
+    }
+    blockers = {
+        "purchase_date_missing_from_source", "unverified_purchase_date",
+        "inactive_receipt_workflow", "missing_original_source_hash",
+        "original_source_file_unverified", "historical_parse_status_ineligible",
+        "unverified_household_or_catalog_identity",
+        "missing_or_boolean_quantity", "invalid_quantity",
+        "weight_volume_or_unknown_stock_unit",
+        "fractional_count_without_package_evidence",
+        "legacy_false_consumable_provenance_unverified",
+        "confirmed_synonym_component_requires_package_factor_audit",
+        "confirmed_synonym_component_unverified",
+        "confirmed_synonym_component_source_unverified",
+        "article_auto_consume_overrides_require_separate_verification",
+        "classification_or_auto_mode_not_independently_verifiable",
+        "outside_initial_stock_reference_window", "current_receipt_not_initial_historical_stock",
+    }
+    counts = Counter()
+    for entry in comparisons:
+        verdict = entry.get("current_stock_reconciliation", "")
+        if not verdict.startswith("NOT_PROVEN"):
+            continue
+        reasons = tuple(sorted({
+            reason if reason in blockers else "other_unverified_source_evidence"
+            for reason in entry.get("baseline_uncertainty_reasons", ())
+        }))
+        if verdict == "NOT_PROVEN_SOURCE_IDENTITY_OR_MODE" and not reasons:
+            reasons = ("other_unverified_source_evidence",)
+        counts[(verdict if verdict in verdicts else "NOT_PROVEN_OTHER", reasons)] += 1
+    return [
+        {"verdict": verdict, "baseline_reasons": list(reasons), "count": count}
+        for (verdict, reasons), count in sorted(counts.items())
+    ]
+
+
+def independent_stock_evidence(conn, *, household_id, roots):
+    """Reuse the independent audit on the exact measured household, without raw data."""
+    from app.services.receipt_historical_import_policy import read_household_cutover
+    from app.maintenance.pr732_independent_stock_audit import audit
+    if read_household_cutover(conn, household_id) is None:
+        return {"status": "NOT_PROVEN_NO_HISTORICAL_CUTOVER"}
+    result = audit(conn, source_roots=roots, household_id=household_id)
+    if result["household_id"] != household_id:
+        raise ValueError("independent audit household mismatch")
+    # Explicit allowlist: never include source paths, raw receipt lines or article IDs.
+    fields = (
+        "status", "all_receipt_line_count", "historical_line_count",
+        "outside_initial_window_or_undated_lines", "unresolved_source_files",
+        "line_count_unverified_or_excluded", "current_stock_rows_examined",
+        "inventory_events_examined", "physical_source_lines_examined",
+        "physical_lines_without_household_article", "physical_lines_without_catalogus_link",
+        "verified_original_source_files", "conditional_baseline_mismatches",
+        "conditional_baselines_unverified", "conditional_cadence_mismatches",
+        "conditional_cadence_matches", "stored_cadences_unverified",
+        "conditional_current_stock_matches", "conditional_current_stock_mismatches",
+        "conditional_event_ledger_matches", "conditional_event_ledger_mismatches",
+        "current_stock_not_independently_proven", "conditional_minimum_threshold_matches",
+        "conditional_minimum_threshold_mismatches", "conditional_source_forecasts_not_ui_verified",
+        "unresolved_synonym_members", "limitations",
+    )
+    return {
+        **{key: result[key] for key in fields},
+        "unlinked_physical_evidence": unlinked_physical_evidence(result["lines"]),
+        "unproven_stock_evidence": unproven_stock_evidence(result["comparisons"]),
+    }
+
+
+
+def read_practice_members(conn, owner):
+    """Use the session membership authority, without reading names or credentials."""
+    from app.services.server_session_service import (
+        membership_active_condition, membership_id_expression,
+        membership_user_join_condition, resolve_session_context_type,
+    )
+    from app.services.authorization_membership_service import resolve_effective_household_role
+    from app.services.store_onboarding_progress_service import (
+        read_store_onboarding, personal_ah_sync_confirmed,
+    )
+    if resolve_session_context_type(conn, owner) != "regular":
+        raise ValueError("regular household required")
+    join = membership_user_join_condition(conn)
+    active = membership_active_condition(conn)
+    membership = membership_id_expression(conn)
+    rows = _rows(conn, f"""
+        SELECT u.id AS user_id, {membership} AS membership_id, hm.role
+        FROM app_users u JOIN household_memberships hm ON {join}
+        WHERE hm.household_id=:owner AND {active}
+        ORDER BY u.id
+    """, owner)
+    if len(rows) > 2:
+        raise ValueError("practice requires an isolated household of at most two members")
+    members = {}
+    for row in rows:
+        uid = str(row["user_id"] or "")
+        mid = str(row["membership_id"] or "")
+        key = digest([owner, uid])
+        if not uid or not mid or key in members:
+            raise ValueError("ambiguous practice membership")
+        role = resolve_effective_household_role(
+            conn, household_id=owner, membership_id=mid, legacy_role=row["role"],
+        )
+        state = read_store_onboarding(conn, owner, user_id=uid)
+        members[key] = {
+            "membership_key": digest([owner, mid]), "role": role,
+            "onboarding": {k: state.get(k) for k in ("available", "personal", "pending", "selected", "results")},
+            "ah_sync_confirmed": personal_ah_sync_confirmed(conn, owner, uid),
+        }
+    invitations = _rows(conn, """
+        SELECT created_by_user_id, accepted_by_user_id
+        FROM household_invitations
+        WHERE household_id=:owner AND status='accepted'
+          AND role_key='household.member' AND accepted_at IS NOT NULL
+    """, owner)
+    accepted = sorted({(digest([owner, str(row["created_by_user_id"])]),
+                        digest([owner, str(row["accepted_by_user_id"])]))
+                       for row in invitations if row["created_by_user_id"] and row["accepted_by_user_id"]})
+    return members, [list(pair) for pair in accepted]
+
+
+def practice_onboarding_evidence(stage, members, personal, accepted, household_scope, previous=None):
+    """Assess observable stage requirements; never assert external account ownership."""
+    issues = []
+    admins = [key for key, value in members.items() if value["role"] == "household.admin"]
+    invited = [key for key, value in members.items() if value["role"] == "household.member"]
+    two_members = stage in {"M3", "M4"}
+    if len(admins) != 1 or len(invited) != int(two_members) or len(members) != (2 if two_members else 1):
+        issues.append("unexpected_membership_or_role")
+    admin = admins[0] if len(admins) == 1 else None
+    if previous is not None:
+        prior = previous.get("onboarding_evidence", {})
+        prior_members = prior.get("members", {})
+        prior_admin = prior.get("admin_key")
+        if not admin or admin != prior_admin or (
+            prior_members.get(admin, {}).get("membership_key") != members.get(admin, {}).get("membership_key")
+        ):
+            issues.append("first_admin_identity_changed_or_unproven")
+        if stage == "M4" and {
+            key: (value["membership_key"], value["role"]) for key, value in members.items()
+        } != {
+            key: (value["membership_key"], value["role"]) for key, value in prior_members.items()
+        }:
+            issues.append("membership_changed_since_m3")
+    if two_members and (admin is None or len(invited) != 1 or [admin, invited[0]] not in accepted):
+        issues.append("invitation_acceptance_not_proven")
+    if household_scope:
+        issues.append("legacy_household_store_scope_present")
+    if set(personal) - set(members):
+        issues.append("personal_store_state_without_active_membership")
+    required = {} if stage == "M0" else {"ah": "success"}
+    if stage in {"M2", "M3", "M4"}:
+        required.update(jumbo="finished", lidl="finished")
+    for key, member in members.items():
+        state = member["onboarding"]
+        results = state.get("results") or {}
+        selected = state.get("selected") or []
+        if state.get("available") is not True or state.get("personal") is not True:
+            issues.append("personal_onboarding_missing")
+        if stage == "M0":
+            if results or state.get("pending") is not True or key in personal or member["ah_sync_confirmed"]:
+                issues.append("onboarding_not_at_initial_state")
+            continue
+        if set(selected) != set(PROVIDERS) or set(results) != set(required):
+            issues.append("unexpected_store_selection_or_result")
+        if state.get("pending") is not (stage == "M1"):
+            issues.append("unexpected_onboarding_completion_state")
+        for provider, expected in required.items():
+            value = results.get(provider)
+            proof = personal.get(key, {}).get(provider, {})
+            if provider == "ah":
+                if value != expected or not member["ah_sync_confirmed"] or not proof:
+                    issues.append("personal_ah_sync_not_proven")
+                outcome = proof.get("latest_outcome") or {}
+                if outcome.get("status") != "completed" or outcome.get("receipts_failed") != 0:
+                    issues.append("personal_ah_outcome_not_cleanly_observed")
+            else:
+                if (value not in {"success", "empty"} or proof.get("available") is not True
+                        or proof.get("scan_complete") is not True or proof.get("queue_completed") is not True
+                        or proof.get("review_required") != 0 or proof.get("processed") != proof.get("total")
+                        or (value == "success" and not proof.get("total"))
+                        or (value == "empty" and proof.get("total") != 0)):
+                    issues.append("personal_" + provider + "_history_not_proven")
+        if stage == "M1" and any(
+            proof.get("scan_complete") or proof.get("total") or proof.get("processed")
+            or proof.get("review_required")
+            for provider, proof in personal.get(key, {}).items() if provider != "ah"
+        ):
+            issues.append("later_store_history_already_present")
+    return {
+        "members": members, "admin_key": admin,
+        "accepted_invitation_pairs": accepted,
+        "issues": sorted(set(issues)), "stage_requirements_observed": not issues,
+        "distinct_external_store_accounts_proven": False,
+        "actual_browser_sequence_proven": False,
+        "repeat_sync_execution_proven": False,
+    }
+
+
+
+def read_practice_defaults(conn, owner):
+    """Observe actual settings; do not invoke any default-setting writer."""
+    from app.services.household_onboarding_service import (
+        resolve_household_onboarding_state, ONBOARDING_STATUS_COMPLETED,
+        NEW_HOUSEHOLD_REPURCHASE_MODE,
+    )
+    from app.services.household_product_configuration_service import (
+        resolve_household_product_configuration,
+    )
+    from app.services.receipt_historical_import_policy import read_household_cutover
+    state = resolve_household_onboarding_state(conn, owner)
+    config = resolve_household_product_configuration(conn, owner)
+    settings = {row["setting_key"]: row["setting_value"] for row in _rows(conn, """
+        SELECT setting_key, setting_value FROM household_settings
+        WHERE household_id=:owner AND setting_key IN (
+            'consumable_auto_deduction_mode', 'almost_out_prediction_enabled',
+            'almost_out_prediction_days'
+        )
+    """, owner)}
+    cutover = read_household_cutover(conn, owner)
+    observed = {
+        "household_onboarding_status": state.onboarding_status,
+        "primary_use_case": state.primary_use_case,
+        "inventory_tracking_level": config.inventory_tracking_level,
+        "location_tracking_level": config.location_tracking_level,
+        "receipt_processing_enabled": config.receipt_processing_enabled,
+        "almost_out_enabled": config.almost_out_enabled,
+        "shopping_enabled": config.shopping_enabled,
+        "repurchase_mode": settings.get("consumable_auto_deduction_mode"),
+        "prediction_enabled": settings.get("almost_out_prediction_enabled"),
+        "prediction_days": settings.get("almost_out_prediction_days"),
+        "historical_cutover": cutover.isoformat() if cutover else None,
+    }
+    expected = {
+        "household_onboarding_status": ONBOARDING_STATUS_COMPLETED,
+        "primary_use_case": "wat_inhuis", "inventory_tracking_level": "quantity",
+        "location_tracking_level": "none", "receipt_processing_enabled": True,
+        "almost_out_enabled": True, "shopping_enabled": True,
+        "repurchase_mode": NEW_HOUSEHOLD_REPURCHASE_MODE,
+        "prediction_enabled": "true", "prediction_days": "30",
+    }
+    differences = sorted(key for key, value in expected.items() if observed[key] != value)
+    if cutover is None:
+        differences.append("historical_cutover")
+    return {"observed": observed, "default_differences": differences,
+            "expected_defaults_observed": not differences}
+
+
+def database_context_evidence(conn):
+    """Identify the logical database and schema without granting extra privileges."""
+    row = conn.execute(text("""
+        SELECT current_database() AS database_name, current_schema() AS schema_name,
+               oid AS database_oid
+        FROM pg_catalog.pg_database WHERE datname=current_database()
+    """)).mappings().one()
+    revisions = sorted(str(value) for value in conn.execute(
+        text("SELECT version_num FROM alembic_version")
+    ).scalars().all())
+    if not row["schema_name"] or not revisions:
+        raise ValueError("database schema identity unavailable")
+    # Database OIDs can repeat across clusters; a matching hash is not volume proof.
+    return {"logical_database_key": digest([dict(row), revisions]),
+            "alembic_revisions": revisions, "physical_database_identity_proven": False}
 
 
 def snapshot(conn, *, household_id, stage, roots, previous=None):
@@ -191,6 +695,11 @@ def snapshot(conn, *, household_id, stage, roots, previous=None):
         raise ValueError("regular household required")
     if not _rows(conn, "SELECT id FROM household_registry WHERE id=:owner", owner):
         raise ValueError("unknown household")
+    database_context = database_context_evidence(conn)
+    if previous is not None and previous.get("database_context") != database_context:
+        raise ValueError("different logical database or schema")
+    members, accepted = read_practice_members(conn, owner)
+    defaults = read_practice_defaults(conn, owner)
     counts = {k:int(v) for k,v in _rows(conn, _COUNTS, owner)[0].items()}
     rows = _rows(conn, _RECEIPTS, owner, limit=MAX_RECEIPTS+1)
     lines = _rows(conn, _LINES, owner, limit=MAX_LINES+1)
@@ -229,6 +738,24 @@ def snapshot(conn, *, household_id, stage, roots, previous=None):
                     bucket["physical_lines"] += 1
                     if not line["own_article_id"]:
                         bucket["unlinked_physical_lines"] += 1
+                    # A receipt reference and a household Catalogus anchor
+                    # are distinct from a task in the central workqueue.
+                    if line["matched_global_product_id"]:
+                        bucket["physical_lines_with_catalog_reference"] += 1
+                        if line["own_article_id"] and str(line["own_catalog_product_id"] or "") != str(line["matched_global_product_id"]):
+                            bucket["catalog_reference_household_disagreement"] += 1
+                    else:
+                        bucket["physical_lines_without_catalog_reference"] += 1
+                        if not line["own_article_id"]:
+                            bucket["catalog_missing_without_household_article"] += 1
+                        elif line["own_catalog_product_id"]:
+                            bucket["catalog_missing_line_projection_only"] += 1
+                        else:
+                            bucket["catalog_missing_at_household_article"] += 1
+                    if str(line["external_article_code"] or "").strip():
+                        bucket["physical_lines_with_retailer_number"] += 1
+                    if str(line["barcode"] or "").strip():
+                        bucket["physical_lines_with_source_barcode"] += 1
                 if line["matched_article_id"] and not line["own_article_id"]:
                     issues.append("article_outside_household_or_missing")
                 if line["line_role"] in {"financial","loyalty"} and line["event_count"]:
@@ -238,6 +765,7 @@ def snapshot(conn, *, household_id, stage, roots, previous=None):
                 if line["line_role"] in {None,"unknown"}:
                     issues.append("uncertain_line_role")
         source_comparison = {"status":"not_proven"}
+        pdf_state = None
         try:
             if provider == "ah":
                 external_id, _, pdf_state, _ = _identity_evidence(row, roots)
@@ -287,6 +815,8 @@ def snapshot(conn, *, household_id, stage, roots, previous=None):
         fingerprints.append(fingerprint)
         observations.append({"receipt_key":digest([owner,rid,str(row["raw_id"])]),
                              "provider":provider,"issues":sorted(set(issues)),
+                             **({"original_pdf_integrity": pdf_state or "source_unverified"}
+                                if provider == "ah" else {}),
                              "original_import_quality":original_quality,
                              "financial_source_reconciliation":source_comparison})
     for (provider,_), count in identities.items():
@@ -343,18 +873,89 @@ def snapshot(conn, *, household_id, stage, roots, previous=None):
             conn,f"SELECT * FROM {table} WHERE household_id=:owner LIMIT :limit",owner,limit=MAX_LINES+1))
         if len(stock[table])>MAX_LINES:
             raise ValueError("stock evidence limit")
-    report = {"schema":1,"household_id":owner,"stage":stage,"counts":counts,
-              "stage_result":stage_result(stage,counts,previous),
+    onboarding_evidence = practice_onboarding_evidence(
+        stage, members, personal, accepted, household_scope, previous,
+    )
+    if stage == "M0" and not defaults["expected_defaults_observed"]:
+        onboarding_evidence["issues"].append("initial_household_defaults_not_observed")
+        onboarding_evidence["stage_requirements_observed"] = False
+    observed = stage_result(stage, counts, previous)
+    if stage == "M0" and not onboarding_evidence["stage_requirements_observed"]:
+        observed = "not_clean"
+    report = {"schema":2,"household_id":owner,"stage":stage,"counts":counts,
+              "database_context":database_context,"onboarding_evidence":onboarding_evidence,
+              "household_defaults":defaults,
+              "stage_result":observed,
               "providers":{k:dict(v) for k,v in provider_counts.items()},
               "queue":[dict(row) for row in _rows(conn,_QUEUE,owner)],
               "personal":personal,"household_scope":household_scope,"observations":observations,
               "receipt_fingerprints":sorted(fingerprints),"stock_fingerprint":digest(stock),
               "complete_provider_history_proven":False,"financial_source_reconciliation_proven":False,
               "writes_database":False,"writes_source_files":False}
+    report["independent_stock"] = independent_stock_evidence(conn, household_id=owner, roots=roots)
     if previous is not None:
         report["comparison"] = compare(previous,report)
     report["snapshot_sha256"] = digest(report)
     return report
+
+
+class M1NotObserved(ValueError):
+    """The AH-only evidence window was not observed; never label a later snapshot M1."""
+
+
+def m1_window(conn, owner):
+    from app.services.store_onboarding_progress_service import (
+        read_store_onboarding, personal_ah_sync_confirmed,
+    )
+    # A browser may already have opened Jumbo; only actual later receipt data
+    # or queues close the AH-only evidence window, not a browser transition.
+    other_data = conn.execute(text("""
+        SELECT EXISTS (
+            SELECT 1 FROM raw_receipts rr
+            LEFT JOIN receipt_sources rs ON rs.id=rr.source_id AND rs.household_id=rr.household_id
+            WHERE rr.household_id=:owner AND COALESCE(rs.source_path,'') <> 'ah'
+        ) OR EXISTS (
+            SELECT 1 FROM retailer_import_queue
+            WHERE household_id=:owner AND provider <> 'ah'
+        )
+    """), {"owner": owner}).scalar_one()
+    if other_data:
+        raise M1NotObserved("Non-AH receipt data already present")
+    accounts = _rows(conn, _PERSONAL_AH, owner)
+    if len(accounts) > 1:
+        raise M1NotObserved("More than one personal AH account present")
+    if not accounts:
+        return False
+    uid = str(accounts[0]["user_id"])
+    state = read_store_onboarding(conn, owner, user_id=uid)
+    return (
+        state.get("personal") is True
+        and state.get("results", {}).get("ah") == "success"
+        and personal_ah_sync_confirmed(conn, owner, uid)
+    )
+
+
+def watch_m1(engine, *, previous, roots, timeout=1800):
+    """Read-only operator observation, started after M0; no onboarding hold."""
+    import time
+    if (not previous or previous.get("stage") != "M0"
+            or previous.get("stage_result") != "clean_observed"
+            or previous.get("snapshot_sha256") != digest({
+                k: v for k, v in previous.items() if k != "snapshot_sha256"})):
+        raise ValueError("Verified clean M0 required")
+    owner = previous["household_id"]
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        with engine.connect() as conn:
+            conn.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            if m1_window(conn, owner):
+                # Window check and report use the SAME database snapshot.
+                report = snapshot(conn, household_id=owner, stage="M1", roots=roots, previous=previous)
+                conn.rollback()
+                return report
+            conn.rollback()
+        time.sleep(1)
+    raise M1NotObserved("Timed out before confirmed AH-only observation")
 
 
 def main():
@@ -366,10 +967,20 @@ def main():
     parser.add_argument("--stage",choices=STAGES)
     parser.add_argument("--previous-stdin",action="store_true")
     parser.add_argument("--household-name")
+    parser.add_argument("--watch-m1", action="store_true")
     args = parser.parse_args()
     try:
         if DATASTORE_KIND!="postgresql" or get_runtime_datastore_info().get("policy")!="postgresql-only":
             raise ValueError("PostgreSQL required")
+        if args.watch_m1:
+            if (args.stage != "M1" or not args.previous_stdin or args.list_households
+                    or args.household_id or args.household_name):
+                raise ValueError("M1 watch requires only stage M1 and previous M0")
+            import sys
+            roots = (Path("/app/data"), Path(os.getenv("RETAILER_RECEIPT_STORAGE_ROOT", "/app/data/retailer-receipts/raw")))
+            report = watch_m1(engine, previous=json.load(sys.stdin), roots=roots)
+            print(json.dumps(report, ensure_ascii=True, default=str, indent=2))
+            return
         with engine.connect() as conn:
             conn.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             if args.list_households:
@@ -392,11 +1003,17 @@ def main():
                     if owner and owner!=previous["household_id"]:
                         raise ValueError("household mismatch")
                     owner=previous["household_id"]
+                if args.stage == "M1":
+                    if previous is None or not m1_window(conn, owner):
+                        raise M1NotObserved("Confirmed AH-only observation unavailable")
                 report=snapshot(conn,household_id=owner,stage=args.stage,roots=roots,previous=previous)
             conn.rollback()
         print(json.dumps(report,ensure_ascii=True,default=str,indent=2))
         if report.get("stage_result")=="not_clean":
             raise SystemExit(3)
+    except M1NotObserved as exc:
+        print(json.dumps({"status":"M1_NOT_OBSERVED","reason":str(exc),"writes_database":False}))
+        raise SystemExit(4) from None
     except Exception as exc:
         print(json.dumps({"status":"BLOCKED","error_type":type(exc).__name__,"writes_database":False}))
         raise SystemExit(2) from None

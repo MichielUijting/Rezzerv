@@ -1,5 +1,7 @@
 # Inhuis — functioneel ontwerp artikelidentificatie v2.0
 
+**Normatieve aanvulling 9 december 2026:** [PR #745-besluiten](PR745-KASSABON-ARTIKEL-VOORRAAD-PO-BESLUITEN.md) preciseren de veilige SKU-/huishoudartikelidentiteit (1B–6A) en vervangen uitsluitend de oudere exclusieve Superuserbeperking bij regulier Matchen (23A). De overige 27 historische beslissingen blijven van kracht waar zij niet strijdig zijn.
+
 **Besloten door de Product Owner: 12 november 2026.**
 **Status: vastgesteld doelontwerp, niet volledig geïmplementeerd.**
 Dit document legt de 27 in de projectgesprekken vastgestelde keuzes vast. De
@@ -321,7 +323,16 @@ twee oude halve liters afboeken; een halve-liter-aankoop verwijdert nooit
 een hele liter door afronding. Afboeken gebeurt uitsluitend in hele bestaande
 voorraadregels met bijbehorende household-ID en voorraadlocatie, binnen de
 bestaande bontransactie. Ontbrekende, onvergelijkbare, ongeldige of extreme
-factoren leiden niet tot een onbetrouwbare groepsafboeking.
+factoren leiden niet tot een onbetrouwbare gedeeltelijke groepsafboeking.
+
+**PO-verduidelijking 11 december 2026:** alleen bij volledige afboeking
+(`consume_all_existing_before_purchase`) is geen inhoudsomrekening vereist.
+Bevestigde, actieve, eenduidige huishoudsynoniemen met dezelfde toepasselijke
+modus behouden hun eigen identiteit en native voorraadregels; alle oude
+voorraad wordt afgeboekt, aankopen van dezelfde productdag worden beschermd.
+Dezelfde regel geldt bij historische voorraadopbouw. Bij gedeeltelijke
+afboeking en overige hoeveelheidsconversies blijft de bestaande factorcontrole
+ongewijzigd. Geen geschatte verpakkingsgroottes.
 
 ### Volledige transitieve controle
 De centrale groepsprojectie bezoekt alle bevestigde synoniemranden, ook
@@ -474,9 +485,9 @@ product.** Deze reden wordt read-only berekend bij het overzicht en
 verandert de huidige matcher- of opslagbeslissing niet.
 
 
-### Fase 2H — afzonderlijk Superuser-werkgebied Matchen (14 november 2026)
+### Fase 2H — afzonderlijk werkgebied Matchen (14 november 2026; autorisatie gewijzigd 9 december 2026)
 
-Artikelbeheer heeft een eigen knop **Matchen**, uitsluitend voor platform-Superusers.
+Artikelbeheer heeft een eigen knop **Matchen** voor platform-Superusers én expliciet bevoegde Frontteamleden volgens PO-besluit PR #745 / 23A.
 De bestaande werkgebieden **Identificeren**, **Classificeren** en **Synoniemen**
 bevatten geen centrale matchacties meer. Matchen gebruikt twee onafhankelijke,
 identiek opgebouwde standaardtabellen (zelfde kolommen, filters, paginering).

@@ -663,6 +663,221 @@ def _prove_pr732_phase3_calendar(conn):
 
 
 
+def _prove_pr745_lidl_multipack_bootstrap(conn):
+    """Prove the existing historical writer links, counts and reuses a bundle."""
+    from app.services.historical_household_stock_writer import (
+        refresh_automatic_historical_stock, read_historical_stock_completion,
+        read_historical_stock_processing, record_historical_stock_failure,
+    )
+
+    home = _seed_household(conn)
+    assert activate_cutover_for_new_onboarding(conn, household_id=home)
+    cutoff = read_household_cutover(conn, home)
+    provider, connection = _seed_provider_and_connection(conn, home)
+    receipt, _ = _seed_receipt(
+        conn, household_id=home, provider_id=provider, connection_id=connection,
+        store="Lidl", purchase_date=cutoff - timedelta(days=1),
+        approved=False, with_line=True,
+    )
+    conn.execute(text("""
+        UPDATE receipt_sources rs SET source_path='lidl'
+        FROM raw_receipts rr JOIN receipt_tables rt ON rt.raw_receipt_id=rr.id
+        WHERE rt.id=:receipt AND rr.source_id=rs.id
+          AND rr.household_id=:home AND rs.household_id=:home
+    """), {"receipt": receipt, "home": home})
+    conn.execute(text("""
+        UPDATE receipt_table_lines
+        SET raw_label='CI multipack', normalized_label='ci multipack',
+            quantity=2, unit='4 x 1.5 l',
+            external_article_code='ci-multipack-proof',
+            line_role='product', inventory_eligible=1
+        WHERE receipt_table_id=:receipt
+    """), {"receipt": receipt})
+    before = read_historical_stock_completion(conn, household_id=home)
+    assert before["complete"] is False and before["unresolved_identity_lines"] == 1, before
+    first = refresh_automatic_historical_stock(conn, household_id=home)
+    assert first["status"] == "applied", first
+    assert first["stock_completion"]["complete"] is True, first
+    line = conn.execute(text("""
+        SELECT matched_article_id, article_match_status, quantity, unit
+        FROM receipt_table_lines WHERE receipt_table_id=:receipt
+    """), {"receipt": receipt}).mappings().one()
+    article = line["matched_article_id"]
+    assert article and line["article_match_status"] == "matched", line
+    assert int(line["quantity"]) == 2 and line["unit"] == "4 x 1.5 l", line
+    def owned_state():
+        return tuple(conn.execute(text("""
+            SELECT (SELECT COUNT(*) FROM household_articles WHERE household_id=:home),
+                   (SELECT COALESCE(SUM(aantal),0) FROM inventory
+                     WHERE household_id=:home AND household_article_id=:article),
+                   (SELECT COUNT(*) FROM inventory_events WHERE household_id=:home)
+        """), {"home": home, "article": article}).one())
+    expected = owned_state()
+    assert expected == (1, 2, 1), expected
+    again = refresh_automatic_historical_stock(conn, household_id=home)
+    assert again["created"] == again["revised"] == 0, again
+    assert owned_state() == expected
+    assert again["stock_completion"]["complete"] is True, again
+    # A different description under the same SKU is a separate private
+    # identity, not a forced match, and its reliable purchase is booked.
+    conflict, _ = _seed_receipt(
+        conn, household_id=home, provider_id=provider, connection_id=connection,
+        store="Lidl", purchase_date=cutoff - timedelta(days=2),
+        approved=False, with_line=True,
+    )
+    conn.execute(text("""
+        UPDATE receipt_sources rs SET source_path='lidl'
+        FROM raw_receipts rr JOIN receipt_tables rt ON rt.raw_receipt_id=rr.id
+        WHERE rt.id=:receipt AND rr.source_id=rs.id
+          AND rr.household_id=:home AND rs.household_id=:home
+    """), {"receipt": conflict, "home": home})
+    conn.execute(text("""
+        UPDATE receipt_table_lines
+        SET raw_label='CI conflicting product', normalized_label='ci conflicting product',
+            quantity=1, unit='stuk', external_article_code='ci-multipack-proof',
+            line_role='product', inventory_eligible=1
+        WHERE receipt_table_id=:receipt
+    """), {"receipt": conflict})
+    partial = refresh_automatic_historical_stock(conn, household_id=home)
+    assert partial["stock_completion"]["complete"] is True, partial
+    assert partial["stock_completion"]["unresolved_identity_lines"] == 0, partial
+    separate = conn.execute(text("""
+        SELECT matched_article_id FROM receipt_table_lines WHERE receipt_table_id=:receipt
+    """), {"receipt": conflict}).scalar_one()
+    assert separate and separate != article
+    assert owned_state() == (2, 2, 2)
+    again = refresh_automatic_historical_stock(conn, household_id=home)
+    assert again["stock_completion"]["complete"] is True, again
+    assert again["created"] == again["revised"] == 0, again
+    assert owned_state() == (2, 2, 2)
+    # A reliable source with an unproved count stays visibly incomplete.
+    # Only an actual completed worker pass on the same revision is review.
+    uncertain, _ = _seed_receipt(
+        conn, household_id=home, provider_id=provider, connection_id=connection,
+        store="Lidl", purchase_date=cutoff - timedelta(days=3),
+        approved=False, with_line=True,
+    )
+    conn.execute(text("""
+        UPDATE receipt_sources rs SET source_path='lidl'
+        FROM raw_receipts rr JOIN receipt_tables rt ON rt.raw_receipt_id=rr.id
+        WHERE rt.id=:receipt AND rr.source_id=rs.id
+          AND rr.household_id=:home AND rs.household_id=:home
+    """), {"receipt": uncertain, "home": home})
+    conn.execute(text("""
+        UPDATE receipt_table_lines
+        SET raw_label='CI uncertain amount', normalized_label='ci uncertain amount',
+            quantity=1, unit='onbekend', external_article_code='ci-uncertain-proof',
+            line_role='product', inventory_eligible=1
+        WHERE receipt_table_id=:receipt
+    """), {"receipt": uncertain})
+    def processing():
+        return read_historical_stock_processing(conn, household_id=home)
+    proof = read_historical_stock_completion(conn, household_id=home)
+    assert proof["complete"] is False and proof["unproven_quantity_lines"] == 1, proof
+    assert processing() in {"processing", "maintenance_paused"}, proof
+    report = refresh_automatic_historical_stock(conn, household_id=home)
+    assert not report["stock_completion"]["complete"], report
+    assert processing() == "review_required", report
+    # Simulate the evidence available after rolling back a failed pass.
+    record_historical_stock_failure(conn, household_id=home,
+                                    attempt_evidence={"source_revision": proof["processing_source_revision"]})
+    assert processing() == "processing_failed"
+    conn.execute(text("""
+        UPDATE receipt_table_lines SET raw_label='CI revised uncertain amount'
+        WHERE receipt_table_id=:receipt
+    """), {"receipt": uncertain})
+    assert processing() in {"processing", "maintenance_paused"}
+    # A stale failure marker may not classify a new revision.
+    record_historical_stock_failure(conn, household_id=home,
+                                    attempt_evidence={"source_revision": proof["processing_source_revision"]})
+    assert processing() in {"processing", "maintenance_paused"}
+    conn.execute(text("""
+        UPDATE receipt_table_lines SET unit='stuk' WHERE receipt_table_id=:receipt
+    """), {"receipt": uncertain})
+    recovered = refresh_automatic_historical_stock(conn, household_id=home)
+    assert recovered["stock_completion"]["complete"] is True, recovered
+    assert processing() == "complete"
+    assert owned_state() == (3, 2, 3)
+    print("PR745_LIDL_MULTIPACK_BOOTSTRAP_IDEMPOTENT_GREEN")
+    print("PR745_HISTORICAL_STOCK_COMPLETION_GUARD_GREEN")
+
+
+def _prove_pr745_exact_numberless_catalog_projection(conn):
+    """A later central confirmation reaches the original private receipt/stock."""
+    from app.services.global_product_service import get_or_create_global_product
+    from app.services.historical_household_stock_writer import refresh_automatic_historical_stock
+    from app.services.external_article_product_link_service import normalize_external_link_receipt_text
+
+    home, foreign = _seed_household(conn), _seed_household(conn)
+    assert activate_cutover_for_new_onboarding(conn, household_id=home)
+    assert activate_cutover_for_new_onboarding(conn, household_id=foreign)
+    name = "CI exact numberless " + _id()
+    def seed(owner, label):
+        provider, connection = _seed_provider_and_connection(conn, owner)
+        cutoff = read_household_cutover(conn, owner)
+        rid, _ = _seed_receipt(conn, household_id=owner, provider_id=provider,
+            connection_id=connection, store="Lidl", purchase_date=cutoff-timedelta(days=1),
+            approved=False, with_line=True)
+        conn.execute(text("""
+            UPDATE receipt_sources rs SET source_path='lidl'
+            FROM raw_receipts rr JOIN receipt_tables rt ON rt.raw_receipt_id=rr.id
+            WHERE rt.id=:rid AND rr.source_id=rs.id
+              AND rr.household_id=:home AND rs.household_id=:home
+        """), {"rid":rid,"home":owner})
+        conn.execute(text("""
+            UPDATE receipt_table_lines SET raw_label=:label, normalized_label=:label,
+                quantity=2, unit='stuk', external_article_code=NULL,
+                line_role='product', inventory_eligible=1
+            WHERE receipt_table_id=:rid
+        """), {"label":label,"rid":rid})
+        return rid
+    rid = seed(home, name)
+    other = seed(foreign, name)
+    def line(receipt):
+        return dict(conn.execute(text("""
+            SELECT matched_article_id, matched_global_product_id, raw_label, quantity
+            FROM receipt_table_lines WHERE receipt_table_id=:rid
+        """), {"rid":receipt}).mappings().one())
+    assert refresh_automatic_historical_stock(conn, household_id=home)["status"]=="applied"
+    original = line(rid)
+    assert original["matched_article_id"] and original["matched_global_product_id"] is None
+    product = get_or_create_global_product(conn, gtin=None, name=name, source="ci")
+    params={"name":normalize_external_link_receipt_text(name),"product":product}
+    conn.execute(text("""
+        INSERT INTO ed2_receipt_family_links
+          (retailer_code,receipt_text_normalized,external_article_code,
+           global_product_id,match_mode,confirmed_by,confirmed_at)
+        VALUES ('lidl',:name,'synthetic-number',:product,'same_product','ci',CURRENT_TIMESTAMP)
+    """),params)
+    assert refresh_automatic_historical_stock(conn, household_id=home)["status"]=="applied"
+    assert line(rid)==original
+    conn.execute(text("""
+        INSERT INTO ed2_receipt_family_links
+          (retailer_code,receipt_text_normalized,external_article_code,
+           global_product_id,match_mode,confirmed_by,confirmed_at)
+        VALUES ('lidl',:name,'',:product,'same_product','ci',CURRENT_TIMESTAMP)
+    """),params)
+    result=refresh_automatic_historical_stock(conn,household_id=home)
+    assert result["status"]=="applied",result
+    linked=line(rid)
+    assert linked["matched_article_id"]==original["matched_article_id"],linked
+    assert str(linked["matched_global_product_id"])==str(product),linked
+    assert linked["raw_label"]==name and int(linked["quantity"])==2
+    assert line(other)["matched_global_product_id"] is None
+    assert line(other)["matched_article_id"] is None
+    def owned_state():
+        return tuple(conn.execute(text("""
+            SELECT (SELECT COUNT(*) FROM household_articles WHERE household_id=:home),
+                   (SELECT COALESCE(SUM(aantal),0) FROM inventory WHERE household_id=:home),
+                   (SELECT COUNT(*) FROM inventory_events WHERE household_id=:home)
+        """),{"home":home}).one())
+    assert owned_state()==(1,2,1),owned_state()
+    again=refresh_automatic_historical_stock(conn,household_id=home)
+    assert again["created"]==again["revised"]==0,again
+    assert owned_state()==(1,2,1) and line(rid)==linked
+    print("PR745_EXACT_NUMBERLESS_CATALOG_PROJECTION_GREEN")
+
+
 def _prove_pr732_repeated_store_sku_identity(conn):
     """Real PostgreSQL: 125 confirmed purchases are one tuple, never a limit error.
 
@@ -776,7 +991,7 @@ def _prove_pr732_independent_readonly_audit(conn):
     """), {"receipt": receipt, "home": home})
     conn.execute(text("""
         UPDATE receipt_table_lines
-        SET raw_label='CI audit milk', quantity=2, unit='stuk',
+        SET raw_label='CI audit milk', quantity=2, unit='fles',
             matched_article_id=:article, article_match_status='matched',
             line_role='product', inventory_eligible=1
         WHERE receipt_table_id=:receipt
@@ -792,7 +1007,44 @@ def _prove_pr732_independent_readonly_audit(conn):
     previous = os.environ.get("REZZERV_AUDIT_HOUSEHOLD_ID")
     os.environ["REZZERV_AUDIT_HOUSEHOLD_ID"] = home
     try:
-        output = audit(conn)
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        # The synthetic seed records previously used ci-only:// placeholders.
+        # Materialize the exact bytes whose SHA was recorded by _seed_receipt,
+        # only in this CI-owned temporary directory and rollback transaction.
+        with TemporaryDirectory(prefix="pr732-audit-source-") as directory:
+            root = Path(directory)
+            fixtures = conn.execute(text("""
+                SELECT rr.id AS raw_id, rt.id AS receipt_id, rr.sha256_hash
+                FROM raw_receipts rr JOIN receipt_tables rt
+                  ON rt.raw_receipt_id=rr.id AND rt.household_id=rr.household_id
+                WHERE rr.household_id=:home
+            """), {"home": home}).mappings().all()
+            assert len(fixtures) == 3
+            for fixture in fixtures:
+                contents = str(fixture["receipt_id"]).encode()
+                assert hashlib.sha256(contents).hexdigest() == fixture["sha256_hash"]
+                path = root / (str(fixture["raw_id"]) + ".json")
+                path.write_bytes(contents)
+                conn.execute(text("""
+                    UPDATE raw_receipts SET storage_path=:path
+                    WHERE id=:raw_id AND household_id=:home
+                """), {"path": str(path), "raw_id": fixture["raw_id"], "home": home})
+            output = audit(conn, source_roots=(root,))
+            assert output["unresolved_source_files"] == 0, output
+            # Prove a wrong hash actually blocks the same physical line.
+            historical_fixture = next(row for row in fixtures if row["receipt_id"] == receipt)
+            (root / (str(historical_fixture["raw_id"]) + ".json")).write_bytes(b"corrupted synthetic source")
+            rejected = audit(conn, source_roots=(root,))
+            assert rejected["unresolved_source_files"] == 1, rejected
+            assert next(row for row in rejected["lines"] if row["in_initial_historical_window"])["reason"] == "original_source_file_unverified", rejected
+            assert rejected["comparisons"][0]["comparison_status"] == "NOT_INDEPENDENTLY_PROVEN", rejected
+            assert "original_source_file_unverified" in rejected["comparisons"][0]["baseline_uncertainty_reasons"], rejected
+            from app.maintenance.clean_household_import_quality import unproven_stock_evidence
+            evidence = unproven_stock_evidence(rejected["comparisons"])
+            assert sum(item["count"] for item in evidence) == rejected["current_stock_not_independently_proven"], evidence
+            assert any("original_source_file_unverified" in item["baseline_reasons"]
+                       for item in evidence), evidence
     finally:
         if previous is None:
             os.environ.pop("REZZERV_AUDIT_HOUSEHOLD_ID", None)
@@ -831,6 +1083,197 @@ def _prove_pr732_independent_readonly_audit(conn):
     """), {"home": home}).scalar_one()
     assert before == after == 0
     print("PR732_POSTGRESQL_READONLY_INDEPENDENT_RECONCILIATION_GREEN")
+
+def _prove_pr745_personal_lidl_isolation(conn) -> None:
+    """Real SQL, canonical membership checks, synthetic receipts; outer rollback."""
+    from contextlib import contextmanager
+    from app.services.consumer_account_provisioning import provision_new_consumer_account
+    from app.services import personal_retailer_history_service as history
+    from app.services.retailer_import_queue import known_lidl_receipts
+    from household_invitation_migrated_fixture import insert_user, insert_membership
+
+    def account():
+        return provision_new_consumer_account(
+            conn, email=_id() + "@example.invalid", password=_id(),
+            household_name="Lidl isolation CI " + _id(),
+        )
+
+    first, other = account(), account()
+    home, user = first.household_id, first.user_id
+    foreign_home, foreign_user = other.household_id, other.user_id
+    member, email = _id(), _id() + "@example.invalid"
+    insert_user(conn, user_id=member, email=email)
+    insert_membership(conn, membership_id=_id(), household_id=home,
+                      user_id=member, email=email, role="member")
+
+    class FixtureEngine:
+        @contextmanager
+        def begin(self):
+            with conn.begin_nested():
+                yield conn
+
+        @contextmanager
+        def connect(self):
+            yield conn
+
+    db = FixtureEngine()
+
+    def queue(owner, receipt, provider="lidl", status="pending"):
+        qid = _id()
+        conn.execute(text("""
+            INSERT INTO retailer_import_queue
+                (id,household_id,provider,external_receipt_id,payload_sha256,payload_ciphertext,status)
+            VALUES (:id,:home,:provider,:receipt,:digest,'synthetic-ci-not-used',:status)
+        """), {"id": qid, "home": owner, "provider": provider,
+               "receipt": receipt, "digest": hashlib.sha256(qid.encode()).hexdigest(),
+               "status": status})
+        return qid
+
+    def attach(owner, actor, run, qid, provider="lidl"):
+        history.record_personal_queue(conn, {
+            "household_id": owner, "user_id": actor, "provider": provider, "run_id": run,
+        }, qid)
+
+    def rejected(call):
+        try:
+            call()
+        except ValueError:
+            return
+        raise AssertionError("Expected fail-closed personal Lidl scope")
+
+    old = history.begin_personal_history(db, home, user, "lidl")["run_id"]
+    member_run = history.begin_personal_history(db, home, member, "lidl")["run_id"]
+    other_run = history.begin_personal_history(db, foreign_home, foreign_user, "lidl")["run_id"]
+    # Same retailer ID in different households, and independent retailer IDs
+    # from two members of one shared household.
+    receipt = "123456789012"
+    own_q = queue(home, receipt)
+    member_q = queue(home, "123456789013")
+    foreign_q = queue(foreign_home, receipt)
+    jumbo_q = queue(home, "123456789014", provider="jumbo")
+    ambiguous_q = queue(home, "123456789015")
+    queue(home, "123456789015")
+    attach(home, user, old, own_q)
+    attach(home, member, member_run, member_q)
+    attach(foreign_home, foreign_user, other_run, foreign_q)
+    attach(home, user, old, ambiguous_q)
+    # Corrupted/mismatched linkage rows cannot expose another household or provider.
+    attach(home, user, old, foreign_q)
+    attach(home, user, old, jumbo_q)
+    assert known_lidl_receipts(conn, home, user_id=user) == {receipt: own_q}
+    assert known_lidl_receipts(conn, home, user_id=member) == {"123456789013": member_q}
+    assert known_lidl_receipts(conn, foreign_home, user_id=foreign_user) == {receipt: foreign_q}
+    rejected(lambda: known_lidl_receipts(conn, home, user_id=None))
+    rejected(lambda: history.begin_personal_history(db, home, foreign_user, "lidl"))
+
+    # A transport response can be lost after a committed ACK. Report that
+    # durable receipt even though the final manifest has not been written.
+    partial = history.read_personal_history_progress(conn, home, user, "lidl")
+    assert partial["total"] == 2 and partial["processed"] == 0
+    assert not partial["scan_complete"] and not partial["queue_completed"]
+    # Exercise retention across the calendar-year boundary and multiple failed
+    # retries before any ACK has been recorded in the replacement run.
+    older = date(2023, 1, 1)
+    conn.execute(text("""
+        UPDATE personal_retailer_history_runs SET from_date=:older
+        WHERE household_id=:home AND user_id=:user AND provider='lidl'
+    """), {"older": older, "home": home, "user": user})
+    first_retry = history.begin_personal_history(db, home, user, "lidl")
+    assert first_retry["known_receipts"] == {receipt: own_q}
+    resumed = history.begin_personal_history(db, home, user, "lidl")
+    run = resumed["run_id"]
+    assert len({old, first_retry["run_id"], run}) == 3
+    assert first_retry["from_date"] == resumed["from_date"] == older.isoformat()
+    assert resumed["known_receipts"] == {receipt: own_q}
+
+    def confirm(qid, rid=receipt, actor=user, owner=home, current=run):
+        return history.acknowledge_known_lidl_receipt(
+            db, owner, actor, run_id=current, receipt_id=rid, queue_id=qid,
+        )
+
+    rejected(lambda: confirm(own_q, current=old))
+    rejected(lambda: confirm(own_q, current=first_retry["run_id"]))
+    rejected(lambda: confirm(own_q, actor=member))
+    rejected(lambda: confirm(own_q, actor=foreign_user, owner=foreign_home))
+    assert confirm(foreign_q) == {"known": False, "queue_id": None}
+    assert confirm(member_q, "123456789013") == {"known": False, "queue_id": None}
+    assert confirm(jumbo_q, "123456789014") == {"known": False, "queue_id": None}
+    assert confirm(ambiguous_q, "123456789015") == {"known": False, "queue_id": None}
+    assert confirm(own_q) == {"known": True, "queue_id": own_q}
+    assert confirm(own_q) == {"known": True, "queue_id": own_q}
+    partial = history.read_personal_history_progress(conn, home, user, "lidl")
+    assert partial["total"] == 1 and not partial["scan_complete"]
+
+    # A previously absent source receipt follows the existing encrypted staging
+    # path. A repeated submission must reuse that canonical queue identity.
+    from cryptography.fernet import Fernet
+    from types import SimpleNamespace
+    from app.integrations.retailer_receipts import RetailerReceiptEnvelope
+    from app.services import retailer_import_queue as staging
+    db.dialect = SimpleNamespace(name="postgresql")
+    missing_id = "123456789016"
+    envelope = RetailerReceiptEnvelope(
+        provider="lidl", external_receipt_id=missing_id,
+        receipt={"id": missing_id, "products": [{"name": "Synthetic", "quantity": 1}]},
+    )
+    def probe(*, actor=user, owner=home, current=run, source=envelope):
+        return history.read_lidl_receipt_ack(
+            db, owner, actor, run_id=current, receipt_id=missing_id, envelope=source,
+        )
+
+    assert probe() == {"item": None}
+    with patch.object(staging, "_fernet", return_value=Fernet(Fernet.generate_key())):
+        added = staging.stage_confirmed_receipts(
+            db, household_id=home, user_id=user, run_id=run, envelopes=[envelope],
+        )
+        repeated = staging.stage_confirmed_receipts(
+            db, household_id=home, user_id=user, run_id=run, envelopes=[envelope],
+        )
+    new_q = added[0]["queue_id"]
+    assert repeated == added and new_q != own_q
+    assert probe() == {"item": added[0]}
+    assert probe(actor=member, current=member_run) == {"item": None}
+    assert probe(actor=foreign_user, owner=foreign_home, current=other_run) == {"item": None}
+    assert probe(current=old) == {"item": None}
+    altered = envelope.model_copy(update={"receipt": {"id": missing_id, "products": [{"name": "Changed", "quantity": 1}]}})
+    assert probe(source=altered) == {"item": None}
+    assert history.read_lidl_receipt_ack(
+        db, home, user, run_id=run, receipt_id=receipt, queue_id=own_q,
+    ) == {"item": {"queue_id": own_q, "status": "pending"}}
+    assert history.read_lidl_receipt_ack(
+        db, home, user, run_id=run, receipt_id=receipt, queue_id=foreign_q,
+    ) == {"item": None}
+    assert conn.execute(text("""
+        SELECT COUNT(*) FROM retailer_import_queue
+        WHERE household_id=:home AND provider='lidl' AND external_receipt_id=:receipt
+    """), {"home": home, "receipt": missing_id}).scalar_one() == 1
+    partial = history.read_personal_history_progress(conn, home, user, "lidl")
+    assert partial["total"] == 2 and not partial["queue_completed"]
+
+    # A malicious completion cannot substitute another member's queue or add
+    # a receipt absent from the current run. Only the exact own receipt passes.
+    def finish(ids):
+        return history.complete_personal_history(
+            db, home, user, "lidl", run_id=run, queue_ids=ids,
+            from_date=date.fromisoformat(resumed["from_date"]),
+            to_date=date.fromisoformat(resumed["to_date"]),
+        )
+    rejected(lambda: finish([member_q]))
+    rejected(lambda: finish([own_q, foreign_q]))
+    rejected(lambda: finish([own_q]))
+    assert finish([own_q, new_q])["staged_receipts"] == 2
+    waiting = history.read_personal_history_progress(conn, home, user, "lidl")
+    assert waiting["scan_complete"] and not waiting["queue_completed"]
+    rejected(lambda: history.begin_personal_history(db, home, user, "lidl"))
+    assert history.read_personal_history_progress(conn, home, user, "lidl") == waiting
+    rejected(lambda: confirm(own_q))
+    assert history.read_personal_history_progress(conn, home, member, "lidl")["scan_complete"] is False
+    assert history.read_personal_history_progress(conn, foreign_home, foreign_user, "lidl")["scan_complete"] is False
+    print("PR745_POSTGRESQL_PERSONAL_LIDL_ISOLATION_GREEN")
+    assert probe() == {"item": None}  # completed scan is no longer an open ACK authority
+    print("PR745_POSTGRESQL_PERSONAL_LIDL_RESUME_GREEN")
+    print("PR745_POSTGRESQL_LIDL_DELAYED_ACK_EVIDENCE_GREEN")
+
 
 def main() -> None:
     if os.environ.get("GITHUB_ACTIONS") != "true":
@@ -1376,6 +1819,8 @@ def main() -> None:
 
                 with conn.begin_nested() as clean_quality_savepoint:
                     from app.maintenance.clean_household_import_quality import snapshot
+                    from app.services.consumer_account_provisioning import provision_new_consumer_account
+                    from app.services.quick_start_onboarding_service import complete_default_wat_inhuis_onboarding
                     from app.integrations.retailer_receipts import RetailerReceiptEnvelope, RETAILER_RECEIPT_MIME
                     from app.services.receipt_service import ingest_receipt
                     from contextlib import contextmanager
@@ -1386,13 +1831,33 @@ def main() -> None:
                         def begin(self):
                             with conn.begin_nested():
                                 yield conn
-                    clean_owner = _seed_household(conn)
-                    foreign_owner = _seed_household(conn)
+                    # M0 now requires real persisted registration/defaults and
+                    # the canonical administrator membership, not just a registry row.
+                    # Both synthetic households remain inside this rolled-back savepoint.
+                    def new_practice_household():
+                        name = "Historische bonnen CI " + _id()
+                        account = provision_new_consumer_account(
+                            conn, email=_id() + "@example.invalid", password=_id(),
+                            household_name=name,
+                        )
+                        complete_default_wat_inhuis_onboarding(
+                            conn, household_id=account.household_id,
+                            household_name=name, user_id=account.user_id,
+                        )
+                        return account.household_id
+
+                    clean_owner = new_practice_household()
+                    foreign_owner = new_practice_household()
                     with TemporaryDirectory(prefix="clean-quality-") as directory:
                         root = Path(directory)
                         before = snapshot(conn,household_id=clean_owner,stage="M0",roots=(root,))
                         assert before["stage_result"]=="clean_observed",before
+                        assert before["household_defaults"]["expected_defaults_observed"],before
+                        assert before["onboarding_evidence"]["stage_requirements_observed"],before
+                        assert before["independent_stock"]["status"]=="READ_ONLY_DIAGNOSTIC_NOT_FINAL_ACCEPTANCE",before
                         other_before = snapshot(conn,household_id=foreign_owner,stage="M0",roots=(root,))
+                        assert other_before["stage_result"]=="clean_observed",other_before
+                        assert before["onboarding_evidence"]["admin_key"] != other_before["onboarding_evidence"]["admin_key"]
                         with patch("app.services.article_recognition_background_worker.signal_receipt_committed"):
                             for index, retailer in enumerate(("ah","jumbo","lidl")):
                                 source = clean_owner+"-retailer-"+retailer
@@ -1417,9 +1882,18 @@ def main() -> None:
                         assert all(after["providers"][p]["original_quality_recorded"]==1 for p in ("ah","jumbo","lidl")),after
                         assert all(o["financial_source_reconciliation"]["status"]=="conditional_match"
                                    for o in after["observations"]),after
+                        # This fixture deliberately imports synthetic envelopes
+                        # directly, not via a personal store account or invitation.
+                        # Physical reconciliation must not become onboarding proof.
+                        assert not after["onboarding_evidence"]["stage_requirements_observed"],after
+                        assert "personal_ah_sync_not_proven" in after["onboarding_evidence"]["issues"],after
+                        assert after["comparison"]["missing_required_stages"]==["M1"],after
                         third=snapshot(conn,household_id=clean_owner,stage="M3",roots=(root,),previous=after)
+                        assert "invitation_acceptance_not_proven" in third["onboarding_evidence"]["issues"],third
                         fourth=snapshot(conn,household_id=clean_owner,stage="M4",roots=(root,),previous=third)
                         assert fourth["comparison"]["repeat_unchanged"],fourth
+                        assert fourth["comparison"]["household_defaults_unchanged"],fourth
+                        assert not fourth["comparison"]["all_onboarding_measurement_requirements_observed"],fourth
                         assert snapshot(conn,household_id=foreign_owner,stage="M0",roots=(root,))==other_before
                     clean_quality_savepoint.rollback()
                 print("PR742_CLEAN_HOUSEHOLD_IMPORT_QUALITY_POSTGRESQL_GREEN")
@@ -1431,6 +1905,15 @@ def main() -> None:
                         new_id=_id)
                     ah_duplicate_savepoint.rollback()
 
+                with conn.begin_nested() as personal_lidl_savepoint:
+                    _prove_pr745_personal_lidl_isolation(conn)
+                    personal_lidl_savepoint.rollback()
+                with conn.begin_nested() as multipack_savepoint:
+                    _prove_pr745_lidl_multipack_bootstrap(conn)
+                    multipack_savepoint.rollback()
+                with conn.begin_nested() as exact_catalog_savepoint:
+                    _prove_pr745_exact_numberless_catalog_projection(conn)
+                    exact_catalog_savepoint.rollback()
                 with conn.begin_nested() as sku_proof_savepoint:
                     _prove_pr732_repeated_store_sku_identity(conn)
                     sku_proof_savepoint.rollback()

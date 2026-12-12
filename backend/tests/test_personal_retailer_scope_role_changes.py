@@ -1,5 +1,6 @@
 """Personal retailer credentials remain isolated across canonical membership changes."""
-from types import SimpleNamespace
+import sys
+from types import ModuleType, SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -47,11 +48,16 @@ def _configure(monkeypatch, *, role_key, manage=False, onboarded=False,
     mock_engine = MagicMock()
     mock_engine.connect.return_value = _Context(conn)
     monkeypatch.setattr(routes, "engine", mock_engine)
-    from app import main
-    monkeypatch.setattr(
-        main, "require_household_context",
-        lambda _: {"display_role": display_role, "active_household_id": "home"},
-    )
+    # This unit contract already substitutes the resolved runtime session.
+    # Do not import/bootstrap the full OCR application just to replace that
+    # dependency: the normal full-stack authorities test the real main module.
+    import app
+    main = ModuleType("app.main")
+    main.require_household_context = lambda _: {
+        "display_role": display_role, "active_household_id": "home", "user_id": "user-1",
+    }
+    monkeypatch.setitem(sys.modules, "app.main", main)
+    monkeypatch.setattr(app, "main", main, raising=False)
     monkeypatch.setattr(
         routes, "household_context_from_runtime_context",
         lambda _: SimpleNamespace(active_household_id="home"),
@@ -83,7 +89,7 @@ def _configure(monkeypatch, *, role_key, manage=False, onboarded=False,
     ("household.advanced_member", True, False, False, {"user_id": "user-1"}),
     ("household.admin", True, True, False, {"user_id": "user-1"}),
     ("household.admin", True, False, True, {"user_id": "user-1"}),
-    ("household.admin", True, False, False, {}),
+    ("household.admin", True, False, False, {"user_id": "user-1"}),
 ])
 def test_role_change_does_not_transfer_another_members_ah_account(
     monkeypatch, role_key, manage, onboarded, existing, expected,
@@ -113,4 +119,23 @@ def test_wrong_household_session_cannot_access_credentials(monkeypatch):
     _configure(monkeypatch, role_key="household.member", session_household="another-household")
     with pytest.raises(HTTPException) as exc:
         routes._ah_account_scope("session")
+    assert exc.value.status_code == 403
+
+
+def test_bound_scope_resolves_runtime_once_and_preserves_canonical_role(monkeypatch):
+    _configure(monkeypatch, role_key="household.member")
+    from app import main
+    actual = main.require_household_context
+    counted = MagicMock(side_effect=actual)
+    monkeypatch.setattr(main, "require_household_context", counted)
+    assert routes._bound_retailer_scope("session", "user-1", "home") == (
+        "home", {"user_id": "user-1"})
+    counted.assert_called_once_with("session")
+    for user, home in (("other", "home"), ("user-1", "other"), (None, "home")):
+        with pytest.raises(HTTPException) as exc:
+            routes._bound_retailer_scope("session", user, home)
+        assert exc.value.status_code == 409
+    _configure(monkeypatch, role_key="household.viewer")
+    with pytest.raises(HTTPException) as exc:
+        routes._bound_retailer_scope("session", "user-1", "home")
     assert exc.value.status_code == 403

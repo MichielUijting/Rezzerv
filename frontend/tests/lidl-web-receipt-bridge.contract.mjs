@@ -6,6 +6,8 @@ import {
   LIDL_WEB_ORIGIN,
   buildLidlWebBookmarklet,
   buildLidlWebPageScript,
+  awaitLidlDurableAck,
+  createLidlDetailPrefetch,
 } from '../src/features/storeConnections/lidlWebReceiptBridge.js'
 
 assert.equal(LIDL_WEB_ORIGIN, 'https://www.lidl.nl')
@@ -59,6 +61,23 @@ const loginPresenceGuard = `const hasLogin = Boolean(doc?.querySelector('input[t
 assert.ok(script.includes(loginPresenceGuard))
 assert.match(script, /\(empty \|\| main\) && !hasLogin/)
 assert.doesNotMatch(script.replace(loginPresenceGuard, ''), /Password|password/)
+// Both paths must reuse the one existing presence-only authority.
+assert.match(script, /const hasLogin = hasLoginForm\(doc\)/)
+assert.match(script, /else if \(\/\(\?:login\|sign\.\?in\|auth\)\/i\.test\(doc\.location\.pathname\) &&\s*hasLoginForm\(doc\)\)/)
+const loginGuardSource = script.slice(script.indexOf('function hasLoginForm('),
+  script.indexOf('function terminalDetailError('))
+const hasLoginForm = new Function(loginGuardSource + 'return hasLoginForm;')()
+let checks = 0
+const presenceOnly = new Proxy({}, { get() { throw new Error('Credential element must never be read') } })
+assert.equal(hasLoginForm({ querySelector(selector) {
+  checks++
+  assert.equal(selector, 'input[type="password"], form[action*="login"]')
+  return presenceOnly
+} }), true)
+assert.equal(checks, 1)
+assert.equal(hasLoginForm({ querySelector: () => null }), false)
+assert.equal(hasLoginForm(null), false)
+console.log('LIDL_SHARED_LOGIN_PRESENCE_ONLY_GREEN')
 
 const windowedScript = buildLidlWebPageScript('http://localhost:5174', {
   from_date: '2026-10-01', to_date: '2026-10-11',
@@ -79,7 +98,7 @@ assert.match(windowedScript, /pageNumber === 50/)
 assert.match(windowedScript, /if \(!explicitEnd\) throw new Error\('Lidl-historie kon niet volledig worden geladen/)
 
 assert.match(windowedScript, /last_imported_date/)
-assert.match(windowedScript, /const acknowledgement = waitForAck\(receipt.id, 30000\)\s+post\(\{ type: 'inhuis:lidl-receipt', receipt \}\)\s+await acknowledgement/)
+assert.match(windowedScript, /const acknowledgement = waitForAck\(receipt.id, 90000\)\s+post\(\{ type: 'inhuis:lidl-receipt', receipt \}\)[\s\S]*?await acknowledgement/)
 
 
 
@@ -143,11 +162,13 @@ const lidlLaunch = storeConnectionScreen.slice(
 )
 assert.match(lidlLaunch, /lidlTab\.location\.replace\(LIDL_HISTORY_URL\)/)
 assert.ok(lidlLaunch.indexOf("method: 'PUT'") < lidlLaunch.indexOf('lidlTab.location.replace'),
-  'Lidl must not open before the household-scoped period is saved')
+  'Lidl must not open before the personal period is saved')
 console.log('LIDL_SAVED_PERIOD_GUARD_GREEN')
 
 const mobileLidlSource = readFileSync(new URL('../src/features/storeConnections/StoreConnectionsPage.jsx', import.meta.url), 'utf8')
-assert.match(mobileLidlSource, /mobileRetailer \? '\?automatic=true' : ''/)
+assert.match(mobileLidlSource, /nativeLidlSource \? \{\} : launch\?\.manualPeriod \|\| \{\}/)
+assert.match(mobileLidlSource, /verifyRetailerQueueContext\(receiptRun\.expectedContext, receiptRun\.id/)
+assert.doesNotMatch(mobileLidlSource, /retailers\/lidl\/complete'/)
 assert.match(mobileLidlSource, /hideDates=\{mobileRetailer \|\| onboardingMode\}/)
 console.log('LIDL_MOBILE_AUTOMATIC_WINDOW_GREEN')
 
@@ -160,7 +181,7 @@ assert.match(nativeScript, /inhuis-native-lidl-ack/)
 assert.match(nativeScript, /native_request_id/)
 assert.match(nativeScript, /inhuis:lidl-receipt/)
 assert.match(nativeScript, /collectHistory/)
-assert.match(nativeScript, /const acknowledgement = waitForAck\(receipt.id, 30000\)\s+post\(\{ type: 'inhuis:lidl-receipt', receipt \}\)\s+await acknowledgement/)
+assert.match(nativeScript, /const acknowledgement = waitForAck\(receipt.id, 90000\)\s+post\(\{ type: 'inhuis:lidl-receipt', receipt \}\)[\s\S]*?await acknowledgement/)
 assert.throws(() => buildLidlWebPageScript('https://inhuis.example', {}, 'bad'), /Ongeldige native/)
 
 assert.match(windowedScript, /if \(!explicitEnd\) throw new Error/)
@@ -177,8 +198,138 @@ assert.match(nativeScript, /nativeRequestId \? 60000 : 45000/)
 assert.doesNotMatch(nativeScript, /nativeRequestId \? 10000/)
 assert.match(nativeScript, /pending = deferred/)
 assert.match(nativeScript, /if \(pending.length\) \{\s*throw new Error/)
-assert.match(storeConnectionScreen, /counterLabel="ontvangen" testId=\{onboardingMode \? 'lidl-onboarding-progress' : 'lidl-web-progress'\}/)
+// The transfer counter reports receipt ACKs; personal onboarding waits for
+// canonical Kassa processing and must then report processed receipts instead.
+assert.match(storeConnectionScreen, /counterLabel=\{personalImportWaiting \? 'verwerkt' : 'ontvangen'\} testId=\{onboardingMode \? 'lidl-onboarding-progress' : 'lidl-web-progress'\}/)
 
 assert.match(nativeScript, /stage: 'known-receipt-check'/)
 assert.match(nativeScript, /\(await knownAck\).known === true/)
 assert.match(storeConnectionScreen, /Object.hasOwn\(known, receiptId\)/)
+
+
+// A prior queue hint is never itself a durable ACK for the replacement run.
+const knownCheck = storeConnectionScreen.slice(
+  storeConnectionScreen.indexOf("data.stage === 'known-receipt-check'"),
+  storeConnectionScreen.indexOf("if (data.type === 'inhuis:lidl-progress')", storeConnectionScreen.indexOf("data.stage === 'known-receipt-check'")),
+)
+assert.match(knownCheck, /verifyRetailerQueueContext\(receiptRun\.expectedContext, receiptRun\.id/)
+assert.match(knownCheck, /\/lidl\/history\/known-receipt/)
+assert.match(knownCheck, /run_id: receiptRun\.id, receipt_id: receiptId, queue_id: queueId/)
+assert.match(knownCheck, /result\?\.known === true && result\.queue_id === queueId/)
+assert.ok(knownCheck.indexOf('result?.known === true') < knownCheck.indexOf('receiptRun.queueIds.push(queueId)'))
+assert.match(knownCheck, /ok: true, known: reusable/)
+assert.match(knownCheck, /ok: false, error: message/)
+assert.doesNotMatch(buildLidlWebPageScript('https://inhuis.example', {
+  from_date: '2026-01-01', to_date: '2026-11-27',
+  known_receipts: { '123456789012': 'private-queue-id' },
+}, nativeId), /private-queue-id|123456789012/)
+console.log('LIDL_PERSONAL_KNOWN_RECEIPT_CONFIRMATION_CONTRACT_GREEN')
+
+
+// Actual promise behavior: no duplicate write, positive durable proof only,
+// no wait for a late original response, bounded uncertain result.
+{
+  let writes = 0, reads = 0
+  const proof = { queue_id: 'synthetic-queue', status: 'pending' }
+  let finishOriginal
+  const original = new Promise(resolve => { finishOriginal = resolve })
+  const recovered = await awaitLidlDurableAck(
+    () => { writes++; return original },
+    async () => { reads++; return reads === 1 ? null : proof },
+    { intervalMs: 5, deadlineMs: 100 },
+  )
+  assert.equal(recovered, proof)
+  assert.equal(writes, 1)
+  assert.equal(reads, 2)
+  finishOriginal({ late: true })
+  assert.equal(await awaitLidlDurableAck(async () => proof, async () => {
+    throw Error('A fast ACK must not probe')
+  }, { intervalMs: 100, deadlineMs: 200 }), proof)
+  let attempts = 0
+  await assert.rejects(awaitLidlDurableAck(
+    () => { attempts++; return new Promise(() => {}) },
+    async () => null,
+    { intervalMs: 5, deadlineMs: 25 },
+  ), /nog niet worden bevestigd/)
+  assert.equal(attempts, 1)
+  await assert.rejects(awaitLidlDurableAck(async () => { throw Error('explicit rejection') },
+    async () => proof, { intervalMs: 100, deadlineMs: 200 }), /explicit rejection/)
+}
+assert.match(storeConnectionScreen, /\/lidl\/history\/receipt-ack/)
+assert.match(storeConnectionScreen, /run_id: receiptRun\.id, receipt_id: receiptId, envelope/)
+console.log('LIDL_DELAYED_DURABLE_ACK_CONTRACT_GREEN')
+
+
+// A slow or unreachable proof endpoint may not turn uncertainty into success.
+// The bounded waiter cancels its own read, not the original durable write.
+{
+  let originalWrites = 0, proofReads = 0, readSignal
+  let releaseRead
+  const stuckRead = new Promise(resolve => { releaseRead = resolve })
+  await assert.rejects(awaitLidlDurableAck(
+    () => { originalWrites++; return new Promise(() => {}) },
+    signal => { proofReads++; readSignal = signal; return stuckRead },
+    { intervalMs: 1, deadlineMs: 40 },
+  ), /nog niet worden bevestigd/)
+  assert.equal(originalWrites, 1)
+  assert.equal(proofReads, 1)
+  assert.equal(readSignal.aborted, true)
+  releaseRead({ queue_id: 'late-proof' })
+}
+{
+  let originalWrites = 0, proofReads = 0
+  const proof = { queue_id: 'same-durable-receipt', status: 'completed' }
+  const recovered = await awaitLidlDurableAck(
+    () => { originalWrites++; return new Promise(() => {}) },
+    async () => {
+      proofReads++
+      if (proofReads === 1) throw Error('Read temporarily unavailable')
+      return proof
+    },
+    { intervalMs: 1, deadlineMs: 200 },
+  )
+  assert.equal(recovered, proof)
+  assert.equal(originalWrites, 1)
+  assert.equal(proofReads, 2)
+}
+console.log('LIDL_ACK_PROBE_CANCELLATION_AND_TRANSIENT_READ_CONTRACT_GREEN')
+
+
+// Native fresh scans may prepare only one next detail; never disclose the
+// server-owned map or use a prefetched result as durable receipt evidence.
+const fresh = buildLidlWebPageScript('https://inhuis.example', {known_receipts: {}}, nativeId)
+assert.match(fresh, /"check_known_receipts":false/)
+assert.doesNotMatch(buildLidlWebPageScript('https://inhuis.example', {
+  known_receipts: {'123456789012': 'private-queue-id'},
+}, nativeId), /"check_known_receipts":false|private-queue-id|123456789012/)
+assert.match(fresh, /if \(allowLookahead && pending\[index \+ 1\]\) detailPrefetch.start/)
+assert.match(fresh, /finally \{\s*detailPrefetch.cancel\(\)/)
+assert.match(fresh, /if \(!nativeRequestId \|\| error\?\.terminal\) throw error/)
+assert.match(fresh, /new MutationObserver\(finish\)/)
+assert.match(storeConnectionScreen, /verifyRetailerQueueContext\(receiptRun\.expectedContext, receiptRun\.id, async \(\) => readStoredAuthContext\(\)\)/)
+{
+  const starts = [], signals = [], releases = []
+  const prefetch = createLidlDetailPrefetch((entry, signal) => {
+    starts.push(entry.id); signals.push(signal)
+    return new Promise(resolve => releases.push(resolve))
+  })
+  const a = {id:'a'}, b = {id:'b'}
+  const first = prefetch.take(a)
+  await Promise.resolve()
+  releases[0]({id:'a'})
+  assert.deepEqual(await first, {id:'a'})
+  prefetch.start(b)
+  await Promise.resolve()
+  // The next detail starts before the previous ACK is allowed to arrive.
+  assert.deepEqual(starts, ['a','b'])
+  const second = prefetch.take(b)
+  releases[1]({id:'b'})
+  assert.deepEqual(await second, {id:'b'})
+  assert.deepEqual(starts, ['a','b'])
+  prefetch.start(a)
+  await Promise.resolve()
+  prefetch.cancel()
+  assert.equal(signals[2].aborted, true)
+  releases[2]({id:'a'})
+}
+console.log('LIDL_BOUNDED_DETAIL_LOOKAHEAD_GREEN')

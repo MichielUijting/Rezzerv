@@ -17,7 +17,10 @@ from sqlalchemy import text
 from app.receipt_ingestion.receipt_line_semantics import derive_receipt_line_semantics
 from app.integrations.receipt_scanners.adapters.rezzerv_legacy import _canonical_line_type_from_legacy
 
-MAX_BYTES = 8 * 1024 * 1024
+from app.integrations.retailer_receipts.source_document_evidence import (
+    MAX_SOURCE_DOCUMENT_BYTES as MAX_BYTES, read_bounded as _read_bounded,
+    observe_original_pdf,
+)
 MAX_RECEIPTS = 5000
 MAX_LINES = 2000
 _SOURCE_REASONS = frozenset({
@@ -127,18 +130,6 @@ def compare_parsed_pdf(parsed, stored_lines, *, stored_total, stored_discount, a
     return {"status": status, "reasons": reasons, "differences": differences}
 
 
-def _read_bounded(path, root):
-    if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
-        raise ValueError("outside_storage")
-    if not path.is_file() or path.stat().st_size > MAX_BYTES:
-        raise ValueError("missing_or_oversized_source")
-    with path.open("rb") as stream:
-        data = stream.read(MAX_BYTES + 1)
-    if len(data) > MAX_BYTES:
-        raise ValueError("oversized_source")
-    return data
-
-
 def classify_current_ah_source(raw):
     """Replay only the pure structured parser, never ingestion or persistence."""
     from app.integrations.retailer_receipts import RetailerReceiptEnvelope, normalize_retailer_receipt
@@ -180,8 +171,10 @@ def audit(conn, *, household_id, roots, parse_pdf, review_only=False):
     replay_reasons = Counter()
     transitions = Counter()
     pdf_reasons = Counter()
+    pdf_integrity_counts = Counter()
     for row in rows:
         replay_status, reasons = "source_unverified", []
+        pdf_state = "source_unverified"
         try:
             path = Path(str(row["storage_path"] or ""))
             root = next((r for r in roots if path.resolve().is_relative_to(r.resolve())), None)
@@ -202,13 +195,12 @@ def audit(conn, *, household_id, roots, parse_pdf, review_only=False):
                                else "SOURCE_VALIDATION_FAILED"]
                 except Exception:
                     replay_status, reasons = "source_unverified", ["PARSER_EXECUTION_FAILED"]
-            pdf_path = Path(str(path) + ".source-preview.pdf")
-            if not pdf_path.exists() and not pdf_path.is_symlink():
-                result = {"status": "pdf_missing"}
+            pdf_state, pdf = observe_original_pdf(path, root, envelope["receipt"], str(row["sha256_hash"]))
+            if pdf_state in {"missing", "missing_expected_document"}:
+                result = {"status": "pdf_missing", "reasons": [pdf_state]}
+            elif pdf is None:
+                result = {"status": "not_comparable", "reasons": ["pdf_" + pdf_state]}
             else:
-                pdf = _read_bounded(pdf_path, root)
-                if not pdf.startswith(b"%PDF-") or not pdf.rstrip().endswith(b"%%EOF"):
-                    raise ValueError("invalid_pdf")
                 lines = conn.execute(text("""
                     SELECT rtl.raw_label, rtl.normalized_label, rtl.quantity, rtl.unit,
                            rtl.unit_price, rtl.line_total, rtl.discount_amount,
@@ -231,6 +223,8 @@ def audit(conn, *, household_id, roots, parse_pdf, review_only=False):
             # Do not disclose raw paths, credentials, PDF text or parser errors.
             code = str(exc) if isinstance(exc, ValueError) and str(exc) in _SOURCE_REASONS else "source_or_parse_unverified"
             result = {"status": "not_comparable", "reasons": [code]}
+        result["pdf_integrity_state"] = pdf_state
+        pdf_integrity_counts[pdf_state] += 1
         counts[result["status"]] += 1
         if review_only:
             replay_statuses[replay_status] += 1
@@ -247,11 +241,13 @@ def audit(conn, *, household_id, roots, parse_pdf, review_only=False):
                 "scope": "stored_ah_review_needed", "current_parser_statuses": dict(replay_statuses),
                 "current_parser_reasons": dict(replay_reasons), "status_transitions": dict(transitions),
                 "pdf_comparison_counts": dict(counts), "pdf_comparison_reasons": dict(pdf_reasons),
+                "pdf_integrity_counts": dict(pdf_integrity_counts),
                 "writes_inventory": False, "writes_receipts": False,
                 "limitations": ["Reason counts may overlap; parser approval is not authorization to reprocess.",
                                 "PDF comparison describes stored facts, not a fully verified source.",
                                 "No network requests to AH; missing documents remain missing."]}
     return {"status": "read_only", "receipt_count": len(rows), "counts": dict(counts),
+            "pdf_integrity_counts": dict(pdf_integrity_counts),
             "exceptions": exceptions, "writes_inventory": False, "writes_receipts": False,
             "limitations": ["Comparison uses existing PDF parser, exact normalized labels and original stored line facts.",
                             "Differences are review candidates, not proven defects; corrected user facts are protected.",

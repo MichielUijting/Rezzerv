@@ -19,6 +19,7 @@ from app.services.product_taxonomy_store import infer_food_consumable_from_seed
 ORIGIN_KEY = "consumable_origin"
 HISTORY_KEY = "consumable_review_history"
 EXPLICIT = "explicit_user"
+CATALOG_CONFIRMED = "confirmed_catalog"
 MAX_HISTORY = 5000
 
 
@@ -57,6 +58,9 @@ def list_consumable_review_candidates(conn, *, household_id: str,
         FROM household_articles ha
         LEFT JOIN household_article_settings hs
           ON hs.household_article_id = ha.id AND hs.setting_key = :origin_key
+        LEFT JOIN global_products gp
+          ON gp.id = ha.global_product_id
+         AND LOWER(COALESCE(gp.status, 'active')) = 'active'
         WHERE ha.household_id = :household_id
           AND COALESCE(ha.status, 'active') = 'active'
           AND (ha.consumable IS NULL OR ha.consumable = 0)
@@ -64,9 +68,11 @@ def list_consumable_review_candidates(conn, *, household_id: str,
     """
     count = conn.execute(text("SELECT COUNT(*) " + filter_sql), params).scalar_one()
     rows = conn.execute(text("""
-        SELECT ha.id, ha.naam, ha.consumable
+        SELECT ha.id, ha.naam, ha.consumable,
+               gp.id AS catalog_product_id, gp.name AS catalog_product_name
     """ + filter_sql + """
-        ORDER BY CASE WHEN ha.consumable = 0 THEN 0 ELSE 1 END,
+        ORDER BY CASE WHEN gp.id IS NOT NULL THEN 0 ELSE 1 END,
+                 CASE WHEN ha.consumable = 0 THEN 0 ELSE 1 END,
                  LOWER(TRIM(ha.naam)), ha.id
         LIMIT :limit OFFSET :offset
     """), params).mappings().all()
@@ -83,7 +89,13 @@ def list_consumable_review_candidates(conn, *, household_id: str,
                     else bool(row["consumable"])
                 ),
                 # Informational hint; neither proof of identity nor a write.
-                "food_hint": infer_food_consumable_from_seed(row.get("naam")) is True,
+                # A confirmed, active Catalogus identity provides the more
+                # reliable review hint. A hint never changes a stored False.
+                "catalog_linked": bool(row.get("catalog_product_id")),
+                "food_hint": infer_food_consumable_from_seed(
+                    row.get("catalog_product_name")
+                    if row.get("catalog_product_id") else row.get("naam")
+                ) is True,
                 "provenance": "unknown",
             }
             for row in rows
@@ -124,7 +136,19 @@ def record_explicit_consumable_review(
     actor_id: str, consumable: bool, expected_state: str,
 ) -> dict:
     """Transactional, audited, guarded explicit choice; no stock write."""
+    return _record_consumable_review(
+        conn, household_id=household_id, article_id=article_id,
+        actor_id=actor_id, consumable=consumable, expected_state=expected_state,
+    )
+
+
+def _record_consumable_review(
+    conn, *, household_id: str, article_id: str, actor_id: str,
+    consumable: bool, expected_state: str, catalog_source: dict | None = None,
+) -> dict:
+    """One audited household classification writer for manual and Catalogus decisions."""
     owner = _require_household_and_actor(household_id, actor_id)
+    kind = CATALOG_CONFIRMED if catalog_source is not None else EXPLICIT
     identifier = str(article_id or "").strip()
     if not identifier:
         raise ValueError("Het artikel-ID is verplicht")
@@ -159,9 +183,10 @@ def record_explicit_consumable_review(
     if origin is not None and not isinstance(origin, dict):
         raise ReviewConflict("De bestaande herkomst is niet veilig te beoordelen")
 
-    if previous is consumable and origin and origin.get("kind") == EXPLICIT:
+    if (previous is consumable and origin and origin.get("kind") == kind
+            and (catalog_source is None or all(origin.get(k) == v for k, v in catalog_source.items()))):
         return {"status": "unchanged", "article_id": identifier,
-                "consumable": consumable, "provenance": EXPLICIT}
+                "consumable": consumable, "provenance": kind}
 
     history_row = _read_setting(conn, identifier, HISTORY_KEY)
     try:
@@ -178,6 +203,7 @@ def record_explicit_consumable_review(
         "old": previous,
         "new": consumable,
         "previous_provenance": origin.get("kind") if origin else None,
+        **({"catalog_source": catalog_source} if catalog_source is not None else {}),
     })
     updated = conn.execute(text("""
         UPDATE household_articles
@@ -193,10 +219,11 @@ def record_explicit_consumable_review(
         raise ReviewConflict("Artikel is intussen gewijzigd; gehele transactie afgebroken")
     _put_setting(conn, identifier, HISTORY_KEY, history)
     _put_setting(conn, identifier, ORIGIN_KEY, {
-        "kind": EXPLICIT, "actor_id": str(actor_id).strip(), "at": moment,
+        "kind": kind, "actor_id": str(actor_id).strip(), "at": moment,
+        **(catalog_source or {}),
     })
     return {"status": "reviewed", "article_id": identifier,
-            "consumable": consumable, "provenance": EXPLICIT}
+            "consumable": consumable, "provenance": kind}
 
 CLASSIFICATION_ORIGINS = {"automatic_positive", "caller_supplied"}
 
@@ -237,19 +264,26 @@ def record_classification_origin(
 
 
 def fill_unknown_catalog_consumables(conn, *, household_id: str) -> int:
-    """Use the confirmed Catalogus identity and existing food taxonomy.
+    """Classify only unknown owned food articles using one taxonomy authority.
 
-    No legacy False, explicit choice or existing origin is changed.  A food
-    hint on an unrelated receipt name is not an identity or classification.
+    Prefer an active linked Catalogus name; when no Catalogus identity exists,
+    the canonical *household article's own* name may supply a conservative
+    positive food taxonomy match. This is a consumption hint, NEVER a product
+    identity match. A dangling/inactive Catalogus link is not fallback proof.
+    Existing False, explicit choices and any historical provenance are untouched.
+    All writes occur within the caller's single maintenance transaction.
     """
     owner = _require_household_and_actor(household_id)
     rows = conn.execute(text("""
-        SELECT ha.id, gp.name AS product_name
+        SELECT ha.id, ha.naam AS article_name,
+               ha.global_product_id, gp.id AS active_product_id,
+               gp.name AS product_name
         FROM household_articles ha
-        JOIN global_products gp ON gp.id = ha.global_product_id
+        LEFT JOIN global_products gp
+          ON gp.id = ha.global_product_id
+         AND LOWER(COALESCE(gp.status, 'active')) = 'active'
         WHERE ha.household_id = :household_id
           AND COALESCE(ha.status, 'active') = 'active'
-          AND gp.status = 'active'
           AND ha.consumable IS NULL
           AND NOT EXISTS (
               SELECT 1 FROM household_article_settings hs
@@ -261,7 +295,14 @@ def fill_unknown_catalog_consumables(conn, *, household_id: str) -> int:
     """), {"household_id": owner}).mappings().all()
     count = 0
     for row in rows:
-        if infer_food_consumable_from_seed(row.get("product_name")) is not True:
+        if row.get("global_product_id") and not row.get("active_product_id"):
+            # Neither inactive nor dangling product links may be reinterpreted.
+            continue
+        name = (
+            row.get("product_name") if row.get("global_product_id")
+            else row.get("article_name") or row.get("product_name")
+        )
+        if infer_food_consumable_from_seed(name) is not True:
             continue
         article_id = str(row["id"])
         changed = conn.execute(text("""
@@ -277,3 +318,57 @@ def fill_unknown_catalog_consumables(conn, *, household_id: str) -> int:
             )
             count += 1
     return count
+
+
+def apply_confirmed_catalog_consumable(conn, *, household_id: str, article_id: str) -> bool:
+    """13B: apply only an explicit decision for the persisted exact Catalogus link.
+
+    No product/name inference, cross-household fallback or inventory write.
+    The authoritative source remains the versioned central decision. The
+    current household value and its earlier manual origin are retained in
+    the existing review history. A missing decision changes nothing.
+    """
+    owner = _require_household_and_actor(household_id)
+    row = conn.execute(text("""
+        SELECT ha.consumable AS previous_value, gp.id AS product_id,
+               d.version, d.consumable, d.confirmed_by, d.confirmed_at
+        FROM household_articles ha
+        JOIN global_products gp ON gp.id = ha.global_product_id
+          AND LOWER(COALESCE(gp.status, 'active')) = 'active'
+        JOIN global_product_consumable_decisions d ON d.global_product_id = gp.id
+          AND d.version = (SELECT MAX(h.version) FROM global_product_consumable_decisions h
+                           WHERE h.global_product_id = gp.id)
+        WHERE ha.household_id = :household_id AND ha.id = :article_id
+          AND COALESCE(ha.status, 'active') = 'active'
+        FOR UPDATE OF ha
+    """), {"household_id": owner, "article_id": article_id}).mappings().first()
+    if not row:
+        return False
+    result = _record_consumable_review(
+        conn, household_id=owner, article_id=article_id,
+        actor_id=str(row["confirmed_by"]), consumable=bool(row["consumable"]),
+        expected_state=_state(row["previous_value"]),
+        catalog_source={"global_product_id": str(row["product_id"]),
+                        "catalog_version": int(row["version"]),
+                        "catalog_confirmed_at": str(row["confirmed_at"])},
+    )
+    return result["status"] == "reviewed"
+
+
+def sync_confirmed_catalog_consumables(conn, *, household_id: str) -> int:
+    """Reconcile explicitly linked products within one server-selected household."""
+    owner = _require_household_and_actor(household_id)
+    ids = conn.execute(text("""
+        SELECT ha.id
+        FROM household_articles ha
+        JOIN global_products gp ON gp.id = ha.global_product_id
+          AND LOWER(COALESCE(gp.status, 'active')) = 'active'
+        WHERE ha.household_id = :household_id
+          AND COALESCE(ha.status, 'active') = 'active'
+          AND EXISTS (SELECT 1 FROM global_product_consumable_decisions d
+                      WHERE d.global_product_id = gp.id)
+        ORDER BY ha.id
+    """), {"household_id": owner}).scalars().all()
+    return sum(apply_confirmed_catalog_consumable(
+        conn, household_id=owner, article_id=str(article_id),
+    ) for article_id in ids)

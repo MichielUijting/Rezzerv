@@ -17,7 +17,10 @@ from app.services.receipt_historical_import_policy import activate_cutover_for_n
 from app.services.store_onboarding_progress_service import seed_store_onboarding
 
 
-def complete_default_wat_inhuis_onboarding(conn, *, household_id: str, household_name: str):
+def complete_default_wat_inhuis_onboarding(conn, *, household_id: str, household_name: str, user_id: str):
+    user_id = str(user_id or "").strip()
+    if not user_id:
+        raise ValueError("Gebruikersaccount ontbreekt")
     current = resolve_household_onboarding_state(conn, household_id)
     if current.onboarding_status != ONBOARDING_STATUS_NOT_STARTED:
         raise ValueError("Snel starten kan alleen voor een nieuw, nog niet ingericht huishouden")
@@ -43,7 +46,7 @@ def complete_default_wat_inhuis_onboarding(conn, *, household_id: str, household
         household_usage_mode="alone",
     )
     ensure_new_household_repurchase_default(conn, household_id)
-    seed_store_onboarding(conn, household_id)
+    seed_store_onboarding(conn, household_id, user_id=user_id)
     if configuration.receipt_processing_enabled:
         activate_cutover_for_new_onboarding(conn, household_id=household_id)
     return state, configuration

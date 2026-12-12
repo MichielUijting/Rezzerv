@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { readStoredAuthContext } from '../../lib/authSession.js'
 import AppShell from '../../app/AppShell'
 import Card from '../../ui/Card'
 import Button from '../../ui/Button'
@@ -13,6 +14,7 @@ import {
   LIDL_WEB_ORIGIN,
   buildLidlWebBookmarklet,
   buildLidlWebPageScript,
+  awaitLidlDurableAck,
 } from './lidlWebReceiptBridge.js'
 import {
   JUMBO_BOOKMARKLET_VERSION,
@@ -23,7 +25,7 @@ import {
 import { buildUniversalRetailerBookmarklet, mobileBookmarkletSetupKeys, hasMobileBookmarkletSetup, copyRetailerBookmarklet } from './universalRetailerBookmarklet.js'
 import { JUMBO_WEB_ORIGIN, buildJumboImportEnvelope } from './jumboReceiptImport.js'
 import { jumboDateWindow, stageJumboBatch } from './jumboReceiptBatch.js'
-import { snapshotJumboImportContext, jumboImportContextHeaders, verifyJumboImportContext } from './jumboImportContext.js'
+import { snapshotJumboImportContext, jumboImportContextMatches, verifyJumboImportContext, verifyRetailerQueueContext } from './jumboImportContext.js'
 import { nativeJumboShell, startNativeJumboTransport } from './nativeJumboTransport.js'
 import { startNativeLidlTransport } from './nativeLidlTransport.js'
 import { openNativeAhLogin, validNativeAhLoginUrl } from './nativeAhTransport.js'
@@ -35,7 +37,7 @@ import ImportProgress from './ImportProgress.jsx'
 import StoreOnboardingSelection from '../onboarding/StoreOnboardingSelection.jsx'
 import {
   fetchStoreOnboardingProgress, saveStoreOnboardingSelection,
-  saveStoreOnboardingResult, nextStoreForOnboarding, skipStoreForOnboarding, awaitPersonalHistoryCompletion, findResumablePersonalHistory,
+  saveStoreOnboardingResult, nextStoreForOnboarding, skipStoreForOnboarding, awaitPersonalHistoryCompletion, findResumablePersonalHistory, confirmStoreOnboardingOnce, AutoImportPausedError, awaitHistoricalStockConfirmation,
 } from '../onboarding/onboardingStoreConnections.js'
 import HistoricalImportProgress from './HistoricalImportProgress.jsx'
 import AhImportOutcome, { AH_REASON_LABELS, AH_SOURCE_DIAGNOSTIC_LABELS } from './AhImportOutcome.jsx'
@@ -54,6 +56,8 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
   const [activeProvider, setActiveProvider] = useState('')
   const expectedLidlWindowRef = useRef(null)
   const expectedJumboWindowRef = useRef(null)
+  const jumboBrowserLaunchRef = useRef(null)
+  const lidlBrowserLaunchRef = useRef(null)
   const nativeJumboTransportRef = useRef(null)
   const nativeLidlTransportRef = useRef(null)
   const [nativeJumbo, setNativeJumbo] = useState(() => Boolean(nativeJumboShell()))
@@ -64,7 +68,11 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
     return () => window.removeEventListener('inhuis-native-shell-ready', refresh)
   }, [])
   const jumboAutomaticRunRef = useRef(null)
-  const [storeOnboarding, setStoreOnboarding] = useState(null)
+  const [storeOnboarding, setStoreOnboardingState] = useState(null)
+  // Long-lived browser handlers retain their run and ACK state. Read the latest
+  // server-confirmed onboarding state, not the render that installed a listener.
+  const storeOnboardingRef = useRef(null)
+  const onboardingConfirmationsRef = useRef(new Map())
   const [pendingStoreSelection, setPendingStoreSelection] = useState(null)
   const [storeOnboardingBusy, setStoreOnboardingBusy] = useState(false)
   const [personalImportWaiting, setPersonalImportWaiting] = useState(false)
@@ -152,15 +160,8 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       return false
     }
   }, [jumboFrom, jumboTo])
-  const jumboPocBookmarklet = useMemo(
-    () => jumboPeriodValid
-      ? buildJumboPocBookmarklet(window.location.origin + window.location.pathname, { from_date: jumboFrom, to_date: jumboTo })
-      : '',
-    [jumboFrom, jumboTo, jumboPeriodValid],
-  )
-
-  // Permanent across periods, dates and both entry routes. Desktop retains
-  // its existing date-specific Jumbo bookmarklet and drag-to-favorites flow.
+  // One bound browser handshake on every platform; desktop retains its
+  // chosen date range and explicit preview/confirmation.
   const universalBookmarklet = useMemo(
     () => buildUniversalRetailerBookmarklet(window.location.origin, lidlBookmarklet),
     [lidlBookmarklet],
@@ -199,7 +200,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
               type="button"
               variant={activeProvider === row.providerCode ? 'secondary' : 'primary'}
               data-testid={`receipt-connection-action-${row.providerCode}`}
-              disabled={isLoading}
+              disabled={isLoading || personalImportWaiting}
               onClick={() => handleReceiptConnectionAction(row)}
             >
               {row.actionLabel}
@@ -222,7 +223,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         </span>
       ),
     },
-  ], [activeProvider, isLoading, isMobileViewport])
+  ], [activeProvider, isLoading, isMobileViewport, personalImportWaiting])
 
   const storeConnectionColumns = useMemo(() => [
     {
@@ -344,9 +345,48 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
     }
   }
 
-  async function markOnboardingStoreResult(provider, result, queueId = null, runId = null, beforeAdvance = null) {
-    if (!onboardingMode) return
+  function setStoreOnboarding(next) {
+    const value = typeof next === 'function' ? next(storeOnboardingRef.current) : next
+    storeOnboardingRef.current = value
+    setStoreOnboardingState(value)
+  }
+
+  async function currentStoreOnboarding() {
+    if (!storeOnboardingRef.current) {
+      const progress = await fetchStoreOnboardingProgress()
+      setStoreOnboarding(previous => previous ?? progress)
+    }
+    const current = storeOnboardingRef.current
+    if (current?.available !== true || !Array.isArray(current.selected) || !current.results) {
+      throw new Error('De actuele winkelonboarding kon niet worden gecontroleerd.')
+    }
+    return current
+  }
+
+  function pauseStoreOnboarding() {
+    // The selection and acknowledged run remain durable. A retry rereads the
+    // platform flag and resumes that exact run, never an implicit opt-out.
+    setStoreOnboarding(previous => previous && { ...previous, auto_import_enabled: false })
+    setActiveProvider('')
+    setSetupHelpStore('')
+  }
+
+  function markOnboardingStoreResult(provider, result, queueId = null, runId = null, beforeAdvance = null) {
+    if (!onboardingMode) return Promise.resolve(false)
+    const confirm = () => persistOnboardingStoreResult(provider, result, queueId, runId, beforeAdvance)
+    if (!['success', 'empty'].includes(result)) return confirm()
+    return confirmStoreOnboardingOnce(onboardingConfirmationsRef.current, provider, runId, confirm)
+  }
+
+  async function persistOnboardingStoreResult(provider, result, queueId, runId, beforeAdvance) {
+    let waitingForPersonalConfirmation = false
     try {
+      const expectedContext = snapshotJumboImportContext(readStoredAuthContext())
+      const current = await currentStoreOnboarding()
+      if (['success', 'empty'].includes(current?.results?.[provider])) {
+        // A late duplicate must neither overwrite confirmed success nor navigate twice.
+        return true
+      }
       // Only a household-bound import-run confirmation or AH credential finishes a store.
       if (provider === 'ah' && result === 'success') {
         setActiveProvider('ah')
@@ -355,16 +395,21 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         const synced = await syncAhReceipts()
         if (synced === null || synced === undefined) return false
         if (!synced) result = 'failed'
+        else resumedPersonalRunRef.current.add('ah:confirmed')
       }
-      if (storeOnboarding?.personal && ['jumbo', 'lidl'].includes(provider) &&
+      if (current?.personal === true && ['jumbo', 'lidl'].includes(provider) &&
           ['success', 'empty'].includes(result)) {
-        // Only a completed current personal queue may advance to the next retailer.
+        // Keep the entire poll-and-confirm sequence busy, including the final POST.
+        waitingForPersonalConfirmation = true
+        resumedPersonalRunRef.current.add(provider + ':' + runId)
         setPersonalImportWaiting(true)
         setActiveProvider(provider)
         const showProgress = progress => {
           const values = { processed: progress.processed, total: progress.total }
-          const message = progress.processed + ' van ' + progress.total +
-            ' bonnen verwerkt in Kassa. De volgende winkel start na afronding.'
+          const message = progress.maintenance_paused && !progress.queue_completed
+            ? 'De bonverwerking is tijdelijk gepauzeerd wegens onderhoud. De ontvangen bonnen blijven bewaard.'
+            : progress.processed + ' van ' + progress.total +
+              ' bonnen verwerkt in Kassa. De volgende winkel start na afronding.'
           if (provider === 'jumbo') {
             setJumboPhase('importing')
             setJumboProgress(values)
@@ -375,21 +420,52 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
             setLidlWebProgress(message)
           }
         }
-        try {
-          const progress = await awaitPersonalHistoryCompletion(provider, runId, { onProgress: showProgress })
-          queueId = progress.queue_id
-          if (provider === 'jumbo') setJumboPhase('completed')
-          else setLidlPhase('completed')
-        } finally {
-          setPersonalImportWaiting(false)
-        }
+        const progress = await awaitPersonalHistoryCompletion(provider, runId, {
+          onProgress: showProgress,
+          canContinue: () => lidlImportPageMountedRef.current &&
+            jumboImportContextMatches(expectedContext, readStoredAuthContext()),
+        })
+        queueId = progress.queue_id
       }
-      const confirmed = await saveStoreOnboardingResult(provider, result, queueId, runId)
-      if (beforeAdvance) {
-        if (confirmed.results?.[provider] !== result) throw new Error('Het winkelresultaat is niet bevestigd.')
-        beforeAdvance()
+      if (!lidlImportPageMountedRef.current) return false
+      const confirmed = await awaitHistoricalStockConfirmation(
+        () => saveStoreOnboardingResult(provider, result, queueId, runId), {
+          canContinue: () => lidlImportPageMountedRef.current &&
+            jumboImportContextMatches(expectedContext, readStoredAuthContext()),
+          onWaiting: status => {
+            waitingForPersonalConfirmation = true
+            setPersonalImportWaiting(true)
+            setActiveProvider(provider)
+            const message = status === 'maintenance_paused'
+              ? 'De voorraadverwerking is tijdelijk gepauzeerd wegens onderhoud.'
+              : 'Bonnen ontvangen. Inhuis verwerkt en controleert de beginvoorraad…'
+            if (provider === 'lidl') {
+              setLidlPhase('importing')
+              setLidlTransferProgress(null)
+              setLidlWebProgress(message)
+            } else if (provider === 'jumbo') {
+              setJumboPhase('importing')
+              setJumboProgress(null)
+              setJumboPocProgress(message)
+            } else if (provider === 'ah') {
+              setAhPhase('importing')
+              setAhProgress(null)
+              setAhSyncProgress(message)
+            }
+          },
+        },
+      )
+      if (!lidlImportPageMountedRef.current) return false
+      if (['success', 'empty'].includes(result) && confirmed.results?.[provider] !== result) {
+        throw new Error('Het winkelresultaat is niet bevestigd.')
       }
       setStoreOnboarding(confirmed)
+      if (waitingForPersonalConfirmation) {
+        if (provider === 'jumbo') setJumboPhase('completed')
+        else if (provider === 'lidl') setLidlPhase('completed')
+        else if (provider === 'ah') setAhPhase('completed')
+      }
+      if (beforeAdvance) beforeAdvance()
       setPendingStoreSelection(null)
       const next = nextStoreForOnboarding(confirmed.selected, confirmed.results, provider)
       if (next) {
@@ -398,19 +474,28 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         launchConfirmedOnboardingStore(confirmed)
       } else {
         setActiveProvider('')
-        if (confirmed.selected.every(code => ['success', 'empty'].includes(confirmed.results[code]))) {
+        if (confirmed.selected.every(code => ['success', 'empty'].includes(confirmed.results[code])) &&
+            (confirmed.personal !== true || confirmed.pending === false)) {
           onFinish?.()
         }
         // Failed retailers stay visible: explicit Retry or Dashboard, no loop.
       }
       return true
     } catch (err) {
+      if (err instanceof AutoImportPausedError) {
+        if (lidlImportPageMountedRef.current) pauseStoreOnboarding()
+        return false
+      }
       setActiveProvider('')
-      showFeedback({
-        variant: 'error', title: 'Winkelonboarding',
-        message: normalizeErrorMessage(err?.message) || 'Het winkelresultaat kon niet worden bevestigd.',
-      })
+      if (lidlImportPageMountedRef.current) {
+        showFeedback({
+          variant: 'error', title: 'Winkelonboarding',
+          message: normalizeErrorMessage(err?.message) || 'Het winkelresultaat kon niet worden bevestigd.',
+        })
+      }
       return false
+    } finally {
+      if (waitingForPersonalConfirmation) setPersonalImportWaiting(false)
     }
   }
 
@@ -419,10 +504,20 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
   // Never create another retailer run or reopen the shop just to wait for Kassa.
   useEffect(() => {
     if (!onboardingMode || !storeOnboarding?.personal || !storeOnboarding.pending ||
-        activeProvider || personalImportWaiting || storeOnboardingBusy) return undefined
+        activeProvider || personalImportWaiting || storeOnboardingBusy || isLoading || ahBusy) return undefined
     let cancelled = false
     async function resumeConfirmedHistory() {
       try {
+        // A confirmed personal AH history can resume the same final check
+        // after a page interruption without another login or receipt import.
+        if (storeOnboarding.selected.includes('ah') &&
+            !['success', 'empty'].includes(storeOnboarding.results?.ah) &&
+            ahConnection?.full_history_confirmed === true &&
+            !resumedPersonalRunRef.current.has('ah:confirmed')) {
+          resumedPersonalRunRef.current.add('ah:confirmed')
+          await markOnboardingStoreResult('ah', 'success')
+          return
+        }
         const saved = await findResumablePersonalHistory(storeOnboarding, {
           skipped: resumedPersonalRunRef.current,
         })
@@ -437,7 +532,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
     }
     void resumeConfirmedHistory()
     return () => { cancelled = true }
-  }, [onboardingMode, storeOnboarding, activeProvider, personalImportWaiting, storeOnboardingBusy])
+  }, [onboardingMode, storeOnboarding, activeProvider, personalImportWaiting, storeOnboardingBusy, isLoading, ahBusy, ahConnection?.full_history_confirmed])
 
   // Checkbox clicks never call the backend, open a browser or navigate.
   function chooseOnboardingStore(provider, checked) {
@@ -454,7 +549,12 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
     if (!onboardingMode || !storeOnboarding?.available || storeOnboardingBusy) return
     setStoreOnboardingBusy(true)
     try {
-      const confirmed = await saveStoreOnboardingSelection(skipStoreForOnboarding(storeOnboarding.selected, provider))
+      const expectedContext = snapshotJumboImportContext(readStoredAuthContext())
+      const confirmed = await awaitHistoricalStockConfirmation(
+        () => saveStoreOnboardingSelection(skipStoreForOnboarding(storeOnboarding.selected, provider)),
+        { canContinue: () => lidlImportPageMountedRef.current &&
+            jumboImportContextMatches(expectedContext, readStoredAuthContext()) },
+      )
       setStoreOnboarding(confirmed)
       setSetupHelpStore('')
       const next = nextStoreForOnboarding(confirmed.selected, confirmed.results, provider)
@@ -463,7 +563,8 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         launchConfirmedOnboardingStore(confirmed)
       } else {
         setActiveProvider('')
-        if (confirmed.selected.every(code => ['success', 'empty'].includes(confirmed.results[code]))) {
+        if (confirmed.selected.every(code => ['success', 'empty'].includes(confirmed.results[code])) &&
+            (confirmed.personal !== true || confirmed.pending === false)) {
           onFinish?.()
         }
       }
@@ -505,6 +606,10 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       confirmed.selected, confirmed.results, lastStoreAttemptRef.current, true,
     )
     if (!code) return
+    if (confirmed.auto_import_enabled === false) {
+      pauseStoreOnboarding()
+      return
+    }
     lastStoreAttemptRef.current = code
     if (code === 'ah') {
       if (ahConnection?.connected === true) {
@@ -598,9 +703,13 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       expectedJumboWindowRef.current = transport
       return true
     }
-    if (!mobileRetailer && !onboardingMode) {
-      window.location.assign(JUMBO_ORDERS_URL)
-      return true
+    let expectedContext, manualPeriod
+    try {
+      expectedContext = snapshotJumboImportContext(readStoredAuthContext())
+      manualPeriod = !mobileRetailer && !onboardingMode ? jumboDateWindow(jumboFrom, jumboTo) : null
+    } catch (error) {
+      showFeedback({ variant: 'error', title: 'Jumbo openen', message: normalizeErrorMessage(error?.message) })
+      return false
     }
     let tab = null
     try { tab = window.open('about:blank', '_blank') } catch { /* blocked */ }
@@ -612,6 +721,8 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       return false
     }
     expectedJumboWindowRef.current = tab
+    jumboBrowserLaunchRef.current = { window: tab, expectedContext, manualPeriod }
+    jumboAutomaticRunRef.current = null
     try {
       if (tab.document?.body) {
         tab.document.title = 'Inhuis - Jumbo'
@@ -621,6 +732,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       return true
     } catch {
       expectedJumboWindowRef.current = null
+      jumboBrowserLaunchRef.current = null
       try { tab.close() } catch { /* noop */ }
       showFeedback({ variant: 'error', title: 'Jumbo openen', message: 'Jumbo kon niet veilig worden geopend.' })
       return false
@@ -639,7 +751,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       return
     }
 
-    // Lidl's browser favorite reads the household-scoped, confirmed window.
+    // Lidl uses the signed-in member's confirmed import window.
     // Save changed dates before visiting Lidl; never run with a stale period.
     const needsSave = !onboardingMode && !mobileRetailer && lidlPeriodUnsaved
     if (needsSave && !lidlWindow.can_manage) {
@@ -647,7 +759,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       showFeedback({
         variant: 'error',
         title: 'Lidl openen',
-        message: 'De gekozen periode kan niet worden opgeslagen. Vraag de beheerder van je huishouden om de Lidl-periode in te stellen.',
+        message: 'De persoonlijke Lidl-periode kan niet worden opgeslagen.',
       })
       return
     }
@@ -671,6 +783,15 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
     // otherwise be blocked by Firefox/other browser popup protection.
     // The fresh window retains its opener reference for Lidl's existing postMessage
     // contract; it navigates to Lidl only AFTER confirmed persistence.
+    let expectedContext, manualPeriod
+    try {
+      expectedContext = snapshotJumboImportContext(readStoredAuthContext())
+      manualPeriod = !onboardingMode && !mobileRetailer
+        ? jumboDateWindow(lidlFrom, lidlTo || lidlWindow.to_date) : null
+    } catch (error) {
+      showFeedback({ variant: 'error', title: 'Lidl openen', message: normalizeErrorMessage(error?.message) })
+      return false
+    }
     let lidlTab
     try {
       lidlTab = window.open('about:blank', '_blank')
@@ -695,9 +816,10 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         lidlTab.document.title = 'Inhuis - Lidl'
         lidlTab.document.body.textContent = 'Inhuis bereidt Lidl voor…'
       }
+      const boundHeaders = await verifyJumboImportContext(expectedContext, () => fetchJson('/api/session'))
       if (needsSave) {
         const data = await fetchJson('/api/receipts/retailers/lidl/import-window', {
-          method: 'PUT',
+          method: 'PUT', headers: boundHeaders,
           body: JSON.stringify({
             from_date: lidlFrom,
             to_date: lidlTo || null,
@@ -717,7 +839,9 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       if (lidlTab.closed) {
         throw new Error('Het Lidl-tabblad is gesloten voordat de periode gereed was.')
       }
+      await verifyJumboImportContext(expectedContext, () => fetchJson('/api/session'))
       expectedLidlWindowRef.current = lidlTab
+      lidlBrowserLaunchRef.current = { window: lidlTab, expectedContext, manualPeriod }
       lidlTab.location.replace(LIDL_HISTORY_URL)
       return true
     } catch (err) {
@@ -860,40 +984,44 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
           storeOnboarding?.results?.jumbo === 'success')) return
       const sourceWindow = event.source
       try {
-        const expectedContext = snapshotJumboImportContext(await fetchJson('/api/session'))
-        if (sourceWindow === nativeJumboTransportRef.current &&
-            (!sourceWindow?.expectedContext ||
-             expectedContext.userId !== sourceWindow.expectedContext.userId ||
-             expectedContext.householdId !== sourceWindow.expectedContext.householdId)) {
-          throw new Error('De actieve Inhuis-gebruiker of het huishouden is gewijzigd.')
+        const nativeSource = sourceWindow === nativeJumboTransportRef.current
+        const launch = jumboBrowserLaunchRef.current
+        const expectedContext = nativeSource ? sourceWindow.expectedContext
+          : launch?.window === sourceWindow ? launch.expectedContext : null
+        const headers = await verifyJumboImportContext(expectedContext, () => fetchJson('/api/session'))
+        const manualPeriod = nativeSource ? null : launch?.manualPeriod
+        let reserved = null
+        let period = manualPeriod
+        if (!manualPeriod) {
+          const response = await fetchJson('/api/receipts/retailers/last-updated')
+          if (cancelled || expectedJumboWindowRef.current !== sourceWindow) return
+          if (!response?.dates || typeof response.dates !== 'object' ||
+              !Object.prototype.hasOwnProperty.call(response.dates, 'jumbo')) {
+            throw new Error('Jumbo-importperiode ontbreekt.')
+          }
+          const baseline = currentJumboImportPeriod(response.dates.jumbo)
+          reserved = await fetchJson('/api/receipts/retailers/jumbo/history/begin', {
+            method: 'POST', headers, body: JSON.stringify({}),
+          })
+          if (cancelled || expectedJumboWindowRef.current !== sourceWindow) return
+          period = jumboDateWindow(reserved?.from_date, reserved?.to_date)
+          if (!/^[0-9a-f-]{36}$/.test(String(reserved?.run_id || '')) ||
+              period.from_date > baseline.from_date || period.to_date !== baseline.to_date) {
+            throw new Error('Jumbo-herstelperiode kon niet veilig worden vastgelegd.')
+          }
         }
-        const response = await fetchJson('/api/receipts/retailers/last-updated')
         if (cancelled || expectedJumboWindowRef.current !== sourceWindow) return
-        if (!response?.dates || typeof response.dates !== 'object' ||
-            !Object.prototype.hasOwnProperty.call(response.dates, 'jumbo')) {
-          throw new Error('Jumbo-importperiode ontbreekt.')
-        }
-        const baseline = currentJumboImportPeriod(response.dates.jumbo)
-        const reserved = await fetchJson('/api/receipts/retailers/jumbo/history/begin', {
-          method: 'POST', headers: jumboImportContextHeaders(expectedContext), body: JSON.stringify({}),
-        })
-        if (cancelled || expectedJumboWindowRef.current !== sourceWindow) return
-        const period = jumboDateWindow(reserved?.from_date, reserved?.to_date)
-        if (!/^[0-9a-f-]{36}$/.test(String(reserved?.run_id || '')) ||
-            period.from_date > baseline.from_date || period.to_date !== baseline.to_date) {
-          throw new Error('Jumbo-herstelperiode kon niet veilig worden vastgelegd.')
-        }
         // Only this trusted, already opened Jumbo tab receives the script.
         // The import service retains an older unfinished start even if newer receipts
         // have meanwhile appeared in Kassa.
         const script = decodeURIComponent(buildJumboPocBookmarklet(
           window.location.origin + window.location.pathname, period,
-          { automatic: true, nativeBridge: sourceWindow === nativeJumboTransportRef.current,
+          { automatic: !manualPeriod, manualBridge: Boolean(manualPeriod), nativeBridge: nativeSource,
             requestId: data.request_id, inhuisOrigin: window.location.origin },
         ).slice('javascript:'.length))
         jumboAutomaticRunRef.current = {
-          requestId: data.request_id, runId: reserved.run_id, source: sourceWindow,
-          expectedContext,
+          requestId: data.request_id, runId: reserved?.run_id, source: sourceWindow,
+          expectedContext, manual: Boolean(manualPeriod), previewReceived: false,
           period, queued: [], seen: new Set(), index: 0, received: 0,
           busy: false, failed: false, complete: false,
         }
@@ -940,7 +1068,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       if (event.origin !== JUMBO_WEB_ORIGIN ||
           event.source !== expectedJumboWindowRef.current || activeProvider !== 'jumbo') return
       const data = event.data
-      if (!data || !['inhuis:jumbo-batch', 'inhuis:jumbo-complete', 'inhuis:jumbo-error'].includes(data.type)) return
+      if (!data || !['inhuis:jumbo-batch', 'inhuis:jumbo-complete', 'inhuis:jumbo-error', 'inhuis:jumbo-preview'].includes(data.type)) return
       const run = jumboAutomaticRunRef.current
       if (!run || run.source !== event.source || run.requestId !== data.request_id ||
           data.version !== JUMBO_BOOKMARKLET_VERSION || data.source_origin !== JUMBO_WEB_ORIGIN ||
@@ -953,6 +1081,34 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         if (onboardingMode) await markOnboardingStoreResult('jumbo', 'failed')
         showFeedback({ variant: 'error', title: 'Jumbo-historie onvolledig', message })
       }
+      if (run.manual) {
+        if (data.type !== 'inhuis:jumbo-preview' || run.previewReceived) return
+        try {
+          await verifyJumboImportContext(run.expectedContext, () => fetchJson('/api/session'))
+          if (jumboAutomaticRunRef.current !== run || expectedJumboWindowRef.current !== event.source) return
+          if (!data.ok) throw new Error(String(data.error || 'Jumbo-bonnen ophalen is mislukt.'))
+          if (data.date_range?.from_date !== run.period.from_date ||
+              data.date_range?.to_date !== run.period.to_date ||
+              !Array.isArray(data.details) || data.details.length > 10) {
+            throw new Error('Jumbo-resultaat wijkt af van de gekozen periode.')
+          }
+          run.previewReceived = true
+          setJumboImportCandidate(data.details.length ? data : null)
+          setJumboPhase('validating')
+          setJumboProgress(null)
+          setJumboPocResult({ totalResults: Number(data.total_results || 0),
+            selectedCount: data.details.length, details: data.details })
+          setJumboPocProgress(data.details.length
+            ? data.details.length + ' Jumbo-bon(nen) opgehaald. Controleer de gegevens hieronder.'
+            : 'Geen kassabonnen in de gekozen periode gevonden.')
+          showFeedback({ variant: 'success', title: 'Jumbo-bonnen opgehaald',
+            message: data.details.length ? 'Controleer de bonnen en bevestig de import.' : 'Geen bonnen in deze periode gevonden.' })
+        } catch (error) {
+          await fail(normalizeErrorMessage(error?.message))
+        }
+        return
+      }
+      if (data.type === 'inhuis:jumbo-preview') return
       if (data.type === 'inhuis:jumbo-error') {
         await fail(String(data.error || 'Jumbo-historie kon niet volledig worden gelezen.'))
         return
@@ -975,7 +1131,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
             throw new Error('Jumbo leverde hetzelfde bonnummer in meerdere deelperioden.')
           }
           run.busy = true
-          const boundHeaders = await verifyJumboImportContext(run.expectedContext, () => fetchJson('/api/session'))
+          const boundHeaders = await verifyRetailerQueueContext(run.expectedContext, run.runId, () => fetchJson('/api/session'))
           const queue = await stageJumboBatch(
             { ok: true, version: JUMBO_BOOKMARKLET_VERSION,
               source_origin: JUMBO_WEB_ORIGIN, details: data.details },
@@ -1036,9 +1192,9 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
           if (onboardingMode) {
             await markOnboardingStoreResult('jumbo', run.queued.length ? 'success' : 'empty',
               run.queued[0] || null, run.runId)
+            return
           }
-          await refreshHistoricalProgress()
-          showFeedback({ variant: 'success', title: 'Jumbo-historie ontvangen', message })
+          await confirmRegularHistory('jumbo', run.runId, run.expectedContext)
         } catch (error) {
           await fail(normalizeErrorMessage(error?.message) || 'Jumbo-import kon niet veilig worden afgerond.')
         }
@@ -1068,7 +1224,10 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       if (!data || typeof data !== 'object') return
 
       if (data.type === 'inhuis:lidl-handshake') {
-        if ((onboardingMode || nativeJumboShell()) && (!expectedLidlWindowRef.current || event.source !== expectedLidlWindowRef.current)) return
+        if (!expectedLidlWindowRef.current || event.source !== expectedLidlWindowRef.current) return
+        if (lidlOnboardingRun?.completing && event.source === lidlSourceWindow) return
+        lidlOnboardingRun = null
+        lidlSourceWindow = null
         lidlOnboardingQueueIdRef.current = null
         setSetupHelpStore('')
         setActiveProvider('lidl')
@@ -1094,30 +1253,21 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         setLidlWebProgress('Lidl is verbonden met deze Inhuis-sessie. Bonnen worden voorbereid…')
         try {
           const nativeLidlSource = event.source === nativeLidlTransportRef.current
-          const nativeExpected = nativeLidlSource ? event.source.expectedContext : null
-          const boundHeaders = nativeExpected
-            ? await verifyJumboImportContext(nativeExpected, () => fetchJson('/api/session'))
-            : undefined
-          // A personal retailer identity remains personal even after promotion or
-          // custom manage permission. Let the server decide the import scope,
-          // never infer it from stale role flags or settings permissions.
-          const personalHistoryRun = onboardingMode || nativeLidlSource ||
-            (await fetchJson('/api/receipts/retailers/lidl/import-window')).personal_import === true
-          const period = personalHistoryRun
-            ? await fetchJson('/api/receipts/retailers/lidl/history/begin', {
-              method: 'POST', headers: boundHeaders, body: JSON.stringify({}),
-            })
-            : await fetchJson('/api/receipts/retailers/lidl/import-window' +
-              (mobileRetailer ? '?automatic=true' : ''))
-          if (cancelled || lidlSourceWindow !== event.source) return
-          if (personalHistoryRun) {
-            if (!/^[0-9a-f-]{36}$/.test(String(period?.run_id || '')) ||
-                !/^20\d{2}-\d{2}-\d{2}$/.test(period?.from_date || '') ||
-                !/^20\d{2}-\d{2}-\d{2}$/.test(period?.to_date || '')) {
-              throw new Error('Lidl-importperiode kon niet veilig worden vastgelegd.')
-            }
-            lidlOnboardingRun = { id: period.run_id, period, queueIds: [], nativeExpected }
+          const launch = lidlBrowserLaunchRef.current
+          const expectedContext = nativeLidlSource ? event.source.expectedContext
+            : launch?.window === event.source ? launch.expectedContext : null
+          const boundHeaders = await verifyJumboImportContext(expectedContext, () => fetchJson('/api/session'))
+          const period = await fetchJson('/api/receipts/retailers/lidl/history/begin', {
+            method: 'POST', headers: boundHeaders,
+            body: JSON.stringify(nativeLidlSource ? {} : launch?.manualPeriod || {}),
+          })
+          if (cancelled || lidlSourceWindow !== event.source || expectedLidlWindowRef.current !== event.source) return
+          if (!/^[0-9a-f-]{36}$/.test(String(period?.run_id || '')) ||
+              !/^20\d{2}-\d{2}-\d{2}$/.test(period?.from_date || '') ||
+              !/^20\d{2}-\d{2}-\d{2}$/.test(period?.to_date || '')) {
+            throw new Error('Lidl-importperiode kon niet veilig worden vastgelegd.')
           }
+          lidlOnboardingRun = { id: period.run_id, period, queueIds: [], expectedContext }
           setLidlWindow(period)
           setLidlWebProgress('Lidl-bonnen zoeken van ' + period.from_date + ' tot ' + period.to_date + '…')
           event.source?.postMessage({
@@ -1134,24 +1284,57 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         return
       }
 
-      if (!lidlSourceWindow || event.source !== lidlSourceWindow) return
+      if (!lidlSourceWindow || event.source !== lidlSourceWindow || event.source !== expectedLidlWindowRef.current) return
+      // The terminal scan message owns the remainder of this run. Late relay
+      // messages must not restart progress, enqueue receipts or publish errors.
+      if (lidlOnboardingRun?.completing) return
 
       if (data.type === 'inhuis:lidl-progress' && data.stage === 'known-receipt-check') {
         if (!lidlOnboardingRun || event.source !== nativeLidlTransportRef.current) return
         const receiptId = String(data.receipt_id || '')
         if (!/^\d{8,40}$/.test(receiptId)) return
-        const known = lidlOnboardingRun.period.known_receipts || {}
+        const receiptRun = lidlOnboardingRun
+        const known = receiptRun.period.known_receipts || {}
         const queueId = Object.hasOwn(known, receiptId) ? known[receiptId] : null
-        const reusable = typeof queueId === 'string' && /^[0-9a-f-]{36}$/i.test(queueId) &&
-          !lidlOnboardingRun.queueIds.includes(queueId)
-        if (reusable) {
-          lidlOnboardingRun.queueIds.push(queueId)
-          lidlOnboardingQueueIdRef.current = queueId
-          lidlCounts.queued += 1
-          setLidlCountsView({ ...lidlCounts })
+        let reusable = false
+        try {
+          if (typeof queueId === 'string' && /^[0-9a-f-]{36}$/i.test(queueId) &&
+              !receiptRun.queueIds.includes(queueId)) {
+            const headers = await verifyRetailerQueueContext(receiptRun.expectedContext, receiptRun.id, async () => readStoredAuthContext())
+            if (cancelled || lidlOnboardingRun !== receiptRun || expectedLidlWindowRef.current !== event.source) return
+            const body = JSON.stringify({ run_id: receiptRun.id, receipt_id: receiptId, queue_id: queueId })
+            const result = await awaitLidlDurableAck(
+              () => fetchJson('/api/receipts/retailers/lidl/history/known-receipt', {
+                method: 'POST', headers, body,
+              }),
+              async signal => {
+                if (cancelled || lidlOnboardingRun !== receiptRun || expectedLidlWindowRef.current !== event.source) return null
+                const proof = await fetchJson('/api/receipts/retailers/lidl/history/receipt-ack', {
+                  method: 'POST', headers, body, signal,
+                })
+                return proof?.item?.queue_id === queueId ? { known: true, queue_id: queueId } : null
+              },
+              { onWaiting: () => setLidlWebProgress('Inhuis controleert of de Lidl-bon veilig is ontvangen…') },
+            )
+            if (cancelled || lidlOnboardingRun !== receiptRun || expectedLidlWindowRef.current !== event.source) return
+            if (result?.known === true && result.queue_id === queueId) {
+              receiptRun.queueIds.push(queueId)
+              lidlOnboardingQueueIdRef.current = queueId
+              lidlCounts.queued += 1
+              setLidlCountsView({ ...lidlCounts })
+              reusable = true
+            } else if (result?.known !== false || result.queue_id !== null) {
+              throw new Error('Eerder ontvangen Lidl-bon kon niet betrouwbaar worden bevestigd.')
+            }
+          }
+          event.source.postMessage({ type: 'inhuis:lidl-ack', receipt_id: receiptId,
+            ok: true, known: reusable }, LIDL_WEB_ORIGIN)
+        } catch (err) {
+          if (cancelled || lidlOnboardingRun !== receiptRun || expectedLidlWindowRef.current !== event.source) return
+          const message = normalizeErrorMessage(err?.message) || 'Eerder ontvangen Lidl-bon kon niet worden bevestigd.'
+          event.source.postMessage({ type: 'inhuis:lidl-ack', receipt_id: receiptId,
+            ok: false, error: message }, LIDL_WEB_ORIGIN)
         }
-        event.source.postMessage({ type: 'inhuis:lidl-ack', receipt_id: receiptId,
-          ok: true, known: Boolean(reusable) }, LIDL_WEB_ORIGIN)
         return
       }
 
@@ -1184,19 +1367,35 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
           return
         }
 
+        const receiptRun = lidlOnboardingRun
         try {
-          const boundHeaders = lidlOnboardingRun?.nativeExpected
-            ? await verifyJumboImportContext(lidlOnboardingRun.nativeExpected, () => fetchJson('/api/session'))
-            : undefined
-          const result = await fetchJson('/api/receipts/retailers/import-queue', {
-            method: 'POST', headers: boundHeaders,
-            body: JSON.stringify([{
-              schema_version: '1.0',
-              provider: 'lidl',
-              external_receipt_id: receiptId,
-              receipt,
-            }]),
-          })
+          // Local context rejects an already changed session without an extra
+          // round trip. The staging endpoint still authenticates the live
+          // session and locks the exact personal run for every receipt.
+          if (!receiptRun) throw new Error('Lidl-import is niet meer aan een persoonlijke sessie gekoppeld.')
+          const boundHeaders = await verifyRetailerQueueContext(receiptRun.expectedContext, receiptRun.id, async () => readStoredAuthContext())
+          if (cancelled || lidlOnboardingRun !== receiptRun || expectedLidlWindowRef.current !== event.source) return
+          const envelope = {
+            schema_version: '1.0',
+            provider: 'lidl',
+            external_receipt_id: receiptId,
+            receipt,
+          }
+          const result = await awaitLidlDurableAck(
+            () => fetchJson('/api/receipts/retailers/import-queue', {
+              method: 'POST', headers: boundHeaders, body: JSON.stringify([envelope]),
+            }),
+            async signal => {
+              if (cancelled || lidlOnboardingRun !== receiptRun || expectedLidlWindowRef.current !== event.source) return null
+              const proof = await fetchJson('/api/receipts/retailers/lidl/history/receipt-ack', {
+                method: 'POST', headers: boundHeaders, signal,
+                body: JSON.stringify({ run_id: receiptRun.id, receipt_id: receiptId, envelope }),
+              })
+              return proof?.item ? { received: 1, items: [proof.item], import_completed: false } : null
+            },
+            { onWaiting: () => setLidlWebProgress('Inhuis controleert of de Lidl-bon veilig is ontvangen…') },
+          )
+          if (cancelled || lidlOnboardingRun !== receiptRun || expectedLidlWindowRef.current !== event.source) return
           if (result?.received !== 1 || result?.import_completed !== false ||
               result?.items?.length !== 1 || !result.items[0]?.queue_id ||
               !['pending', 'processing', 'completed', 'review_required'].includes(result.items[0]?.status)) {
@@ -1215,9 +1414,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
           }
           lidlCounts.queued += 1
           lidlOnboardingQueueIdRef.current = result.items[0].queue_id
-          if (lidlOnboardingRun) {
-            lidlOnboardingRun.queueIds.push(result.items[0].queue_id)
-          }
+          receiptRun.queueIds.push(result.items[0].queue_id)
           setLidlCountsView({ ...lidlCounts })
           setLidlWebProgress('Lidl: ' + lidlCounts.queued
             + ' bonnen veilig ontvangen; verwerking in Kassa volgt automatisch.')
@@ -1227,6 +1424,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
             ok: true,
           }, LIDL_WEB_ORIGIN)
         } catch (err) {
+          if (cancelled || lidlOnboardingRun !== receiptRun || expectedLidlWindowRef.current !== event.source) return
           lidlCounts.failed += 1
           const message = normalizeErrorMessage(err?.message) || 'De Lidl-bon kon niet worden geïmporteerd.'
           setLidlCountsView({ ...lidlCounts })
@@ -1246,26 +1444,9 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       }
 
       if (data.type === 'inhuis:lidl-complete') {
-        // The old import-window checkpoint means *processed*, not merely queued.
-        // Do not advance it until the worker has confirmed completion.
-        if (!onboardingMode && !lidlOnboardingRun && event.source !== nativeLidlTransportRef.current &&
-            data.mode === 'history' && lidlCounts.failed === 0 && lidlCounts.queued === 0) {
-          try {
-            const updated = await fetchJson('/api/receipts/retailers/lidl/complete', {
-              method: 'POST',
-              body: JSON.stringify({
-                from_date: data.from_date,
-                to_date: data.to_date,
-                last_imported_date: data.last_imported_date,
-              }),
-            })
-            setLidlWindow(updated)
-          } catch (err) {
-            lidlCounts.failed += 1
-            showFeedback({ variant: 'warning', title: 'Lidl-importcheckpoint niet bijgewerkt',
-              message: normalizeErrorMessage(err?.message) || 'De volgende synchronisatie leest deze periode opnieuw.' })
-          }
-        }
+        if (!lidlOnboardingRun) return
+        const completedRun = lidlOnboardingRun
+        completedRun.completing = true
         if (lidlCounts.failed === 0 && lidlCounts.queued === 0) {
           try {
             await refreshLatestImportDates({ resetPeriods: true })
@@ -1276,7 +1457,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         setLidlCountsView({ ...lidlCounts })
         void refreshHistoricalProgress()
         setLidlPhase(lidlCounts.failed ? 'failed' : lidlCounts.queued ? 'queued' : 'completed')
-        if (onboardingMode || lidlOnboardingRun || event.source === nativeLidlTransportRef.current) {
+        if (lidlOnboardingRun === completedRun && expectedLidlWindowRef.current === event.source) {
           try {
             if (lidlCounts.failed || !lidlOnboardingRun ||
                 data.mode !== 'history' || data.count !== lidlCounts.queued ||
@@ -1285,18 +1466,18 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
                 lidlOnboardingRun.queueIds.length !== lidlCounts.queued) {
               throw new Error('Lidl heeft niet alle geselecteerde kassabonnen aantoonbaar afgerond.')
             }
-            const boundHeaders = lidlOnboardingRun.nativeExpected
-              ? await verifyJumboImportContext(lidlOnboardingRun.nativeExpected, () => fetchJson('/api/session'))
-              : undefined
+            const boundHeaders = await verifyJumboImportContext(completedRun.expectedContext, () => fetchJson('/api/session'))
+            if (cancelled || lidlOnboardingRun !== completedRun || expectedLidlWindowRef.current !== event.source) return
             const result = await fetchJson('/api/receipts/retailers/lidl/history/complete', {
               method: 'POST', headers: boundHeaders,
               body: JSON.stringify({
-                run_id: lidlOnboardingRun.id,
-                queue_ids: lidlOnboardingRun.queueIds,
-                from_date: lidlOnboardingRun.period.from_date,
-                to_date: lidlOnboardingRun.period.to_date,
+                run_id: completedRun.id,
+                queue_ids: completedRun.queueIds,
+                from_date: completedRun.period.from_date,
+                to_date: completedRun.period.to_date,
               }),
             })
+            if (cancelled || lidlOnboardingRun !== completedRun || expectedLidlWindowRef.current !== event.source) return
             if (result?.scan_complete !== true || result.staged_receipts !== lidlCounts.queued) {
               throw new Error('Lidl-voltooiing is niet door Inhuis bevestigd.')
             }
@@ -1311,16 +1492,21 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
             if (onboardingMode) {
               // Close the native retailer handoff after safe receipt transfer.
               // Personal Kassa processing may continue while Inhuis is visible.
-              if (storeOnboarding?.personal) finishNative()
-              const saved = await markOnboardingStoreResult('lidl', lidlCounts.queued ? 'success' : 'empty',
-                lidlOnboardingQueueIdRef.current, lidlOnboardingRun.id, finishNative)
-              if (!saved) {
-                // An unfinished personal Kassa queue is not an unsuccessful Lidl transfer.
-                if (storeOnboarding?.personal) return
-                throw new Error('Lidl-onboarding is niet bevestigd.')
-              }
-            } else finishNative()
+              const current = await currentStoreOnboarding()
+              if (cancelled || lidlOnboardingRun !== completedRun || expectedLidlWindowRef.current !== event.source) return
+              if (current?.personal === true) finishNative()
+              await markOnboardingStoreResult('lidl', lidlCounts.queued ? 'success' : 'empty',
+                lidlOnboardingQueueIdRef.current, completedRun.id, finishNative)
+              // The central confirmation owns the result and any error feedback.
+              // Never publish a second transfer warning after a completed scan.
+              return
+            } else {
+              finishNative()
+              await confirmRegularHistory('lidl', completedRun.id, completedRun.expectedContext)
+              return
+            }
           } catch (error) {
+            if (cancelled || lidlOnboardingRun !== completedRun || expectedLidlWindowRef.current !== event.source) return
             lidlCounts.failed += 1
             setLidlPhase('failed')
             await markOnboardingStoreResult('lidl', 'failed')
@@ -1329,18 +1515,8 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
             return
           }
         }
-        const summary = 'Lidl: ' + lidlCounts.queued
-          + ' bonnen veilig ontvangen, ' + lidlCounts.failed
-          + ' mislukt. Inhuis verwerkt ontvangen bonnen automatisch zodra onderhoud dit toestaat.'
-        setLidlWebProgress(summary)
-        if (!lidlImportPageMountedRef.current) return
-        showFeedback({
-          key: 'lidl-receipt-import',
-          variant: lidlCounts.failed ? 'warning' : 'success',
-          title: lidlCounts.failed ? 'Lidl-synchronisatie deels gelukt' : 'Lidl-bonnen ontvangen',
-          message: summary,
-          detail: 'Veilig ontvangen betekent nog niet dat de bonnen in Kassa zijn verwerkt. De datum Laatst bijgewerkt wordt niet voortijdig doorgeschoven.',
-        })
+        // A stale browser callback has no current personal-run proof.
+        // Never publish a receipt or completion result for that callback.
         return
       }
 
@@ -1372,8 +1548,9 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
   // receipt handlers and import period are ready. Never auto-open a popup
   // in Chrome, a PWA or the iOS probe.
   useEffect(() => {
-    if (!onboardingMode || !nativeJumbo || !nativeJumboShell() || isLoading ||
-        !storeOnboarding?.available || !storeOnboarding.selected.includes(activeProvider) ||
+    if (!onboardingMode || !nativeJumbo || !nativeJumboShell() || isLoading || personalImportWaiting ||
+        !storeOnboarding?.available || storeOnboarding.auto_import_enabled === false ||
+        !storeOnboarding.selected.includes(activeProvider) ||
         ['success', 'empty'].includes(storeOnboarding.results?.[activeProvider]) ||
         !['jumbo', 'lidl'].includes(activeProvider) ||
         nativeAutoOpenedRef.current === activeProvider) return
@@ -1399,7 +1576,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         }
       })
     }
-  }, [onboardingMode, nativeJumbo, isLoading, activeProvider, storeOnboarding, lidlWindow, lidlWindowSaving])
+  }, [onboardingMode, nativeJumbo, isLoading, activeProvider, storeOnboarding, lidlWindow, lidlWindowSaving, personalImportWaiting])
 
   useEffect(() => {
     const hash = String(window.location.hash || '')
@@ -1408,89 +1585,103 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
     setSetupHelpStore('')
     setActiveProvider('jumbo')
 
-    const encoded = hash.slice(JUMBO_POC_FRAGMENT_PREFIX.length)
-    try {
-      const payload = JSON.parse(decodeURIComponent(encoded))
-      if (Number(payload?.version || 0) !== JUMBO_BOOKMARKLET_VERSION) {
-        throw new Error('De Jumbo-favoriet is verouderd. Stel deze opnieuw in via Winkelkoppelingen.')
-      }
-
-      if (!payload?.ok) {
-        const message = String(payload?.error || 'Jumbo-bonnen ophalen is mislukt.')
-        setJumboPhase('failed')
-        if (onboardingMode) void markOnboardingStoreResult('jumbo', 'failed')
-        setJumboPocProgress(message)
-        setJumboPocResult(null)
-        setJumboImportCandidate(null)
-        showFeedback({ variant: 'error', title: 'Jumbo-bonnen ophalen', message })
-      } else {
-        const found = Number(payload?.total_results || 0)
-        setJumboImportCandidate(Array.isArray(payload?.details) && payload.details.length ? payload : null)
-        setJumboPhase('validating')
-        setJumboProgress(null)
-        setJumboPocResult({
-          totalResults: found,
-          currentPage: Number(payload?.current_page || 0),
-          firstDetail: payload?.first_detail || null,
-          selectedCount: Array.isArray(payload?.details) ? payload.details.length : 0,
-          details: Array.isArray(payload?.details) ? payload.details : [],
-          sourceOrigin: payload?.source_origin || null,
-          transport: 'url-fragment',
-        })
-        setJumboPocProgress(
-          (payload?.details?.length || 0) > 0
-            ? (payload?.details?.length || 0) + ' Jumbo-bon(nen) opgehaald. Controleer de gegevens hieronder.'
-            : 'Geen kassabonnen in de gekozen periode gevonden.',
-        )
-        showFeedback({
-          variant: 'success',
-          title: 'Jumbo-bonnen opgehaald',
-          message: (payload?.details?.length || 0) > 0 ? 'Je Jumbo-bonnen staan klaar om te controleren.' : 'Geen bonnen in deze periode gevonden.',
-          detail: 'Bekijk de gegevens en bevestig apart als je deze bon naar Kassa wilt importeren.',
-        })
-      }
-    } catch (err) {
-      const message = normalizeErrorMessage(err?.message) || 'Het Jumbo-resultaat kon niet worden gelezen.'
-      setJumboPhase('failed')
-      if (onboardingMode) void markOnboardingStoreResult('jumbo', 'failed')
-      setJumboPocProgress(message)
-      setJumboPocResult(null)
-      setJumboImportCandidate(null)
-      showFeedback({ variant: 'error', title: 'Jumbo-bonnen ophalen', message })
-    } finally {
-      window.history.replaceState(null, '', window.location.pathname + window.location.search)
-    }
+    // A previous date-specific favorite carries no original session binding.
+    // Never adopt its receipt payload into the currently active account.
+    setJumboPhase('failed')
+    setJumboImportCandidate(null)
+    setJumboPocResult(null)
+    setJumboPocProgress('Gebruik de nieuwe Inhuis-favoriet en open Jumbo vanuit Winkelkoppelingen.')
+    showFeedback({ variant: 'warning', title: 'Jumbo-favoriet vernieuwen',
+      message: 'Deze oude favoriet is niet meer veilig gekoppeld aan je Inhuis-account. Vervang de favoriet en probeer opnieuw.' })
+    window.history.replaceState(null, '', window.location.pathname + window.location.search)
   }, [showFeedback])
+
+  // Both regular browser routes and the existing desktop preview use the
+  // same current personal run evidence as onboarding. No repeat staging.
+  async function confirmRegularHistory(provider, runId, expectedContext) {
+    const name = provider === 'lidl' ? 'Lidl' : 'Jumbo'
+    const setPhase = provider === 'lidl' ? setLidlPhase : setJumboPhase
+    const setMessage = provider === 'lidl' ? setLidlWebProgress : setJumboPocProgress
+    const setProgress = provider === 'lidl' ? setLidlTransferProgress : setJumboProgress
+    const canContinue = () => lidlImportPageMountedRef.current &&
+      jumboImportContextMatches(expectedContext, readStoredAuthContext())
+    if (!canContinue()) return
+    setPersonalImportWaiting(true)
+    setPhase('importing')
+    setMessage(name + '-bonnen ontvangen. Inhuis controleert de verwerking in Kassa…')
+    setProgress(null)
+    try {
+      const completed = await awaitPersonalHistoryCompletion(provider, runId, {
+        canContinue, waitWhilePaused: true,
+        onProgress: progress => {
+          setProgress({ processed: progress.processed, total: progress.total })
+          setMessage(!progress.queue_completed && progress.maintenance_paused
+            ? 'De bonverwerking is tijdelijk gepauzeerd wegens onderhoud.'
+            : !progress.queue_completed && progress.auto_import_enabled === false
+              ? 'Automatische bonverwerking is tijdelijk gepauzeerd door Platformbeheer.'
+              : progress.processed + ' van ' + progress.total + ' bonnen verwerkt in Kassa.')
+        },
+      })
+      if (!canContinue()) return
+      setPhase('completed')
+      const message = completed.total + ' van ' + completed.total + ' bonnen verwerkt in Kassa.'
+      setMessage(message)
+      showFeedback({ key: provider + '-receipt-import', variant: 'success',
+        title: name + '-bonnen verwerkt', message })
+      try { await refreshLatestImportDates({ resetPeriods: true }) } catch { /* Retry on next visit. */ }
+      if (canContinue()) await refreshHistoricalProgress()
+    } catch (error) {
+      if (!canContinue()) return
+      setPhase('failed')
+      const message = normalizeErrorMessage(error?.message) || 'De bonverwerking kon niet worden bevestigd.'
+      setMessage(message)
+      showFeedback({ key: provider + '-receipt-import', variant: 'error',
+        title: name + '-bonverwerking', message })
+      await refreshHistoricalProgress()
+    } finally {
+      if (lidlImportPageMountedRef.current) setPersonalImportWaiting(false)
+    }
+  }
 
   async function confirmJumboImport() {
     // Desktop onboarding uses the current automatic run; old URL fragments
     // are not authorized to stage an unbound receipt or finish onboarding.
-    if (onboardingMode || !jumboImportCandidate || jumboImportBusy) return
+    const run = jumboAutomaticRunRef.current
+    if (onboardingMode || !jumboImportCandidate || jumboImportBusy || !run?.manual ||
+        !run.previewReceived || run.failed || run.complete) return
     setJumboImportBusy(true)
     setJumboPhase('validating')
     setJumboProgress(null)
     try {
-      // Never use the URL fragment as an implicit instruction to write data.
+      const headers = await verifyJumboImportContext(run.expectedContext, () => fetchJson('/api/session'))
+      const reserved = await fetchJson('/api/receipts/retailers/jumbo/history/begin', {
+        method: 'POST', headers, body: JSON.stringify(run.period),
+      })
+      if (!/^[0-9a-f-]{36}$/.test(String(reserved?.run_id || '')) ||
+          reserved.from_date !== run.period.from_date || reserved.to_date !== run.period.to_date) {
+        throw new Error('Jumbo-importperiode kon niet veilig worden vastgelegd.')
+      }
       const queued = await stageJumboBatch(
         jumboImportCandidate,
         async (envelopes) => fetchJson('/api/receipts/retailers/import-queue', {
           method: 'POST',
+          headers: await verifyRetailerQueueContext(run.expectedContext, reserved.run_id, () => fetchJson('/api/session')),
           body: JSON.stringify(envelopes),
         }),
         buildJumboImportEnvelope,
       )
-      const message = 'Jumbo: ' + queued.length + ' bonnen veilig ontvangen. Inhuis verwerkt ze '
-        + 'automatisch zodra onderhoud dat toestaat. Dit is nog geen bevestiging van verwerking in Kassa.'
-      setJumboProgress(null)
-      setJumboPhase('queued')
-      if (onboardingMode && queued.length > 0) {
-        await markOnboardingStoreResult('jumbo', 'success', queued[0].queue_id)
+      const result = await fetchJson('/api/receipts/retailers/jumbo/history/complete', {
+        method: 'POST',
+        headers: await verifyJumboImportContext(run.expectedContext, () => fetchJson('/api/session')),
+        body: JSON.stringify({ run_id: reserved.run_id, queue_ids: queued.map(item => item.queue_id) }),
+      })
+      if (result?.scan_complete !== true || result.staged_receipts !== queued.length) {
+        throw new Error('Jumbo-afronding werd niet door Inhuis bevestigd.')
       }
-      void refreshHistoricalProgress()
-      setJumboPocProgress(message)
+      run.complete = true
       setJumboImportCandidate(null)
       setJumboPocResult(null)
-      showFeedback({ variant: 'success', title: 'Jumbo-bonnen ontvangen', message })
+      await confirmRegularHistory('jumbo', reserved.run_id, run.expectedContext)
     } catch (err) {
       const message = normalizeErrorMessage(err?.message) || 'De Jumbo-bon kon niet veilig worden geïmporteerd.'
       const progress = err?.jumboProcessed != null
@@ -1578,6 +1769,11 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
           setAhSyncProgress('Volledige AH-historie door Inhuis bevestigd.')
           return true
         }
+        // The flag can change while the user is in the AH login browser.
+        // Do not start a new automatic first sync in that case.
+        const current = await fetchStoreOnboardingProgress()
+        setStoreOnboarding(current)
+        if (current.auto_import_enabled === false) throw new AutoImportPausedError()
       }
       const result = await fetchJson('/api/receipts/retailers/ah/sync', {
         method: 'POST',
@@ -1623,7 +1819,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       setAhPhase(failed ? 'failed' : 'completed')
       setAhSyncProgress(summary + (failureDiagnosis ? ' ' + failureDiagnosis : '') + (lineDiagnostic ? ' ' + lineDiagnostic : ''))
       if (!ahSyncPageMountedRef.current) return
-      showFeedback({
+      if (!onboardingMode || failed) showFeedback({
         key: 'ah-receipt-sync',
         variant: failed ? 'warning' : 'success',
         title: failed ? 'AH-synchronisatie deels gelukt' : 'AH-synchronisatie afgerond',
@@ -1636,6 +1832,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       await refreshHistoricalProgress()
       return failed === 0
     } catch (err) {
+      if (err instanceof AutoImportPausedError) throw err
       const message = normalizeErrorMessage(err?.message) || 'De AH-bonnen konden niet worden opgehaald.'
       if (onboardingMode) {
         setAhSyncProgress('Verbinding onderbroken. Inhuis controleert het bestaande importresultaat.')
@@ -1685,7 +1882,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
   }
 
   function handleReceiptConnectionAction(row) {
-    if (!row) return
+    if (!row || personalImportWaiting) return
     setEditingCode('')
     setActiveProvider(row.providerCode)
   }
@@ -1765,7 +1962,12 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
     }
     setStoreOnboardingBusy(true)
     try {
-      const confirmed = await saveStoreOnboardingSelection(completed)
+      const expectedContext = snapshotJumboImportContext(readStoredAuthContext())
+      const confirmed = await awaitHistoricalStockConfirmation(
+        () => saveStoreOnboardingSelection(completed),
+        { canContinue: () => lidlImportPageMountedRef.current &&
+            jumboImportContextMatches(expectedContext, readStoredAuthContext()) },
+      )
       setStoreOnboarding(confirmed)
       setPendingStoreSelection(null)
       onFinish?.()
@@ -1819,6 +2021,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
             <StoreOnboardingSelection
               selected={visibleOnboardingSelection}
               results={storeOnboarding.results}
+              importPaused={storeOnboarding.auto_import_enabled === false}
               busy={storeOnboardingBusy || personalImportWaiting || isLoading || ahBusy || jumboImportBusy || lidlWindowSaving || (nativeJumbo && ((activeProvider === 'jumbo' && jumboPhase !== 'failed') || (activeProvider === 'lidl' && lidlPhase !== 'failed')))}
               onSelect={chooseOnboardingStore}
               onStart={startOnboardingStore}
@@ -1846,12 +2049,12 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         {activeProvider === 'jumbo' && jumboPhase ? (
           <Card><ImportProgress store="Jumbo" phase={jumboPhase} message={jumboPocProgress}
             processed={jumboProgress?.processed} total={jumboProgress?.total}
-            counts={jumboProgress?.counts} counterLabel="ontvangen" testId="jumbo-poc-progress" /></Card>
+            counts={jumboProgress?.counts} counterLabel={personalImportWaiting ? 'verwerkt' : 'ontvangen'} testId="jumbo-poc-progress" /></Card>
         ) : null}
         {activeProvider === 'lidl' && lidlPhase ? (
           <Card><ImportProgress store="Lidl" phase={lidlPhase} message={lidlWebProgress}
             processed={lidlTransferProgress?.processed} total={lidlTransferProgress?.total}
-            counts={lidlCountsView} counterLabel="ontvangen" testId={onboardingMode ? 'lidl-onboarding-progress' : 'lidl-web-progress'} /></Card>
+            counts={lidlCountsView} counterLabel={personalImportWaiting ? 'verwerkt' : 'ontvangen'} testId={onboardingMode ? 'lidl-onboarding-progress' : 'lidl-web-progress'} /></Card>
         ) : null}
         {!onboardingMode ? <Card>
           <div data-testid="receipt-connections-overview" style={{ display: 'grid', gap: '12px', minWidth: 0 }}>
@@ -1931,7 +2134,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         </Card>
         ) : null}
 
-        {activeProvider === 'jumbo' && !(onboardingMode && nativeJumbo) ? (
+        {activeProvider === 'jumbo' && !(onboardingMode && nativeJumbo) && !personalImportWaiting ? (
         <Card>
           <RetailerReceiptPanel
             retailer="Jumbo"
@@ -1954,7 +2157,6 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
               setJumboImportCandidate(null)
               setJumboPocResult(null)
             }}
-            openHref={mobileRetailer || onboardingMode ? undefined : JUMBO_ORDERS_URL}
             openTestId="jumbo-poc-open"
             onOpen={() => {
               setJumboPhase('waiting')
@@ -1962,7 +2164,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
               setJumboPocProgress(nativeJumbo ? 'Jumbo wordt geopend. Inhuis haalt de bonnen daarna automatisch op.' : 'Open op Jumbo de favoriet om de kassabonnen op te halen.')
               setJumboPocResult(null)
               setJumboImportCandidate(null)
-              if (mobileRetailer || onboardingMode) openJumboFromInhuis()
+              openJumboFromInhuis()
             }}
             helpTestId="jumbo-help-open"
             onHelp={nativeJumbo ? undefined : () => setSetupHelpStore('jumbo')}
@@ -1973,7 +2175,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
                 retailer="Jumbo"
                 open={setupHelpStore === 'jumbo'}
                 onClose={() => setSetupHelpStore('')}
-                bookmarklet={jumboPocBookmarklet}
+                bookmarklet={universalBookmarklet}
                 onboardingMode={onboardingMode}
                 universalBookmarklet={universalBookmarklet}
                 setupKeys={setupKeys}
@@ -1983,8 +2185,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
                 onOpenStore={() => { if (openJumboFromInhuis()) setSetupHelpStore('') }}
                 onSkip={onboardingMode ? () => { void skipCurrentOnboardingStore('jumbo') } : null}
                 instructions={<>Gebruik daarna <strong>Open mijn Jumbo</strong> en klik op de favoriet
-                  wanneer je op de website van Jumbo bent. Op desktop hoort bij een aangepaste periode
-                  nog de bijbehorende Jumbo-favoriet.</>}
+                  wanneer je op de website van Jumbo bent. Dezelfde favoriet gebruikt de gekozen periode.</>}
               />
             ) : null}
           >
@@ -2014,7 +2215,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         </Card>
         ) : null}
 
-        {activeProvider === 'lidl' && !(onboardingMode && nativeJumbo) ? (
+        {activeProvider === 'lidl' && !(onboardingMode && nativeJumbo) && !personalImportWaiting ? (
         <Card>
           <RetailerReceiptPanel
             retailer="Lidl"

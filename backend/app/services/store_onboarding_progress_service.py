@@ -100,6 +100,54 @@ def _write(conn, household_id: str, state: dict, user_id: str | None = None) -> 
     return state
 
 
+class HistoricalStockProcessing(ValueError):
+    """Retryable processing state, not a completed import or a review error."""
+
+    def __init__(self, status):
+        self.status = status
+        super().__init__("De historische voorraad wordt nog verwerkt." if status == "processing"
+                         else "De historische voorraadverwerking is tijdelijk gepauzeerd wegens onderhoud.")
+
+
+def _require_final_historical_stock(conn, household_id, state):
+    # Store account/scan success is distinct from full opening-stock coverage.
+    # Only the last selected result (or explicit skip after an actual import)
+    # needs this read-only check. Never re-open a completed retailer scan.
+    if state.get("pending") or not any(
+        result == "success" for result in state["results"].values()
+    ):
+        return
+    from app.services.historical_household_stock_writer import (
+        read_historical_stock_completion, read_historical_stock_processing,
+    )
+    proof = read_historical_stock_completion(conn, household_id=household_id)
+    if proof["complete"]:
+        return
+    status = read_historical_stock_processing(conn, household_id=household_id, proof=proof)
+    if status == "processing_failed":
+        raise ValueError("De automatische historische voorraadverwerking is mislukt. De bonnen blijven bewaard. Controleer Historische aankopen.")
+    if status != "review_required":
+        raise HistoricalStockProcessing(status)
+    if proof.get("reason") == "source_not_ready":
+        raise ValueError(
+            "Historische voorraad nog niet volledig verwerkt: "
+            "de volledige historische bron kon nog niet betrouwbaar worden gecontroleerd. "
+            "De bonnen blijven bewaard."
+        )
+    unlinked = int(proof.get("unresolved_identity_lines", 0))
+    unknown = int(proof.get("unproven_quantity_lines", 0)) + int(proof.get("missing_source_lines", 0))
+    baselines = int(proof.get("incomplete_baselines", 0))
+    # The worker has committed this exact incomplete outcome. Do not retry
+    # it as ordinary progress or expose receipt/identity data in the error.
+    raise ValueError(
+        "Historische voorraad nog niet volledig verwerkt: "
+        f"{unlinked} artikelregels zonder geldige huishoudartikelkoppeling, "
+        f"{unknown} artikelregels met onvoldoende bron- of hoeveelheidsbewijs, "
+        f"{baselines} niet-bevestigde beginvoorraadposities. "
+        "De bonnen blijven bewaard. Controleer zo nodig Historische aankopen."
+    )
+
+
 def update_store_selection(conn, household_id: str, selected: list[str], *, user_id: str | None = None) -> dict:
     owner = str(household_id or "").strip()
     state = read_store_onboarding(conn, owner, user_id=user_id)
@@ -119,6 +167,7 @@ def update_store_selection(conn, household_id: str, selected: list[str], *, user
     state["results"] = {code: result for code, result in state["results"].items() if code in selected}
     if user_id is not None:
         state["pending"] = any(code not in state["results"] or state["results"][code] not in FINISHED for code in state["selected"])
+        _require_final_historical_stock(conn, owner, state)
     return _write(conn, owner, state, user_id)
 
 
@@ -249,4 +298,5 @@ def record_store_result(
     state["results"][provider] = result
     if user_id is not None:
         state["pending"] = any(state["results"].get(code) not in FINISHED for code in state["selected"])
+        _require_final_historical_stock(conn, owner, state)
     return _write(conn, owner, state, user_id)

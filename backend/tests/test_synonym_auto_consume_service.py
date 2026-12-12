@@ -356,3 +356,21 @@ def test_missing_or_incompatible_package_size_skips_synonym_deduction(monkeypatc
         {'a': (1, 'l'), 'b': (0, 'ml'), 'c': (1, 'l')},
     ):
         assert _plan(monkeypatch, _Conn(sizes=sizes), bought=1) is None
+
+def test_full_replacement_does_not_require_catalog_size(monkeypatch):
+    sizes = {'a': (None, None), 'b': (400, 'g'), 'c': (1, 'l')}
+    conn = _Conn(sizes=sizes)
+    result = _plan(monkeypatch, conn, mode="consume_all_existing_before_purchase")
+    assert result["content_unit"] == "stock_units"
+    assert [(r["article_id"], r["quantity"]) for r in result["allocations"]] == [("b", 3), ("a", 2)]
+    assert not any("SELECT ha.id AS article_id" in sql for sql, _ in conn.queries)
+    assert _plan(monkeypatch, _Conn(sizes=sizes), mode="consume_purchased_quantity") is None
+
+
+def test_full_replacement_without_factors_preserves_same_day_and_overrides(monkeypatch):
+    sizes = {'a': (None, None), 'b': (None, None), 'c': (None, None)}
+    conn = _Conn(pre_a=2, pre_b=0, purchases_a=2, deducted_a=2, deducted_b=3, sizes=sizes)
+    result = _plan(monkeypatch, conn, mode="consume_all_existing_before_purchase", new="b")
+    assert result["allocations"] == []
+    assert _plan(monkeypatch, _Conn(sizes=sizes), mode="consume_all_existing_before_purchase",
+                 mode_for_article=lambda aid, name: "none" if aid == "b" else "consume_all_existing_before_purchase") is None

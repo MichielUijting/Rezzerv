@@ -46,12 +46,32 @@ reguliere pagina Instellingen → Winkelkoppelingen. Boven de tabel staat één 
 - De oranje dashboard-introductieoverlay inclusief pijl is volledig verwijderd;
   afronding gaat rechtstreeks naar het dashboard zonder introductietrigger.
   Eventuele afzonderlijke onboardingpijlen blijven buiten deze correctie.
+- Bij een actieve winkelimport blijft de tabel zichtbaar met de bestaande
+  voortgangsbalk, maar worden de keuze- en dashboardacties tijdelijk verborgen.
+  Na veilige ontvangst toont de teller het aantal in Kassa **verwerkte** bonnen.
+  Een reeds gescande persoonlijke import wordt hervat zonder de winkelbrowser
+  opnieuw te openen. Pas na serverbevestiging van alle geselecteerde resultaten
+  volgt automatisch het dashboard; een echte fout blijft via de centrale
+  feedback zichtbaar. Buiten actieve verwerking blijft de expliciete keuze
+  om later te koppelen beschikbaar.
+- Wanneer Platformbeheer automatische kassabonverwerking pauzeert, blijft de
+  persoonlijke winkelkeuze zichtbaar met een blijvende gewone-taalmelding en
+  de bestaande actie **Opnieuw controleren**. De keuze en ontvangen bonnen
+  blijven bewaard; er wordt geen nieuwe winkel geopend zolang de pauze geldt.
+  Een reeds volledig verwerkte run kan nog worden bevestigd. Een pauze is geen
+  mislukte winkelkoppeling en leidt niet automatisch naar het dashboard.
 
 ## Snelle onboarding op één scherm — 23 november 2026
 
 Voor nieuwe reguliere accounts toont **Account maken** uitsluitend de invoervelden **E-mailadres**, **Wachtwoord** en **Huishouden** (vooraf ingevuld: Mijn huishouden), één korte informatieve regel **Wat Inhuis · Aantallen · Alleen** en één primaire actie **Start Inhuis**. Het gebruiksprofiel en de aantallen worden standaard toegepast; de gebruiker hoeft daarvoor geen radioknoppen te bedienen. Geen afzonderlijke wachtwoordherhaling of verklarende kaarten. Na voltooide account- en huishoudinrichting volgt afzonderlijk **Winkels koppelen**, met de bestaande optie **Later**. De interactie blijft binnen de SPA zonder volledige paginaverversing.
 
 De bestaande gecentreerde Inhuis-invoerkaart, centrale invoer- en knopcomponenten, kleur- en focusregels blijven leidend. Geen nieuw component voor de algemene vormgevingsbasis. Uitnodigingsregistratie en reeds begonnen profieltrajecten behouden hun eigen afhandeling.
+
+## Artikelbeheer: verbruiksclassificatie en synoniemuitlijning — 9 december 2026
+
+In Classificeren toont het geselecteerde Catalogusartikel de afzonderlijke bevestigde verbruikswaarde Ja, Nee of Onbekend, met onderbouwing. Bevestiging gebruikt de centrale feedback-overlay. Bij Synoniemen kan een bevoegde medewerker ook reeds bevestigde relaties selecteren voor **Classificaties beoordelen**. De keuze voor een conflicterende verbruiksclassificatie staat afzonderlijk van GS1 en CBS; annuleren verandert niets.
+
+De twee bestaande DataTables in Synoniemen behouden op desktop gezamenlijk uitgelijnde koppen, tabelgebieden en paginering, ook wanneer de actieknoppen onder een tabel over twee regels lopen. Op mobiel blijven beide tabelpanelen onder elkaar staan, met acties na de paginering. De bestaande Button, DataTable, selecties, centrale meldingen, kleur- en typografietokens blijven leidend.
 
 ## Artikelbeheer: centrale classificatie- en synoniemacties — 19 november 2026
 
@@ -2199,3 +2219,10 @@ De expliciete PO-uitzondering op de bestaande desktop-only exportregel geldt uit
 ### AH-historie en originele bronbon — 5 december 2026
 
 In Instellingen → Winkelkoppelingen gebruikt AH naast Nu synchroniseren een bestaande secundaire Button met **Volledige historie controleren**. Deze expliciete actie hergebruikt de volledige server-side historische scan en voegt ontbrekende originele PDF's toe waar de opgeslagen bonidentiteit aantoonbaar overeenkomt. De gewone synchronisatie blijft incrementeel. De centrale feedback onderscheidt nieuwe bonnen van aanvullende bronbestanden; ontbrekende PDF's zijn geen mislukte aankopen. Geen nieuw navigatiepatroon.
+
+
+### Android-winkelonboarding — 12 december 2026 (PR745)
+
+- Inhuis toont uitsluitend de eigen canonieke header, zonder native browser-X erboven; de Android-statusbalkruimte blijft behouden. Externe winkels behouden de bestaande browserbediening en veilige terugkeer.
+- Na de eerste terugkeer vanuit Lidl blijft het Inhuis-voortgangsscherm stabiel. Het verborgen winkelvenster behoudt de viewport via de gepinde browsercomponent (8.27.9); de watchdog mag het niet automatisch zichtbaar maken of herladen. Een daadwerkelijke vastloper stopt veilig, met de bestaande hervatbare periode en ontvangen bonnen intact. Geen garantie op voltooiing zonder fysieke Android-proef.
+- De bestaande voortgangscomponent volgt bevestigde verwerking, zonder standaard onderhoudsmelding bij normale verwerking. Echte onderhoudspauzes en fouten blijven onderscheiden.

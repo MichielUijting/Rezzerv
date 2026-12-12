@@ -69,6 +69,85 @@ async function fetchAllMatchingIds(filters, signal) {
   return ids
 }
 
+function ConsumableClassification({ product }) {
+  const { showFeedback } = useAppFeedback()
+  const [snapshot, setSnapshot] = useState(null)
+  const [proof, setProof] = useState('')
+  const [busy, setBusy] = useState(false)
+  const pending = useRef(false)
+  const mayWrite = canCurrentUserPerform('platform.external_products.link_existing', readStoredAuthContext())
+    || canCurrentUserPerform('external_products.link_existing', readStoredAuthContext())
+
+  async function load() {
+    setBusy(true)
+    try {
+      const response = await fetchJsonWithAuth('/api/cbs-classifications/consumable/' + encodeURIComponent(product.id))
+      const data = await response.json()
+      if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Classificatie ophalen mislukt.')
+      setSnapshot(data)
+    } catch (err) {
+      setSnapshot(null)
+      showFeedback({ variant: 'error', message: err?.message || 'Classificatie ophalen mislukt.' })
+    } finally { setBusy(false) }
+  }
+
+  function confirm(value) {
+    if (!snapshot || busy || pending.current || !proof.trim()) return
+    const decision = snapshot
+    const evidence = proof.trim()
+    showFeedback({
+      variant: 'warning',
+      title: 'Verbruiksclassificatie bevestigen',
+      message: product.name + ': ' + (value ? 'Ja' : 'Nee') + '?',
+      detail: 'Dit is een centrale Catalogusclassificatie, onafhankelijk van GS1 en CBS. Afboekinstellingen en voorraadhoeveelheden worden niet gewijzigd.',
+      primaryActionLabel: 'Bevestigen',
+      secondaryActionLabel: 'Annuleren',
+      onPrimaryAction: async () => {
+        if (pending.current) return false
+        pending.current = true
+        setBusy(true)
+        try {
+          const response = await fetchJsonWithAuth('/api/cbs-classifications/consumable/confirm', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ global_product_id: product.id,
+              expected_product_name: decision.name, expected_version: decision.version,
+              consumable: value, evidence }),
+          })
+          const data = await response.json()
+          if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Bevestiging mislukt.')
+          setSnapshot(data)
+          setProof('')
+          showFeedback(data.conflicts?.length ? { variant: 'warning', message: 'Verbruiksclassificatie opgeslagen. Afwijkende bevestigde synoniemwaarden zijn behouden; beoordeel deze afzonderlijk.' } : { variant: 'success', message: 'Catalogus-verbruiksclassificatie opgeslagen.' })
+        } catch (err) {
+          setSnapshot(null)
+          showFeedback({ variant: 'error', message: err?.message || 'Bevestiging mislukt.' })
+        } finally {
+          pending.current = false
+          setBusy(false)
+        }
+      },
+    })
+  }
+  return <section aria-label="Verbruiksclassificatie" data-testid="catalog-consumable-classification">
+    <h3>Verbruiksartikel</h3>
+    {!snapshot ? <Button type="button" variant="secondary" disabled={busy}
+      onClick={() => { void load() }}>Verbruiksclassificatie bekijken</Button> : <>
+      <p>Bevestigde waarde: {snapshot.consumable === null ? 'Onbekend' : snapshot.consumable ? 'Ja' : 'Nee'}</p>
+      {snapshot.evidence ? <p>Onderbouwing: {snapshot.evidence}</p> : null}
+      {mayWrite ? <>
+        <label>Onderbouwing (productinformatie)
+          <input value={proof} maxLength={500} disabled={busy}
+            onChange={(event) => setProof(event.target.value)} />
+        </label>
+        <Button type="button" disabled={busy || !proof.trim() || snapshot.consumable === true}
+          onClick={() => confirm(true)}>Ja</Button>
+        <Button type="button" variant="secondary" disabled={busy || !proof.trim() || snapshot.consumable === false}
+          onClick={() => confirm(false)}>Nee</Button>
+      </> : null}
+    </>}
+  </section>
+}
+
 export default function CombinedClassificationWorkspace({ initialProductId = '' }) {
   const [products, setProducts] = useState([])
   const [selectedId, setSelectedId] = useState(initialProductId)
@@ -378,6 +457,7 @@ export default function CombinedClassificationWorkspace({ initialProductId = '' 
             onSaved={onClassificationSaved} />
         </div>
       </div>
+      <ConsumableClassification key={selected.id} product={selected} />
     </div> : <p role="status">Selecteer een artikel in de tabel om beide classificaties naast elkaar te bekijken.</p>}
   </section>
 }

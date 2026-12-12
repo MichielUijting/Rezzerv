@@ -1039,7 +1039,8 @@
       "file": "store-connection-onboarding-contract.yml",
       "category": "already_routed",
       "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
-      "execution_profile": "routed_workflow"
+      "execution_profile": "routed_workflow",
+      "optimization_review": "PR745: kleinste veilige eenheden zijn de bestaande zelfstandige Node-bron/protocolcontracten en Python-scope/stagingcontracten zonder SDK, emulator of echte database; behoud de bestaande AH/Jumbo/onboardingtests in dezelfde workflow. Hergebruik alleen volledig groen bewijs bij ongewijzigde relevante dependencies volgens de canonieke Draft-router; geen hergebruik voor gewijzigde contracts, eerdere rode/actieve runs of finale F7. Echte PostgreSQL-keten en platformruntime blijven afzonderlijke authorities."
     },
     {
       "file": "superuser-foundation-validation.yml",

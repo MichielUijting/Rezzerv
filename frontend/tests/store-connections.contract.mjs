@@ -94,14 +94,17 @@ assert.doesNotMatch(personalTile, /household_settings.manage/)
 assert.doesNotMatch(page, /fetchJson\(`\/api\/store-connections\?householdId=/)
 
 
-// A non-admin desktop member must not finalize Lidl through the shared
-// household checkpoint merely because the invitation wizard is closed.
-assert.match(page, /const personalHistoryRun = onboardingMode \|\| nativeLidlSource \|\|/)
-assert.match(page, /\(await fetchJson\('\/api\/receipts\/retailers\/lidl\/import-window'\)\)\.personal_import === true/)
-assert.match(page, /const period = personalHistoryRun/)
-assert.match(page, /!onboardingMode && !lidlOnboardingRun && event\.source/)
-assert.match(page, /if \(onboardingMode \|\| lidlOnboardingRun \|\| event\.source/)
-
+// Every Lidl import, including desktop settings for an administrator,
+// must use the exact personal owner and run. The old household checkpoint
+// may no longer be reached from the page.
+assert.doesNotMatch(page, /personalHistoryRun|retailers\/lidl\/complete'/)
+assert.match(page, /const period = await fetchJson\('\/api\/receipts\/retailers\/lidl\/history\/begin'/)
+assert.match(page, /verifyJumboImportContext\(expectedContext, \(\) => fetchJson\('\/api\/session'\)\)/)
+assert.match(page, /if \(!expectedLidlWindowRef\.current \|\| event\.source !== expectedLidlWindowRef\.current\) return/)
+assert.match(page, /verifyRetailerQueueContext\(receiptRun\.expectedContext, receiptRun\.id/)
+assert.match(page, /run_id: completedRun\.id/)
+assert.match(page, /verifyJumboImportContext\(completedRun\.expectedContext/)
+assert.match(page, /headers: boundHeaders/)
 
 // Initial onboarding and the explicit history check request full history.
 // Regular synchronization remains incremental; a click event must not

@@ -82,3 +82,20 @@ def test_unresolved_receipt_quantity_survives_unpack_projection_without_stock():
             assert stock_units_for_receipt(context["quantity_value"], "stuk") is None
     assert stock_units_for_receipt(3, "500 g") == 3
     assert stock_units_for_receipt(0.122, "kg") == 1
+
+
+def test_locationless_catalog_article_creation_does_not_promote_retailer_sku_to_barcode():
+    """The locationless route must preserve the SKU/GTIN boundary too."""
+    source = (Path(__file__).resolve().parents[1] / "app" / "services"
+              / "purchase_import_location_policy_patch.py").read_text(encoding="utf-8")
+    module = ast.parse(source)
+    processor = next(node for node in module.body if isinstance(node, ast.FunctionDef)
+                     and node.name == "_process_locationless_ready_only_batch")
+    calls = [
+        node for node in ast.walk(processor)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "ensure_household_article_for_global_product"
+    ]
+    assert len(calls) == 1
+    barcode = next(kw.value for kw in calls[0].keywords if kw.arg == "barcode")
+    assert isinstance(barcode, ast.Constant) and barcode.value is None

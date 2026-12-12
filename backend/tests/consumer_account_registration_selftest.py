@@ -174,6 +174,13 @@ def run() -> int:
             assert resolved.active_household_id == household_id
             assert resolved.context_type == "regular"
             assert resolved.role == "admin"
+            from app.services.store_onboarding_progress_service import read_store_onboarding
+            assert read_store_onboarding(conn, household_id, user_id=str(account["id"])) == {
+                "available": True, "selected": [], "results": {},
+                "personal": True, "pending": True,
+            }
+            assert not read_store_onboarding(conn, household_id)["available"]
+            assert not read_store_onboarding(conn, household_id, user_id="unrelated-user")["available"]
         checks.append("atomic_regular_household_canonical_admin_no_platform_grant")
         checks.append("new_password_hashed_not_plaintext")
         checks.append("registration_session_resolves_server_side")

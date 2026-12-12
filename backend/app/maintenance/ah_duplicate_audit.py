@@ -14,6 +14,7 @@ import sys
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from app.maintenance.ah_pdf_comparison import _read_bounded
+from app.integrations.retailer_receipts.source_document_evidence import observe_original_pdf
 
 MAX_SOURCES = 5000
 
@@ -78,21 +79,7 @@ def _identity_evidence(row, roots):
     receipt = envelope.get("receipt")
     if not isinstance(receipt, dict):
         raise ValueError("receipt_source_unverified")
-    companion = Path(str(path) + ".source-preview.pdf")
-    if companion.exists() or companion.is_symlink():
-        try:
-            pdf = _read_bounded(companion, root)
-            if not pdf.startswith(b"%PDF-") or not pdf.rstrip().endswith(b"%%EOF"):
-                pdf_state = "invalid"
-            elif receipt.get("_ah_pdf_fallback_source") == "authenticated_original_pdf_v1":
-                pdf_state = ("verified_sha256" if hashlib.sha256(pdf).hexdigest() == receipt.get("_ah_pdf_sha256")
-                             else "integrity_conflict")
-            else:
-                pdf_state = "present_without_source_digest"
-        except (ValueError, OSError):
-            pdf_state = "unverified"
-    else:
-        pdf_state = "missing"
+    pdf_state, _ = observe_original_pdf(path, root, receipt, str(row["sha256_hash"]))
     # Full envelope equality ignores only JSON serialization whitespace/key order.
     # Never discard provider fields, amounts, metadata or array ordering.
     canonical = json.dumps(envelope, sort_keys=True, separators=(",", ":"), allow_nan=False)

@@ -54,8 +54,49 @@ def test_repeat_requires_stock_and_receipt_facts_not_just_counts():
     new["receipt_fingerprints"]=["changed"]
     assert compare(old,new)["repeat_unchanged"] is False
 
-def test_m1_is_optional_when_automatic_onboarding_continues():
-    assert compare(evidence("M0"),evidence("M2"))["m1_not_separately_observed"] is True
+def chained_evidence(previous, stage, counts=None):
+    current = evidence(stage, counts)
+    current["comparison"] = compare(previous, current)
+    current["snapshot_sha256"] = digest({k:v for k,v in current.items() if k != "snapshot_sha256"})
+    return current
+
+
+def test_missing_m1_remains_unproven_through_m4():
+    # Keep collecting observations without interrupting the automatic browser
+    # transition. Missing required evidence is never silently accepted later.
+    m0 = evidence("M0")
+    m2 = chained_evidence(m0, "M2")
+    m3 = chained_evidence(m2, "M3")
+    m4 = chained_evidence(m3, "M4")
+    assert m2["comparison"]["m1_not_separately_observed"] is True
+    assert m4["comparison"]["missing_required_stages"] == ["M1"]
+    assert m4["comparison"]["all_required_measurements_observed"] is False
+    assert m4["comparison"]["repeat_business_facts_unchanged"] is True
+
+
+def test_all_five_observations_are_traced_to_previous_snapshot():
+    previous = evidence("M0")
+    for stage in ("M1", "M2", "M3", "M4"):
+        current = chained_evidence(previous, stage)
+        assert current["comparison"]["previous_snapshot_sha256"] == previous["snapshot_sha256"]
+        assert current["comparison"]["missing_required_stages"] == []
+        previous = current
+    assert previous["comparison"]["observed_stages"] == ["M0", "M1", "M2", "M3", "M4"]
+    assert previous["comparison"]["all_required_measurements_observed"] is True
+
+
+def test_resync_bookkeeping_is_not_a_physical_change():
+    old = evidence("M3", {"receipts": 2, "articles": 3, "queue_items": 2, "personal_runs": 1})
+    new = evidence("M4", {"receipts": 2, "articles": 3, "queue_items": 4, "personal_runs": 2})
+    result = compare(old, new)
+    assert result["repeat_unchanged"] is False
+    assert result["repeat_business_facts_unchanged"] is True
+    assert result["sync_bookkeeping_count_delta"] == {"queue_items": 2, "personal_runs": 1}
+    new["counts"]["articles"] += 1
+    assert compare(old, new)["repeat_business_facts_unchanged"] is False
+    new["counts"]["articles"] -= 1
+    new["stock_fingerprint"] = "changed"
+    assert compare(old, new)["repeat_business_facts_unchanged"] is False
 
 def test_source_replay_detects_missing_product_and_total():
     import hashlib,json
@@ -70,3 +111,428 @@ def test_source_replay_detects_missing_product_and_total():
     assert "product_facts" in result["differences"]
     row["sha256_hash"]="wrong"
     assert compare_source(raw,row,[],"ah")["status"]=="not_proven"
+
+
+def test_correction_fields_do_not_assert_manual_provenance():
+    from app.maintenance.clean_household_import_quality import correction_field_evidence
+    from app.integrations.retailer_receipts.normalizer import clean_lidl_transaction_label
+
+    # Derive a matching example from the existing supported suffix contract.
+    raw = "Appels 2,49 A"
+    normalized, _, _, _ = clean_lidl_transaction_label(raw)
+    assert normalized == "Appels"
+    result = correction_field_evidence([
+        {"raw_label": raw, "corrected_raw_label": normalized},
+        {"raw_label": raw, "corrected_raw_label": normalized, "corrected_quantity": 2},
+        {"raw_label": raw, "corrected_raw_label": "Andere naam"},
+        {"raw_label": raw, "corrected_raw_label": normalized, "is_deleted": True},
+        {"raw_label": raw},
+    ], "lidl")
+    assert result["populated_lines"] == 3
+    assert result["field_counts"] == {"corrected_raw_label": 3, "corrected_quantity": 1,
+                                      "corrected_unit": 0, "corrected_line_total": 0}
+    assert result["lidl_label_only_consistent_with_historical_normalization"] == 1
+    assert result["other_populated_lines"] == 2
+    assert result["correction_origin_proven"] is False
+    assert correction_field_evidence([{"raw_label": raw, "corrected_raw_label": normalized}],
+                                     "ah")["other_populated_lines"] == 1
+
+
+def test_independent_stock_evidence_missing_cutover_is_not_proof(monkeypatch):
+    from app.maintenance.clean_household_import_quality import independent_stock_evidence
+    from app.services import receipt_historical_import_policy as policy
+    monkeypatch.setattr(policy, "read_household_cutover", lambda conn, owner: None)
+    assert independent_stock_evidence(None, household_id="home", roots=()) == {
+        "status": "NOT_PROVEN_NO_HISTORICAL_CUTOVER"
+    }
+
+
+def test_independent_stock_evidence_rejects_other_household(monkeypatch):
+    from app.maintenance.clean_household_import_quality import independent_stock_evidence
+    from app.maintenance import pr732_independent_stock_audit as stock_audit
+    from app.services import receipt_historical_import_policy as policy
+    monkeypatch.setattr(policy, "read_household_cutover", lambda conn, owner: "2026-12-09")
+    monkeypatch.setattr(stock_audit, "audit", lambda *args, **kwargs: {"household_id": "other"})
+    with pytest.raises(ValueError, match="household mismatch"):
+        independent_stock_evidence(None, household_id="home", roots=())
+
+
+@pytest.mark.parametrize("later_data,accounts,state,sync,expected", [
+    (True, [], {}, False, "missed"),
+    (False, [], {}, False, False),
+    (False, [{"user_id": "one"}, {"user_id": "two"}], {}, False, "missed"),
+    (False, [{"user_id": "one"}], {"personal": True, "results": {"ah": "failed"}}, False, False),
+    (False, [{"user_id": "one"}], {"personal": True, "results": {"ah": "success"}}, False, False),
+    (False, [{"user_id": "one"}], {"personal": True, "results": {"ah": "success"}}, True, True),
+])
+def test_m1_requires_confirmed_personal_ah_only(monkeypatch, later_data, accounts, state, sync, expected):
+    from app.maintenance import clean_household_import_quality as quality
+    from app.services import store_onboarding_progress_service as onboarding
+    class Result:
+        def scalar_one(self):
+            return later_data
+    class Connection:
+        def execute(self, query, params):
+            assert params == {"owner": "home"}
+            return Result()
+    monkeypatch.setattr(quality, "_rows", lambda conn, query, owner: accounts)
+    monkeypatch.setattr(onboarding, "read_store_onboarding", lambda *a, **k: state)
+    monkeypatch.setattr(onboarding, "personal_ah_sync_confirmed", lambda *a: sync)
+    if expected == "missed":
+        with pytest.raises(quality.M1NotObserved):
+            quality.m1_window(Connection(), "home")
+    else:
+        assert quality.m1_window(Connection(), "home") is expected
+
+
+def test_m1_watch_rejects_nonclean_or_changed_m0_before_opening_database():
+    from app.maintenance.clean_household_import_quality import watch_m1
+    old = evidence("M0")
+    old["counts"]["receipts"] = 1
+    with pytest.raises(ValueError, match="Verified clean M0"):
+        watch_m1(None, previous=old, roots=())
+
+
+def _practice_member(role, key, *, stage="M2"):
+    providers = ["ah", "jumbo", "lidl"]
+    results = {} if stage == "M0" else {"ah": "success"} if stage == "M1" else dict.fromkeys(providers, "success")
+    return {"role": role, "membership_key": key, "ah_sync_confirmed": stage != "M0",
+            "onboarding": {"available": True, "personal": True, "pending": stage in {"M0", "M1"},
+                           "selected": [] if stage == "M0" else providers, "results": results}}
+
+
+def _practice_personal(stage="M2"):
+    if stage == "M0":
+        return {}
+    result = {"ah": {"latest_outcome": {"status": "completed", "receipts_failed": 0}}}
+    if stage != "M1":
+        result.update({provider: {"available": True, "scan_complete": True, "queue_completed": True,
+                                  "processed": 2, "total": 2, "review_required": 0}
+                       for provider in ("jumbo", "lidl")})
+    return result
+
+
+def test_practice_checkpoints_require_the_same_admin_and_own_store_proof():
+    from app.maintenance.clean_household_import_quality import practice_onboarding_evidence as check
+    m0 = check("M0", {"a": _practice_member("household.admin", "ma", stage="M0")}, {}, [], {})
+    assert m0["stage_requirements_observed"]
+    m1 = check("M1", {"a": _practice_member("household.admin", "ma", stage="M1")},
+               {"a": _practice_personal("M1")}, [], {}, {"onboarding_evidence": m0})
+    assert m1["stage_requirements_observed"]
+    m2 = check("M2", {"a": _practice_member("household.admin", "ma")},
+               {"a": _practice_personal()}, [], {}, {"onboarding_evidence": m1})
+    assert m2["stage_requirements_observed"]
+    members = {"a": _practice_member("household.admin", "ma"), "b": _practice_member("household.member", "mb")}
+    personal = {"a": _practice_personal(), "b": _practice_personal()}
+    m3 = check("M3", members, personal, [["a", "b"]], {}, {"onboarding_evidence": m2})
+    assert m3["stage_requirements_observed"]
+    assert m3["distinct_external_store_accounts_proven"] is False
+    m4 = check("M4", members, personal, [["a", "b"]], {}, {"onboarding_evidence": m3})
+    assert m4["stage_requirements_observed"]
+    assert m4["repeat_sync_execution_proven"] is False
+    # The second member cannot borrow the administrator's import evidence.
+    missing = check("M3", members, {"a": personal["a"]}, [["a", "b"]], {}, {"onboarding_evidence": m2})
+    assert not missing["stage_requirements_observed"]
+    assert "personal_ah_sync_not_proven" in missing["issues"]
+    assert "personal_jumbo_history_not_proven" in missing["issues"]
+    assert "personal_lidl_history_not_proven" in missing["issues"]
+
+
+def test_practice_checkpoint_detects_changed_membership_invitation_and_partial_import():
+    from app.maintenance.clean_household_import_quality import practice_onboarding_evidence as check
+    prior = {"onboarding_evidence": {"admin_key": "a", "members": {"a": _practice_member("household.admin", "old")}}}
+    members = {"a": _practice_member("household.admin", "new"), "b": _practice_member("household.member", "mb")}
+    personal = {"a": _practice_personal(), "b": _practice_personal()}
+    personal["b"]["lidl"]["queue_completed"] = False
+    personal["b"]["ah"]["latest_outcome"]["receipts_failed"] = 1
+    result = check("M3", members, personal, [], {"ah": {}}, prior)
+    assert not result["stage_requirements_observed"]
+    assert set(result["issues"]) >= {"first_admin_identity_changed_or_unproven", "invitation_acceptance_not_proven",
+                                     "personal_lidl_history_not_proven", "personal_ah_outcome_not_cleanly_observed",
+                                     "legacy_household_store_scope_present"}
+
+
+def test_missing_stage_requirement_is_not_erased_by_later_success():
+    previous = evidence("M0")
+    previous["onboarding_evidence"] = {"stage_requirements_observed": True}
+    previous["snapshot_sha256"] = digest({k: v for k, v in previous.items() if k != "snapshot_sha256"})
+    for stage in ("M1", "M2", "M3", "M4"):
+        current = evidence(stage)
+        current["onboarding_evidence"] = {"stage_requirements_observed": stage != "M2"}
+        current["comparison"] = compare(previous, current)
+        current["snapshot_sha256"] = digest({k: v for k, v in current.items() if k != "snapshot_sha256"})
+        previous = current
+    assert previous["comparison"]["all_required_measurements_observed"]
+    assert not previous["comparison"]["all_onboarding_measurement_requirements_observed"]
+    assert previous["comparison"]["stage_requirement_results"]["M2"] is False
+
+
+def test_database_context_change_blocks_comparison():
+    old, new = evidence("M0"), evidence("M1")
+    old["database_context"] = {"logical_database_key": "first"}
+    old["snapshot_sha256"] = digest({k: v for k, v in old.items() if k != "snapshot_sha256"})
+    new["database_context"] = {"logical_database_key": "other"}
+    with pytest.raises(ValueError, match="different logical database"):
+        compare(old, new)
+
+
+def test_m1_is_not_invalidated_by_automatic_jumbo_opening():
+    from app.maintenance.clean_household_import_quality import practice_onboarding_evidence as check
+    m0 = check("M0", {"a": _practice_member("household.admin", "ma", stage="M0")}, {}, [], {})
+    members = {"a": _practice_member("household.admin", "ma", stage="M1")}
+    personal = {"a": _practice_personal("M1")}
+    personal["a"]["jumbo"] = {"available": True, "scan_complete": False, "total": 0,
+                               "processed": 0, "review_required": 0, "queue_completed": False}
+    assert check("M1", members, personal, [], {}, {"onboarding_evidence": m0})["stage_requirements_observed"]
+    personal["a"]["jumbo"]["scan_complete"] = True
+    result = check("M1", members, personal, [], {}, {"onboarding_evidence": m0})
+    assert "later_store_history_already_present" in result["issues"]
+
+
+def test_practice_defaults_read_actual_settings_without_writers(monkeypatch):
+    from datetime import date
+    from types import SimpleNamespace
+    from app.maintenance import clean_household_import_quality as quality
+    from app.services import household_onboarding_service as onboarding
+    from app.services import household_product_configuration_service as configuration
+    from app.services import receipt_historical_import_policy as history
+    monkeypatch.setattr(onboarding, "resolve_household_onboarding_state",
+                        lambda *a: SimpleNamespace(onboarding_status="completed", primary_use_case="wat_inhuis"))
+    monkeypatch.setattr(configuration, "resolve_household_product_configuration",
+                        lambda *a: SimpleNamespace(inventory_tracking_level="quantity", location_tracking_level="none",
+                                                   receipt_processing_enabled=True, almost_out_enabled=True,
+                                                   shopping_enabled=True))
+    monkeypatch.setattr(history, "read_household_cutover", lambda *a: date(2026, 12, 9))
+    stored = {"consumable_auto_deduction_mode": "consume_all_existing_before_purchase",
+              "almost_out_prediction_enabled": "true", "almost_out_prediction_days": "30"}
+    def rows(conn, query, owner):
+        assert query.strip().startswith("SELECT")
+        assert owner == "home"
+        return [{"setting_key": key, "setting_value": value} for key, value in stored.items()]
+    monkeypatch.setattr(quality, "_rows", rows)
+    assert quality.read_practice_defaults(None, "home")["expected_defaults_observed"]
+    stored["almost_out_prediction_days"] = "0"
+    del stored["consumable_auto_deduction_mode"]
+    result = quality.read_practice_defaults(None, "home")
+    assert result["default_differences"] == ["prediction_days", "repurchase_mode"]
+    assert not result["expected_defaults_observed"]
+
+
+def test_unlinked_physical_evidence_is_aggregated_without_private_values():
+    from app.maintenance.clean_household_import_quality import unlinked_physical_evidence
+    base = {
+        "in_initial_historical_window": True, "physical_stock_eligible": True,
+        "household_article_id": None, "retailer": "lidl",
+        "quantity_reason": "weight_volume_or_unknown_stock_unit",
+        "identity_evidence_reason": "no_household_or_catalog_link",
+        "source_file_check": "source_sha256_verified",
+        "original_text": "private name", "retailer_sku": "private sku",
+    }
+    result = unlinked_physical_evidence([
+        base, dict(base, original_text="another private name"),
+        dict(base, quantity_reason="proven_count_of_packages"),
+        dict(base, household_article_id="already-linked"),
+        dict(base, physical_stock_eligible=False),
+        dict(base, in_initial_historical_window=False),
+        dict(base, retailer="private retailer", quantity_reason="private unit",
+             identity_evidence_reason="private identity"),
+    ])
+    assert sum(row["count"] for row in result) == 4
+    assert {row["quantity_evidence"]: row["count"] for row in result} == {
+        "weight_volume_or_unknown_stock_unit": 2, "proven_count_of_packages": 1,
+        "unverified": 1,
+    }
+    assert "private" not in repr(result)
+
+
+def test_unproven_stock_evidence_preserves_counts_and_distinct_blockers():
+    from app.maintenance.clean_household_import_quality import unproven_stock_evidence
+    base = {"current_stock_reconciliation": "NOT_PROVEN_SOURCE_IDENTITY_OR_MODE",
+            "baseline_uncertainty_reasons": ["weight_volume_or_unknown_stock_unit",
+                                             "legacy_false_consumable_provenance_unverified"],
+            "household_article_id": "private article", "name": "private name"}
+    result = unproven_stock_evidence([
+        base, dict(base, household_article_id="another private article"),
+        dict(base, baseline_uncertainty_reasons=["private value"]),
+        dict(base, baseline_uncertainty_reasons=[]),
+        dict(base, current_stock_reconciliation="NOT_PROVEN_BASELINE_EVENT",
+             baseline_uncertainty_reasons=[]),
+        dict(base, current_stock_reconciliation="CONDITIONAL_MATCH_BASELINE_ONLY"),
+        dict(base, current_stock_reconciliation="CONDITIONAL_MISMATCH_BASELINE_ONLY"),
+        dict(base, current_stock_reconciliation="NOT_PROVEN_private verdict"),
+    ])
+    assert sum(row["count"] for row in result) == 6
+    assert any(row["count"] == 2 and row["baseline_reasons"] == [
+        "legacy_false_consumable_provenance_unverified",
+        "weight_volume_or_unknown_stock_unit",
+    ] for row in result)
+    assert any(row["count"] == 2 and row["baseline_reasons"] == [
+        "other_unverified_source_evidence",
+    ] for row in result)
+    assert any(row["verdict"] == "NOT_PROVEN_BASELINE_EVENT" and
+               row["baseline_reasons"] == [] for row in result)
+    assert "private" not in repr(result)
+    assert unproven_stock_evidence([]) == []
+
+
+def _lidl_source_fixture():
+    import hashlib
+    import json
+    from app.integrations.retailer_receipts import RetailerReceiptEnvelope, normalize_retailer_receipt
+    from app.integrations.receipt_scanners.normalizer import canonical_to_receipt_parse_result
+
+    raw = json.dumps({
+        "provider": "lidl", "external_receipt_id": "synthetic",
+        "receipt": {"purchaseAt": "2026-01-01T10:00:00", "totalAmount": "4.98",
+                    "items": [{"name": "Appels 2 x 2,49 4,98 A",
+                               "quantity": 2, "unit": "stuk",
+                               "unitPrice": "2.49", "lineTotal": "4.98"}]},
+    }).encode()
+    sha = hashlib.sha256(raw).hexdigest()
+    parsed = canonical_to_receipt_parse_result(normalize_retailer_receipt(
+        RetailerReceiptEnvelope.model_validate_json(raw), scan_id="synthetic",
+        document_sha256=sha,
+    ))
+    row = {"sha256_hash": sha, "total_amount": parsed.total_amount,
+           "discount_total": parsed.discount_total}
+    assert len(parsed.lines) == 1
+    stored = {**parsed.lines[0], "corrected_raw_label": "Appels"}
+    assert stored["raw_label"] == "Appels 2 x 2,49 4,98 A"
+    assert stored["normalized_label"] == "Appels"
+    return raw, row, stored
+
+
+def test_lidl_label_only_source_value_can_be_proven_not_authorship():
+    from app.maintenance.clean_household_import_quality import compare_source
+    raw, row, stored = _lidl_source_fixture()
+    result = compare_source(raw, row, [stored], "lidl")
+    evidence = result["correction_fields"]
+    assert evidence["lidl_label_only_value_verified_against_retained_source"] == 1, result
+    assert evidence["correction_values_not_proven"] == 0
+    assert evidence["correction_origin_proven"] is False
+    assert "correction_fields_present_origin_unverified" not in result["reasons"]
+    assert result["differences"] == []
+    assert result["status"] == "conditional_match", result
+    assert result["independent_original_document_proven"] is False
+
+
+@pytest.mark.parametrize("changes", [
+    {"raw_label": "Appels 2 x 2,50 5,00 A"},
+    {"corrected_raw_label": "Appels biologisch"},
+    {"corrected_quantity": 3},
+    {"corrected_unit": "kg"},
+    {"corrected_line_total": 5},
+    {"quantity": 3},
+    {"unit_price": 2.50},
+    {"line_total": 5},
+    {"unit": "kg"},
+    {"line_role": "financial", "inventory_eligible": False},
+    {"normalized_label": "Appels biologisch"},
+    {"discount_amount": 1},
+])
+def test_lidl_changed_source_facts_or_other_corrections_remain_unproven(changes):
+    from app.maintenance.clean_household_import_quality import compare_source
+    raw, row, stored = _lidl_source_fixture()
+    result = compare_source(raw, row, [{**stored, **changes}], "lidl")
+    assert result["correction_fields"]["lidl_label_only_value_verified_against_retained_source"] == 0, result
+    assert result["correction_fields"]["correction_values_not_proven"] == 1
+    assert result["correction_fields"]["correction_origin_proven"] is False
+    assert "correction_fields_present_origin_unverified" in result["reasons"]
+    assert result["status"] != "conditional_match"
+
+
+def test_lidl_source_occurrences_cannot_be_reused_for_duplicate_corrections():
+    from app.maintenance.clean_household_import_quality import compare_source
+    raw, row, stored = _lidl_source_fixture()
+    result = compare_source(raw, row, [stored, dict(stored)], "lidl")
+    assert result["correction_fields"]["lidl_label_only_value_verified_against_retained_source"] == 0
+    assert result["correction_fields"]["correction_values_not_proven"] == 2
+    assert "product_facts" in result["differences"]
+    assert result["status"] == "review_difference"
+    # Deleted rows never consume a source occurrence or prove a correction.
+    result = compare_source(raw, row, [stored, dict(stored, is_deleted=True)], "lidl")
+    assert result["correction_fields"]["lidl_label_only_value_verified_against_retained_source"] == 1
+
+
+def test_lidl_label_proof_requires_verified_source_hash_and_matching_suffix():
+    from app.maintenance.clean_household_import_quality import compare_source, correction_field_evidence
+    raw, row, stored = _lidl_source_fixture()
+    assert compare_source(raw, {**row, "sha256_hash": "wrong"}, [stored], "lidl") == {
+        "status": "not_proven", "reasons": ["source_hash_mismatch"],
+    }
+    result = correction_field_evidence([stored], "lidl")
+    assert result["lidl_label_only_value_verified_against_retained_source"] == 0
+    assert result["correction_values_not_proven"] == 1
+    # Even identical stored/replayed facts cannot prove an inconsistent tail.
+    # One cent is permitted by the existing transaction-tail contract.
+    invalid = {**stored, "unit_price": 2.51}
+    result = correction_field_evidence([invalid], "lidl", source_lines=[invalid])
+    assert result["lidl_label_only_value_verified_against_retained_source"] == 0
+
+
+def test_lidl_financial_label_proof_never_promotes_a_deposit_to_stock():
+    from app.maintenance.clean_household_import_quality import correction_field_evidence
+    original = {"raw_label": "Statiegeld 0,25 A", "normalized_label": "Statiegeld",
+                "quantity": 1, "unit_price": 0.25, "line_total": 0.25,
+                "line_type": "deposit"}
+    stored = {**original, "line_role": "financial", "inventory_eligible": False,
+              "corrected_raw_label": "Statiegeld"}
+    evidence = correction_field_evidence([stored], "lidl", source_lines=[original])
+    assert evidence["lidl_label_only_value_verified_against_retained_source"] == 1
+    assert evidence["correction_origin_proven"] is False
+    assert stored["inventory_eligible"] is False
+
+@pytest.mark.parametrize("raw_label,digital_label,quantity,unit,price,net,discount,cleaned", [
+    ("Synthetic fruit 2,50 B", "Synthetic fruit", 1, None, "2.50", "2.00", "0.50", "Synthetic fruit"),
+    ("Synthetic drink 2 x 3,00 6,00 B", "Synthetic drink", 2, None, "3.00", "5.00", "1.00", "Synthetic drink"),
+    ("Synthetic produce 1,53 B", "Synthetic produce", "0.613", "0.613 kg", "2.50", "1.53", None, "Synthetic produce"),
+    ("Synthetic produce 1,53 B", "Synthetic produce", "0.613", "0.613 kg", "2.50", "1.03", "0.50", "Synthetic produce"),
+    ("Synthetic oil 2 x 4,00 8,00 B", "Synthetic oil 500ml", 2, "500 ml", "4.00", "8.00", None, "Synthetic oil"),
+])
+def test_lidl_audit_supports_distinct_printed_and_structured_observations(
+    raw_label, digital_label, quantity, unit, price, net, discount, cleaned
+):
+    from app.maintenance.clean_household_import_quality import correction_field_evidence
+    original = {"raw_label": raw_label, "normalized_label": digital_label,
+                "quantity": quantity, "unit": unit, "unit_price": price,
+                "line_total": net, "discount_amount": discount,
+                "line_type": "product", "inventory_eligible": True}
+    stored = {**original, "corrected_raw_label": cleaned}
+    evidence = correction_field_evidence([stored], "lidl", source_lines=[original])
+    assert evidence["lidl_label_only_value_verified_against_retained_source"] == 1
+    assert evidence["correction_values_not_proven"] == 0
+    assert evidence["correction_origin_proven"] is False
+    # A source-supported long name is not permission to invent one.
+    for changes in ({"normalized_label": "Unsupported name"},
+                    {"corrected_raw_label": "Unsupported name"},
+                    {"discount_amount": "9.99"}, {"line_total": "99.99"},
+                    {"quantity": 9}, {"unit_price": "99.99"}, {"unit": "unknown"}):
+        assert correction_field_evidence([{**stored, **changes}], "lidl",
+            source_lines=[original])["correction_values_not_proven"] == 1
+    assert correction_field_evidence([stored, dict(stored)], "lidl",
+        source_lines=[original])["correction_values_not_proven"] == 2
+    assert correction_field_evidence([stored, dict(stored)], "lidl",
+        source_lines=[original, dict(original)])["correction_values_not_proven"] == 0
+
+
+@pytest.mark.parametrize("raw_label,quantity,unit,price,net,discount", [
+    ("Synthetic fruit 2,50 B", 1, None, "2.50", "2.00", "0.20"),
+    ("Synthetic fruit 2,50 B", 1, None, "2.50", "2.00", "unknown"),
+    ("Synthetic fruit 2,50 B", 1, None, "2.50", "2.00", "-0.50"),
+    ("Synthetic fruit 2,50 B", "0.5", "stuk", "5.00", "2.50", None),
+    ("Synthetic fruit 2,50 B", "0.5", "0.6 kg", "5.00", "2.50", None),
+    ("Synthetic fruit 2,50 B", "0.5", "0.5 kg", "9.00", "2.50", None),
+    ("Synthetic fruit 2 x 1,25 2,50 B", "0.5", "0.5 kg", "5.00", "2.50", None),
+    ("Synthetic fruit 2,50 B", "0.5", "0.5 kg", "6.00", "2.00", "0.50"),
+])
+def test_lidl_audit_rejects_unreconciled_amounts_even_when_replay_agrees(
+    raw_label, quantity, unit, price, net, discount
+):
+    from app.maintenance.clean_household_import_quality import correction_field_evidence
+    original = {"raw_label": raw_label, "normalized_label": "Synthetic fruit",
+                "quantity": quantity, "unit": unit, "unit_price": price,
+                "line_total": net, "discount_amount": discount, "line_type": "product"}
+    stored = {**original, "corrected_raw_label": "Synthetic fruit"}
+    result = correction_field_evidence([stored], "lidl", source_lines=[original])
+    assert result["correction_values_not_proven"] == 1
+    assert result["correction_origin_proven"] is False

@@ -13,6 +13,7 @@ from app.services.receipt_weight_party import (
 
 from app.services.barcode_identity_service import strict_receipt_gtin_key
 from app.services.barcode_scope_service import classify_barcode_scope
+from app.integrations.retailer_receipts.normalizer import normalized_receipt_identity_label as _receipt_label_key
 
 def checked_stock_quantity(quantity_raw, unit_raw) -> int:
     """Canonieke fysieke aantallen: een bewezen gewichtsaankoop is een partij."""
@@ -67,24 +68,62 @@ def _checked_gtin_key(value) -> str | None:
     return strict_receipt_gtin_key(value)
 
 
+
+def _private_numbered_label_key(label: str) -> str:
+    """Only an unambiguous placement of the standalone organic qualifier.
+
+    Never strip qualifiers, reorder arbitrary tokens, guess truncations or
+    expand abbreviations. Catalogus still requires its exact confirmed proof.
+    """
+    parts = label.split()
+    if len(parts) == 2 and parts[1] == "bio" and parts[0].isalpha() and parts[0] != "bio":
+        return "bio " + parts[0]
+    return label
+
+
 def find_proven_store_sku_household_article_id(
     conn, *, household_id: str, store_provider_code: str, retailer_sku: str,
     article_name: str, barcode: str | None = None,
+    evidence: dict | None = None,
 ) -> str | None:
     """Reuse an already linked exact retailer SKU only with consistent evidence.
 
-    A store article number is never a GTIN. A SKU by itself cannot override
-    different product names, conflicting EANs, or competing household IDs.
+    A store article number is never a GTIN. Only exact or narrowly equivalent
+    private labels may reuse a target; conflicting EANs or competing IDs
+    within that identity still block reuse.
     """
+    if not str(retailer_sku or "").strip():
+        return None
+    return _find_proven_store_receipt_article(
+        conn, household_id=household_id, store_provider_code=store_provider_code,
+        retailer_sku=retailer_sku, article_name=article_name, barcode=barcode,
+        evidence=evidence,
+    )
+
+
+def _find_proven_store_receipt_article(
+    conn, *, household_id, store_provider_code, retailer_sku, article_name,
+    barcode=None, evidence=None,
+):
+    """Same persisted source proof for numbered and explicitly numberless lines."""
     owner = str(household_id or "").strip()
     store = str(store_provider_code or "").strip().lower()
     sku = str(retailer_sku or "").strip()
-    if not owner or owner == "0" or store not in {"ah", "jumbo", "lidl"} or not sku:
+    expected = _receipt_label_key(store, article_name)
+    if not owner or owner == "0" or store not in {"ah", "jumbo", "lidl"} or not expected:
         return None
+    # Numberless proof must NOT reuse a numbered receipt merely on its name.
+    # Restrict the SQL candidates before the existing exact Python comparison.
+    # Lidl's original transaction tail may still be present on older receipts.
+    label_sql = "LOWER(REGEXP_REPLACE(TRIM(COALESCE(NULLIF(rtl.corrected_raw_label, ''), rtl.raw_label)), '[[:space:]]+', ' ', 'g'))"
+    identity_sql = ("rtl.external_article_code = :retailer_sku" if sku else
+        "COALESCE(TRIM(rtl.external_article_code), '') = '' AND (" +
+        label_sql + " = :label_key OR (:store = 'lidl' AND LEFT(" +
+        label_sql + ", LENGTH(:label_key)) = :label_key))")
     # Group identical persisted evidence before applying the bounded review.
     # Otherwise an unchanged SKU purchased >100 times is incorrectly rejected,
     # even though the 101 rows contain only one distinct proof tuple.
-    rows = conn.execute(text("""
+    rows = conn.execute(text(f"""
         SELECT rtl.matched_article_id, rtl.raw_label, rtl.corrected_raw_label,
                rtl.barcode, ha.global_product_id
         FROM receipt_table_lines rtl
@@ -97,7 +136,7 @@ def find_proven_store_sku_household_article_id(
                                   AND ha.household_id = rt.household_id
         WHERE rt.household_id = :household_id
           AND rs.type = 'retailer_api' AND rs.source_path = :store
-          AND rtl.external_article_code = :retailer_sku
+          AND {identity_sql}
           AND LOWER(TRIM(COALESCE(rtl.article_match_status, '')))
               IN ('matched', 'product_matched')
           AND rt.deleted_at IS NULL AND rr.deleted_at IS NULL
@@ -108,39 +147,84 @@ def find_proven_store_sku_household_article_id(
                  rtl.corrected_raw_label, rtl.barcode, ha.global_product_id
         ORDER BY MAX(rt.purchase_at) DESC, MIN(rtl.id)
         LIMIT 101
-    """), {"household_id": owner, "store": store, "retailer_sku": sku}).mappings().all()
+    """), {"household_id": owner, "store": store, "retailer_sku": sku, "label_key": expected}).mappings().all()
+    if len(rows) > 100:
+        if evidence is not None:
+            evidence["observed"] = True
+        return None  # The bounded prefilter is incomplete; never infer uniqueness.
+    if not sku:
+        # SQL's Lidl prefix is only a bounded prefilter, never identity proof.
+        rows = [row for row in rows if _receipt_label_key(store,
+                row.get("corrected_raw_label") or row.get("raw_label")) == expected]
+    if evidence is not None:
+        # Distinguish an entirely new source identity from a stale/contradictory one.
+        # Conflicting proof blocks creation rather than creating ghost IDs.
+        evidence["observed"] = bool(rows)
     if not rows or len(rows) > 100:
         return None
 
-    from app.integrations.retailer_receipts.normalizer import clean_lidl_transaction_label
 
-    def label_key(value):
-        raw = " ".join(str(value or "").split())
-        if store == "lidl":
-            raw = clean_lidl_transaction_label(raw)[0]
-        return raw.casefold()
+    def compatible(row):
+        label = _receipt_label_key(store, row.get("corrected_raw_label") or row.get("raw_label"))
+        if label == expected:
+            return True
+        # A harmless name variation may reuse a PRIVATE household article
+        # only; it is not permission to inherit a Catalogus identity.
+        return bool(sku and not row.get("global_product_id") and
+                    _private_numbered_label_key(label) == _private_numbered_label_key(expected))
 
-    expected = label_key(article_name)
-    if not expected:
+    matching = [row for row in rows if compatible(row)]
+    if not matching:
+        # A different label under this SKU is not proof of the same product.
+        # The approved physical purchase may get its OWN private identity.
+        # Incomplete evidence (the query limit above) never permits this.
+        if sku and evidence is not None:
+            evidence["separate_variant"] = True
         return None
+
     # Only a syntactically valid EAN/GTIN may be compared as a barcode.
     expected_gtin = _checked_gtin_key(barcode)
-    targets = set()
+    targets = {str(row["matched_article_id"]) for row in matching}
+    if len(targets) != 1:
+        return None
+    # A legacy target with incompatible descriptions is still ambiguous.
+    # Other distinct targets for other descriptions are not this identity.
+    if any(str(row["matched_article_id"]) in targets and not compatible(row) for row in rows):
+        return None
     observed_gtins = set()
-    for row in rows:
-        if label_key(row.get("corrected_raw_label") or row.get("raw_label")) != expected:
-            return None
+    for row in matching:
         candidate_gtin = _checked_gtin_key(row.get("barcode"))
         if candidate_gtin:
             observed_gtins.add(candidate_gtin)
             if expected_gtin and candidate_gtin != expected_gtin:
                 return None
-        targets.add(str(row["matched_article_id"]))
     # A retailer may recycle an article number. Conflicting proven EANs
     # prohibit automatic reuse, even when the incoming line lacks an EAN.
     if len(observed_gtins) > 1:
         return None
-    return next(iter(targets)) if len(targets) == 1 else None
+    target = next(iter(targets))
+    if not sku:
+        # A previous legacy mixed identity is not proof of a numberless
+        # product. Do not alter it or silently join another source to it.
+        mixed = conn.execute(text("""
+            SELECT 1 FROM receipt_table_lines rtl
+            JOIN receipt_tables rt ON rt.id=rtl.receipt_table_id
+            JOIN raw_receipts rr ON rr.id=rt.raw_receipt_id
+                                AND rr.household_id=rt.household_id
+            JOIN receipt_sources rs ON rs.id=rr.source_id
+                                   AND rs.household_id=rt.household_id
+            WHERE rt.household_id=:household_id
+              AND rtl.matched_article_id=:article_id
+              AND rs.type='retailer_api'
+              AND (rs.source_path<>:store OR COALESCE(TRIM(rtl.external_article_code),'')<>'')
+              AND LOWER(TRIM(COALESCE(rtl.article_match_status,''))) IN ('matched','product_matched')
+              AND rt.deleted_at IS NULL AND rr.deleted_at IS NULL
+              AND rr.duplicate_of_raw_receipt_id IS NULL
+              AND COALESCE(rtl.is_deleted,FALSE)=FALSE LIMIT 1
+        """), {"household_id": owner, "article_id": target, "store": store}).first()
+        if mixed:
+            return None
+    return target
 
 
 def _confirmed_catalog_product_for_receipt(conn, *, store, sku, name, barcode):
@@ -163,6 +247,7 @@ def resolve_stock_household_article(
     main_module, household_id: str, line, store_provider_code: str,
     allow_new_receipt_article: bool = False,
     allow_historical_bootstrap: bool = False,
+    transaction_receipt_identities: dict | None = None,
 ) -> str | None:
     """Resolve one canonical household ID for either purchase-import path.
 
@@ -176,16 +261,24 @@ def resolve_stock_household_article(
     household_id = str(household_id or "").strip()
     if not household_id:
         return None
+    def selected_article(article_id):
+        # The existing canonical resolver has already established ownership.
+        # Apply the central classification before live or historical booking.
+        if household_id != "0" and getattr(getattr(conn, "dialect", None), "name", None) == "postgresql":
+            from app.services.household_consumable_review import apply_confirmed_catalog_consumable
+            apply_confirmed_catalog_consumable(conn, household_id=household_id, article_id=str(article_id))
+        return str(article_id)
+
     article_id = str(line.get("matched_household_article_id") or "").strip()
     if article_id:
         selected = main_module.resolve_review_article_option(conn, article_id, household_id)
         if selected:
-            return article_id
+            return selected_article(article_id)
         return None  # Do not overwrite an invalid/cross-household explicit selection.
 
     global_id = str(line.get("matched_global_product_id") or "").strip()
     confirmed_sku = line.get("retailer_sku") or (line.get("external_article_code") if not global_id else None)
-    if not global_id and confirmed_sku:
+    if not global_id and (confirmed_sku or (household_id != "0" and str(store_provider_code or "").strip().lower() in {"ah", "jumbo", "lidl"})):
         global_id = _confirmed_catalog_product_for_receipt(
             conn, store=str(store_provider_code or "").strip().lower(),
             sku=confirmed_sku, name=line.get("article_name_raw") or "",
@@ -196,9 +289,9 @@ def resolve_stock_household_article(
             conn, household_id, global_id,
         )
         if linked:
-            return str(linked["id"])
+            return selected_article(linked["id"])
         # A catalog link is not permission to merge a different household
-        # article that merely shares its name.
+        # article that merely shares its name. Create/reuse by Catalogus ID.
         global_row = conn.execute(text(
             "SELECT name FROM global_products WHERE id = :id LIMIT 1"
         ), {"id": global_id}).mappings().first()
@@ -208,14 +301,6 @@ def resolve_stock_household_article(
             global_row.get("name") or line.get("article_name_raw")
         )
         if not catalog_name:
-            return None
-        same_name = conn.execute(text("""
-            SELECT 1 FROM household_articles
-            WHERE household_id = :household_id
-              AND LOWER(TRIM(naam)) = LOWER(TRIM(:name))
-            LIMIT 1
-        """), {"household_id": household_id, "name": catalog_name}).first()
-        if same_name:
             return None
         # An external retailer SKU is NEVER a GTIN, even if its digits happen
         # to pass a GS1 checksum. Only an independently supplied checked,
@@ -233,34 +318,92 @@ def resolve_stock_household_article(
     # A proven, household-owned retailer SKU is stronger than an unconfirmed
     # receipt label; the existing canonical household resolver remains the
     # only authority to create or select the final article ID.
-    retailer_sku = str(line.get("retailer_sku") or "").strip()
-    if retailer_sku:
-        proven = find_proven_store_sku_household_article_id(
+    retailer_sku = str(line.get("retailer_sku") or line.get("external_article_code") or "").strip()
+    store = str(store_provider_code or "").strip().lower()
+    digital_identity = household_id != "0" and store in {"ah", "jumbo", "lidl"}
+    label_key = _receipt_label_key(store, line.get("article_name_raw"))
+    private_label_key = _private_numbered_label_key(label_key) if retailer_sku else label_key
+    cache_key = (store, retailer_sku, private_label_key)
+    if digital_identity and label_key:
+        if (allow_new_receipt_article or allow_historical_bootstrap) and (
+            getattr(getattr(conn, "dialect", None), "name", None) == "postgresql"
+        ):
+            # Same transaction and lock domain as all other canonically
+            # created household identities. No new writer or worker.
+            conn.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"), {
+                "key": (f"household_store_sku:{household_id}:{store}:{retailer_sku}" if retailer_sku
+                        else f"household_store_name:{household_id}:{store}:{label_key}"),
+            })
+        evidence = {}
+        proof_reader = (find_proven_store_sku_household_article_id if retailer_sku
+                        else _find_proven_store_receipt_article)
+        proven = proof_reader(
             conn, household_id=household_id,
-            store_provider_code=store_provider_code,
+            store_provider_code=store,
             retailer_sku=retailer_sku,
             article_name=line.get("article_name_raw"),
             barcode=line.get("barcode"),
+            evidence=evidence,
         )
         if proven:
-            return proven
+            return selected_article(proven)
+        if evidence.get("observed") and not evidence.get("separate_variant"):
+            # Exact or equivalent identity conflicts, conflicting GTINs and
+            # incomplete evidence remain fail-closed. A different description
+            # without proof of equivalence may be booked separately below.
+            return None
+        # Multiple identical physical lines within the current approved batch
+        # may not have their receipt links persisted yet. Reuse only identities
+        # that this exact transaction created, never a caller-provided name match.
+        cached = (transaction_receipt_identities or {}).get(cache_key)
+        if cached:
+            gtin = _checked_gtin_key(line.get("barcode"))
+            if cached["label"] != private_label_key or (gtin and cached["gtin"] and gtin != cached["gtin"]):
+                return None
+            if gtin:
+                cached["gtin"] = gtin
+            return selected_article(cached["id"])
 
-    remembered = find_confirmed_household_article_id(
-        conn, household_id=household_id,
-        store_provider_code=store_provider_code,
-        article_name=line.get("article_name_raw"),
-        brand=line.get("brand_raw"),
-    )
-    if remembered:
-        return remembered
+    # Store memory is keyed only by retailer/name/brand and does NOT prove a
+    # retailer article number. A numbered source must resolve its own exact
+    # SKU (or a confirmed Catalogus identity) before any household reuse.
+    # Otherwise two distinct SKUs with the same label silently merge (2B).
+    # For digital receipts the exact persisted blank-code tuple is required.
+    # Preserve explicit memory only for legacy non-retailer/manual sources.
+    if not retailer_sku and not digital_identity:
+        remembered = find_confirmed_household_article_id(
+            conn, household_id=household_id,
+            store_provider_code=store_provider_code,
+            article_name=line.get("article_name_raw"),
+            brand=line.get("brand_raw"),
+        )
+        if remembered:
+            return selected_article(remembered)
     if not (allow_new_receipt_article or allow_historical_bootstrap):
         return None
 
-    name = main_module.normalize_household_article_name(line.get("article_name_raw"))
+    name_hint = str(line.get("article_name_raw") or "")
+    if store == "lidl":
+        from app.integrations.retailer_receipts.normalizer import clean_lidl_transaction_label
+        name_hint = clean_lidl_transaction_label(name_hint)[0]
+    name = main_module.normalize_household_article_name(name_hint)
     if not name:
         return None
 
-    # An existing same-name item is not proof of identical article identity.
+    if digital_identity:
+        # Different stores and numbered/numberless identities stay separate,
+        # even when another same-name row appears concurrently. The existing
+        # canonical writer assigns the ID; receipt links persist the evidence.
+        created = main_module.ensure_household_article(
+            conn, household_id, name, force_distinct_identity=True,
+        )
+        if created and transaction_receipt_identities is not None:
+            transaction_receipt_identities[cache_key] = {
+                "id": created, "label": private_label_key, "gtin": _checked_gtin_key(line.get("barcode")),
+            }
+        return created
+
+    # For non-retailer/manual sources preserve the existing explicit review guard.
     existing = conn.execute(text("""
         SELECT 1 FROM household_articles
         WHERE household_id = :household_id
@@ -268,5 +411,7 @@ def resolve_stock_household_article(
         LIMIT 1
     """), {"household_id": household_id, "name": name}).first()
     if existing:
+        # Previously confirmed manual memory may be reused above;
+        # otherwise an unproved collision remains for review.
         return None
     return main_module.ensure_household_article(conn, household_id, name)

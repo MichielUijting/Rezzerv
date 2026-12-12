@@ -16,6 +16,7 @@ from sqlalchemy.engine import Engine
 
 from app.services.lidl_import_window_service import get_window
 from app.services.retailer_receipt_import_dates import latest_retailer_import_dates
+from app.services.retailer_import_queue import known_lidl_receipts
 
 SETTING_KEY = "lidl_browser_import_run_v1"
 MAX_RECEIPTS = 2000
@@ -91,16 +92,10 @@ def begin_lidl_browser_import(engine: Engine, household_id: str) -> dict:
         # Never transmit the household's complete receipt list to the retailer.
         known = {}
         if previous is not None and not previous.get("scan_complete"):
-            rows = conn.execute(text("""
-                SELECT DISTINCT ON (external_receipt_id) external_receipt_id,id
-                FROM retailer_import_queue
-                WHERE household_id=:household_id AND provider='lidl'
-                  AND status IN ('pending','processing','completed','review_required')
-                ORDER BY external_receipt_id, created_at DESC, id
-                LIMIT 2001
-            """), {"household_id": household_id}).mappings().all()
-            if len(rows) <= MAX_RECEIPTS:
-                known = {str(row["external_receipt_id"]): str(row["id"]) for row in rows}
+            known = known_lidl_receipts(
+                conn, household_id, user_id=None, limit=MAX_RECEIPTS,
+                legacy_household=True,
+            )
         state = {"run_id": run_id, "from_date": start.isoformat(),
                  "to_date": end.isoformat(), "scan_complete": False, "queue_ids": []}
         conn.execute(text("""
