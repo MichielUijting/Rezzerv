@@ -155,6 +155,12 @@ def sync_due_ah_households(
                 WHERE provider = 'ah' AND household_id = :household_id
                   AND user_id = :user_id
             """), params).scalar_one_or_none()
+                # The explicit first full-history scan belongs to personal
+                # onboarding, including a previous incomplete attempt.
+                from app.services.store_onboarding_progress_service import read_store_onboarding
+                onboarding = read_store_onboarding(freshness_conn, household_id, user_id=user_id)
+                if onboarding.get("pending") is True:
+                    continue
             if not _due(last_run, datetime.now(timezone.utc)):
                 continue
             try:

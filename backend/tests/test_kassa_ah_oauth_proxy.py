@@ -71,26 +71,42 @@ def test_https_tailscale_uses_separate_secure_origin_and_rejects_http_downgrade(
 
 
 def test_ah_proxy_isolates_cookies_on_same_https_hostname():
-    assert oauth._clean_forward_cookie(
+    request = _request()
+    first = oauth.create_ah_oauth_flow(request, household_id="home", user_id="admin")
+    flow = oauth.create_ah_oauth_flow(request, household_id="home", user_id="invitee")
+    first_prefix = oauth._flow_cookie_prefix(first)
+    prefix = oauth._flow_cookie_prefix(flow)
+    cookies = (
         "inhuis_session=SECRET; session=SECRET; "
-        "__inhuis_ah_proxy_ah_session=ah-value; "
+        "__inhuis_ah_proxy_ah_session=legacy; "
+        f"{first_prefix}ah_session=previous-account; "
+        f"{prefix}ah_session=ah-value; "
         "inhuis_ah_oauth_flow=SECRET; Authorization=SECRET"
-    ) == "ah_session=ah-value"
+    )
+    assert first_prefix != prefix
+    assert oauth._clean_forward_cookie(cookies, flow=flow) == "ah_session=ah-value"
+    assert oauth._clean_forward_cookie(cookies, flow=None) == ""
+    third = oauth.create_ah_oauth_flow(request, household_id="home", user_id="invitee")
+    assert oauth._clean_forward_cookie(cookies, flow=third) == ""
     cookie = oauth._namespace_ah_set_cookie(
         "ah_session=abc; Path=/; HttpOnly; SameSite=None; Domain=login.ah.nl",
-        secure=True,
+        secure=True, flow=flow,
     )
-    assert cookie == "__inhuis_ah_proxy_ah_session=abc; Path=/; HttpOnly; Secure"
-    assert oauth._namespace_ah_set_cookie("inhuis_session=abc; Path=/", secure=True) == ""
+    assert cookie == f"{prefix}ah_session=abc; Path=/; HttpOnly; Max-Age=300; Secure"
+    assert oauth._namespace_ah_set_cookie("inhuis_session=abc; Path=/", secure=True, flow=flow) == ""
+    assert "Max-Age=0" in oauth._namespace_ah_set_cookie(
+        "ah_session=; Path=/; Max-Age=0", secure=True, flow=flow,
+    )
     headers = oauth.build_ah_forward_headers(
         _request(
-            cookie="inhuis_session=private; __inhuis_ah_proxy_ah_session=ah-value",
+            cookie=cookies,
             extra_headers={
                 "authorization": "Bearer private",
                 "x-inhuis-expected-household": "private-household",
             },
         ),
         backend_origin="https://inhuis-work.tailnet-example.ts.net:8443",
+        flow=flow,
     )
     assert headers["cookie"] == "ah_session=ah-value"
     assert "authorization" not in headers

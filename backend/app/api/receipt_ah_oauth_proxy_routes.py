@@ -63,7 +63,8 @@ _FLOW_RETURN_TTL_SECONDS = 3600
 _DEFAULT_BACKEND_PUBLIC_PORT = "8011"
 _AH_TAILSCALE_HTTPS_PORT = "8443"
 # Cookies on different ports of one hostname are shared by browsers. Only
-# cookie names explicitly namespaced by this proxy may ever be sent to AH.
+# cookie names explicitly namespaced by this proxy and the current flow
+# may ever be sent to AH. A new login must not inherit another member's session.
 _AH_PROXY_COOKIE_PREFIX = "__inhuis_ah_proxy_"
 
 
@@ -357,24 +358,32 @@ def _rewrite_location(location: str, *, backend_origin: str) -> str:
     return value
 
 
-def _clean_forward_cookie(cookie_header: str) -> str:
-    """Forward only namespaced AH cookies, never any Inhuis auth/session cookie."""
+def _flow_cookie_prefix(flow: AHOAuthFlow) -> str:
+    # The installation UUID is fresh for every server-created login flow.
+    return f"{_AH_PROXY_COOKIE_PREFIX}{flow.installation_id}_"
+
+
+def _clean_forward_cookie(cookie_header: str, *, flow: AHOAuthFlow | None) -> str:
+    """Forward only AH cookies belonging to this one live login attempt."""
+    if flow is None:
+        return ""
+    prefix = _flow_cookie_prefix(flow)
     pairs = []
     for raw in str(cookie_header or "").split(";"):
         part = raw.strip()
         if "=" not in part:
             continue
         name, value = part.split("=", 1)
-        if not name.startswith(_AH_PROXY_COOKIE_PREFIX):
+        if not name.startswith(prefix):
             continue
-        original = name[len(_AH_PROXY_COOKIE_PREFIX):]
+        original = name[len(prefix):]
         if not original or original.lower().startswith("inhuis_"):
             continue
         pairs.append(f"{original}={value}")
     return "; ".join(pairs)
 
 
-def _namespace_ah_set_cookie(value: str, *, secure: bool) -> str:
+def _namespace_ah_set_cookie(value: str, *, secure: bool, flow: AHOAuthFlow) -> str:
     """Keep AH's cookie attributes, but never collide with Inhuis cookies."""
     clean = sanitize_ah_set_cookie(value)
     name, sep, remainder = clean.partition("=")
@@ -384,7 +393,12 @@ def _namespace_ah_set_cookie(value: str, *, secure: bool) -> str:
     if any(char not in "!#$%&'*+-.^_\x60|~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
            for char in name):
         return ""
-    cookie = f"{_AH_PROXY_COOKIE_PREFIX}{name}={remainder}"
+    cookie = f"{_flow_cookie_prefix(flow)}{name}={remainder}"
+    # Bound ordinary session cookies to the flow lifetime. Explicit upstream
+    # expiry/deletion attributes remain authoritative.
+    attrs = [part.strip().lower() for part in remainder.split(";")[1:]]
+    if not any(part.startswith(("max-age=", "expires=")) for part in attrs):
+        cookie += f"; Max-Age={int(_FLOW_TTL.total_seconds())}"
     if secure and "; secure" not in cookie.lower():
         cookie += "; Secure"
     return cookie
@@ -431,7 +445,7 @@ def build_ah_forward_headers(
         if name.lower() not in _REQUEST_HEADER_EXCLUDE
     }
 
-    cookie_header = _clean_forward_cookie(request.headers.get("cookie", ""))
+    cookie_header = _clean_forward_cookie(request.headers.get("cookie", ""), flow=flow)
     if cookie_header:
         headers["cookie"] = cookie_header
 
@@ -619,7 +633,7 @@ async def proxy_ah_login(path: str, request: Request):
 
     for set_cookie in upstream.headers.get_list("set-cookie"):
         namespaced = _namespace_ah_set_cookie(
-            set_cookie, secure=flow.backend_origin.startswith("https://"),
+            set_cookie, secure=flow.backend_origin.startswith("https://"), flow=flow,
         )
         if namespaced:
             response.headers.append("set-cookie", namespaced)

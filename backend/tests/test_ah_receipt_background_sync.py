@@ -1,6 +1,7 @@
 """Pure AH background sync authority checks: no PostgreSQL or retailer connection."""
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 import pytest
@@ -67,6 +68,10 @@ class FakeConnection:
             return FakeResult(value=self.engine.lock_enabled)
         if "pg_advisory_unlock" in sql:
             return FakeResult(value=True)
+        if "SELECT setting_value FROM household_settings" in sql:
+            assert "household_id = :household_id" in sql
+            assert "setting_key = :setting_key" in sql
+            return FakeResult(value=self.engine.onboarding.get((values["household_id"], values["setting_key"])))
         if "SELECT last_sync_at" in sql:
             assert "FROM personal_retailer_account_credentials" in sql
             assert "AND user_id = :user_id" in sql
@@ -83,6 +88,7 @@ class FakeEngine:
         self.refreshed_at = refreshed_at
         self.maintenance_state = maintenance_state
         self.imports_enabled = imports_enabled
+        self.onboarding = {}
 
     def connect(self):
         return FakeConnection(self)
@@ -110,6 +116,24 @@ def test_background_worker_processes_only_due_households(monkeypatch, tmp_path):
     result = worker.sync_due_ah_households(engine, tmp_path)
     assert processed == ["household-a"]
     assert result == {"due": 1, "completed": 1, "failed": 0, "locked": 0}
+
+
+def test_pending_onboarding_owns_first_import_and_other_member_is_not_blocked(monkeypatch, tmp_path):
+    from app.services.store_onboarding_progress_service import _personal_key
+    engine = FakeEngine([
+        {"household_id": "home", "last_sync_at": None, "user_id": "invitee"},
+        {"household_id": "home", "last_sync_at": None, "user_id": "admin"},
+    ])
+    calls = []
+    monkeypatch.setattr(worker, "_admitted_ah_sync", lambda *_a, **kw: calls.append(kw["user_id"]))
+    key = ("home", _personal_key("invitee"))
+    engine.onboarding[key] = json.dumps({"selected": ["ah"], "results": {"ah": "failed"}, "pending": True})
+    assert worker.sync_due_ah_households(engine, tmp_path)["completed"] == 1
+    assert calls == ["admin"]
+    engine.onboarding[key] = json.dumps({"selected": ["ah"], "results": {"ah": "success"}, "pending": False})
+    calls.clear()
+    assert worker.sync_due_ah_households(engine, tmp_path)["completed"] == 2
+    assert calls == ["invitee", "admin"]
 
 
 def test_background_worker_skips_locked_and_refreshed_households(monkeypatch, tmp_path):
