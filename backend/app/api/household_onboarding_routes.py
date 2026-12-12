@@ -35,6 +35,7 @@ from app.services.platform_feature_flag_service import (
 )
 from app.services.store_onboarding_progress_service import (
     read_store_onboarding, record_store_result, update_store_selection, HistoricalStockProcessing,
+    personal_ah_sync_proof,
 )
 from app.services.server_session_service import (
     SESSION_COOKIE_NAME,
@@ -66,7 +67,7 @@ class StoreOnboardingSelectionRequest(BaseModel):
 class StoreOnboardingResultRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     provider: Literal["ah", "jumbo", "lidl"]
-    result: Literal["success", "empty", "failed"]
+    result: Literal["success", "empty", "partial", "failed"]
     queue_id: str | None = None
     run_id: str | None = None
 
@@ -261,11 +262,13 @@ def _public_onboarding_with_product_configuration(conn, state, *, can_manage: bo
     }
 
 
-def _store_onboarding_payload(conn, state: dict) -> dict:
+def _store_onboarding_payload(conn, state: dict, *, household_id: str, user_id: str) -> dict:
     # Only the availability bit is exposed, after existing user/household
     # authorization. Never expose the platform administration registry.
     return {
         **state,
+        **({"ah_initial_history_proof": personal_ah_sync_proof(conn, household_id, user_id)}
+           if state.get("results", {}).get("ah") == "partial" else {}),
         "auto_import_enabled": is_platform_feature_enabled(conn, FEATURE_FLAG_RETAILER_AUTO_IMPORT),
     }
 
@@ -281,6 +284,7 @@ def create_household_onboarding_router(engine: Engine) -> APIRouter:
             scope = _store_onboarding_owner(conn, context)
             return _store_onboarding_payload(
                 conn, read_store_onboarding(conn, str(context.active_household_id), **scope),
+                household_id=str(context.active_household_id), user_id=context.user_id,
             )
 
     @router.put("/api/onboarding/stores/selection")
@@ -294,10 +298,11 @@ def create_household_onboarding_router(engine: Engine) -> APIRouter:
                 state = update_store_selection(
                     conn, str(context.active_household_id), payload.selected, **scope,
                 )
-                return _store_onboarding_payload(conn, state)
+                return _store_onboarding_payload(conn, state, household_id=str(context.active_household_id), user_id=context.user_id)
             except HistoricalStockProcessing as exc:
                 raise HTTPException(status_code=409, detail={
                     "code": "historical_stock_processing", "status": exc.status,
+                    "stock_progress": exc.progress,
                     "message": str(exc),
                 }) from exc
             except ValueError as exc:
@@ -316,10 +321,11 @@ def create_household_onboarding_router(engine: Engine) -> APIRouter:
                     provider=payload.provider, result=payload.result,
                     queue_id=payload.queue_id, run_id=payload.run_id, **scope,
                 )
-                return _store_onboarding_payload(conn, state)
+                return _store_onboarding_payload(conn, state, household_id=str(context.active_household_id), user_id=context.user_id)
             except HistoricalStockProcessing as exc:
                 raise HTTPException(status_code=409, detail={
                     "code": "historical_stock_processing", "status": exc.status,
+                    "stock_progress": exc.progress,
                     "message": str(exc),
                 }) from exc
             except ValueError as exc:

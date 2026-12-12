@@ -139,6 +139,30 @@ def _safe_ah_import_failure_reason(exc: Exception, stage: str) -> str:
     return "other_validation_failure"
 
 
+# A fully enumerated scan can be partly successful for strictly receipt-local
+# source/financial errors. Identity, authentication, transport, ambiguous
+# duplicate or unexpected errors must still fail closed.
+_PARTIAL_AH_RECEIPT_ERRORS = frozenset({
+    "missing_article_lines", "missing_total_amount", "receipt_not_recognized",
+    "ah_pdf_unavailable", "ah_pdf_storage_failed", "ah_pdf_total_conflict",
+    "ah_pdf_unverifiable",
+})
+
+
+def _initial_ah_history_proof(summaries, pending, completed_ids, errors):
+    pending_ids = {row.receipt_id for row in pending}
+    failed_ids = {row["external_receipt_id"] for row in errors}
+    if (len(failed_ids) != len(errors) or completed_ids & failed_ids
+            or completed_ids | failed_ids != pending_ids):
+        return None
+    if not errors:
+        return {"status": "success"}
+    if (len(summaries) <= len(errors)
+            or any(row["reason_code"] not in _PARTIAL_AH_RECEIPT_ERRORS for row in errors)):
+        return None
+    return {"status": "partial", "found": len(summaries), "failed": len(errors)}
+
+
 AH_INITIAL_HISTORY_MAX_RECEIPTS = 5000
 AH_INITIAL_HISTORY_PAGE_SIZE = 100
 
@@ -461,10 +485,18 @@ def sync_ah_receipts(
         else:
             touch_ah_sync(engine, household_id, **({"user_id": user_id} if user_id is not None else {}))
 
-        if user_id is not None and full_history and not errors and len(completed_ids) == len(pending):
-            from app.services.store_onboarding_progress_service import confirm_personal_ah_sync
-            with engine.begin() as conn:
-                confirm_personal_ah_sync(conn, household_id, user_id)
+        if user_id is not None and full_history:
+            proof = _initial_ah_history_proof(summaries, pending, completed_ids, errors)
+            if proof is not None:
+                from app.services.store_onboarding_progress_service import confirm_personal_ah_sync
+                with engine.begin() as conn:
+                    if proof["status"] == "success":
+                        confirm_personal_ah_sync(conn, household_id, user_id)
+                    else:
+                        confirm_personal_ah_sync(
+                            conn, household_id, user_id,
+                            partial_counts=(proof["found"], proof["failed"]),
+                        )
 
         return {
             "provider": "ah",

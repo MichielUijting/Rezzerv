@@ -248,3 +248,22 @@ def test_known_receipt_pdf_recovery_records_transport_reason_without_reimport(mo
     assert result["source_pdf_backfill_observations"] == {"query_graphql_rejected": 1}
     assert result["source_pdf_backfill"] == {"stored": 0, "unavailable": 1, "storage_failed": 0}
     assert result["receipts_processed"] == 0
+
+
+def test_partial_history_proof_never_promotes_identity_or_missing_scan_evidence():
+    from types import SimpleNamespace
+    from app.services.ah_receipt_sync_service import _initial_ah_history_proof
+    summaries = [SimpleNamespace(receipt_id=str(i)) for i in range(3)]
+    def error(code, receipt="2"):
+        return {"external_receipt_id": receipt, "reason_code": code}
+    assert _initial_ah_history_proof(summaries, summaries[1:], {"1"},
+        [error("ah_pdf_total_conflict")]) == {"status": "partial", "found": 3, "failed": 1}
+    assert _initial_ah_history_proof(summaries, summaries[2:], set(),
+        [error("ah_pdf_total_conflict")]) == {"status": "partial", "found": 3, "failed": 1}
+    for code in ("ah_member_identity_conflict", "ah_receipt_identity_conflict",
+                 "ah_pdf_source_conflict", "detail_request_failed", "other_import_failure"):
+        assert _initial_ah_history_proof(summaries, summaries[1:], {"1"}, [error(code)]) is None
+    assert _initial_ah_history_proof(summaries, summaries, set(), [
+        error("ah_pdf_total_conflict", str(i)) for i in range(3)]) is None
+    assert _initial_ah_history_proof(summaries, summaries, {"1"}, [error("ah_pdf_total_conflict")]) is None
+    assert _initial_ah_history_proof(summaries, summaries, {"0", "1", "2"}, []) == {"status": "success"}

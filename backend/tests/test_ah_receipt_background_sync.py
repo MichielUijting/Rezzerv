@@ -68,6 +68,8 @@ class FakeConnection:
             return FakeResult(value=self.engine.lock_enabled)
         if "pg_advisory_unlock" in sql:
             return FakeResult(value=True)
+        if "SELECT s.setting_value FROM personal_retailer_account_credentials" in sql:
+            return FakeResult(value=self.engine.ah_proofs.get((values["household_id"], values["user_id"])))
         if "SELECT setting_value FROM household_settings" in sql:
             assert "household_id = :household_id" in sql
             assert "setting_key = :setting_key" in sql
@@ -89,6 +91,7 @@ class FakeEngine:
         self.maintenance_state = maintenance_state
         self.imports_enabled = imports_enabled
         self.onboarding = {}
+        self.ah_proofs = {}
 
     def connect(self):
         return FakeConnection(self)
@@ -373,3 +376,18 @@ def test_shared_manual_lock_is_nonblocking_and_released(tmp_path):
     engine.lock_enabled = True
     with worker.ah_household_sync_lock(engine, "household-a") as acquired:
         assert acquired is True
+
+
+def test_partial_onboarding_retries_full_history_only_after_completion(monkeypatch, tmp_path):
+    from app.services.store_onboarding_progress_service import _personal_key
+    engine = FakeEngine([{"household_id": "home", "last_sync_at": None, "user_id": "invitee"}])
+    engine.onboarding[("home", _personal_key("invitee"))] = json.dumps(
+        {"selected": ["ah"], "results": {"ah": "partial"}, "pending": False})
+    engine.ah_proofs[("home", "invitee")] = json.dumps({"status": "partial", "found": 431, "failed": 8})
+    calls = []
+    monkeypatch.setattr(worker, "_admitted_ah_sync", lambda *_a, **kw: calls.append(kw))
+    assert worker.sync_due_ah_households(engine, tmp_path)["completed"] == 1
+    assert calls[-1] == {"user_id": "invitee", "full_history": True}
+    engine.ah_proofs[("home", "invitee")] = "true"
+    assert worker.sync_due_ah_households(engine, tmp_path)["completed"] == 1
+    assert calls[-1] == {"user_id": "invitee"}

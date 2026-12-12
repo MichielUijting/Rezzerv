@@ -16,8 +16,8 @@ from app.services.personal_retailer_history_service import read_personal_history
 
 STORE_CODES = ("ah", "jumbo", "lidl")
 SETTING_KEY = "first_store_onboarding_v1"
-RESULTS = frozenset({"success", "empty", "failed"})
-FINISHED = frozenset({"success", "empty"})
+RESULTS = frozenset({"success", "empty", "partial", "failed"})
+FINISHED = frozenset({"success", "empty", "partial"})
 
 
 def _empty_state(*, available: bool = False) -> dict:
@@ -48,7 +48,7 @@ def _read(conn, household_id: str, user_id: str | None = None) -> dict:
             raise ValueError("Invalid store onboarding state")
         if len(set(selected)) != len(selected) or any(code not in STORE_CODES for code in selected):
             raise ValueError("Invalid store onboarding selection")
-        if any(code not in selected or result not in RESULTS or (result == "empty" and code == "ah") for code, result in results.items()):
+        if any(code not in selected or result not in RESULTS or (result == "empty" and code == "ah") or (result == "partial" and (code != "ah" or user_id is None)) for code, result in results.items()):
             raise ValueError("Invalid store onboarding result")
     except (TypeError, KeyError, ValueError) as exc:
         raise RuntimeError("Ongeldige opgeslagen winkelonboarding; geen automatische reset.") from exc
@@ -103,8 +103,12 @@ def _write(conn, household_id: str, state: dict, user_id: str | None = None) -> 
 class HistoricalStockProcessing(ValueError):
     """Retryable processing state, not a completed import or a review error."""
 
-    def __init__(self, status):
+    def __init__(self, status, *, proof=None):
         self.status = status
+        # Public, household-scoped counts only; no source identifiers or rows.
+        self.progress = {key: proof[key] for key in
+                         ("physical_lines", "linked_lines", "incomplete_baselines")
+                         if proof and type(proof.get(key)) is int and proof[key] >= 0}
         super().__init__("De historische voorraad wordt nog verwerkt." if status == "processing"
                          else "De historische voorraadverwerking is tijdelijk gepauzeerd wegens onderhoud.")
 
@@ -114,7 +118,7 @@ def _require_final_historical_stock(conn, household_id, state):
     # Only the last selected result (or explicit skip after an actual import)
     # needs this read-only check. Never re-open a completed retailer scan.
     if state.get("pending") or not any(
-        result == "success" for result in state["results"].values()
+        result in {"success", "partial"} for result in state["results"].values()
     ):
         return
     from app.services.historical_household_stock_writer import (
@@ -127,7 +131,7 @@ def _require_final_historical_stock(conn, household_id, state):
     if status == "processing_failed":
         raise ValueError("De automatische historische voorraadverwerking is mislukt. De bonnen blijven bewaard. Controleer Historische aankopen.")
     if status != "review_required":
-        raise HistoricalStockProcessing(status)
+        raise HistoricalStockProcessing(status, proof=proof)
     if proof.get("reason") == "source_not_ready":
         raise ValueError(
             "Historische voorraad nog niet volledig verwerkt: "
@@ -175,37 +179,65 @@ def _personal_ah_sync_key(user_id: str) -> str:
     return _personal_key(user_id) + ":ah_sync_complete"
 
 
-def personal_ah_sync_confirmed(conn, household_id, user_id):
-    return conn.execute(text("""
-        SELECT 1 FROM personal_retailer_account_credentials c
-        JOIN household_settings s ON s.household_id=c.household_id
-          AND s.setting_key=:setting_key AND s.setting_value='true'
-          AND s.updated_at >= c.created_at
-        WHERE c.household_id=:household_id AND c.user_id=:user_id
-          AND c.provider='ah' LIMIT 1
+def _partial_ah_proof(found, failed):
+    if (type(found) is not int or type(failed) is not int
+            or not 0 < failed < found):
+        raise ValueError("Ongeldig gedeeltelijk AH-importbewijs")
+    return {"status": "partial", "found": found, "failed": failed}
+
+
+def personal_ah_sync_proof(conn, household_id, user_id):
+    """The existing credential-bound proof distinguishes full and partial scan."""
+    raw = conn.execute(text("""
+        SELECT s.setting_value FROM personal_retailer_account_credentials c
+        JOIN household_settings s ON s.household_id = c.household_id
+          AND s.setting_key = :setting_key AND s.updated_at >= c.created_at
+        WHERE c.household_id = :household_id AND c.user_id = :user_id
+          AND c.provider = 'ah' LIMIT 1
     """), {"household_id": household_id, "user_id": user_id,
-           "setting_key": _personal_ah_sync_key(user_id)}).scalar_one_or_none() is not None
+           "setting_key": _personal_ah_sync_key(user_id)}).scalar_one_or_none()
+    if raw is None:
+        return None
+    if raw == "true":
+        return {"status": "success"}
+    try:
+        value = json.loads(raw)
+        if isinstance(value, dict) and set(value) == {"status", "found", "failed"} and value["status"] == "partial":
+            return _partial_ah_proof(value["found"], value["failed"])
+    except (TypeError, ValueError):
+        pass
+    raise RuntimeError("Ongeldig opgeslagen AH-importbewijs; geen automatische reset.")
 
 
-def confirm_personal_ah_sync(conn, household_id: str, user_id: str) -> None:
-    """Persist proof only after a complete, successful server-side AH scan.
+def personal_ah_sync_confirmed(conn, household_id, user_id):
+    return (personal_ah_sync_proof(conn, household_id, user_id) or {}).get("status") == "success"
 
-    A separate setting avoids overwriting concurrent onboarding selections.
-    The proof belongs to the current personal credential, not another member.
+
+def confirm_personal_ah_sync(conn, household_id: str, user_id: str, *, partial_counts=None) -> None:
+    """Only the fully enumerated server-side scan may write this proof.
+
+    Partial proof never claims all receipts were imported. A later full
+    retry may resolve a partial proof without reopening personal onboarding.
     """
     state = read_store_onboarding(conn, household_id, user_id=user_id)
-    if not state["available"] or not state["pending"]:
+    if not state["available"] or "ah" not in state["selected"]:
         return
+    if not state["pending"] and (
+            state["results"].get("ah") != "partial" or
+            (personal_ah_sync_proof(conn, household_id, user_id) or {}).get("status") != "partial"):
+        return
+    value = "true" if partial_counts is None else json.dumps(
+        _partial_ah_proof(*partial_counts), sort_keys=True, separators=(",", ":"))
     conn.execute(text("""
         INSERT INTO household_settings
           (id, household_id, setting_key, setting_value, updated_at)
-        SELECT :id, household_id, :setting_key, 'true', CURRENT_TIMESTAMP
+        SELECT :id, household_id, :setting_key, :setting_value, CURRENT_TIMESTAMP
         FROM personal_retailer_account_credentials
         WHERE household_id = :household_id AND user_id = :user_id AND provider = 'ah'
         ON CONFLICT (household_id, setting_key) DO UPDATE SET
           setting_value = EXCLUDED.setting_value, updated_at = CURRENT_TIMESTAMP
     """), {"id": uuid4().hex, "household_id": household_id, "user_id": user_id,
-           "setting_key": _personal_ah_sync_key(user_id)})
+           "setting_key": _personal_ah_sync_key(user_id), "setting_value": value})
 
 
 def record_store_result(
@@ -218,22 +250,17 @@ def record_store_result(
         raise ValueError("Kies deze winkel eerst tijdens de onboarding")
     if result not in RESULTS or provider not in STORE_CODES:
         raise ValueError("Ongeldig winkelresultaat")
+    if result == "partial" and (provider != "ah" or user_id is None):
+        raise ValueError("Gedeeltelijk resultaat vereist persoonlijke AH-import")
     if state["results"].get(provider) in FINISHED:
         return state
     if result in FINISHED:
         if provider == "ah":
-            if result != "success" or run_id or queue_id:
+            if result not in {"success", "partial"} or run_id or queue_id:
                 raise ValueError("Albert Heijn vereist een bevestigde accountkoppeling")
             if user_id is not None:
-                proof = conn.execute(text("""
-                    SELECT 1 FROM personal_retailer_account_credentials c
-                    JOIN household_settings s ON s.household_id = c.household_id
-                      AND s.setting_key = :setting_key AND s.setting_value = 'true'
-                      AND s.updated_at >= c.created_at
-                    WHERE c.household_id = :household_id AND c.user_id = :user_id
-                      AND c.provider = 'ah' LIMIT 1
-                """), {"household_id": owner, "user_id": user_id,
-                       "setting_key": _personal_ah_sync_key(user_id)}).scalar_one_or_none()
+                saved = personal_ah_sync_proof(conn, owner, user_id)
+                proof = True if saved and saved["status"] == result else None
             else:
                 proof = conn.execute(text("""
                     SELECT 1 FROM retailer_account_credentials

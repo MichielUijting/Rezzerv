@@ -79,7 +79,7 @@ def _due(last_sync_at, now: datetime) -> bool:
 
 
 @writer_operation
-def _admitted_ah_sync(engine: Engine, receipt_root: Path, household_id: str, *, user_id: str | None = None) -> bool:
+def _admitted_ah_sync(engine: Engine, receipt_root: Path, household_id: str, *, user_id: str | None = None, full_history: bool = False) -> bool:
     # Admission is durable until the entire receipt import finishes.
     # During server maintenance, the existing write barrier refuses new work.
     # Import on the actual execution path, not during application registration
@@ -93,6 +93,7 @@ def _admitted_ah_sync(engine: Engine, receipt_root: Path, household_id: str, *, 
             limit=AH_AUTO_SYNC_LIMIT,
             classify_preimport_failures=True,
             repair_history_pdf=True,
+            **({"full_history": True} if full_history else {}),
             **({'user_id': user_id} if user_id is not None else {}),
         )
     except AHPreImportFailure:
@@ -157,14 +158,20 @@ def sync_due_ah_households(
             """), params).scalar_one_or_none()
                 # The explicit first full-history scan belongs to personal
                 # onboarding, including a previous incomplete attempt.
-                from app.services.store_onboarding_progress_service import read_store_onboarding
+                from app.services.store_onboarding_progress_service import read_store_onboarding, personal_ah_sync_proof
                 onboarding = read_store_onboarding(freshness_conn, household_id, user_id=user_id)
                 if onboarding.get("pending") is True:
                     continue
+                # A partial first scan may contain rejected old receipts beyond
+                # the regular recent-page limit. Reuse the full-history retry
+                # until the same credential has a complete proof.
+                retry_history = (onboarding.get("results", {}).get("ah") == "partial" and
+                    (personal_ah_sync_proof(freshness_conn, household_id, user_id) or {}).get("status") == "partial")
             if not _due(last_run, datetime.now(timezone.utc)):
                 continue
             try:
-                completed = _admitted_ah_sync(engine, receipt_root, household_id, user_id=user_id)
+                completed = _admitted_ah_sync(engine, receipt_root, household_id, user_id=user_id,
+                    **({"full_history": True} if retry_history else {}))
             except Exception:
                 # Fail closed for this household. Do not log provider errors,
                 # access tokens, receipt IDs or potentially sensitive bodies.

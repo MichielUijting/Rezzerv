@@ -601,9 +601,11 @@ def get_ah_account_status(
     household_id, scope = _ah_account_scope(authorization)
     status = ah_session_status(engine, household_id, **scope)
     if scope.get("user_id"):
-        from app.services.store_onboarding_progress_service import personal_ah_sync_confirmed
+        from app.services.store_onboarding_progress_service import personal_ah_sync_proof
         with engine.connect() as conn:
-            status["full_history_confirmed"] = personal_ah_sync_confirmed(conn, household_id, scope["user_id"])
+            proof = personal_ah_sync_proof(conn, household_id, scope["user_id"])
+        status["full_history_confirmed"] = (proof or {}).get("status") == "success"
+        status["initial_history_proof"] = proof
     if isinstance(attempt_id, str):
         status["attempt_status"] = ah_oauth_attempt_status(household_id, attempt_id, **scope)
     return status
