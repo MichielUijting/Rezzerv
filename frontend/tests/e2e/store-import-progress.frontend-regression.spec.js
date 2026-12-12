@@ -19,7 +19,10 @@ async function mockStorePage(page) {
       '/api/store-connections': [],
       '/api/receipts/retailers/ah/status': { connected: true },
       '/api/receipts/retailers/lidl/import-window': { from_date: '2026-10-01', to_date: '2026-10-31', can_manage: true },
-      '/api/receipts/retailers/last-updated': { dates: { jumbo: '2026-10-19', lidl: '2026-10-21' } },
+      '/api/receipts/retailers/last-updated': {
+        dates: { jumbo: '2026-10-19', lidl: '2026-10-21' },
+        sync_dates: { jumbo: '2026-10-23', lidl: '2026-10-23' },
+      },
       '/api/maintenance/status': { state: 'normal' },
     }
     return route.fulfill({ json: responses[path] ?? {} })
@@ -369,8 +372,8 @@ for (const width of [1280, 896, 390]) {
     await expect(page.getByTestId('receipt-connection-summary')).toHaveCount(0)
     await expect(overview.locator('thead th')).toHaveText(['Winkel', 'Status', 'Laatst bijgewerkt'])
     await expect(page.getByTestId('receipt-connection-updated-ah')).not.toBeEmpty()
-    await expect(page.getByTestId('receipt-connection-updated-jumbo')).toHaveText('19-10-2026')
-    await expect(page.getByTestId('receipt-connection-updated-lidl')).toHaveText('21-10-2026')
+    await expect(page.getByTestId('receipt-connection-updated-jumbo')).toHaveText('23-10-2026')
+    await expect(page.getByTestId('receipt-connection-updated-lidl')).toHaveText('23-10-2026')
     await expect(page.getByTestId('receipt-connection-action-ah')).toHaveText('Bekijken')
     await expect(page.getByTestId('receipt-connection-action-jumbo')).toHaveText('Bonnen ophalen')
     await expect(page.getByTestId('receipt-connection-action-lidl')).toHaveText('Bonnen ophalen')

@@ -1274,6 +1274,37 @@ def _prove_pr745_personal_lidl_isolation(conn) -> None:
     print("PR745_POSTGRESQL_PERSONAL_LIDL_RESUME_GREEN")
     print("PR745_POSTGRESQL_LIDL_DELAYED_ACK_EVIDENCE_GREEN")
 
+    # Sync dates have their own authority, not the receipt PURCHASE day or
+    # another member's import. No advancement while queue work is pending.
+    from zoneinfo import ZoneInfo
+    assert history.personal_history_sync_dates(db, home, user) == {"jumbo": None, "lidl": None}
+    conn.execute(text("""
+        UPDATE retailer_import_queue SET status='completed', finished_at=CURRENT_TIMESTAMP
+        WHERE household_id=:home AND id IN (:own,:new)
+    """), {"home": home, "own": own_q, "new": new_q})
+    sync_day = datetime.now(ZoneInfo("Europe/Amsterdam")).date().isoformat()
+    assert history.personal_history_sync_dates(db, home, user) == {"jumbo": None, "lidl": sync_day}
+    assert history.personal_history_sync_dates(db, home, member) == {"jumbo": None, "lidl": None}
+    assert history.personal_history_sync_dates(db, foreign_home, foreign_user) == {"jumbo": None, "lidl": None}
+    # Replacing a successful scan archives its proven timestamp. A new
+    # uncompleted scan must not erase it or advance it speculatively.
+    next_run = history.begin_personal_history(db, home, user, "lidl")
+    assert history.personal_history_sync_dates(db, home, user)["lidl"] == sync_day
+    assert history.complete_personal_history(
+        db, home, user, "lidl", run_id=next_run["run_id"], queue_ids=[],
+        from_date=date.fromisoformat(next_run["from_date"]),
+        to_date=date.fromisoformat(next_run["to_date"]),
+    )["queue_completed"] is True
+    assert history.personal_history_sync_dates(db, home, user)["lidl"] == sync_day
+    # A distinct provider has independent completion proof, also for zero receipts.
+    jumbo_run = history.begin_personal_history(db, home, user, "jumbo")
+    assert history.personal_history_sync_dates(db, home, user)["jumbo"] is None
+    assert history.complete_personal_history(
+        db, home, user, "jumbo", run_id=jumbo_run["run_id"], queue_ids=[],
+    )["queue_completed"] is True
+    assert history.personal_history_sync_dates(db, home, user) == {"jumbo": sync_day, "lidl": sync_day}
+    print("PR745_POSTGRESQL_PERSONAL_SYNC_DATES_GREEN")
+
 
 def main() -> None:
     if os.environ.get("GITHUB_ACTIONS") != "true":

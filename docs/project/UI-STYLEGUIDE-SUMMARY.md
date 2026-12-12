@@ -2226,3 +2226,8 @@ In Instellingen → Winkelkoppelingen gebruikt AH naast Nu synchroniseren een be
 - Inhuis toont uitsluitend de eigen canonieke header, zonder native browser-X erboven; de Android-statusbalkruimte blijft behouden. Externe winkels behouden de bestaande browserbediening en veilige terugkeer.
 - Na de eerste terugkeer vanuit Lidl blijft het Inhuis-voortgangsscherm stabiel. Het verborgen winkelvenster behoudt de viewport via de gepinde browsercomponent (8.27.9); de watchdog mag het niet automatisch zichtbaar maken of herladen. Een daadwerkelijke vastloper stopt veilig, met de bestaande hervatbare periode en ontvangen bonnen intact. Geen garantie op voltooiing zonder fysieke Android-proef.
 - De bestaande voortgangscomponent volgt bevestigde verwerking, zonder standaard onderhoudsmelding bij normale verwerking. Echte onderhoudspauzes en fouten blijven onderscheiden.
+
+
+### Winkelkoppelingen — werkelijke synchronisatiedatum (12 december 2026, PR745)
+
+Deze PO-correctie vervangt de eerdere gedeelde datumdefinitie voor Jumbo en Lidl: **Laatst bijgewerkt** toont de bewezen persoonlijke succesvolle synchronisatiedatum (Nederlandse kalenderdag), niet de laatste aankoopdatum of de eerste historische startdatum. Voor een nog onbewezen datum staat een streepje. De technische inclusieve aankoopcheckpoint en de bestaande eerste importperiode blijven uitsluitend in de datumvelden en importlogica. De bestaande drie kolommen en AH-weergave blijven behouden; geen nieuwe kolom, fictieve datum of automatische wijziging van de importperiode.

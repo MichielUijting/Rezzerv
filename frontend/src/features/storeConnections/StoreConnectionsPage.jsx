@@ -81,7 +81,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
   const lastStoreAttemptRef = useRef('')
   const nativeAutoOpenedRef = useRef('')
   const [connectionHelpOpen, setConnectionHelpOpen] = useState(() => new URLSearchParams(window.location.search).has('ah'))
-  const [latestImportDates, setLatestImportDates] = useState({})
+  const [latestSyncDates, setLatestSyncDates] = useState({})
   const [historySummary, setHistorySummary] = useState(null)
   const [historyLoading, setHistoryLoading] = useState(false)
   const [historyError, setHistoryError] = useState('')
@@ -140,12 +140,12 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       queued: 'Veilig ontvangen',
       completed: 'Afgerond', failed: 'Controle nodig',
     }
-    const overview = deriveReceiptConnectionOverview(rows, ahConnection, latestImportDates).map(row => ({
+    const overview = deriveReceiptConnectionOverview(rows, ahConnection, latestSyncDates).map(row => ({
       ...row,
       statusLabel: phaseLabels[phases[row.providerCode]] || row.statusLabel,
     }))
     return onboardingMode ? filterOnboardingReceiptStores(overview) : overview
-  }, [rows, ahConnection, latestImportDates, ahPhase, jumboPhase, lidlPhase, onboardingMode])
+  }, [rows, ahConnection, latestSyncDates, ahPhase, jumboPhase, lidlPhase, onboardingMode])
   const editingRow = rows.find((row) => row.providerCode === editingCode) || null
   const lidlPeriodUnsaved = Boolean(lidlWindow) && (
     lidlFrom !== (lidlWindow.configured_from_date || lidlWindow.from_date || '') ||
@@ -217,7 +217,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       renderCell: row => (
         <span
           data-testid={`receipt-connection-updated-${row.providerCode}`}
-          title={row.isDefaultImportDate ? 'Nog geen bevestigde importdatum. De historische startdatum staat bij de importperiode.' : undefined}
+          title={row.isDefaultImportDate ? 'Nog geen bewezen synchronisatiedatum. De aankoopdatum voor de importperiode staat bij de winkel.' : undefined}
         >
           {row.lastSyncLabel}
         </span>
@@ -299,7 +299,9 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
   async function refreshLatestImportDates({ resetPeriods = false } = {}) {
     const response = await fetchJson('/api/receipts/retailers/last-updated')
     const latest = response?.dates || {}
-    setLatestImportDates(latest)
+    // These are intentionally independent. Never substitute a purchase
+    // checkpoint for a missing successful synchronization timestamp.
+    setLatestSyncDates(response?.sync_dates || {})
     if (resetPeriods) {
       setJumboFrom(displayedImportDate(latest.jumbo).day)
       setLidlFrom(displayedImportDate(latest.lidl).day)

@@ -48,7 +48,7 @@ from app.services.platform_feature_flag_service import (
 )
 from app.services.personal_retailer_history_service import (
     acknowledge_known_lidl_receipt, begin_personal_history, complete_personal_history,
-    personal_history_dates, read_personal_history_progress, read_lidl_receipt_ack,
+    personal_history_dates, personal_history_sync_dates, read_personal_history_progress, read_lidl_receipt_ack,
 )
 from app.services.retailer_history_progress import (
     load_retailer_history_progress,
@@ -220,7 +220,11 @@ def get_retailer_import_dates(authorization: Optional[str] = Header(None)):
     household_id, scope = _ah_account_scope(authorization)
     if not scope.get("user_id"):
         raise HTTPException(403, "Persoonlijke winkelkoppeling vereist.")
-    return {"dates": personal_history_dates(engine, household_id, scope["user_id"])}
+    return {
+        # Preserve the existing purchase-checkpoint contract for import windows.
+        "dates": personal_history_dates(engine, household_id, scope["user_id"]),
+        "sync_dates": personal_history_sync_dates(engine, household_id, scope["user_id"]),
+    }
 
 
 @router.get("/personal-history/progress")

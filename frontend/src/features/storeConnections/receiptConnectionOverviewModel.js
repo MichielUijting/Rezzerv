@@ -47,7 +47,7 @@ export function displayedImportDate(value, now = new Date()) {
   return { day, label: `${date}-${month}-${year}`, isDefault: !safeImportDate(value, now) }
 }
 
-export function deriveReceiptConnectionOverview(existingRows, ahConnection, importDates = {}, now = new Date()) {
+export function deriveReceiptConnectionOverview(existingRows, ahConnection, syncDates = {}, now = new Date()) {
   return DIGITAL_STORES.map(store => {
     const base = {
       providerCode: store.code,
@@ -73,7 +73,9 @@ export function deriveReceiptConnectionOverview(existingRows, ahConnection, impo
       }
     }
     if (store.code === 'jumbo' || store.code === 'lidl') {
-      const latest = displayedImportDate(importDates?.[store.code], now)
+      // Only a proven personal successful sync is a display date. The
+      // purchase checkpoint is intentionally not an input to this model.
+      const latest = displayedImportDate(syncDates?.[store.code], now)
       return {
         ...base,
         actionLabel: 'Bonnen ophalen',

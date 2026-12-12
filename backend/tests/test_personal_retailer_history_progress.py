@@ -140,11 +140,14 @@ class _ResumeConnection:
         sql = " ".join(str(statement).split()).upper()
         self.queries.append(sql)
         if sql.startswith("SELECT SCAN_COMPLETE"):
-            assert "FOR UPDATE" in sql and params["provider"] == "lidl"
+            assert "FOR UPDATE" in sql and params["provider"] in {"lidl", "jumbo"}
             return _Result(first=self.previous)
         if sql.startswith("INSERT INTO PERSONAL_RETAILER_HISTORY_RUNS"):
             return SimpleNamespace(scalar_one=lambda: date(2025, 1, 1))
-        if sql.startswith("SELECT Q.ID, Q.STATUS FROM PERSONAL_RETAILER_HISTORY_QUEUE"):
+        if sql.startswith("SELECT SETTING_VALUE FROM HOUSEHOLD_SETTINGS"):
+            assert "HOUSEHOLD_ID=:HOUSEHOLD_ID" in sql
+            return SimpleNamespace(scalar_one_or_none=lambda: None)
+        if sql.startswith("SELECT Q.ID, Q.STATUS, Q.FINISHED_AT FROM PERSONAL_RETAILER_HISTORY_QUEUE"):
             assert "A.RUN_ID=:RUN_ID" in sql
             return _Result(rows=getattr(self, "progress_rows", []))
         if sql.startswith("SELECT RUN_ID,FROM_DATE"):
@@ -267,3 +270,52 @@ def test_new_lidl_scan_cannot_replace_completed_scan_with_unfinished_queue(monke
     assert conn.commits == 0
     conn.progress_rows[0]["status"] = "completed"
     assert history.begin_personal_history(db, "home-a", "user-a", "lidl")["known_receipts"] == {}
+
+
+@pytest.mark.parametrize("provider", ["jumbo", "lidl"])
+def test_successful_sync_timestamp_uses_only_exact_complete_manifest(provider):
+    from datetime import datetime, timezone
+    conn = _Connection()
+    identity = _identity(conn, "home", "member", provider)
+    key = ("home", "member", provider)
+    run = {"run_id": "new-run", "scan_complete": True, "queue_ids": '["q"]'}
+    state = {"run_id": "new-run", "scan_completed_at": "2026-12-12T12:00:00+00:00",
+             "last_success_at": "2026-12-10T10:00:00+00:00"}
+    previous = datetime(2026, 12, 10, 10, tzinfo=timezone.utc)
+    finished = datetime(2026, 12, 13, 9, tzinfo=timezone.utc)
+    row = {"id": "q", "status": "pending", "finished_at": None}
+    conn.queues[(*key, "new-run")] = [row]
+    check = lambda: history._last_successful_sync(conn, identity, state, run)
+    assert check() == previous
+    row.update(status="completed", finished_at=finished)
+    assert check() == finished
+    row["finished_at"] = None
+    assert check() == previous
+    row.update(finished_at=finished, status="review_required")
+    assert check() == previous
+    row["status"] = "completed"
+    run["scan_complete"] = False
+    assert check() == previous
+    run["scan_complete"] = True
+    run["run_id"] = "unrelated"
+    assert check() == previous
+    assert history._last_successful_sync(conn, identity, {}, run) is None
+
+
+def test_empty_and_already_known_scans_use_real_scan_time_not_old_receipt_time():
+    from datetime import datetime, timezone
+    conn = _Connection()
+    identity = _identity(conn, "home", "member", "lidl")
+    state = {"run_id": "current", "scan_completed_at": "2026-12-12T12:00:00+00:00"}
+    run = {"run_id": "current", "scan_complete": True, "queue_ids": "[]"}
+    expected = datetime(2026, 12, 12, 12, tzinfo=timezone.utc)
+    assert history._last_successful_sync(conn, identity, state, run) == expected
+    run["queue_ids"] = '["old-q"]'
+    conn.queues[("home", "member", "lidl", "current")] = [
+        {"id": "old-q", "status": "completed", "finished_at": datetime(2026, 10, 19, tzinfo=timezone.utc)},
+    ]
+    assert history._last_successful_sync(conn, identity, state, run) == expected
+    keys = [history._sync_setting_params(_identity(conn, home, user, shop))
+            for home, user, shop in (("home", "member", "lidl"), ("home", "other", "lidl"),
+                                     ("other", "member", "lidl"), ("home", "member", "jumbo"))]
+    assert len({(key["household_id"], key["setting_key"]) for key in keys}) == 4

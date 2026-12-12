@@ -30,10 +30,12 @@ for (const bad of ['', '2026-02-30', '2027-11-01', '2026/10/22', 12345, '2026-10
 assert.throws(() => currentJumboImportPeriod('2026-10-22', new Date(NaN)), /Ongeldige/);
 
 const seenRows = deriveReceiptConnectionOverview([], { connected: false },
-  { jumbo: '2026-10-19', lidl: '2026-10-21' }, clock)
-assert.equal(seenRows.find(row => row.providerCode === 'jumbo').lastSyncLabel, '19-10-2026')
-assert.equal(seenRows.find(row => row.providerCode === 'jumbo').lastUpdatedDate, '2026-10-19')
-assert.equal(seenRows.find(row => row.providerCode === 'lidl').lastSyncLabel, '21-10-2026')
+  { jumbo: '2026-10-23', lidl: '2026-10-23' }, clock)
+assert.equal(seenRows.find(row => row.providerCode === 'jumbo').lastSyncLabel, '23-10-2026')
+assert.equal(seenRows.find(row => row.providerCode === 'jumbo').lastUpdatedDate, '2026-10-23')
+assert.equal(seenRows.find(row => row.providerCode === 'lidl').lastSyncLabel, '23-10-2026')
+// Older purchase checkpoint remains inclusive even after a synchronization today.
+assert.equal(currentJumboImportPeriod('2026-10-19', clock).from_date, '2026-10-19')
 
 const rows = deriveReceiptConnectionOverview(
   [
@@ -76,6 +78,9 @@ assert.equal(receiptConnectionSummary(disconnected).automatic, 0)
 
 const page = readFileSync(new URL('../src/features/storeConnections/StoreConnectionsPage.jsx', import.meta.url), 'utf8')
 assert.match(page, /receipt-connections-overview-table/)
+assert.match(page, /setLatestSyncDates\(response\?\.sync_dates \|\| \{\}\)/)
+assert.match(page, /setJumboFrom\(displayedImportDate\(latest\.jumbo\)\.day\)/)
+assert.match(page, /setLidlFrom\(displayedImportDate\(latest\.lidl\)\.day\)/)
 assert.doesNotMatch(page, /data-testid="receipt-connection-summary"/)
 assert.match(page, /data-testid="receipt-connection-details"/)
 assert.match(page, /\/api\/receipts\/retailers\/last-updated/)

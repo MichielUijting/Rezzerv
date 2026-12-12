@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timezone
+from hashlib import sha256
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 from sqlalchemy import text, bindparam
@@ -19,6 +20,65 @@ def _identity(conn, household_id, user_id, provider):
         raise ValueError("Persoonlijke winkelimport vereist")
     _credential_scope(conn, household_id, user_id)
     return {"household_id": household_id, "user_id": user_id, "provider": provider}
+
+
+def _sync_setting_params(identity):
+    # The existing personal household settings pattern, never another
+    # member's history or a legacy household-wide checkpoint.
+    return {
+        "household_id": identity["household_id"],
+        "setting_key": "personal_retailer_sync_v1:" + identity["provider"] + ":"
+                       + sha256(identity["user_id"].encode("utf-8")).hexdigest(),
+    }
+
+
+def _sync_state(conn, identity):
+    raw = conn.execute(text("""
+        SELECT setting_value FROM household_settings
+        WHERE household_id=:household_id AND setting_key=:setting_key
+    """), _sync_setting_params(identity)).scalar_one_or_none()
+    if raw is None:
+        return {}
+    state = json.loads(raw)
+    if not isinstance(state, dict) or set(state) - {"run_id", "scan_completed_at", "last_success_at"}:
+        raise ValueError("Ongeldig opgeslagen persoonlijk synchronisatiebewijs")
+    return state
+
+
+def _write_sync_state(conn, identity, state):
+    conn.execute(text("""
+        INSERT INTO household_settings
+            (id,household_id,setting_key,setting_value,updated_at)
+        VALUES (:id,:household_id,:setting_key,:value,CURRENT_TIMESTAMP)
+        ON CONFLICT (household_id,setting_key) DO UPDATE SET
+            setting_value=EXCLUDED.setting_value,updated_at=CURRENT_TIMESTAMP
+    """), {**_sync_setting_params(identity), "id": uuid4().hex,
+           "value": json.dumps(state, sort_keys=True, separators=(",", ":"))})
+
+
+def _proof_time(value):
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value)
+        except ValueError:
+            return None
+    if not isinstance(value, datetime) or value.utcoffset() is None:
+        return None
+    return value.astimezone(timezone.utc)
+
+
+def _last_successful_sync(conn, identity, state, run):
+    previous = _proof_time(state.get("last_success_at"))
+    scan = _proof_time(state.get("scan_completed_at"))
+    # Old scans have no recorded completion timestamp. Do not invent one
+    # from purchase dates, upload dates, or the time this read is performed.
+    if not run or not run["scan_complete"] or state.get("run_id") != run["run_id"] or scan is None:
+        return previous
+    progress = _read_personal_run_progress(conn, identity, run, include_finished_at=True)
+    if not progress["queue_completed"] or not progress["completion_times_proven"]:
+        return previous
+    candidate = max(scan, progress["last_queue_finished_at"] or scan)
+    return max(candidate, previous) if previous is not None else candidate
 
 
 def begin_personal_history(engine, household_id, user_id, provider, *, from_date=None, to_date=None):
@@ -39,12 +99,12 @@ def begin_personal_history(engine, household_id, user_id, provider, *, from_date
             if read_store_onboarding(conn, household_id, user_id=user_id).get("pending"):
                 raise ValueError("Rond de eerste persoonlijke winkelonboarding af of sla deze over.")
         known = {}
+        previous = conn.execute(text("""
+            SELECT scan_complete,run_id,queue_ids FROM personal_retailer_history_runs
+            WHERE household_id=:household_id AND user_id=:user_id AND provider=:provider
+            FOR UPDATE
+        """), params).mappings().first()
         if provider == "lidl":
-            previous = conn.execute(text("""
-                SELECT scan_complete,run_id,queue_ids FROM personal_retailer_history_runs
-                WHERE household_id=:household_id AND user_id=:user_id AND provider=:provider
-                FOR UPDATE
-            """), params).mappings().first()
             if previous is not None:
                 if previous["scan_complete"]:
                     # Preserve the exact completed scan until its durable queue is
@@ -59,6 +119,13 @@ def begin_personal_history(engine, household_id, user_id, provider, *, from_date
                     # Keep older ACK evidence even if several retry runs receive no
                     # new receipts. The canonical queue remains the only payload store.
                     known = known_lidl_receipts(conn, household_id, user_id=user_id, limit=MAX_RECEIPTS)
+        # Preserve the last proven successful sync before replacing a run.
+        # This is serialized by the same run lock as completion/ACK writes.
+        if previous is not None and previous["scan_complete"]:
+            state = _sync_state(conn, params)
+            last_success = _last_successful_sync(conn, params, state, previous)
+            if last_success is not None:
+                _write_sync_state(conn, params, {"last_success_at": last_success.isoformat()})
         row = conn.execute(text("""
             INSERT INTO personal_retailer_history_runs
                 (household_id,user_id,provider,run_id,from_date,to_date,scan_complete)
@@ -206,6 +273,14 @@ def complete_personal_history(engine, household_id, user_id, provider, *, run_id
             UPDATE personal_retailer_history_runs SET scan_complete=true,queue_ids=:ids
             WHERE household_id=:household_id AND user_id=:user_id AND provider=:provider AND run_id=:run_id
         """),{**params,"run_id":run_id,"ids":json.dumps(ids)})
+        state = _sync_state(conn, params)
+        # Recorded atomically with the exact accepted scan manifest, including
+        # empty scans and scans containing exclusively already-known receipts.
+        _write_sync_state(conn, params, {
+            "last_success_at": state.get("last_success_at"),
+            "run_id": run_id,
+            "scan_completed_at": datetime.now(timezone.utc).isoformat(),
+        })
     return {"run_id":run_id,"scan_complete":True,"queue_completed":all(item["status"]=="completed" for item in acknowledged),
             "staged_receipts":len(ids),"message":"De persoonlijke historie is gecontroleerd; ontvangen bonnen worden in Kassa verwerkt."}
 
@@ -225,7 +300,7 @@ def read_personal_history_progress(conn, household_id, user_id, provider):
     return _read_personal_run_progress(conn, identity, run)
 
 
-def _read_personal_run_progress(conn, identity, run):
+def _read_personal_run_progress(conn, identity, run, *, include_finished_at=False):
     """Single progress authority, also used under the begin transaction's run lock."""
     try:
         ids = json.loads(run["queue_ids"])
@@ -234,7 +309,7 @@ def _read_personal_run_progress(conn, identity, run):
     if not isinstance(ids, list) or not all(isinstance(item, str) for item in ids):
         raise ValueError("Ongeldige persoonlijke winkelwachtrij")
     rows = conn.execute(text("""
-        SELECT q.id, q.status FROM personal_retailer_history_queue a
+        SELECT q.id, q.status, q.finished_at FROM personal_retailer_history_queue a
         JOIN retailer_import_queue q ON q.id=a.queue_id
           AND q.household_id=a.household_id AND q.provider=a.provider
         WHERE a.household_id=:household_id AND a.user_id=:user_id
@@ -250,13 +325,40 @@ def _read_personal_run_progress(conn, identity, run):
     review = sum(statuses.get(queue_id) == "review_required" for queue_id in ids)
     complete = bool(run["scan_complete"] and len(ids) == len(set(ids))
                     and set(statuses) == set(ids) and processed == len(ids))
-    return {"available": True, "run_id": run["run_id"], "scan_complete": bool(run["scan_complete"]),
-            "total": len(ids), "processed": processed, "review_required": review,
-            "queue_completed": complete, "queue_id": ids[0] if complete and ids else None}
+    result = {"available": True, "run_id": run["run_id"], "scan_complete": bool(run["scan_complete"]),
+              "total": len(ids), "processed": processed, "review_required": review,
+              "queue_completed": complete, "queue_id": ids[0] if complete and ids else None}
+    if include_finished_at:
+        times = [_proof_time(item.get("finished_at")) for item in rows]
+        result["completion_times_proven"] = complete and all(value is not None for value in times)
+        result["last_queue_finished_at"] = max(times, default=None) if result["completion_times_proven"] else None
+    return result
+
+
+def personal_history_sync_dates(engine, household_id, user_id):
+    """Actual successful synchronization dates, read-only and personal.
+
+    Purchase dates are separately retained for the inclusive import window.
+    The existing worker's finished_at is the completion authority; no new
+    queue/worker and no writes on status reads.
+    """
+    result = {"jumbo": None, "lidl": None}
+    with engine.connect() as conn:
+        for provider in result:
+            identity = _identity(conn, household_id, user_id, provider)
+            state = _sync_state(conn, identity)
+            run = conn.execute(text("""
+                SELECT run_id, scan_complete, queue_ids FROM personal_retailer_history_runs
+                WHERE household_id=:household_id AND user_id=:user_id AND provider=:provider
+            """), identity).mappings().first()
+            stamp = _last_successful_sync(conn, identity, state, run)
+            if stamp is not None:
+                result[provider] = stamp.astimezone(ZoneInfo("Europe/Amsterdam")).date().isoformat()
+    return result
 
 
 def personal_history_dates(engine, household_id, user_id):
-    """Report only the caller's successfully processed browser import dates."""
+    """Personal inclusive PURCHASE checkpoints, never synchronization dates."""
     result = {"jumbo": None, "lidl": None}
     with engine.connect() as conn:
         for provider in result:
