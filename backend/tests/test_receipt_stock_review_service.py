@@ -272,22 +272,68 @@ def test_pr745_new_sku_creates_distinct_article_even_if_name_exists(monkeypatch)
     )
 
 
-def test_pr745_conflicting_existing_sku_never_creates_name_duplicate(monkeypatch):
+def test_pr745_conflicting_exact_sku_gtin_never_creates_name_duplicate(monkeypatch):
     monkeypatch.setattr(
         "app.services.receipt_stock_review_service._confirmed_catalog_product_for_receipt",
         lambda *args, **kwargs: None,
     )
     conn = FakeConn(existing=True, receipt_lines=[
-        {"matched_article_id": "unrelated", "raw_label": "ANDER PRODUCT",
-         "barcode": None, "global_product_id": None},
+        {"matched_article_id": "unrelated", "raw_label": "MELK",
+         "barcode": "8712345678906", "global_product_id": None},
     ])
     module = main()
     assert resolve_stock_household_article(
         conn, main_module=module, household_id="house-1",
-        line={"article_name_raw": "MELK", "external_article_code": "old-article-123"},
+        line={"article_name_raw": "MELK", "external_article_code": "old-article-123",
+              "barcode": "8712345678913"},
         store_provider_code="lidl", allow_historical_bootstrap=True,
     ) is None
     module.ensure_household_article.assert_not_called()
+
+
+@pytest.mark.parametrize("historical", [True, False])
+def test_pr745_numbered_private_variants_book_separately_and_reuse(monkeypatch, historical):
+    monkeypatch.setattr("app.services.receipt_stock_review_service._confirmed_catalog_product_for_receipt",
+                        lambda *args, **kwargs: None)
+    conn = FakeConn(receipt_lines=[
+        {"matched_article_id": "other", "raw_label": "CI kruiden mix",
+         "barcode": None, "global_product_id": None},
+    ])
+    module = main()
+    cache = {}
+    def resolve(label):
+        return resolve_stock_household_article(
+            conn, main_module=module, household_id="house-1",
+            line={"article_name_raw": label, "retailer_sku": "ci-variant-sku"},
+            store_provider_code="lidl", allow_new_receipt_article=not historical,
+            allow_historical_bootstrap=historical, transaction_receipt_identities=cache,
+        )
+    assert resolve("CI kruiden") == "article-new"
+    assert resolve("CI kruiden") == "article-new"
+    module.ensure_household_article.assert_called_once_with(
+        conn, "house-1", "CI kruiden", force_distinct_identity=True)
+    conn.receipt_lines.append(
+        {"matched_article_id": "article-new", "raw_label": "CI kruiden",
+         "barcode": None, "global_product_id": None})
+    assert resolve("CI kruiden") == "article-new"
+    assert resolve("CI kruiden mix") == "other"
+    assert module.ensure_household_article.call_count == 1
+
+
+@pytest.mark.parametrize("catalog_id,expected", [(None, "private"), ("catalog-1", None)])
+def test_pr745_bio_word_order_only_reuses_private_identity(catalog_id, expected):
+    conn = FakeConn(receipt_lines=[
+        {"matched_article_id": "private", "raw_label": "Bio basilicum",
+         "barcode": None, "global_product_id": catalog_id},
+    ])
+    assert find_proven_store_sku_household_article_id(
+        conn, household_id="house-1", store_provider_code="lidl",
+        retailer_sku="ci-bio", article_name="Basilicum bio",
+    ) == expected
+    assert find_proven_store_sku_household_article_id(
+        conn, household_id="house-1", store_provider_code="lidl",
+        retailer_sku="ci-bio", article_name="Basilicum",
+    ) is None
 
 
 def test_genuinely_new_kassa_article_gets_canonical_id():

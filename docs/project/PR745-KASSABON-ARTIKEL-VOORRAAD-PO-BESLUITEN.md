@@ -191,3 +191,10 @@ onbewezen bronhashes en parser-review blijven controleerbaar. Overeenstemming
 met de opgeslagen bron bewijst niet de auteur van een correctie, de
 echtheid van de winkelbon of een Catalogusidentiteit. Geen verandering aan
 de applicatieparser, aankoop-, voorraad-, matching- of statusautoriteit.
+
+
+### Aanvullend PO-besluit 12 december 2026 — betrouwbare aankopen bij naamvarianten
+
+De PO heeft de aanvulling op 1B/4A/26A goedgekeurd: bij dezelfde winkel en hetzelfde winkelartikelnummer mogen aantoonbaar betekenisloze naamverschillen een koppeling niet blokkeren. Bij een niet bewezen gelijke identiteit wordt de betrouwbare fysieke aankoop afzonderlijk verwerkt en blijft de onbevestigde bron beschikbaar voor Artikelbeheer. Geen automatische Catalogusclaim, geforceerde merge of verlies van een aankoop. Verschillende winkelnummers, andere huishoudens, nummerloze bronnen en originele bonteksten blijven beschermd. Een tegenstrijdige exacte identiteit, barcodebewijs binnen die identiteit, meerdere mogelijke doelen of onvolledig bewijs blijft expliciet geblokkeerd voor veilige beoordeling.
+
+Eerste implementatiestap: dezelfde gedeelde voorraadresolver selecteert de bewezen exacte privé-identiteit per omschrijving binnen de SKU. Alleen de plaats van de zelfstandige qualifier 'bio' bij één ander woord wordt aanvullend gelijkgesteld bij privéartikelen; geen algemene token-sortering, fuzzy matching, afkortingenlijst of automatische interpretatie van afgekorte varianten. Andere namen zonder bewijs worden als afzonderlijke privé-identiteit geboekt via de bestaande writer en per transactie hergebruikt. Een reeds aan Catalogus gekoppeld artikel erft geen nieuwe naamvariant zonder bestaande strikte Catalogusautoriteit. De oorspronkelijke bronregistratie en centrale Werkvoorraad blijven ongewijzigd. De bestaande unit- en PostgreSQL-proeven worden uitgebreid met synthetische naamvarianten, afzonderlijke boeking, idempotentie en echte identiteitsconflicten. Praktijkherstel en technische gates zijn nog niet bewezen.

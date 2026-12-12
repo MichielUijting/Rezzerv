@@ -69,6 +69,18 @@ def _checked_gtin_key(value) -> str | None:
 
 
 
+def _private_numbered_label_key(label: str) -> str:
+    """Only an unambiguous placement of the standalone organic qualifier.
+
+    Never strip qualifiers, reorder arbitrary tokens, guess truncations or
+    expand abbreviations. Catalogus still requires its exact confirmed proof.
+    """
+    parts = label.split()
+    if len(parts) == 2 and parts[1] == "bio" and parts[0].isalpha() and parts[0] != "bio":
+        return "bio " + parts[0]
+    return label
+
+
 def find_proven_store_sku_household_article_id(
     conn, *, household_id: str, store_provider_code: str, retailer_sku: str,
     article_name: str, barcode: str | None = None,
@@ -76,8 +88,9 @@ def find_proven_store_sku_household_article_id(
 ) -> str | None:
     """Reuse an already linked exact retailer SKU only with consistent evidence.
 
-    A store article number is never a GTIN. A SKU by itself cannot override
-    different product names, conflicting EANs, or competing household IDs.
+    A store article number is never a GTIN. Only exact or narrowly equivalent
+    private labels may reuse a target; conflicting EANs or competing IDs
+    within that identity still block reuse.
     """
     if not str(retailer_sku or "").strip():
         return None
@@ -151,24 +164,43 @@ def _find_proven_store_receipt_article(
         return None
 
 
+    def compatible(row):
+        label = _receipt_label_key(store, row.get("corrected_raw_label") or row.get("raw_label"))
+        if label == expected:
+            return True
+        # A harmless name variation may reuse a PRIVATE household article
+        # only; it is not permission to inherit a Catalogus identity.
+        return bool(sku and not row.get("global_product_id") and
+                    _private_numbered_label_key(label) == _private_numbered_label_key(expected))
+
+    matching = [row for row in rows if compatible(row)]
+    if not matching:
+        # A different label under this SKU is not proof of the same product.
+        # The approved physical purchase may get its OWN private identity.
+        # Incomplete evidence (the query limit above) never permits this.
+        if sku and evidence is not None:
+            evidence["separate_variant"] = True
+        return None
+
     # Only a syntactically valid EAN/GTIN may be compared as a barcode.
     expected_gtin = _checked_gtin_key(barcode)
-    targets = set()
+    targets = {str(row["matched_article_id"]) for row in matching}
+    if len(targets) != 1:
+        return None
+    # A legacy target with incompatible descriptions is still ambiguous.
+    # Other distinct targets for other descriptions are not this identity.
+    if any(str(row["matched_article_id"]) in targets and not compatible(row) for row in rows):
+        return None
     observed_gtins = set()
-    for row in rows:
-        if _receipt_label_key(store, row.get("corrected_raw_label") or row.get("raw_label")) != expected:
-            return None
+    for row in matching:
         candidate_gtin = _checked_gtin_key(row.get("barcode"))
         if candidate_gtin:
             observed_gtins.add(candidate_gtin)
             if expected_gtin and candidate_gtin != expected_gtin:
                 return None
-        targets.add(str(row["matched_article_id"]))
     # A retailer may recycle an article number. Conflicting proven EANs
     # prohibit automatic reuse, even when the incoming line lacks an EAN.
     if len(observed_gtins) > 1:
-        return None
-    if len(targets) != 1:
         return None
     target = next(iter(targets))
     if not sku:
@@ -290,7 +322,8 @@ def resolve_stock_household_article(
     store = str(store_provider_code or "").strip().lower()
     digital_identity = household_id != "0" and store in {"ah", "jumbo", "lidl"}
     label_key = _receipt_label_key(store, line.get("article_name_raw"))
-    cache_key = (store, retailer_sku, "" if retailer_sku else label_key)
+    private_label_key = _private_numbered_label_key(label_key) if retailer_sku else label_key
+    cache_key = (store, retailer_sku, private_label_key)
     if digital_identity and label_key:
         if (allow_new_receipt_article or allow_historical_bootstrap) and (
             getattr(getattr(conn, "dialect", None), "name", None) == "postgresql"
@@ -314,9 +347,10 @@ def resolve_stock_household_article(
         )
         if proven:
             return selected_article(proven)
-        if evidence.get("observed"):
-            # Never create another article if already stored evidence for
-            # this SKU conflicts with the name, GTIN, or household identity.
+        if evidence.get("observed") and not evidence.get("separate_variant"):
+            # Exact or equivalent identity conflicts, conflicting GTINs and
+            # incomplete evidence remain fail-closed. A different description
+            # without proof of equivalence may be booked separately below.
             return None
         # Multiple identical physical lines within the current approved batch
         # may not have their receipt links persisted yet. Reuse only identities
@@ -324,7 +358,7 @@ def resolve_stock_household_article(
         cached = (transaction_receipt_identities or {}).get(cache_key)
         if cached:
             gtin = _checked_gtin_key(line.get("barcode"))
-            if cached["label"] != label_key or (gtin and cached["gtin"] and gtin != cached["gtin"]):
+            if cached["label"] != private_label_key or (gtin and cached["gtin"] and gtin != cached["gtin"]):
                 return None
             if gtin:
                 cached["gtin"] = gtin
@@ -365,7 +399,7 @@ def resolve_stock_household_article(
         )
         if created and transaction_receipt_identities is not None:
             transaction_receipt_identities[cache_key] = {
-                "id": created, "label": label_key, "gtin": _checked_gtin_key(line.get("barcode")),
+                "id": created, "label": private_label_key, "gtin": _checked_gtin_key(line.get("barcode")),
             }
         return created
 

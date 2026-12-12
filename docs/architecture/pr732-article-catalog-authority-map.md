@@ -259,3 +259,6 @@ en zonder historische onboarding. De correctie verandert geen bestaande
 `global_products`, `household_articles` of voorraadrecords; bestaand
 onjuiste database-identiteiten vereisen een afzonderlijk bewijsgericht
 datacorrectieproces en mogen niet blind worden samengevoegd.
+
+
+**PR745, 12 december 2026:** het aanvullende PO-besluit 1B/4A/26A laat een afzonderlijke private huishoudidentiteit toe voor betrouwbare fysieke aankopen met een nog niet bewezen gelijkwaardige naamvariant bij dezelfde SKU. De bestaande `receipt_stock_review_service` blijft de enige autoriteit: exacte of beperkt aantoonbaar equivalente private labels, unieke doelselectie, barcodecontrole en dezelfde huishouden/SKU-lock; verschillende namen zonder gelijkwaardigheidsbewijs worden niet geforceerd gekoppeld. De bestaande strikte Catalogusautoriteit blijft ongewijzigd. Geen tweede herkenner of Werkvoorraad.

@@ -717,8 +717,8 @@ def _prove_pr745_lidl_multipack_bootstrap(conn):
     assert again["created"] == again["revised"] == 0, again
     assert owned_state() == expected
     assert again["stock_completion"]["complete"] is True, again
-    # Genuine conflicting identity stays reviewable; no phantom household
-    # article and no false stock completion, even though its receipt is saved.
+    # A different description under the same SKU is a separate private
+    # identity, not a forced match, and its reliable purchase is booked.
     conflict, _ = _seed_receipt(
         conn, household_id=home, provider_id=provider, connection_id=connection,
         store="Lidl", purchase_date=cutoff - timedelta(days=2),
@@ -738,9 +738,17 @@ def _prove_pr745_lidl_multipack_bootstrap(conn):
         WHERE receipt_table_id=:receipt
     """), {"receipt": conflict})
     partial = refresh_automatic_historical_stock(conn, household_id=home)
-    assert partial["stock_completion"]["complete"] is False, partial
-    assert partial["stock_completion"]["unresolved_identity_lines"] == 1, partial
-    assert owned_state() == expected
+    assert partial["stock_completion"]["complete"] is True, partial
+    assert partial["stock_completion"]["unresolved_identity_lines"] == 0, partial
+    separate = conn.execute(text("""
+        SELECT matched_article_id FROM receipt_table_lines WHERE receipt_table_id=:receipt
+    """), {"receipt": conflict}).scalar_one()
+    assert separate and separate != article
+    assert owned_state() == (2, 2, 2)
+    again = refresh_automatic_historical_stock(conn, household_id=home)
+    assert again["stock_completion"]["complete"] is True, again
+    assert again["created"] == again["revised"] == 0, again
+    assert owned_state() == (2, 2, 2)
     print("PR745_LIDL_MULTIPACK_BOOTSTRAP_IDEMPOTENT_GREEN")
     print("PR745_HISTORICAL_STOCK_COMPLETION_GUARD_GREEN")
 
