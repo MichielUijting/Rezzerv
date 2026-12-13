@@ -2,6 +2,7 @@
 
 No inventory mutations in these mocked storage-contract tests.
 """
+import json
 from unittest.mock import patch
 
 from app.services.historical_household_stock_writer import (
@@ -36,8 +37,11 @@ class _CadenceOnlyConn:
             assert values["household_id"] == "home1"
             return _Rows(self.events)
         if "INSERT INTO household_historical_purchase_cadences" in sql:
-            self.upserts.append(values)
-            return _Rows(count=1)
+            assert "jsonb_to_recordset" in sql
+            assert values["household_id"] == "home1"
+            batch = json.loads(values["batch"])
+            self.upserts.extend({**item, "fingerprint": values["fingerprint"]} for item in batch)
+            return _Rows(count=len(batch))
         if "DELETE FROM household_historical_purchase_cadences" in sql:
             return _Rows(count=0)
         raise AssertionError("Unexpected SQL: " + sql)
@@ -206,3 +210,20 @@ def test_direct_calendar_does_not_reuse_dates_after_synonym_unlink():
                side_effect=lambda conn, owner, article_id: (article_id,)):
         _sync_historical_purchase_cadences(conn, owner="home1", calculated=projection)
     assert conn.upserts == []
+
+
+def test_cadence_upsert_batches_574_articles_in_three_statements():
+    conn = _CadenceOnlyConn()
+    projection = _projection([])
+    projection["purchase_days_by_article"] = {
+        f"ha-{i:04d}": ["2026-11-01", "2026-11-02"]
+        for i in range(574)
+    }
+    report = _sync_historical_purchase_cadences(conn, owner="home1", calculated=projection)
+    writes = [params for sql, params in conn.commands
+              if "INSERT INTO household_historical_purchase_cadences" in sql]
+    assert [len(json.loads(params["batch"])) for params in writes] == [250, 250, 74]
+    assert report == {"cadences_written": 574, "cadences_expired": 0}
+    assert len({item["article_id"] for item in conn.upserts}) == 574
+    assert all(item["interval"] == 1 and item["day_count"] == 2 for item in conn.upserts)
+    assert all(params["household_id"] == "home1" for params in writes)

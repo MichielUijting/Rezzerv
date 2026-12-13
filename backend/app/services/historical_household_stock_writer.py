@@ -440,23 +440,39 @@ def _sync_historical_purchase_cadences(conn, *, owner: str, calculated: dict) ->
     rows, combined_source_fingerprint = _project_historical_purchase_cadences(
         conn, owner=owner, calculated=calculated,
     )
-    written = 0
+    # Validate the complete projection first, then write bounded batches
+    # through the same PostgreSQL upsert and transaction. No per-row roundtrip.
+    parameters = []
     for article_id, result in sorted(rows.items()):
         if article_id not in (result.get("matched_and_synonyms") or []):
             raise ValueError("Koopritme hoort niet bij het gekoppelde huishoudartikel")
         interval = result["average_repurchase_interval_days"]
         if not (0 < float(interval) and int(result["purchase_day_count"]) >= 2):
             raise ValueError("Onvoldoende koopritmebewijs")
+        parameters.append({
+            "article_id": article_id, "interval": interval,
+            "day_count": int(result["purchase_day_count"]),
+            "first_day": result["first_purchase_date"],
+            "last_day": result["last_purchase_date"],
+            "members": json.dumps(sorted(result["matched_and_synonyms"])),
+        })
+    written = 0
+    batch_size = 250
+    for offset in range(0, len(parameters), batch_size):
         affected = conn.execute(text("""
             INSERT INTO household_historical_purchase_cadences (
                 household_id, household_article_id, average_repurchase_interval_days,
                 purchase_day_count, first_purchase_date, last_purchase_date,
                 matched_and_synonyms, source_fingerprint, updated_at
-            ) VALUES (
-                :household_id, :article_id, :interval,
-                :day_count, :first_day, :last_day,
-                :members, :fingerprint, CURRENT_TIMESTAMP
             )
+            SELECT :household_id, item.article_id, item.interval,
+                   item.day_count, item.first_day, item.last_day,
+                   item.members, :fingerprint, CURRENT_TIMESTAMP
+            FROM jsonb_to_recordset(CAST(:batch AS jsonb)) AS item(
+                article_id text, interval numeric, day_count integer,
+                first_day date, last_day date, members text
+            )
+            ORDER BY item.article_id
             ON CONFLICT (household_id, household_article_id) DO UPDATE
             SET average_repurchase_interval_days=excluded.average_repurchase_interval_days,
                 purchase_day_count=excluded.purchase_day_count,
@@ -478,11 +494,8 @@ def _sync_historical_purchase_cadences(conn, *, owner: str, calculated: dict) ->
                OR household_historical_purchase_cadences.matched_and_synonyms
                   IS DISTINCT FROM excluded.matched_and_synonyms
         """), {
-            "household_id": owner, "article_id": article_id,
-            "interval": interval, "day_count": int(result["purchase_day_count"]),
-            "first_day": result["first_purchase_date"],
-            "last_day": result["last_purchase_date"],
-            "members": json.dumps(sorted(result["matched_and_synonyms"])),
+            "household_id": owner,
+            "batch": json.dumps(parameters[offset:offset + batch_size]),
             "fingerprint": combined_source_fingerprint,
         })
         written += int(affected.rowcount or 0)
