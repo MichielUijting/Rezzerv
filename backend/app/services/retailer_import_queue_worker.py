@@ -11,6 +11,7 @@ import hashlib
 import json
 import logging
 from pathlib import Path
+from time import perf_counter
 
 from cryptography.fernet import InvalidToken
 from sqlalchemy import text
@@ -25,6 +26,7 @@ from app.services.platform_feature_flag_service import (
 )
 from app.services.retailer_account_secure_store import _fernet
 from app.services.retailer_receipt_import_service import import_retailer_receipt
+from app.services.import_activity_service import log_import_timing
 
 
 LOGGER = logging.getLogger(__name__)
@@ -119,6 +121,8 @@ def process_one_staged_receipt(engine: Engine, receipt_root: Path) -> bool:
     if row is None:
         return False
     token = _operation.set(row["operation_id"])
+    started = perf_counter()
+    outcome = "interrupted"
     try:
         try:
             envelope = _decode_claim(row)
@@ -129,6 +133,7 @@ def process_one_staged_receipt(engine: Engine, receipt_root: Path) -> bool:
             if code not in {"decrypt_failed", "digest_mismatch", "payload_invalid", "identity_mismatch"}:
                 raise
             _finish_review_without_side_effect(engine, row, code)
+            outcome = "returned"
             return True
 
         result = import_retailer_receipt(
@@ -154,9 +159,12 @@ def process_one_staged_receipt(engine: Engine, receipt_root: Path) -> bool:
             if changed.rowcount != 1:
                 raise RuntimeError("Winkelimport kan niet ondubbelzinnig worden afgerond")
             complete_operation(conn, operation_id=row["operation_id"])
+        outcome = "returned"
         return True
     finally:
         _operation.reset(token)
+        log_import_timing(row["provider"], "queue_processing",
+                          max(0.0, perf_counter() - started), 1, outcome)
 
 
 async def run_retailer_import_queue(engine: Engine, receipt_root: Path, stop: asyncio.Event,

@@ -31,7 +31,9 @@ class FakeClient:
         )
 
 
-def test_sync_fetches_details_only_for_new_ah_receipts(tmp_path, monkeypatch):
+def test_sync_fetches_details_only_for_new_ah_receipts(tmp_path, monkeypatch, caplog):
+    import logging
+    caplog.set_level(logging.INFO, logger="app.services.import_activity_service")
     engine = object()
     session = AHAccountSession(
         "access",
@@ -91,6 +93,10 @@ def test_sync_fetches_details_only_for_new_ah_receipts(tmp_path, monkeypatch):
     assert imported == ["new-2"]
     assert marked_receipts == [{"new-2"}]
     assert len(saved_sessions) == 2
+    assert "kind=ah phase=details" in caplog.text
+    assert "kind=ah phase=ingestion" in caplog.text
+    assert caplog.text.count("count=1 outcome=observed") == 2
+    assert "new-2" not in caplog.text and "household-a" not in caplog.text
     assert result["receipts_found"] == 2
     assert result["receipts_new"] == 1
     assert result["receipts_skipped_known"] == 1

@@ -12,6 +12,7 @@ from sqlalchemy.engine import Engine
 
 from app.integrations.retailer_accounts import AHReceiptClient
 from app.services.ah_pdf_fallback import prepare_authenticated_ah_pdf_fallback
+from app.services.import_activity_service import measure_import_step, log_import_timing
 from app.services.retailer_account_secure_store import (
     ah_session_status,
     delete_ah_session,
@@ -349,6 +350,7 @@ def sync_ah_receipts(
 
     owns_client = client is None
     active_client = client or AHReceiptClient()
+    timings = {}
     try:
         if progress_callback is not None:
             progress_callback("listing", 0)
@@ -405,7 +407,8 @@ def sync_ah_receipts(
                     )
                     if target is None:
                         raise
-                    document = active_client.get_original_receipt_pdf(session, summary.receipt_id)
+                    with measure_import_step(timings, "details"):
+                        document = active_client.get_original_receipt_pdf(session, summary.receipt_id)
                     if attach_existing_ah_pdf(
                         engine, receipt_storage_root, household_id=household_id,
                         external_receipt_id=summary.receipt_id, pdf_data_url=document,
@@ -420,7 +423,8 @@ def sync_ah_receipts(
                     completed_ids.add(summary.receipt_id)
                     continue
                 stage = "details"
-                session, envelope = active_client.get_receipt_envelope(session, summary)
+                with measure_import_step(timings, "details"):
+                    session, envelope = active_client.get_receipt_envelope(session, summary)
                 save_ah_session(engine, household_id, session, **({'user_id': user_id} if user_id is not None else {}))
                 stage = "import"
                 pdf_observation = envelope.receipt.get("_ah_pdf_retrieval_observation")
@@ -428,15 +432,16 @@ def sync_ah_receipts(
                     isinstance(envelope.receipt.get("products"), list)
                     and any(isinstance(item, dict) for item in envelope.receipt["products"])
                 )
-                if needs_pdf:
-                    envelope = prepare_authenticated_ah_pdf_fallback(envelope, summary)
-                result = import_retailer_receipt(
-                    engine,
-                    receipt_storage_root,
-                    household_id=household_id,
-                    envelope=envelope,
-                    **({"trusted_ah_pdf_fallback": True} if needs_pdf else {}),
-                )
+                with measure_import_step(timings, "ingestion"):
+                    if needs_pdf:
+                        envelope = prepare_authenticated_ah_pdf_fallback(envelope, summary)
+                    result = import_retailer_receipt(
+                        engine,
+                        receipt_storage_root,
+                        household_id=household_id,
+                        envelope=envelope,
+                        **({"trusted_ah_pdf_fallback": True} if needs_pdf else {}),
+                    )
                 completed_ids.add(envelope.external_receipt_id)
                 if result.get("duplicate_reason") == "exact_ah_external_identity":
                     household_known_ids.add(summary.receipt_id)
@@ -534,5 +539,7 @@ def sync_ah_receipts(
             "last_sync_at": ah_session_status(engine, household_id, **({"user_id": user_id} if user_id is not None else {})).get("last_sync_at"),
         }
     finally:
+        for phase, (seconds, count) in timings.items():
+            log_import_timing("ah", phase, seconds, count, "observed")
         if owns_client:
             active_client.close()

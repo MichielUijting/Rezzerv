@@ -922,15 +922,27 @@ def refresh_automatic_historical_stock(conn, *, household_id: str, attempt_evide
     from app.services.historical_household_duplicate_repair import (
         repair_proven_historical_household_duplicates,
     )
-    recovered = repair_proven_historical_household_duplicates(
-        conn, household_id=owner, cutoff=str(cutoff),
-    )
+    from app.services.import_activity_service import measure_import_step, log_import_timing
+    phase_timings = {}
+    try:
+        with measure_import_step(phase_timings, "duplicate_repair"):
+            recovered = repair_proven_historical_household_duplicates(
+                conn, household_id=owner, cutoff=str(cutoff),
+            )
+    finally:
+        seconds, count = phase_timings["duplicate_repair"]
+        log_import_timing("stock", "duplicate_repair", seconds, count, "observed")
     if recovered["merged"] or recovered.get("linked", 0):
         _prepare_historical_article_links(conn, owner, cutoff, **progress_options)
         if progress_callback is not None:
             progress_callback("replay")
-    classified = sync_confirmed_catalog_consumables(conn, household_id=owner)
-    classified += fill_unknown_catalog_consumables(conn, household_id=owner)
+    try:
+        with measure_import_step(phase_timings, "classification"):
+            classified = sync_confirmed_catalog_consumables(conn, household_id=owner)
+            classified += fill_unknown_catalog_consumables(conn, household_id=owner)
+    finally:
+        seconds, count = phase_timings["classification"]
+        log_import_timing("stock", "classification", seconds, count, "observed")
     if recovered["merged"] or recovered.get("linked", 0) or classified:
         # Rebuild from original receipts after all safe identity links changed.
         # A failed replay aborts the same outer maintenance transaction.

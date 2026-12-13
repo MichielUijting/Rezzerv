@@ -6,9 +6,11 @@ Absence or staleness never proves a writer has stopped, succeeded or failed.
 The canonical database evidence remains authoritative across processes/restarts.
 """
 from contextlib import contextmanager
+import logging
 from threading import Lock
 from time import monotonic
 
+_LOG = logging.getLogger(__name__)
 _LOCK = Lock()
 _ACTIVE = {}
 _PHASES = frozenset({
@@ -17,11 +19,44 @@ _PHASES = frozenset({
 })
 
 
+_TIMED_STEPS = _PHASES | {"details", "ingestion", "queue_processing", "classification", "duplicate_repair"}
+_TIMED_KINDS = {"ah", "jumbo", "lidl", "stock"}
+
+
+def log_import_timing(kind, phase, seconds, count, outcome):
+    """Fixed numeric evidence, never owner, payload or exception text.
+
+    A timing is not proof of success. Counts describe measured work.
+    """
+    if (kind in _TIMED_KINDS and phase in _TIMED_STEPS
+            and outcome in {"returned", "interrupted", "observed"}
+            and type(count) is int and count >= 0 and seconds >= 0):
+        _LOG.info("inhuis_import_timing kind=%s phase=%s seconds=%.3f count=%d outcome=%s",
+                  kind, phase, seconds, count, outcome)
+
+
+@contextmanager
+def measure_import_step(totals, phase):
+    """Accumulate elapsed time including failed attempts in a caller-owned map."""
+    started = monotonic()
+    try:
+        yield
+    finally:
+        seconds, count = totals.get(phase, (0.0, 0))
+        totals[phase] = (seconds + max(0.0, monotonic() - started), count + 1)
+
+
 @contextmanager
 def observe_import_activity(scope):
     token = object()
+    phase_started = monotonic()
+    phase_name = None
+    phase_counts = {}
+    phase_seconds = {}
+    outcome = "interrupted"
 
     def report(phase, checked=None, total=None):
+        nonlocal phase_started, phase_name
         if (phase not in _PHASES
                 or (checked is not None and (type(checked) is not int or checked < 0))
                 or (total is not None and (type(total) is not int or total < 0))
@@ -31,7 +66,14 @@ def observe_import_activity(scope):
             current = _ACTIVE.get(scope)
             if current is None or current[0] is not token:
                 return
-            _ACTIVE[scope] = (token, monotonic(), {
+            now = monotonic()
+            if phase != phase_name:
+                if phase_name is not None:
+                    phase_seconds[phase_name] = phase_seconds.get(phase_name, 0.0) + max(0.0, now - phase_started)
+                phase_name, phase_started = phase, now
+            if checked is not None:
+                phase_counts[phase] = max(phase_counts.get(phase, 0), checked)
+            _ACTIVE[scope] = (token, now, {
                 "phase": phase, "checked": checked, "total": total,
             })
 
@@ -39,11 +81,19 @@ def observe_import_activity(scope):
         _ACTIVE[scope] = (token, monotonic(), None)
     try:
         yield report
+        outcome = "returned"
     finally:
+        owned = False
         with _LOCK:
             current = _ACTIVE.get(scope)
             if current is not None and current[0] is token:
                 del _ACTIVE[scope]
+                owned = True
+                if phase_name is not None:
+                    phase_seconds[phase_name] = phase_seconds.get(phase_name, 0.0) + max(0.0, monotonic() - phase_started)
+        if owned:
+            for phase, seconds in phase_seconds.items():
+                log_import_timing(scope[0], phase, seconds, phase_counts.get(phase, 0), outcome)
 
 
 def read_import_activity(scope):
