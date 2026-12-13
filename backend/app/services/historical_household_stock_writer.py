@@ -608,6 +608,7 @@ def _prepare_historical_article_links(conn, owner, cutoff, *, progress_callback=
         )
 
     transaction_receipt_identities = {}
+    transaction_identity_locks = set()
     for checked, row in enumerate(rows):
         if progress_callback is not None and checked % 10 == 0:
             progress_callback("receipt_lines", checked, len(rows))
@@ -657,6 +658,7 @@ def _prepare_historical_article_links(conn, owner, cutoff, *, progress_callback=
             allow_historical_bootstrap=True,
             transaction_receipt_identities=transaction_receipt_identities,
             transaction_catalog_proofs=catalog_proofs,
+            transaction_identity_locks=transaction_identity_locks,
         )
         if not article_id:
             # The post-write coverage check records this as unresolved; never

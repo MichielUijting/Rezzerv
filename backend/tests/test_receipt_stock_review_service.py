@@ -54,10 +54,10 @@ class FakeConn:
             return Rows([{"id": "existing"}] if self.existing else [])
         if "FROM receipt_tables" in sql:
             return Rows([{"store_name": "Winkel"}])
+        if "pg_advisory_xact_lock" in sql:
+            return Rows()
         if "FROM receipt_table_lines" in sql:
-            if "SELECT 1 FROM receipt_table_lines" in sql:
-                return Rows([{"exists": 1}] if self.mixed else [])
-            return Rows(self.receipt_lines)
+            return Rows([{**row, "mixed_identity": self.mixed} for row in self.receipt_lines])
         raise AssertionError("unexpected SQL: " + sql)
 
 
@@ -211,6 +211,10 @@ def test_pr745_numberless_identity_reuses_only_exact_store_label(monkeypatch, hi
     sql, args = next((sql, args) for sql, args in conn.queries if "GROUP BY rtl.matched_article_id" in sql)
     assert "COALESCE(TRIM(rtl.external_article_code), '') = ''" in sql
     assert args["store"] == "lidl" and args["label_key"] == "verse melk"
+    assert "other_line.matched_article_id=rtl.matched_article_id" in sql
+    assert "other_receipt.household_id=:household_id" in sql
+    assert "AS mixed_identity" in sql
+    assert len(conn.queries) == 1
     assert not any("FROM store_import_memory" in sql for sql, _ in conn.queries)
     module.ensure_household_article.assert_not_called()
 
@@ -661,3 +665,41 @@ def test_historical_exact_catalog_proofs_are_reused_only_for_exact_source_tuple(
     assert read(cache={}) == "product"
     assert read(cache=None) == "product"
     assert len(calls) == 7
+
+
+def test_historical_lock_reuse_never_reuses_identity_evidence(monkeypatch):
+    monkeypatch.setattr("app.services.receipt_stock_review_service._confirmed_catalog_product_for_receipt",
+                        lambda *args, **kwargs: None)
+    classify = Mock(return_value=False)
+    monkeypatch.setattr("app.services.household_consumable_review.apply_confirmed_catalog_consumable", classify)
+    conn = FakeConn(receipt_lines=[
+        {"matched_article_id": "milk", "raw_label": "Melk", "barcode": None, "global_product_id": None},
+    ])
+    conn.dialect = SimpleNamespace(name="postgresql")
+    module = main()
+    locks = set()
+
+    def resolve(owner="house-1", sku="sku-1", store="ah", held=locks, historical=True):
+        return resolve_stock_household_article(
+            conn, main_module=module, household_id=owner, store_provider_code=store,
+            line={"article_name_raw": "Melk", "retailer_sku": sku},
+            allow_historical_bootstrap=historical, allow_new_receipt_article=not historical,
+            transaction_identity_locks=held,
+        )
+
+    assert resolve() == "milk"
+    assert resolve() == "milk"
+    assert sum("pg_advisory_xact_lock" in sql for sql, _ in conn.queries) == 1
+    assert sum("GROUP BY rtl.matched_article_id" in sql for sql, _ in conn.queries) == 2
+    assert classify.call_count == 2
+    # Changed evidence still blocks reuse inside the same locked pass.
+    conn.receipt_lines.append({"matched_article_id": "conflict", "raw_label": "Melk"})
+    assert resolve() is None
+    module.ensure_household_article.assert_not_called()
+    conn.receipt_lines.pop()
+    assert resolve(owner="house-2") == "milk"
+    assert resolve(sku="sku-2") == "milk"
+    assert resolve(store="jumbo") == "milk"
+    assert resolve(held=set()) == "milk"
+    assert resolve(historical=False) == "milk"
+    assert sum("pg_advisory_xact_lock" in sql for sql, _ in conn.queries) == 6

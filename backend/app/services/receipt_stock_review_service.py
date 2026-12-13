@@ -120,12 +120,33 @@ def _find_proven_store_receipt_article(
         "COALESCE(TRIM(rtl.external_article_code), '') = '' AND (" +
         label_sql + " = :label_key OR (:store = 'lidl' AND LEFT(" +
         label_sql + ", LENGTH(:label_key)) = :label_key))")
+    # For numberless candidates, check legacy mixed ownership in the same
+    # statement/snapshot as the persisted identity evidence. Numbered SKU
+    # candidates keep their existing separate-variant policy.
+    mixed_sql = "FALSE" if sku else """
+        EXISTS (
+            SELECT 1 FROM receipt_table_lines other_line
+            JOIN receipt_tables other_receipt ON other_receipt.id=other_line.receipt_table_id
+            JOIN raw_receipts other_raw ON other_raw.id=other_receipt.raw_receipt_id
+                                        AND other_raw.household_id=other_receipt.household_id
+            JOIN receipt_sources other_source ON other_source.id=other_raw.source_id
+                                             AND other_source.household_id=other_receipt.household_id
+            WHERE other_receipt.household_id=:household_id
+              AND other_line.matched_article_id=rtl.matched_article_id
+              AND other_source.type='retailer_api'
+              AND (other_source.source_path<>:store OR COALESCE(TRIM(other_line.external_article_code),'')<>'')
+              AND LOWER(TRIM(COALESCE(other_line.article_match_status,''))) IN ('matched','product_matched')
+              AND other_receipt.deleted_at IS NULL AND other_raw.deleted_at IS NULL
+              AND other_raw.duplicate_of_raw_receipt_id IS NULL
+              AND COALESCE(other_line.is_deleted,FALSE)=FALSE
+        )
+    """
     # Group identical persisted evidence before applying the bounded review.
     # Otherwise an unchanged SKU purchased >100 times is incorrectly rejected,
     # even though the 101 rows contain only one distinct proof tuple.
     rows = conn.execute(text(f"""
         SELECT rtl.matched_article_id, rtl.raw_label, rtl.corrected_raw_label,
-               rtl.barcode, ha.global_product_id
+               rtl.barcode, ha.global_product_id, {mixed_sql} AS mixed_identity
         FROM receipt_table_lines rtl
         JOIN receipt_tables rt ON rt.id = rtl.receipt_table_id
         JOIN raw_receipts rr ON rr.id = rt.raw_receipt_id
@@ -203,27 +224,10 @@ def _find_proven_store_receipt_article(
     if len(observed_gtins) > 1:
         return None
     target = next(iter(targets))
-    if not sku:
-        # A previous legacy mixed identity is not proof of a numberless
-        # product. Do not alter it or silently join another source to it.
-        mixed = conn.execute(text("""
-            SELECT 1 FROM receipt_table_lines rtl
-            JOIN receipt_tables rt ON rt.id=rtl.receipt_table_id
-            JOIN raw_receipts rr ON rr.id=rt.raw_receipt_id
-                                AND rr.household_id=rt.household_id
-            JOIN receipt_sources rs ON rs.id=rr.source_id
-                                   AND rs.household_id=rt.household_id
-            WHERE rt.household_id=:household_id
-              AND rtl.matched_article_id=:article_id
-              AND rs.type='retailer_api'
-              AND (rs.source_path<>:store OR COALESCE(TRIM(rtl.external_article_code),'')<>'')
-              AND LOWER(TRIM(COALESCE(rtl.article_match_status,''))) IN ('matched','product_matched')
-              AND rt.deleted_at IS NULL AND rr.deleted_at IS NULL
-              AND rr.duplicate_of_raw_receipt_id IS NULL
-              AND COALESCE(rtl.is_deleted,FALSE)=FALSE LIMIT 1
-        """), {"household_id": owner, "article_id": target, "store": store}).first()
-        if mixed:
-            return None
+    if not sku and any(row.get("mixed_identity") is not False for row in matching):
+        # A mixed or unproven legacy identity cannot establish numberless
+        # identity. Keep this fail-closed, including absent evidence.
+        return None
     return target
 
 
@@ -267,6 +271,7 @@ def resolve_stock_household_article(
     allow_historical_bootstrap: bool = False,
     transaction_receipt_identities: dict | None = None,
     transaction_catalog_proofs: dict | None = None,
+    transaction_identity_locks: set[str] | None = None,
 ) -> str | None:
     """Resolve one canonical household ID for either purchase-import path.
 
@@ -350,10 +355,17 @@ def resolve_stock_household_article(
         ):
             # Same transaction and lock domain as all other canonically
             # created household identities. No new writer or worker.
-            conn.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"), {
-                "key": (f"household_store_sku:{household_id}:{store}:{retailer_sku}" if retailer_sku
-                        else f"household_store_name:{household_id}:{store}:{label_key}"),
-            })
+            lock_key = (f"household_store_sku:{household_id}:{store}:{retailer_sku}" if retailer_sku
+                        else f"household_store_name:{household_id}:{store}:{label_key}")
+            # Only the historical writer supplies this pass-local set. The
+            # xact lock is already held until that transaction ends. Never
+            # cache evidence, negative matches or locks across transactions.
+            held = transaction_identity_locks if allow_historical_bootstrap else None
+            if held is None or lock_key not in held:
+                conn.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+                             {"key": lock_key})
+                if held is not None:
+                    held.add(lock_key)
         evidence = {}
         proof_reader = (find_proven_store_sku_household_article_id if retailer_sku
                         else _find_proven_store_receipt_article)
