@@ -333,3 +333,13 @@ assert.match(storeConnectionScreen, /verifyRetailerQueueContext\(receiptRun\.exp
   releases[2]({id:'a'})
 }
 console.log('LIDL_BOUNDED_DETAIL_LOOKAHEAD_GREEN')
+
+
+// History reuses the event-driven detail wait, without the former mandatory
+// first timer tick. The explicit empty, page-order and deadline guards stay.
+const historyLoop = windowedScript.slice(windowedScript.indexOf('async function collectHistory()'),
+  windowedScript.indexOf('const checkKnownReceipts'))
+assert.match(historyLoop, /while \(Date\.now\(\) - started < 30000\) \{\s*let doc/)
+assert.match(historyLoop, /await waitForDetailChange\(iframe, doc\)/)
+assert.doesNotMatch(historyLoop, /await sleep\(/)
+assert.match(historyLoop, /if \(!explicitEnd\) throw new Error/)

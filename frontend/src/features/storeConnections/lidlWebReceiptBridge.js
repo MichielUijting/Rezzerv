@@ -80,7 +80,6 @@ function lidlWebPageRunner(INHUIS_ORIGIN, DATE_RANGE, createDetailPrefetch) {
     return
   }
 
-  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
   const clean = (value) => String(value || '').replace(/\s+/g, ' ').trim()
 
   function post(data) {
@@ -541,9 +540,9 @@ function lidlWebPageRunner(INHUIS_ORIGIN, DATE_RANGE, createDetailPrefetch) {
         if (!useCurrentPage) iframe.src = url.href
         const started = Date.now()
         while (Date.now() - started < 30000) {
-          await sleep(250)
+          let doc
           try {
-            const doc = useCurrentPage ? document : iframe.contentDocument
+            doc = useCurrentPage ? document : iframe.contentDocument
             anchors = doc ? [...doc.querySelectorAll('a[href*="/mre/purchase-detail"]')] : []
             if (anchors.length) break
             // Explicit retailer empty-state, not an unloaded or unauthenticated page.
@@ -562,6 +561,9 @@ function lidlWebPageRunner(INHUIS_ORIGIN, DATE_RANGE, createDetailPrefetch) {
               break
             }
           } catch {}
+          // Reuse the existing load/DOM-change wakeup with its bounded timer
+          // fallback. The already visible first page needs no initial delay.
+          await waitForDetailChange(iframe, doc)
         }
 
         if (!anchors.length) {

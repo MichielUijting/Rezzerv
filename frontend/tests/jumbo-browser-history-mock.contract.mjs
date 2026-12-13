@@ -17,11 +17,36 @@ const history = Array.from({ length: 12 }, (_, i) => ({
   purchaseEndOn: i < 2 ? '2026-10-11T12:00:00' : '2026-09-01T12:00:00',
 }))
 
-async function runMock({ mutatePage = null, sourceHistory = history } = {}) {
+async function runMock({ mutatePage = null, sourceHistory = history, automatic = false, badDetail = null } = {}) {
   const calls = []
+  const messages = []
+  const listeners = new Set()
+  let inFlight = 0
+  let maxInFlight = 0
+  const opener = {
+    focus() {},
+    postMessage(message, origin) {
+      assert.equal(origin, 'http://localhost:5176')
+      messages.push(message)
+      if (message.type === 'inhuis:jumbo-batch') {
+        assert.equal(inFlight, 0)
+        queueMicrotask(() => {
+          for (const listener of [...listeners]) listener({
+            origin, source: opener, data: { type: 'inhuis:jumbo-ack',
+              request_id: message.request_id, version: message.version,
+              index: message.index, ok: true },
+          })
+        })
+      }
+    },
+  }
   let target = ''
   const context = {
-    URL,
+    URL, setTimeout, clearTimeout,
+    window: { opener,
+      addEventListener(type, listener) { assert.equal(type, 'message'); listeners.add(listener) },
+      removeEventListener(type, listener) { assert.equal(type, 'message'); listeners.delete(listener) },
+    },
     console: { info: () => {} },
     location: {
       origin: 'https://www.jumbo.com',
@@ -51,9 +76,14 @@ async function runMock({ mutatePage = null, sourceHistory = history } = {}) {
       }
       assert.equal(body.operationName, 'GetDigitalReceipt')
       const record = sourceHistory.find(x => x.transactionId === body.variables.transactionId)
+      inFlight++
+      maxInFlight = Math.max(inFlight, maxInFlight)
+      await Promise.resolve()
+      inFlight--
       return { ok: true, json: async () => ({
         data: { receipt: {
           ...record,
+          ...(record.transactionId === badDetail ? { transactionId: 'WRONG-DETAIL' } : {}),
           store: { name: 'Jumbo testfiliaal' },
           receiptImage: { type: 'print', image: receiptLayout },
         } },
@@ -62,8 +92,10 @@ async function runMock({ mutatePage = null, sourceHistory = history } = {}) {
   }
   const script = buildJumboPocBookmarklet('http://localhost:5176/instellingen/winkelkoppelingen', {
     from_date: '2026-10-10', to_date: '2026-10-12',
-  })
+  }, automatic ? { automatic: true, requestId: '1764200000000-abcdef123',
+    inhuisOrigin: 'http://localhost:5176' } : {})
   await vm.runInNewContext(decodeURIComponent(script.replace(/^javascript:/, '')), context)
+  if (automatic) return { calls, messages, maxInFlight }
   assert.ok(target.includes(JUMBO_POC_FRAGMENT_PREFIX), 'redirect fragment must be produced')
   const result = JSON.parse(decodeURIComponent(target.split(JUMBO_POC_FRAGMENT_PREFIX)[1]))
   return { result, calls }
@@ -122,3 +154,23 @@ assert.equal(alternateDate.result.ok, false)
 assert.match(alternateDate.result.error, /dag-maand-jaar-notatie/)
 assert.doesNotMatch(alternateDate.result.error, /PRIVATE/)
 console.log('JUMBO_PAGINATED_BROWSER_MOCK_GREEN')
+
+
+// Same real generated browser runner, with bounded read parallelism and
+// unchanged ordered batch ACK. No successful completion after a bad detail.
+const allInPeriod = history.map(row => ({ ...row, purchaseEndOn: '2026-10-11T12:00:00' }))
+const automatic = await runMock({ automatic: true, sourceHistory: allInPeriod })
+assert.equal(automatic.maxInFlight, 2)
+const batches = automatic.messages.filter(m => m.type === 'inhuis:jumbo-batch')
+assert.deepEqual(Array.from(batches, b => b.details.length), [10, 2])
+assert.deepEqual(Array.from(batches, b => Array.from(b.details, d => d.transactionId)).flat(),
+  allInPeriod.map(r => r.transactionId))
+assert.equal(automatic.messages.at(-1).type, 'inhuis:jumbo-complete')
+assert.equal(automatic.messages.at(-1).count, 12)
+const bad = await runMock({ automatic: true, sourceHistory: allInPeriod,
+  badDetail: allInPeriod[0].transactionId })
+assert.equal(bad.maxInFlight, 2)
+assert.equal(bad.calls.filter(c => c === 'GetDigitalReceipt').length, 2)
+assert.equal(bad.messages.length, 1)
+assert.equal(bad.messages[0].type, 'inhuis:jumbo-error')
+console.log('JUMBO_BOUNDED_DETAIL_READS_GREEN')
