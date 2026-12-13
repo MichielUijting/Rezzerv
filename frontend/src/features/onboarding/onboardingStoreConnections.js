@@ -78,12 +78,28 @@ export function filterOnboardingReceiptStores(rows) {
 
 /** Persisted by the server against the authenticated active household. */
 async function storeOnboardingRequest(path, method = 'GET', body) {
-  const response = await fetch(path, {
-    method, credentials: 'include', cache: 'no-store',
-    headers: { Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}) },
-    ...(body ? { body: JSON.stringify(body) } : {}),
-  })
-  const payload = await response.json().catch(() => ({}))
+  let response
+  try {
+    response = await fetch(path, {
+      method, credentials: 'include', cache: 'no-store',
+      headers: { Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    })
+  } catch (error) {
+    // Only transport failures are retryable, and only by the durable
+    // confirmation callers below. Never automatically reopen a retailer.
+    if (!(error instanceof TypeError)) throw error
+    throw Object.assign(new Error('Verbinding tijdelijk onderbroken.'), { confirmationUnavailable: true })
+  }
+  let payload
+  try {
+    payload = await response.json()
+  } catch {
+    if (response.ok) {
+      throw Object.assign(new Error('Bevestiging tijdelijk niet ontvangen.'), { confirmationUnavailable: true })
+    }
+    payload = {}
+  }
   if (!response.ok) {
     const detail = payload?.detail
     const error = new Error(typeof detail === 'string' ? detail : detail?.message || 'Winkelonboarding opslaan of ophalen mislukt.')
@@ -92,6 +108,7 @@ async function storeOnboardingRequest(path, method = 'GET', body) {
       error.stockProcessing = detail.status
       error.stockProgress = detail.stock_progress
     }
+    if ([502, 503, 504].includes(response.status)) error.confirmationUnavailable = true
     throw error
   }
   return payload
@@ -113,8 +130,9 @@ export function saveStoreOnboardingResult(provider, result, queueId = null, runI
   })
 }
 
-// Only the server's explicit processing status is retryable. The previous
-// scan and receipt writes are never repeated. A completed review is not retryable.
+// Retry only the explicit processing status or an ambiguous transport
+// interruption of the same idempotent confirmation. Never repeat the scan
+// or receipt writes. A completed review or authorization error is terminal.
 export async function awaitHistoricalStockConfirmation(confirm, {
   canContinue = () => false, onWaiting = () => {},
   delay = ms => new Promise(resolve => setTimeout(resolve, ms)),
@@ -126,6 +144,11 @@ export async function awaitHistoricalStockConfirmation(confirm, {
       return confirmed
     } catch (error) {
       if (!canContinue()) break
+      if (error?.confirmationUnavailable === true) {
+        onWaiting('connection_interrupted')
+        await delay(5000)
+        continue
+      }
       if (!['processing', 'maintenance_paused'].includes(error?.stockProcessing)) throw error
       onWaiting(error.stockProcessing, error.stockProgress)
       // A full stock confirmation can be costly. Live progress is lightweight;
@@ -195,14 +218,23 @@ export class AutoImportPausedError extends Error {
 /** A browser ACK is not proof that Kassa has processed personal receipts. */
 export async function awaitPersonalHistoryCompletion(provider, runId, {
   fetchProgress = code => storeOnboardingRequest('/api/receipts/retailers/personal-history/progress?provider=' + encodeURIComponent(code)),
-  onProgress = () => {},
+  onProgress = () => {}, onWaiting = () => {},
   delay = ms => new Promise(resolve => setTimeout(resolve, ms)),
   attempts = Infinity, canContinue = () => true, waitWhilePaused = false,
 } = {}) {
   if (!['jumbo', 'lidl'].includes(provider) || !runId) throw new Error('Geen geldige persoonlijke import.')
   for (let attempt = 0; attempt < attempts; attempt++) {
     if (!canContinue()) throw new Error('De Inhuis-sessie is gewijzigd; de verwerking is veilig gestopt.')
-    const progress = await fetchProgress(provider)
+    let progress
+    try {
+      progress = await fetchProgress(provider)
+    } catch (error) {
+      if (error?.confirmationUnavailable !== true) throw error
+      if (!canContinue()) throw new Error('De Inhuis-sessie is gewijzigd; de verwerking is veilig gestopt.')
+      onWaiting('connection_interrupted')
+      if (attempt < attempts - 1) await delay(5000)
+      continue
+    }
     if (!canContinue()) throw new Error('De Inhuis-sessie is gewijzigd; de verwerking is veilig gestopt.')
     if (progress?.run_id !== runId || progress?.scan_complete !== true) {
       throw new Error('Deze persoonlijke import is niet meer actueel. Controleer de winkelkoppeling.')

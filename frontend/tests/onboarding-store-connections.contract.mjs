@@ -581,3 +581,57 @@ assert.match(connections, /pollTimer = window.setTimeout\(pollAhActivity, 2000\)
 assert.match(connections, /stopPolling\(\)\n      setAhBusy\(false\)/)
 assert.match(connections, /showPercent testId="ah-sync-progress"/)
 console.log('MEASURED_AH_ACTIVITY_GREEN')
+
+
+// A lost transport response may follow a committed result. Repeat only the
+// existing confirmation; no second scan, no new run and no invented success.
+{
+  const originalFetch = globalThis.fetch
+  const requests = []
+  const states = []
+  try {
+    globalThis.fetch = async (path, options) => {
+      requests.push({path, method: options.method, body: options.body})
+      if (requests.length === 1) throw new TypeError('network')
+      if (requests.length === 2) return new Response('unavailable', {status: 503})
+      if (requests.length === 3) return new Response('truncated', {status: 200})
+      return Response.json({pending: false, results: {ah: 'partial'}})
+    }
+    const {saveStoreOnboardingResult} = await import('../src/features/onboarding/onboardingStoreConnections.js')
+    const result = await awaitHistoricalStockConfirmation(
+      () => saveStoreOnboardingResult('ah', 'partial'),
+      {canContinue: () => true, delay: async () => {}, onWaiting: status => states.push(status)},
+    )
+    assert.equal(result.pending, false)
+    assert.equal(requests.length, 4)
+    assert.ok(requests.every(request => JSON.stringify(request) === JSON.stringify(requests[0])))
+    assert.deepEqual(states, Array(3).fill('connection_interrupted'))
+    globalThis.fetch = async () => new Response('denied', {status: 403})
+    await assert.rejects(awaitHistoricalStockConfirmation(
+      () => saveStoreOnboardingResult('ah', 'partial'),
+      {canContinue: () => true, delay: async () => assert.fail('Authorization must not retry')},
+    ))
+  } finally { globalThis.fetch = originalFetch }
+}
+{
+  let reads = 0
+  let waits = 0
+  const result = await awaitPersonalHistoryCompletion('lidl', 'existing-run', {
+    fetchProgress: async () => {
+      if (++reads === 1) throw Object.assign(new Error('offline'), {confirmationUnavailable: true})
+      return {run_id: 'existing-run', scan_complete: true, queue_completed: true, review_required: 0}
+    },
+    delay: async ms => { assert.equal(ms, 5000); waits++ },
+  })
+  assert.equal(result.run_id, 'existing-run')
+  assert.equal(waits, 1)
+  assert.equal(reads, 2)
+  await assert.rejects(awaitPersonalHistoryCompletion('lidl', 'existing-run', {
+    fetchProgress: async () => ({run_id: 'different-run', scan_complete: true}),
+    delay: async () => assert.fail('Changed run must not retry'),
+  }), /niet meer actueel/)
+}
+assert.match(connections, /recoverAhOnboardingProof\(expectedContext\)/)
+assert.match(connections, /idleChecks = 0/)
+assert.match(connections, /processingProvider=\{personalImportWaiting \? activeProvider : ''\}/)
+console.log('PERSONAL_ONBOARDING_DURABLE_CONFIRMATION_TRANSPORT_GREEN')

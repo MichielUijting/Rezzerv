@@ -407,7 +407,17 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         // A confirmed AH account is not proof that its historical receipts
         // were successfully synchronized. Attempt the initial sync now.
         const synced = await syncAhReceipts()
-        if (synced === null || synced === undefined) return false
+        if (synced === null || synced === undefined) {
+          // A lost response is not a failed store and must not strand an
+          // invisible active provider. Explicit retry first rereads proof.
+          if (lidlImportPageMountedRef.current &&
+              jumboImportContextMatches(expectedContext, readStoredAuthContext())) {
+            setActiveProvider('')
+            showFeedback({ variant: 'warning', title: 'Albert Heijn',
+              message: 'Het importresultaat is nog niet bevestigd. Kies Opnieuw controleren om de bestaande koppeling te controleren.' })
+          }
+          return false
+        }
         if (!synced) result = 'failed'
         else {
           if (synced === 'partial') result = 'partial'
@@ -444,6 +454,11 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         }
         const progress = await awaitPersonalHistoryCompletion(provider, runId, {
           onProgress: showProgress,
+          onWaiting: () => {
+            const message = 'Verbinding tijdelijk onderbroken. Inhuis controleert dezelfde opgeslagen bonimport opnieuw.'
+            if (provider === 'jumbo') setJumboPocProgress(message)
+            else setLidlWebProgress(message)
+          },
           canContinue: () => lidlImportPageMountedRef.current &&
             jumboImportContextMatches(expectedContext, readStoredAuthContext()),
         })
@@ -458,9 +473,11 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
             waitingForPersonalConfirmation = true
             setPersonalImportWaiting(true)
             setActiveProvider(provider)
-            const message = status === 'maintenance_paused'
-              ? 'De voorraadverwerking is tijdelijk gepauzeerd wegens onderhoud.'
-              : 'Bonnen ontvangen. Inhuis verwerkt en controleert de beginvoorraad…'
+            const message = status === 'connection_interrupted'
+              ? 'Verbinding tijdelijk onderbroken. Inhuis controleert de bestaande bevestiging opnieuw.'
+              : status === 'maintenance_paused'
+                ? 'De voorraadverwerking is tijdelijk gepauzeerd wegens onderhoud.'
+                : 'Bonnen ontvangen. Inhuis verwerkt en controleert de beginvoorraad…'
             if (provider === 'lidl') {
               setLidlPhase('importing')
               setLidlTransferProgress(null)
@@ -478,7 +495,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
                 Number.isSafeInteger(linked) && linked >= 0 && linked <= total
               setAhProgress(activity ? activity.progress : measured ? { processed: linked, total, unit: 'artikelregels', label: 'gekoppeld' } : null)
               const baselines = stockProgress?.incomplete_baselines
-              const waitingMessage = status === 'maintenance_paused' ? message
+              const waitingMessage = status !== 'processing' ? message
                 : 'Bonnen ontvangen. Inhuis wacht op bevestiging van de beginvoorraad. Je hoeft niet opnieuw te koppelen.'
               setAhSyncProgress((activity?.message || waitingMessage) + (Number.isSafeInteger(baselines) && baselines > 0
                 ? ' ' + baselines + ' beginvoorraadposities nog niet bevestigd.' : ''))
@@ -486,7 +503,8 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
           },
         },
       )
-      if (!lidlImportPageMountedRef.current) return false
+      if (!lidlImportPageMountedRef.current ||
+          !jumboImportContextMatches(expectedContext, readStoredAuthContext())) return false
       if (isFinishedStoreResult(result) && confirmed.results?.[provider] !== result) {
         throw new Error('Het winkelresultaat is niet bevestigd.')
       }
@@ -1780,17 +1798,29 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
     return null
   }
 
-  async function recoverAhOnboardingProof() {
+  async function recoverAhOnboardingProof(expectedContext) {
     // Read-only recovery: a lost response must never manufacture success or
     // cause a second import. Only the server's personal full-history proof counts.
     if (onboardingMode) {
-      for (let attempt = 0; attempt < 12 && ahSyncPageMountedRef.current; attempt += 1) {
+      const canContinue = () => ahSyncPageMountedRef.current &&
+        jumboImportContextMatches(expectedContext, readStoredAuthContext())
+      let idleChecks = 0
+      while (idleChecks < 12 && canContinue()) {
         try {
           const status = await loadAhStatus()
+          if (!canContinue()) return null
           const confirmed = restoreAhHistoryProof(status)
           if (confirmed !== null) return confirmed
-        } catch { /* transient read failure is not an import failure */ }
-        if (attempt < 11) await new Promise(resolve => window.setTimeout(resolve, 5000))
+          const activity = describeMeasuredImportActivity(status?.sync_activity, 'ah')
+          if (activity && status.sync_activity.age_seconds <= 30) {
+            // An observed live scan can last much longer than one minute.
+            idleChecks = 0
+            setAhPhase(activity.phase)
+            setAhProgress(activity.progress)
+            setAhSyncProgress(activity.message)
+          } else idleChecks += 1
+        } catch { idleChecks += 1 /* a read failure is not an import failure */ }
+        if (idleChecks < 12 && canContinue()) await new Promise(resolve => window.setTimeout(resolve, 5000))
       }
     }
     setAhPhase('idle')
@@ -1845,7 +1875,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       })
       if (result?.sync_in_progress === true) {
         setAhSyncProgress('Een AH-import loopt al. Het resultaat wordt nog gecontroleerd.')
-        return await recoverAhOnboardingProof()
+        return await recoverAhOnboardingProof(expectedContext)
       }
       stopPolling()
       const found = Number(result?.receipts_found || 0)
@@ -1910,7 +1940,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       const message = normalizeErrorMessage(err?.message) || 'De AH-bonnen konden niet worden opgehaald.'
       if (onboardingMode) {
         setAhSyncProgress('Verbinding onderbroken. Inhuis controleert het bestaande importresultaat.')
-        return await recoverAhOnboardingProof()
+        return await recoverAhOnboardingProof(expectedContext)
       }
       setAhPhase('failed')
       setAhSyncProgress('AH-synchronisatie mislukt. ' + message)
@@ -2096,7 +2126,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
             <StoreOnboardingSelection
               selected={visibleOnboardingSelection}
               results={storeOnboarding.results}
-              processingProvider={personalImportWaiting && activeProvider === 'ah' && ahPhase === 'importing' ? 'ah' : ''}
+              processingProvider={personalImportWaiting ? activeProvider : ''}
               ahPartialProof={storeOnboarding.ah_initial_history_proof}
               importPaused={storeOnboarding.auto_import_enabled === false}
               busy={storeOnboardingBusy || personalImportWaiting || isLoading || ahBusy || jumboImportBusy || lidlWindowSaving || (nativeJumbo && ((activeProvider === 'jumbo' && jumboPhase !== 'failed') || (activeProvider === 'lidl' && lidlPhase !== 'failed')))}
