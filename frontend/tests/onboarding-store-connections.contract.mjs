@@ -4,7 +4,7 @@ import {
   shouldOfferStoreConnectionOnboarding,
   filterOnboardingReceiptStores,
   hasStoreOnboardingToResume,
-  nextStoreForOnboarding, skipStoreForOnboarding, awaitPersonalHistoryCompletion, findResumablePersonalHistory, confirmStoreOnboardingOnce, AutoImportPausedError, awaitHistoricalStockConfirmation, isFinishedStoreResult, describeAhPartial,
+  nextStoreForOnboarding, skipStoreForOnboarding, awaitPersonalHistoryCompletion, findResumablePersonalHistory, confirmStoreOnboardingOnce, AutoImportPausedError, awaitHistoricalStockConfirmation, isFinishedStoreResult, describeAhPartial, describeMeasuredImportActivity,
 } from '../src/features/onboarding/onboardingStoreConnections.js'
 import { detectMobileRetailerEnvironment } from '../src/features/storeConnections/retailerMobileEnvironment.js'
 
@@ -565,3 +565,19 @@ assert.match(connections, /unit: 'artikelregels', label: 'gekoppeld'/)
   assert.equal(attempts, 2)
 }
 console.log('PERSONAL_AH_PARTIAL_AND_STOCK_PROGRESS_GREEN')
+
+assert.deepEqual(describeMeasuredImportActivity({phase: 'listing', checked: 400, total: null, age_seconds: 1}, 'ah').progress,
+  {processed: 400, unit: 'bonnen', label: 'gevonden'})
+assert.deepEqual(describeMeasuredImportActivity({phase: 'receipts', checked: 423, total: 431, age_seconds: 1}, 'ah').progress,
+  {processed: 423, total: 431, unit: 'bonnen', label: 'behandeld'})
+const liveStock = describeMeasuredImportActivity({phase: 'receipt_lines', checked: 210, total: 4103, age_seconds: 2}, 'stock')
+assert.deepEqual(liveStock.progress, {processed: 210, total: 4103, unit: 'bonregels', label: 'gecontroleerd'})
+assert.match(liveStock.message, /pas definitief na de eindcontrole/)
+assert.equal(describeMeasuredImportActivity({phase: 'receipt_lines', checked: 4, total: 3, age_seconds: 1}, 'stock').progress, null)
+assert.match(describeMeasuredImportActivity({phase: 'replay', age_seconds: 80}, 'stock').message, /geen nieuwe voortgang gemeld/)
+assert.equal(describeMeasuredImportActivity({phase: 'receipts', age_seconds: 1}, 'stock'), null)
+assert.match(connections, /describeMeasuredImportActivity\(status\?\.sync_activity, 'ah'\)/)
+assert.match(connections, /pollTimer = window.setTimeout\(pollAhActivity, 2000\)/)
+assert.match(connections, /stopPolling\(\)\n      setAhBusy\(false\)/)
+assert.match(connections, /showPercent testId="ah-sync-progress"/)
+console.log('MEASURED_AH_ACTIVITY_GREEN')

@@ -14,6 +14,54 @@ export function describeAhPartial(proof) {
   return 'Niet alle AH-kassabonnen konden worden verwerkt.'
 }
 
+// Live telemetry is never the durable receipt/stock completion proof.
+// Counts refer to completed checks, not uncommitted inventory writes.
+export function describeMeasuredImportActivity(activity, scope) {
+  const age = activity?.age_seconds
+  if (!Number.isSafeInteger(age) || age < 0) return null
+  const checked = activity.checked
+  const total = activity.total
+  const count = Number.isSafeInteger(checked) && checked >= 0
+  const measuredTotal = Number.isSafeInteger(total) && total >= 0 && count && checked <= total
+  let phase, message, progress = null
+  if (scope === 'ah') {
+    phase = 'fetching'
+    if (activity.phase === 'listing') {
+      message = 'Inhuis leest de AH-bonnenlijst. Het totaal is bekend zodra de lijst volledig is gelezen.'
+      if (count) progress = { processed: checked, unit: 'bonnen', label: 'gevonden' }
+    } else if (activity.phase === 'receipts') {
+      message = 'Inhuis haalt de bonnen op en controleert ze. Je hoeft niets te doen.'
+      if (measuredTotal) progress = { processed: checked, total, unit: 'bonnen', label: 'behandeld' }
+    } else if (activity.phase === 'documents') {
+      phase = 'validating'
+      message = 'Inhuis controleert de originele bonbestanden.'
+    } else if (activity.phase === 'finalizing') {
+      phase = 'validating'
+      message = 'Inhuis controleert het definitieve importresultaat.'
+    } else return null
+  } else if (scope === 'stock') {
+    phase = 'importing'
+    const messages = {
+      preflight: 'Inhuis controleert de historische aankopen van dit huishouden.',
+      receipt_lines: 'Inhuis controleert de bonregels en koppelt de artikelen.',
+      replay: 'Inhuis berekent de beginvoorraad uit de historische aankopen.',
+      stock_positions: 'Inhuis controleert en verwerkt de beginvoorraad.',
+      cadences: 'Inhuis berekent de herhaalaankooptermijnen.',
+      finalizing: 'Inhuis controleert de beginvoorraad en rondt de opslag af.',
+    }
+    message = messages[activity.phase]
+    if (!message) return null
+    if (measuredTotal && activity.phase === 'receipt_lines') {
+      progress = { processed: checked, total, unit: 'bonregels', label: 'gecontroleerd' }
+    } else if (measuredTotal && activity.phase === 'stock_positions') {
+      progress = { processed: checked, total, unit: 'artikelgroepen voor voorraad', label: 'behandeld' }
+    }
+    message += ' De voorraad is pas definitief na de eindcontrole. Je hoeft niet opnieuw te koppelen.'
+  } else return null
+  if (age > 30) message += ' Er is al ' + age + ' seconden geen nieuwe voortgang gemeld. De verwerking is nog niet bevestigd.'
+  return { phase, message, progress }
+}
+
 export function shouldOfferStoreConnectionOnboarding(onboarding) {
   return onboarding?.onboarding_status === 'completed'
     && onboarding?.can_manage === true
@@ -80,7 +128,9 @@ export async function awaitHistoricalStockConfirmation(confirm, {
       if (!canContinue()) break
       if (!['processing', 'maintenance_paused'].includes(error?.stockProcessing)) throw error
       onWaiting(error.stockProcessing, error.stockProgress)
-      await delay(2000)
+      // A full stock confirmation can be costly. Live progress is lightweight;
+      // when no worker measurement is present, check the durable result less often.
+      await delay(error.stockProgress?.activity?.age_seconds <= 30 ? 2000 : 5000)
     }
   }
   throw new Error('De Inhuis-sessie is gewijzigd; de bevestiging is veilig gestopt.')

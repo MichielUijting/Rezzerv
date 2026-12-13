@@ -1,6 +1,6 @@
 // Shared, accessible progress presentation for supported digital receipt imports.
 // Totals are shown only when the provider has supplied a trustworthy count.
-export default function ImportProgress({ store, phase, message, processed, total, counts, testId, counterLabel = 'verwerkt', counterUnit = 'bonnen' }) {
+export default function ImportProgress({ store, phase, message, processed, total, counts, testId, counterLabel = 'verwerkt', counterUnit = 'bonnen', showPercent = false }) {
   if (!message && !phase) return null
   const hasTotal = Number.isSafeInteger(total) && total >= 0
   const hasProcessed = Number.isSafeInteger(processed) && processed >= 0
@@ -19,7 +19,7 @@ export default function ImportProgress({ store, phase, message, processed, total
     <div className="rz-inline-feedback" role="status" aria-live="polite" data-testid={testId} style={{ display: 'grid', gap: 6 }}>
       <strong>{store} — {headings[phase] || 'Importstatus'}</strong>
       {hasTotal && hasProcessed ? (
-        <div data-testid={testId + '-counter'}>{processed} van {total} {counterUnit} {counterLabel}</div>
+        <div data-testid={testId + '-counter'}>{processed} van {total} {counterUnit} {counterLabel}{showPercent && fraction !== null ? ' (' + Math.round(fraction * 100) + '%)' : ''}</div>
       ) : hasProcessed ? (
         <div data-testid={testId + '-counter'}>{processed} {counterUnit} {counterLabel} (totaal nog onbekend)</div>
       ) : null}

@@ -37,7 +37,7 @@ import ImportProgress from './ImportProgress.jsx'
 import StoreOnboardingSelection from '../onboarding/StoreOnboardingSelection.jsx'
 import {
   fetchStoreOnboardingProgress, saveStoreOnboardingSelection,
-  saveStoreOnboardingResult, nextStoreForOnboarding, skipStoreForOnboarding, awaitPersonalHistoryCompletion, findResumablePersonalHistory, confirmStoreOnboardingOnce, AutoImportPausedError, awaitHistoricalStockConfirmation, isFinishedStoreResult, describeAhPartial,
+  saveStoreOnboardingResult, nextStoreForOnboarding, skipStoreForOnboarding, awaitPersonalHistoryCompletion, findResumablePersonalHistory, confirmStoreOnboardingOnce, AutoImportPausedError, awaitHistoricalStockConfirmation, isFinishedStoreResult, describeAhPartial, describeMeasuredImportActivity,
 } from '../onboarding/onboardingStoreConnections.js'
 import HistoricalImportProgress from './HistoricalImportProgress.jsx'
 import AhImportOutcome, { AH_REASON_LABELS, AH_SOURCE_DIAGNOSTIC_LABELS } from './AhImportOutcome.jsx'
@@ -471,13 +471,16 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
               setJumboPocProgress(message)
             } else if (provider === 'ah') {
               setAhPhase('importing')
+              const activity = status === 'processing' ? describeMeasuredImportActivity(stockProgress?.activity, 'stock') : null
               const total = stockProgress?.physical_lines
               const linked = stockProgress?.linked_lines
               const measured = Number.isSafeInteger(total) && total >= 0 &&
                 Number.isSafeInteger(linked) && linked >= 0 && linked <= total
-              setAhProgress(measured ? { processed: linked, total, unit: 'artikelregels', label: 'gekoppeld' } : null)
+              setAhProgress(activity ? activity.progress : measured ? { processed: linked, total, unit: 'artikelregels', label: 'gekoppeld' } : null)
               const baselines = stockProgress?.incomplete_baselines
-              setAhSyncProgress(message + (Number.isSafeInteger(baselines) && baselines > 0
+              const waitingMessage = status === 'maintenance_paused' ? message
+                : 'Bonnen ontvangen. Inhuis wacht op bevestiging van de beginvoorraad. Je hoeft niet opnieuw te koppelen.'
+              setAhSyncProgress((activity?.message || waitingMessage) + (Number.isSafeInteger(baselines) && baselines > 0
                 ? ' ' + baselines + ' beginvoorraadposities nog niet bevestigd.' : ''))
             }
           },
@@ -1801,6 +1804,29 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
     setAhCounts(null)
     setAhProgress(null)
     setAhSyncProgress('AH-bonnen worden opgehaald en gecontroleerd…')
+    const expectedContext = snapshotJumboImportContext(readStoredAuthContext())
+    let polling = true
+    let pollTimer
+    const canPoll = () => polling && ahSyncPageMountedRef.current &&
+      jumboImportContextMatches(expectedContext, readStoredAuthContext())
+    const stopPolling = () => {
+      polling = false
+      if (pollTimer !== undefined) window.clearTimeout(pollTimer)
+    }
+    async function pollAhActivity() {
+      if (!canPoll()) return
+      try {
+        const status = await fetchJson('/api/receipts/retailers/ah/status', { cache: 'no-store' })
+        if (!canPoll()) return
+        const activity = describeMeasuredImportActivity(status?.sync_activity, 'ah')
+        if (activity) {
+          setAhPhase(activity.phase)
+          setAhProgress(activity.progress)
+          setAhSyncProgress(activity.message)
+        }
+      } catch { /* No progress measurement is not a failed import. */ }
+      if (canPoll()) pollTimer = window.setTimeout(pollAhActivity, 2000)
+    }
     try {
       if (onboardingMode) {
         const status = await loadAhStatus()
@@ -1812,6 +1838,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         setStoreOnboarding(current)
         if (current.auto_import_enabled === false) throw new AutoImportPausedError()
       }
+      pollTimer = window.setTimeout(pollAhActivity, 500)
       const result = await fetchJson('/api/receipts/retailers/ah/sync', {
         method: 'POST',
         body: JSON.stringify({ limit: 100, full_history: Boolean(onboardingMode || fullHistory) }),
@@ -1820,6 +1847,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         setAhSyncProgress('Een AH-import loopt al. Het resultaat wordt nog gecontroleerd.')
         return await recoverAhOnboardingProof()
       }
+      stopPolling()
       const found = Number(result?.receipts_found || 0)
       const processed = Number(result?.receipts_processed || 0)
       const skipped = Number(result?.receipts_skipped_known || 0)
@@ -1877,6 +1905,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       }
       return failed === 0
     } catch (err) {
+      stopPolling()
       if (err instanceof AutoImportPausedError) throw err
       const message = normalizeErrorMessage(err?.message) || 'De AH-bonnen konden niet worden opgehaald.'
       if (onboardingMode) {
@@ -1894,6 +1923,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       })
       return false
     } finally {
+      stopPolling()
       setAhBusy(false)
     }
   }
@@ -2091,7 +2121,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         {activeProvider === 'ah' && ahPhase ? (
           <Card><ImportProgress store="Albert Heijn" phase={ahPhase} message={ahSyncProgress}
             processed={ahProgress?.processed} total={ahProgress?.total}
-            counts={ahCounts} counterUnit={ahProgress?.unit} counterLabel={ahProgress?.label} testId="ah-sync-progress" /></Card>
+            counts={ahCounts} counterUnit={ahProgress?.unit} counterLabel={ahProgress?.label} showPercent testId="ah-sync-progress" /></Card>
         ) : null}
         {activeProvider === 'jumbo' && jumboPhase ? (
           <Card><ImportProgress store="Jumbo" phase={jumboPhase} message={jumboPocProgress}
