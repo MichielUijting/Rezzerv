@@ -13,9 +13,11 @@ A backend restart during login invalidates the flow; the user can simply retry.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from ipaddress import AddressValueError, IPv4Address
+from email.utils import parsedate_to_datetime
+from math import ceil
 import logging
 import os
 import secrets
@@ -78,6 +80,8 @@ class AHOAuthFlow:
     expires_at: datetime
     attempt_id: str = ""
     user_id: str | None = None
+    # Metadata only, never upstream cookie values. Lives as long as this flow.
+    cookie_paths: set[tuple[str, str]] = field(default_factory=set, compare=False, repr=False)
 
     def expired(self) -> bool:
         return datetime.now(timezone.utc) >= self.expires_at
@@ -299,6 +303,7 @@ def _redirect_failed_ah_login(request: Request) -> RedirectResponse:
     response = RedirectResponse(url=_safe_failure_return_url(request), status_code=302)
     response.delete_cookie(_FLOW_COOKIE, path="/")
     response.delete_cookie(_FLOW_RETURN_COOKIE, path="/")
+    _expire_proxy_cookies(response, request, request_path=request.url.path)
     response.headers["Cache-Control"] = "no-store"
     response.headers["Referrer-Policy"] = "no-referrer"
     return response
@@ -383,25 +388,102 @@ def _clean_forward_cookie(cookie_header: str, *, flow: AHOAuthFlow | None) -> st
     return "; ".join(pairs)
 
 
-def _namespace_ah_set_cookie(value: str, *, secure: bool, flow: AHOAuthFlow) -> str:
-    """Keep AH's cookie attributes, but never collide with Inhuis cookies."""
+def _valid_cookie_name(name: str) -> bool:
+    return bool(name) and all(char in "!#$%&'*+-.^_\x60|~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+                              for char in name)
+
+
+def _valid_cookie_path(path: str) -> bool:
+    return path.startswith("/") and all(32 <= ord(ch) < 127 and ch != ";" for ch in path)
+
+
+def _cookie_default_path(request_path: str) -> str:
+    return request_path.rpartition("/")[0] or "/"
+
+
+def _namespace_ah_set_cookie(value: str, *, secure: bool, flow: AHOAuthFlow,
+                             request_path: str = "/") -> str:
+    """Keep the upstream path and shorter expiry, bounded by this exact flow."""
     clean = sanitize_ah_set_cookie(value)
     name, sep, remainder = clean.partition("=")
-    if not sep or not name or name.lower().startswith("inhuis_"):
+    if not sep or not _valid_cookie_name(name) or name.lower().startswith("inhuis_"):
         return ""
-    # RFC cookie names are tokens; refuse malformed/injected upstream headers.
-    if any(char not in "!#$%&'*+-.^_\x60|~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-           for char in name):
+    if any(ch in clean for ch in "\r\n"):
         return ""
-    cookie = f"{_flow_cookie_prefix(flow)}{name}={remainder}"
-    # Bound ordinary session cookies to the flow lifetime. Explicit upstream
-    # expiry/deletion attributes remain authoritative.
-    attrs = [part.strip().lower() for part in remainder.split(";")[1:]]
-    if not any(part.startswith(("max-age=", "expires=")) for part in attrs):
-        cookie += f"; Max-Age={int(_FLOW_TTL.total_seconds())}"
+    parts = remainder.split(";")
+    attributes = []
+    max_age = None
+    expires = None
+    path = _cookie_default_path(request_path)
+    for attr in parts[1:]:
+        attr = attr.strip()
+        key, _, attr_value = attr.partition("=")
+        key = key.strip().lower()
+        if key == "max-age":
+            try:
+                max_age = int(attr_value)
+            except ValueError:
+                pass
+        elif key == "expires":
+            try:
+                expires = parsedate_to_datetime(attr_value)
+                if expires.tzinfo is None:
+                    expires = expires.replace(tzinfo=timezone.utc)
+            except (TypeError, ValueError, OverflowError):
+                pass
+        elif key == "path":
+            if _valid_cookie_path(attr_value):
+                path = attr_value
+        elif attr:
+            attributes.append(attr)
+    if not _valid_cookie_path(path):
+        return ""
+    now = datetime.now(timezone.utc)
+    remaining = max(0, min(int(_FLOW_TTL.total_seconds()), ceil((flow.expires_at - now).total_seconds())))
+    # RFC: valid Max-Age takes precedence over Expires. Never extend either
+    # a shorter upstream lifetime or an explicit deletion.
+    if max_age is not None:
+        remaining = max(0, min(remaining, max_age))
+    elif expires is not None:
+        remaining = max(0, min(remaining, ceil((expires - now).total_seconds())))
+    namespaced = _flow_cookie_prefix(flow) + name
+    # Explicitly emit the browser's effective path so it can later be removed,
+    # including a cookie not sent on the callback path.
+    with _flow_lock:
+        flow.cookie_paths.add((namespaced, path))
+    cookie = "; ".join([f"{namespaced}={parts[0]}", f"Path={path}", *attributes, f"Max-Age={remaining}"])
     if secure and "; secure" not in cookie.lower():
         cookie += "; Secure"
     return cookie
+
+
+def _expire_proxy_cookies(response, request, *, request_path, flow=None, keep_current=False):
+    """Expire only our reserved proxy names, never the Inhuis login/session.
+
+    Cookie headers do not include Path. For legacy cookies sent on this
+    request, expire their possible matching paths; for this flow, also use
+    the exact paths recorded when cookies were issued.
+    """
+    prefix = _flow_cookie_prefix(flow) if flow is not None else None
+    paths = {"/", request_path}
+    for i, char in enumerate(request_path):
+        if char == "/" and i:
+            paths.update((request_path[:i], request_path[:i + 1]))
+    targets = set()
+    for part in request.headers.get("cookie", "").split(";"):
+        name, sep, _ = part.strip().partition("=")
+        if (sep and name.startswith(_AH_PROXY_COOKIE_PREFIX) and _valid_cookie_name(name)
+                and not (keep_current and prefix and name.startswith(prefix))):
+            targets.update((name, path) for path in paths if _valid_cookie_path(path))
+    if flow is not None and not keep_current:
+        with _flow_lock:
+            targets.update(flow.cookie_paths)
+    secure = (flow.backend_origin.startswith("https://") if flow is not None
+              else str(request.headers.get("x-forwarded-proto") or request.url.scheme).split(",")[0].strip() == "https")
+    for name, path in sorted(targets):
+        response.headers.append("set-cookie",
+            f"{name}=; Path={path}; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly"
+            + ("; Secure" if secure else ""))
 
 
 _REQUEST_HEADER_EXCLUDE = {
@@ -504,6 +586,9 @@ async def launch_ah_oauth(flow_id: str, request: Request):
         secure=flow.backend_origin.startswith("https://"),
         path="/",
     )
+    _expire_proxy_cookies(response, request, request_path=f"/ah-oauth/launch/{flow_id}",
+                          flow=flow, keep_current=True)
+    response.headers["Cache-Control"] = "no-store"
     return response
 
 
@@ -519,7 +604,9 @@ async def ah_oauth_callback(request: Request, code: str | None = None):
         logger.warning("AH OAuth callback could not complete: reason=missing_authorization_code")
         _record_ah_attempt(flow, "error")
         consume_ah_oauth_flow(flow.flow_id)
-        return _redirect_failed_ah_login(request)
+        response = _redirect_failed_ah_login(request)
+        _expire_proxy_cookies(response, request, request_path="/ah-oauth/callback", flow=flow)
+        return response
 
     # Claim the one-time flow before exchanging the authorization code.
     flow = consume_ah_oauth_flow(flow.flow_id)
@@ -537,6 +624,7 @@ async def ah_oauth_callback(request: Request, code: str | None = None):
         # import. Do not start a second household-wide import from the callback.
         response.delete_cookie(_FLOW_COOKIE, path="/")
         response.delete_cookie(_FLOW_RETURN_COOKIE, path="/")
+        _expire_proxy_cookies(response, request, request_path="/ah-oauth/callback", flow=flow)
         response.headers["Cache-Control"] = "no-store"
         response.headers["Referrer-Policy"] = "no-referrer"
         return response
@@ -546,6 +634,7 @@ async def ah_oauth_callback(request: Request, code: str | None = None):
         response = RedirectResponse(url=_return_with_status(flow, "error"), status_code=302)
         response.delete_cookie(_FLOW_COOKIE, path="/")
         response.delete_cookie(_FLOW_RETURN_COOKIE, path="/")
+        _expire_proxy_cookies(response, request, request_path="/ah-oauth/callback", flow=flow)
         response.headers["Cache-Control"] = "no-store"
         response.headers["Referrer-Policy"] = "no-referrer"
         return response
@@ -631,13 +720,18 @@ async def proxy_ah_login(path: str, request: Request):
     if location:
         response.headers["location"] = _rewrite_location(location, backend_origin=flow.backend_origin)
 
-    for set_cookie in upstream.headers.get_list("set-cookie"):
-        namespaced = _namespace_ah_set_cookie(
-            set_cookie, secure=flow.backend_origin.startswith("https://"), flow=flow,
-        )
-        if namespaced:
-            response.headers.append("set-cookie", namespaced)
-
+    # Do not recreate cookies from a response that finished after the one-time
+    # callback consumed the flow. A late parallel asset request cannot renew it.
+    _expire_proxy_cookies(response, request, request_path=f"/{path}", flow=flow, keep_current=True)
+    with _flow_lock:
+        if _flows.get(flow.flow_id) is flow and not flow.expired():
+            for set_cookie in upstream.headers.get_list("set-cookie"):
+                namespaced = _namespace_ah_set_cookie(
+                    set_cookie, secure=flow.backend_origin.startswith("https://"), flow=flow,
+                    request_path=f"/{path}",
+                )
+                if namespaced:
+                    response.headers.append("set-cookie", namespaced)
     return response
 
 

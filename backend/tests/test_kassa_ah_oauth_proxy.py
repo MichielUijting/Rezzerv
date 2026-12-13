@@ -465,12 +465,18 @@ def test_callback_exchanges_code_and_persists_session_for_bound_household(monkey
     monkeypatch.setattr(oauth, "AHReceiptClient", FakeClient)
     monkeypatch.setattr(oauth, "save_ah_session", fake_save_session)
 
+    cookie_name = oauth._flow_cookie_prefix(flow) + "login"
+    oauth._namespace_ah_set_cookie("login=private; Path=/secure; Max-Age=10000",
+                                   secure=False, flow=flow)
     request = _request(
         host="localhost",
         port=8011,
-        cookie=f"inhuis_ah_oauth_flow={flow.flow_id}",
+        cookie=f"inhuis_ah_oauth_flow={flow.flow_id}; inhuis_session=KEEP",
     )
     response = asyncio.run(oauth.ah_oauth_callback(request, code="one-time-code"))
+    assert any(v.startswith(cookie_name + "=; Path=/secure; Max-Age=0")
+               for v in response.headers.getlist("set-cookie"))
+    assert all(not v.startswith("inhuis_session=") for v in response.headers.getlist("set-cookie"))
 
     assert response.status_code == 302
     assert response.headers["location"].endswith(
@@ -731,3 +737,66 @@ def test_personal_onboarding_callback_resets_checkpoint_without_parallel_import(
     asyncio.run(oauth.ah_oauth_callback(request, code="one-time-code"))
     assert len(calls) == 2
     assert oauth.ah_oauth_attempt_status("household-bound", flow.attempt_id, user_id="new-member") == "connected"
+
+
+def test_ah_cookie_expiry_is_bounded_even_for_persistent_upstream_cookies():
+    from dataclasses import replace
+    from datetime import datetime, timedelta, timezone
+    flow = oauth.create_ah_oauth_flow(_request(), household_id="home", user_id="invitee")
+    long = oauth._namespace_ah_set_cookie(
+        "login=abc; Path=/secure; Max-Age=2592000; Expires=Wed, 01 Jan 2042 00:00:00 GMT",
+        secure=True, flow=flow)
+    assert "Max-Age=300" in long and "2592000" not in long and "2042" not in long
+    shorter = oauth._namespace_ah_set_cookie("login=abc; Max-Age=12", secure=True, flow=flow)
+    assert "Max-Age=12" in shorter
+    deletion = oauth._namespace_ah_set_cookie("login=; Expires=Thu, 01 Jan 1970 00:00:00 GMT", secure=True, flow=flow)
+    assert "Max-Age=0" in deletion
+    ending = replace(flow, expires_at=datetime.now(timezone.utc) + timedelta(seconds=5))
+    assert "Max-Age=5" in oauth._namespace_ah_set_cookie(
+        "login=abc; Max-Age=2592000", secure=True, flow=ending)
+    default_path = oauth._namespace_ah_set_cookie(
+        "login=abc; HttpOnly", secure=True, flow=flow, request_path="/secure/oauth/authorize")
+    assert "Path=/secure/oauth;" in default_path
+
+
+def test_repeated_launch_expires_legacy_and_previous_flow_cookies_not_app_session():
+    first = oauth.create_ah_oauth_flow(_request(), household_id="home", user_id="admin")
+    current = oauth.create_ah_oauth_flow(_request(), household_id="home", user_id="invitee")
+    old_name = oauth._flow_cookie_prefix(first) + "login"
+    current_name = oauth._flow_cookie_prefix(current) + "login"
+    req = _request(cookie=f"{old_name}=previous; __inhuis_ah_proxy_legacy=value; {current_name}=current; inhuis_session=KEEP")
+    response = asyncio.run(oauth.launch_ah_oauth(current.flow_id, req))
+    expired = [v for v in response.headers.getlist("set-cookie") if "Max-Age=0" in v]
+    assert any(v.startswith(old_name + "=; Path=/;") for v in expired)
+    assert any(v.startswith("__inhuis_ah_proxy_legacy=; Path=/;") for v in expired)
+    assert all(not v.startswith(current_name + "=") and not v.startswith("inhuis_session=") for v in expired)
+
+
+def test_failed_callback_expires_recorded_path_not_visible_on_callback():
+    flow = oauth.create_ah_oauth_flow(_request(), household_id="home", user_id="invitee")
+    name = oauth._flow_cookie_prefix(flow) + "login"
+    oauth._namespace_ah_set_cookie("login=private; Path=/secure/oauth; Max-Age=10000",
+                                   secure=False, flow=flow)
+    req = _request(cookie=f"inhuis_ah_oauth_flow={flow.flow_id}; inhuis_session=KEEP")
+    response = asyncio.run(oauth.ah_oauth_callback(req))
+    cookies = response.headers.getlist("set-cookie")
+    assert any(v.startswith(name + "=; Path=/secure/oauth; Max-Age=0") for v in cookies)
+    assert all("private" not in v and not v.startswith("inhuis_session=") for v in cookies)
+    assert oauth.get_ah_oauth_flow(flow.flow_id) is None
+
+
+def test_late_upstream_response_does_not_restore_consumed_flow_cookies(monkeypatch):
+    import httpx
+    flow = oauth.create_ah_oauth_flow(_request(), household_id="home", user_id="invitee")
+    class FakeClient:
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            pass
+        async def request(self, *args, **kwargs):
+            oauth.consume_ah_oauth_flow(flow.flow_id)
+            return httpx.Response(200, headers={"set-cookie": "login=private; Path=/; Max-Age=10000"})
+    monkeypatch.setattr(oauth.httpx, "AsyncClient", lambda **kwargs: FakeClient())
+    req = _request(cookie=f"inhuis_ah_oauth_flow={flow.flow_id}")
+    response = asyncio.run(oauth.proxy_ah_login("login", req))
+    assert not any(v.startswith(oauth._AH_PROXY_COOKIE_PREFIX) for v in response.headers.getlist("set-cookie"))
