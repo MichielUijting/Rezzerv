@@ -636,3 +636,28 @@ def test_explicit_source_mass_description_is_not_unproven_fixed_party():
     assert source_mass_description(1, "1 kg") is None
     assert source_mass_description(1, "onbekend") is None
     assert original_weight_label(1, "1,224 kg") is None
+
+
+def test_historical_exact_catalog_proofs_are_reused_only_for_exact_source_tuple(monkeypatch):
+    from app.services import receipt_stock_review_service as service
+    calls = []
+    def lookup(conn, *, store, sku, name, barcode):
+        calls.append((store, sku, name, barcode))
+        return "product" if name == "MILK" and not barcode else None
+    monkeypatch.setattr(service, "_confirmed_catalog_product_for_receipt", lookup)
+    proofs = {}
+    def read(name="MILK", sku="123", barcode=None, store="ah", cache=proofs):
+        return service._transaction_catalog_product(
+            object(), store=store, sku=sku, name=name, barcode=barcode, proofs=cache)
+    for _ in range(3770):
+        assert read() == "product"
+    assert len(calls) == 1
+    assert read(name="OTHER") is None
+    assert read(name="OTHER") is None
+    assert read(barcode="12345678") is None
+    assert read(store="lidl") == "product"
+    assert read(sku="124") == "product"
+    assert len(calls) == 5
+    assert read(cache={}) == "product"
+    assert read(cache=None) == "product"
+    assert len(calls) == 7

@@ -567,7 +567,7 @@ def _prepare_historical_article_links(conn, owner, cutoff):
     )
     from app.services.receipt_historical_import_policy import historical_history_start_date
     from app.services.receipt_stock_review_service import (
-        resolve_stock_household_article, _confirmed_catalog_product_for_receipt,
+        resolve_stock_household_article, _transaction_catalog_product,
     )
     from app.integrations.retailer_receipts.normalizer import clean_lidl_transaction_label
 
@@ -588,13 +588,10 @@ def _prepare_historical_article_links(conn, owner, cutoff):
     )
     catalog_proofs = {}
     def exact_product(row, name):
-        key = (row["source_provider"], str(row.get("external_article_code") or "").strip(),
-               name, str(row.get("barcode") or ""))
-        if key not in catalog_proofs:
-            catalog_proofs[key] = _confirmed_catalog_product_for_receipt(
-                conn, store=key[0], sku=key[1], name=key[2], barcode=key[3],
-            )
-        return catalog_proofs[key]
+        return _transaction_catalog_product(
+            conn, store=row["source_provider"], sku=row.get("external_article_code"),
+            name=name, barcode=row.get("barcode"), proofs=catalog_proofs,
+        )
 
     transaction_receipt_identities = {}
     for row in rows:
@@ -643,6 +640,7 @@ def _prepare_historical_article_links(conn, owner, cutoff):
             store_provider_code=row["source_provider"],
             allow_historical_bootstrap=True,
             transaction_receipt_identities=transaction_receipt_identities,
+            transaction_catalog_proofs=catalog_proofs,
         )
         if not article_id:
             # The post-write coverage check records this as unresolved; never

@@ -38,6 +38,18 @@ class Conn:
         self.statements = []
         self.commits = 0
         self.rollbacks = 0
+        self.phase_commits = 0
+        self.session_locked = False
+        self.invalidated = False
+
+    def commit(self):
+        self.phase_commits += 1
+
+    def rollback(self):
+        pass
+
+    def invalidate(self):
+        self.invalidated = True
 
     def begin_nested(self):
         def commit():
@@ -51,8 +63,13 @@ class Conn:
         self.statements.append((query, params))
         if "maintenance_control" in query:
             return Result(self.state)
-        if "pg_try_advisory_xact_lock" in query:
+        if "pg_try_advisory_lock" in query:
+            self.session_locked = self.locked
             return Result(self.locked)
+        if "pg_advisory_unlock" in query:
+            result = self.session_locked
+            self.session_locked = False
+            return Result(result)
         if "FROM household_receipt_history_cutovers" in query:
             assert "WHERE EXISTS" in query and "inventory_events" in query
             return Result([])
@@ -283,3 +300,44 @@ def test_catalog_classification_continues_worker_without_new_matches(monkeypatch
         worker._RECEIPT_COMMITTED.clear()
     asyncio.run(scenario())
     assert after == ["", "h0199"]
+
+
+def test_household_results_commit_before_next_household_and_session_lock_released(monkeypatch):
+    from app.services import automatic_curated_identity_matching_service as curated
+    from app.services import proven_exact_receipt_name_service as exact
+    from app.services import historical_household_stock_writer as stock
+    for module, name in ((curated, "automatically_match_curated_receipts"),
+                         (exact, "automatically_match_proven_exact_names")):
+        monkeypatch.setattr(module, name, lambda *a, **kw: {
+            "ok": True, "linked": 0, "barcode_written": False,
+            "synonyms_created": 0, "limit_reached": False,
+        })
+    class HistoryConn(Conn):
+        def execute(self, sql, params=None):
+            if "FROM household_receipt_history_cutovers" in str(sql):
+                return Result(["first", "second"])
+            return super().execute(sql, params)
+    conn = HistoryConn()
+    commits_at_start = []
+    def refresh(c, *, household_id, attempt_evidence):
+        assert c.session_locked
+        commits_at_start.append((household_id, c.phase_commits))
+        return {"created": 1}
+    monkeypatch.setattr(stock, "refresh_automatic_historical_stock", refresh)
+    report = worker.perform_recognition_pass(conn)
+    assert commits_at_start == [("first", 2), ("second", 3)]
+    assert report["historical_auto_stock"]["created"] == 2
+    assert not conn.session_locked
+    assert not conn.invalidated
+
+
+def test_worker_lock_is_released_even_when_recognition_fails(monkeypatch):
+    from app.services import automatic_curated_identity_matching_service as curated
+    def fail(*a, **kw):
+        raise ValueError("synthetic failure")
+    monkeypatch.setattr(curated, "automatically_match_curated_receipts", fail)
+    conn = Conn()
+    with pytest.raises(ValueError):
+        worker.perform_recognition_pass(conn)
+    assert not conn.session_locked
+    assert not conn.invalidated

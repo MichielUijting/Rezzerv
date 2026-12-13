@@ -242,12 +242,31 @@ def _confirmed_catalog_product_for_receipt(conn, *, store, sku, name, barcode):
     )
 
 
+def _transaction_catalog_product(conn, *, store, sku, name, barcode, proofs=None):
+    """Reuse the exact same source tuple within one historical writer pass.
+
+    No household IDs or unconfirmed matches are cached. Never carry the
+    cache across transactions, a new recognition pass, or a request.
+    """
+    if proofs is None:
+        return _confirmed_catalog_product_for_receipt(
+            conn, store=store, sku=sku, name=name, barcode=barcode,
+        )
+    key = (store, str(sku or "").strip(), name, str(barcode or ""))
+    if key not in proofs:
+        proofs[key] = _confirmed_catalog_product_for_receipt(
+            conn, store=store, sku=sku, name=name, barcode=barcode,
+        )
+    return proofs[key]
+
+
 def resolve_stock_household_article(
     conn, *,
     main_module, household_id: str, line, store_provider_code: str,
     allow_new_receipt_article: bool = False,
     allow_historical_bootstrap: bool = False,
     transaction_receipt_identities: dict | None = None,
+    transaction_catalog_proofs: dict | None = None,
 ) -> str | None:
     """Resolve one canonical household ID for either purchase-import path.
 
@@ -279,10 +298,11 @@ def resolve_stock_household_article(
     global_id = str(line.get("matched_global_product_id") or "").strip()
     confirmed_sku = line.get("retailer_sku") or (line.get("external_article_code") if not global_id else None)
     if not global_id and (confirmed_sku or (household_id != "0" and str(store_provider_code or "").strip().lower() in {"ah", "jumbo", "lidl"})):
-        global_id = _confirmed_catalog_product_for_receipt(
+        global_id = _transaction_catalog_product(
             conn, store=str(store_provider_code or "").strip().lower(),
             sku=confirmed_sku, name=line.get("article_name_raw") or "",
             barcode=line.get("barcode"),
+            proofs=transaction_catalog_proofs if allow_historical_bootstrap else None,
         )
     if global_id:
         linked = main_module.find_household_article_for_global_product(

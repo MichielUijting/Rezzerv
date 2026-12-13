@@ -32,18 +32,35 @@ def signal_receipt_committed() -> None:
 
 
 def perform_recognition_pass(conn, *, classification_after: str = "") -> dict:
-    """One serialized transaction; private cursor only advances a server-owned scan."""
+    """One serialized scan with independent, committed household transactions."""
     if getattr(getattr(conn, "dialect", None), "name", "") != "postgresql":
         return {"status": "unavailable", "linked": 0, "limit_reached": False}
     status = conn.execute(text("SELECT state FROM maintenance_control WHERE id=1")).scalar_one_or_none()
     if status not in {"normal", "announced"}:
         return {"status": "paused", "linked": 0, "limit_reached": False}
     acquired = conn.execute(text(
-        "SELECT pg_try_advisory_xact_lock(:lock)"
+        "SELECT pg_try_advisory_lock(:lock)"
     ), {"lock": _GLOBAL_AUTO_WORKER_LOCK}).scalar_one()
     if acquired is not True:
         return {"status": "busy", "linked": 0, "limit_reached": False}
+    try:
+        return _perform_locked_recognition_pass(conn, classification_after=classification_after)
+    finally:
+        # A session lock spans the independently committed phases. Never
+        # return a locked physical connection to the pool, even after errors.
+        try:
+            conn.rollback()
+            released = conn.execute(text("SELECT pg_advisory_unlock(:lock)"),
+                                    {"lock": _GLOBAL_AUTO_WORKER_LOCK}).scalar_one()
+            if released is not True:
+                raise RuntimeError("Herkenningsvergrendeling niet vrijgegeven")
+            conn.commit()
+        except BaseException:
+            conn.invalidate()
+            raise
 
+
+def _perform_locked_recognition_pass(conn, *, classification_after: str = "") -> dict:
     # These are the EXACT same evidence/commit authorities as the Superuser's
     # Matchen POST. The curated matcher in system mode deliberately excludes
     # variant creation/synonym edges requiring a human approval.
@@ -64,10 +81,13 @@ def perform_recognition_pass(conn, *, classification_after: str = "") -> dict:
     if linked < 0:
         raise RuntimeError("Ongeldige herkenningssamenvatting.")
 
+    # Publish central recognition before opening a household transaction.
+    conn.commit()
+
     # Historical receipts are not ordinary Kassa approvals: after confirmed
     # identity matching, replay them asynchronously against canonical
-    # household repurchase settings. Each household is its own savepoint so
-    # a failed/untrusted stock projection cannot roll back identity matching.
+    # household repurchase settings. Each household has its own committed
+    # transaction; a failure cannot roll back another household or matching.
     from app.services.historical_household_stock_writer import (
         refresh_automatic_historical_stock, record_historical_stock_failure,
     )
@@ -93,6 +113,7 @@ def perform_recognition_pass(conn, *, classification_after: str = "") -> dict:
         ORDER BY hrc.household_id
         LIMIT 201
     """)).scalars().all()
+    conn.commit()
     historical = {"processed": 0, "created": 0, "revised": 0,
                   "skipped": 0, "failed": 0}
     if len(historic_households) > 200:
@@ -127,6 +148,9 @@ def perform_recognition_pass(conn, *, classification_after: str = "") -> dict:
                         )
                 except Exception as marker_error:
                     LOG.warning("Historische verwerkingsstatus niet bevestigd (%s)", type(marker_error).__name__)
+            # Keep each household replay atomic, but publish it before the
+            # next household or classification sweep can delay visibility.
+            conn.commit()
 
     # Catalogus classification changes also apply to already linked legacy
     # households without a cutover. The private worker derives ownership from
@@ -142,6 +166,7 @@ def perform_recognition_pass(conn, *, classification_after: str = "") -> dict:
         ORDER BY ha.household_id LIMIT :limit
     """), {"after": classification_after,
            "limit": _HOUSEHOLD_PAGE_SIZE + 1}).scalars().all()
+    conn.commit()
     classifications = {"processed": 0, "updated": 0, "failed": 0, "status": "checked"}
     # A private keyset cursor is held only by the existing worker lifecycle.
     # Advance across failed households too, so one bad history cannot starve
@@ -161,6 +186,7 @@ def perform_recognition_pass(conn, *, classification_after: str = "") -> dict:
             savepoint.rollback()
             classifications["failed"] += 1
             LOG.warning("Catalogus-verbruiksclassificatie niet afgerond (%s)", type(error).__name__)
+        conn.commit()
     return {"status": "applied", "linked": linked,
             "limit_reached": bool(family.get("limit_reached") or names.get("limit_reached")),
             "historical_auto_stock": historical,
@@ -178,7 +204,7 @@ def run_one_recognition_pass(engine: Engine, *, classification_after: str = "") 
 
     @writer_operation
     def admitted_pass():
-        with engine.begin() as conn:
+        with engine.connect() as conn:
             return perform_recognition_pass(conn, classification_after=classification_after)
 
     return admitted_pass()
