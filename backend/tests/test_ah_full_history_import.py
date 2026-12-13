@@ -267,3 +267,11 @@ def test_partial_history_proof_never_promotes_identity_or_missing_scan_evidence(
         error("ah_pdf_total_conflict", str(i)) for i in range(3)]) is None
     assert _initial_ah_history_proof(summaries, summaries, {"1"}, [error("ah_pdf_total_conflict")]) is None
     assert _initial_ah_history_proof(summaries, summaries, {"0", "1", "2"}, []) == {"status": "success"}
+
+
+def test_history_listing_reports_actual_seen_count_without_invented_total():
+    progress = []
+    _, receipts = _list_complete_ah_history(
+        _PagedClient(431), "session", progress_callback=lambda *args: progress.append(args))
+    assert len(receipts) == 431
+    assert progress == [("listing", n) for n in (100, 200, 300, 400, 431)]

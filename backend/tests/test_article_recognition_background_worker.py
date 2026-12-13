@@ -319,8 +319,11 @@ def test_household_results_commit_before_next_household_and_session_lock_release
             return super().execute(sql, params)
     conn = HistoryConn()
     commits_at_start = []
-    def refresh(c, *, household_id, attempt_evidence):
+    def refresh(c, *, household_id, attempt_evidence, progress_callback):
         assert c.session_locked
+        from app.services.import_activity_service import read_import_activity
+        progress_callback("receipt_lines", 7, 10)
+        assert read_import_activity(("stock", household_id))["checked"] == 7
         commits_at_start.append((household_id, c.phase_commits))
         return {"created": 1}
     monkeypatch.setattr(stock, "refresh_automatic_historical_stock", refresh)

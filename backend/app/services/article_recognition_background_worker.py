@@ -14,6 +14,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from app.services.article_recognition_service_actor import SERVICE_ACTOR_ID
+from app.services.import_activity_service import observe_import_activity
 
 LOG = logging.getLogger(__name__)
 
@@ -123,34 +124,37 @@ def _perform_locked_recognition_pass(conn, *, classification_after: str = "") ->
     else:
         historical["status"] = "checked"
         for household_id in historic_households:
-            savepoint = conn.begin_nested()
-            attempt_evidence = {}
-            try:
-                report = refresh_automatic_historical_stock(
-                    conn, household_id=str(household_id), attempt_evidence=attempt_evidence,
-                )
-                savepoint.commit()
-                historical["processed"] += 1
-                for key in ("created", "revised", "skipped"):
-                    historical[key] += int(report.get(key) or 0)
-            except Exception as error:
-                savepoint.rollback()
-                historical["failed"] += 1
-                # Never log receipt content or household identifiers.
-                LOG.warning("Automatische historische voorraad niet afgerond (%s)", type(error).__name__)
-                # The failed stock writes were rolled back. Persist only a
-                # safe marker of that same attempted source, in its own savepoint.
-                # A failed evidence read must not abort other households.
+            with observe_import_activity(("stock", str(household_id))) as report_progress:
+                report_progress("preflight")
+                savepoint = conn.begin_nested()
+                attempt_evidence = {}
                 try:
-                    with conn.begin_nested():
-                        record_historical_stock_failure(
-                            conn, household_id=str(household_id), attempt_evidence=attempt_evidence,
-                        )
-                except Exception as marker_error:
-                    LOG.warning("Historische verwerkingsstatus niet bevestigd (%s)", type(marker_error).__name__)
-            # Keep each household replay atomic, but publish it before the
-            # next household or classification sweep can delay visibility.
-            conn.commit()
+                    report = refresh_automatic_historical_stock(
+                        conn, household_id=str(household_id), attempt_evidence=attempt_evidence,
+                        progress_callback=report_progress,
+                    )
+                    savepoint.commit()
+                    historical["processed"] += 1
+                    for key in ("created", "revised", "skipped"):
+                        historical[key] += int(report.get(key) or 0)
+                except Exception as error:
+                    savepoint.rollback()
+                    historical["failed"] += 1
+                    # Never log receipt content or household identifiers.
+                    LOG.warning("Automatische historische voorraad niet afgerond (%s)", type(error).__name__)
+                    # The failed stock writes were rolled back. Persist only a
+                    # safe marker of that same attempted source, in its own savepoint.
+                    # A failed evidence read must not abort other households.
+                    try:
+                        with conn.begin_nested():
+                            record_historical_stock_failure(
+                                conn, household_id=str(household_id), attempt_evidence=attempt_evidence,
+                            )
+                    except Exception as marker_error:
+                        LOG.warning("Historische verwerkingsstatus niet bevestigd (%s)", type(marker_error).__name__)
+                # Keep each household replay atomic, but publish it before the
+                # next household or classification sweep can delay visibility.
+                conn.commit()
 
     # Catalogus classification changes also apply to already linked legacy
     # households without a cutover. The private worker derives ownership from

@@ -26,6 +26,7 @@ from app.integrations.retailer_receipts import (
 )
 from app.services.ah_receipt_background_sync import ah_household_sync_lock
 from app.services.ah_import_outcomes import try_save_ah_outcome, read_ah_outcome
+from app.services.import_activity_service import observe_import_activity, read_import_activity
 from app.services.ah_receipt_sync_service import (
     connect_ah_account,
     count_pending_ah_receipts,
@@ -606,6 +607,9 @@ def get_ah_account_status(
             proof = personal_ah_sync_proof(conn, household_id, scope["user_id"])
         status["full_history_confirmed"] = (proof or {}).get("status") == "success"
         status["initial_history_proof"] = proof
+        activity = read_import_activity(("ah", household_id, scope["user_id"]))
+        if activity is not None:
+            status["sync_activity"] = activity
     if isinstance(attempt_id, str):
         status["attempt_status"] = ah_oauth_attempt_status(household_id, attempt_id, **scope)
     return status
@@ -803,14 +807,16 @@ def sync_ah_account_receipts(
         if not acquired:
             return {"provider": "ah", "sync_in_progress": True}
         try:
-            result = sync_ah_receipts(
-                engine,
-                RECEIPT_STORAGE_ROOT,
-                household_id=household_id,
-                limit=payload.limit,
-                **({"full_history": True} if payload.full_history else {}),
-                **scope,
-            )
+            with observe_import_activity(("ah", household_id, scope.get("user_id"))) as report_progress:
+                result = sync_ah_receipts(
+                    engine,
+                    RECEIPT_STORAGE_ROOT,
+                    household_id=household_id,
+                    limit=payload.limit,
+                    **({"full_history": True} if payload.full_history else {}),
+                    progress_callback=report_progress,
+                    **scope,
+                )
         except httpx.HTTPError as exc:
             try_save_ah_outcome(engine, household_id, scope.get("user_id"), failure="sync_unavailable")
             raise HTTPException(status_code=502, detail="Albert Heijn-bonnen konden niet worden opgehaald") from exc

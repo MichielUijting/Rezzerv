@@ -167,7 +167,7 @@ AH_INITIAL_HISTORY_MAX_RECEIPTS = 5000
 AH_INITIAL_HISTORY_PAGE_SIZE = 100
 
 
-def _list_complete_ah_history(client, session, *, on_page=None):
+def _list_complete_ah_history(client, session, *, on_page=None, progress_callback=None):
     """Read every AH receipt page before declaring personal onboarding complete.
 
     Never turn a truncated or unstable provider response into a success proof.
@@ -190,6 +190,8 @@ def _list_complete_ah_history(client, session, *, on_page=None):
                 raise ValueError("AH-bonnenpagina's overlappen; historie niet als volledig gemarkeerd")
             seen_ids.add(item.receipt_id)
         summaries.extend(page)
+        if progress_callback is not None:
+            progress_callback("listing", len(summaries))
         if len(page) < AH_INITIAL_HISTORY_PAGE_SIZE:
             return session, summaries
     raise ValueError("AH-historie kon niet volledig worden gelezen")
@@ -334,6 +336,7 @@ def sync_ah_receipts(
     classify_preimport_failures: bool = False,
     full_history: bool = False,
     repair_history_pdf: bool = False,
+    progress_callback=None,
 ) -> dict[str, Any]:
     try:
         session = get_ah_session(engine, household_id, **({"user_id": user_id} if user_id is not None else {}))
@@ -347,6 +350,8 @@ def sync_ah_receipts(
     owns_client = client is None
     active_client = client or AHReceiptClient()
     try:
+        if progress_callback is not None:
+            progress_callback("listing", 0)
         try:
             if full_history:
                 session, summaries = _list_complete_ah_history(
@@ -355,6 +360,7 @@ def sync_ah_receipts(
                         engine, household_id, active,
                         **({'user_id': user_id} if user_id is not None else {}),
                     ),
+                    **({"progress_callback": progress_callback} if progress_callback is not None else {}),
                 )
             else:
                 session, summaries = active_client.list_receipts(session, limit=limit)
@@ -372,7 +378,10 @@ def sync_ah_receipts(
         completed_ids: set[str] = set()
         household_known_ids: set[str] = set()
 
-        for summary in pending:
+        known_count = len(summaries) - len(pending)
+        if progress_callback is not None:
+            progress_callback("receipts", known_count, len(summaries))
+        for checked, summary in enumerate(pending, start=1):
             stage = "import"
             envelope = None
             try:
@@ -468,11 +477,17 @@ def sync_ah_receipts(
                     }
                 )
 
+            finally:
+                if progress_callback is not None:
+                    progress_callback("receipts", known_count + checked, len(summaries))
+
         # Original-document recovery only; no reparse, stock or approval writes.
         pdf_backfill = {"stored": 0, "unavailable": 0, "storage_failed": 0}
         pdf_backfill_deferred = False
         pdf_backfill_observations = {}
         if full_history or repair_history_pdf:
+            if progress_callback is not None:
+                progress_callback("documents")
             pdf_backfill, pdf_backfill_deferred = _run_ah_pdf_backfill(
                 engine, receipt_storage_root, household_id=household_id, user_id=user_id,
                 client=active_client, session=session, summaries=summaries,
@@ -480,6 +495,8 @@ def sync_ah_receipts(
                 recent_limit=limit, retrieval_observations=pdf_backfill_observations,
             )
 
+        if progress_callback is not None:
+            progress_callback("finalizing")
         if completed_ids:
             mark_ah_receipts_synced(engine, household_id, completed_ids, **({'user_id': user_id} if user_id is not None else {}))
         else:

@@ -103,12 +103,14 @@ def _write(conn, household_id: str, state: dict, user_id: str | None = None) -> 
 class HistoricalStockProcessing(ValueError):
     """Retryable processing state, not a completed import or a review error."""
 
-    def __init__(self, status, *, proof=None):
+    def __init__(self, status, *, proof=None, activity=None):
         self.status = status
         # Public, household-scoped counts only; no source identifiers or rows.
         self.progress = {key: proof[key] for key in
                          ("physical_lines", "linked_lines", "incomplete_baselines")
                          if proof and type(proof.get(key)) is int and proof[key] >= 0}
+        if activity is not None:
+            self.progress["activity"] = activity
         super().__init__("De historische voorraad wordt nog verwerkt." if status == "processing"
                          else "De historische voorraadverwerking is tijdelijk gepauzeerd wegens onderhoud.")
 
@@ -124,6 +126,12 @@ def _require_final_historical_stock(conn, household_id, state):
     from app.services.historical_household_stock_writer import (
         read_historical_stock_completion, read_historical_stock_processing,
     )
+    from app.services.import_activity_service import read_import_activity
+    activity = read_import_activity(("stock", str(household_id)))
+    # Recent measured work is a reason to defer confirmation, never proof
+    # of success. Avoid replaying thousands of rows every browser poll.
+    if activity is not None and activity["age_seconds"] <= 30:
+        raise HistoricalStockProcessing("processing", activity=activity)
     proof = read_historical_stock_completion(conn, household_id=household_id)
     if proof["complete"]:
         return
@@ -131,7 +139,7 @@ def _require_final_historical_stock(conn, household_id, state):
     if status == "processing_failed":
         raise ValueError("De automatische historische voorraadverwerking is mislukt. De bonnen blijven bewaard. Controleer Historische aankopen.")
     if status != "review_required":
-        raise HistoricalStockProcessing(status, proof=proof)
+        raise HistoricalStockProcessing(status, proof=proof, activity=activity)
     if proof.get("reason") == "source_not_ready":
         raise ValueError(
             "Historische voorraad nog niet volledig verwerkt: "

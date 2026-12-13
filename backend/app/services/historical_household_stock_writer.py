@@ -552,7 +552,7 @@ def _persist_confirmed_historical_catalog_line(conn, *, owner, row, article_id, 
             "had_no_correction": row.get("corrected_raw_label") is None}).rowcount or 0)
 
 
-def _prepare_historical_article_links(conn, owner, cutoff):
+def _prepare_historical_article_links(conn, owner, cutoff, *, progress_callback=None):
     """Materialize private article identities, never invent a Catalogus match.
 
     Runs under the cutover lock, after the existing recognition authorities.
@@ -594,7 +594,9 @@ def _prepare_historical_article_links(conn, owner, cutoff):
         )
 
     transaction_receipt_identities = {}
-    for row in rows:
+    for checked, row in enumerate(rows):
+        if progress_callback is not None and checked % 10 == 0:
+            progress_callback("receipt_lines", checked, len(rows))
         if not _is_digital_purchase(row):
             continue
         if not row.get("sha256_hash") or not _stock_units(
@@ -689,6 +691,9 @@ def _prepare_historical_article_links(conn, owner, cutoff):
                     conn, owner=owner, row=row, article_id=article_id,
                     product_id=product_id, name=name,
                 )
+
+    if progress_callback is not None:
+        progress_callback("receipt_lines", len(rows), len(rows))
 
 
 def read_historical_stock_completion(conn, *, household_id: str, calculated=None) -> dict:
@@ -845,7 +850,8 @@ def record_historical_stock_failure(conn, *, household_id, attempt_evidence):
         _record_historical_stock_processing(conn, household_id, proof, failed=True)
 
 
-def refresh_automatic_historical_stock(conn, *, household_id: str, attempt_evidence=None) -> dict:
+def refresh_automatic_historical_stock(conn, *, household_id: str, attempt_evidence=None,
+                                       progress_callback=None) -> dict:
     """ONE writer-operation transaction. No global session or browser identity.
 
     The worker derives household_id only from persistent cutover rows. Locks
@@ -861,6 +867,8 @@ def refresh_automatic_historical_stock(conn, *, household_id: str, attempt_evide
 
     # Prove a complete readable source before any repair, default-setting
     # write, article bootstrap, baseline expiration or cadence deletion.
+    if progress_callback is not None:
+        progress_callback("preflight")
     preflight = load_automatic_historical_stock(conn, household_id=owner)
     if attempt_evidence is not None:
         attempt_evidence["source_revision"] = preflight.get("processing_source_revision")
@@ -874,7 +882,10 @@ def refresh_automatic_historical_stock(conn, *, household_id: str, attempt_evide
         ensure_store_onboarding_prediction_defaults_if_missing,
     )
     ensure_store_onboarding_prediction_defaults_if_missing(conn, owner)
-    _prepare_historical_article_links(conn, owner, cutoff)
+    progress_options = ({"progress_callback": progress_callback} if progress_callback is not None else {})
+    _prepare_historical_article_links(conn, owner, cutoff, **progress_options)
+    if progress_callback is not None:
+        progress_callback("replay")
     from app.services.household_consumable_review import (
         fill_unknown_catalog_consumables, sync_confirmed_catalog_consumables,
     )
@@ -893,7 +904,9 @@ def refresh_automatic_historical_stock(conn, *, household_id: str, attempt_evide
         conn, household_id=owner, cutoff=str(cutoff),
     )
     if recovered["merged"] or recovered.get("linked", 0):
-        _prepare_historical_article_links(conn, owner, cutoff)
+        _prepare_historical_article_links(conn, owner, cutoff, **progress_options)
+        if progress_callback is not None:
+            progress_callback("replay")
     classified = sync_confirmed_catalog_consumables(conn, household_id=owner)
     classified += fill_unknown_catalog_consumables(conn, household_id=owner)
     if recovered["merged"] or recovered.get("linked", 0) or classified:
@@ -934,7 +947,9 @@ def refresh_automatic_historical_stock(conn, *, household_id: str, attempt_evide
             expired += 1
         else:
             skipped += 1
-    for members, active_articles in sorted(components.items()):
+    for checked, (members, active_articles) in enumerate(sorted(components.items())):
+        if progress_callback is not None and checked % 10 == 0:
+            progress_callback("stock_positions", checked, len(components))
         if any(quantities[a] > MAX_AUTO_STOCK_PER_ARTICLE or quantities[a] < 0
                for a in active_articles):
             skipped += len(active_articles)
@@ -965,9 +980,13 @@ def refresh_automatic_historical_stock(conn, *, household_id: str, attempt_evide
                     baseline=current, fingerprint=fingerprint, cutoff=cutoff,
                 )
                 revised += 1
+    if progress_callback is not None:
+        progress_callback("cadences")
     cadence = _sync_historical_purchase_cadences(
         conn, owner=owner, calculated=calculated,
     )
+    if progress_callback is not None:
+        progress_callback("finalizing")
     completion = read_historical_stock_completion(conn, household_id=owner, calculated=calculated)
     # This marker is committed atomically with the existing worker's stock
     # result. A rolled-back/unfinished pass cannot publish a review outcome.
