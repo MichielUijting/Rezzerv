@@ -398,7 +398,8 @@ def _lidl_source_fixture():
         document_sha256=sha,
     ))
     row = {"sha256_hash": sha, "total_amount": parsed.total_amount,
-           "discount_total": parsed.discount_total}
+           "discount_total": parsed.discount_total,
+           "purchase_at": parsed.purchase_at, "purchase_at_source": "parsed"}
     assert len(parsed.lines) == 1
     stored = {**parsed.lines[0], "corrected_raw_label": "Appels"}
     assert stored["raw_label"] == "Appels 2 x 2,49 4,98 A"
@@ -570,3 +571,22 @@ def test_practice_partial_ah_is_finished_but_rejected_receipts_remain_visible(st
     result = check(stage, members, personal, accepted, {})
     assert "personal_ah_sync_not_proven" in result["issues"]
     assert not result["stage_requirements_observed"]
+
+
+def test_source_replay_detects_different_purchase_day_and_line_discount():
+    from app.maintenance.clean_household_import_quality import compare_source
+    raw, row, stored = _lidl_source_fixture()
+    # Other receipt totals and line values remain exactly the same.
+    changed_day = compare_source(raw, {**row, "purchase_at": "2026-01-02T10:00:00"}, [stored], "lidl")
+    assert changed_day["status"] == "review_difference"
+    assert "purchase_day" in changed_day["differences"]
+    default_day = compare_source(raw, {**row, "purchase_at_source": "import_default"}, [stored], "lidl")
+    assert default_day["status"] == "not_proven"
+    assert "purchase_day_unverified" in default_day["reasons"]
+    changed_discount = compare_source(raw, row, [{**stored, "discount_amount": 1}], "lidl")
+    assert changed_discount["status"] == "review_difference"
+    assert "product_facts" in changed_discount["differences"]
+    original = compare_source(raw, row, [stored], "lidl")
+    assert original["status"] == "conditional_match"
+    assert original["current_parser_quality"]["provider"] == "lidl"
+    assert original["current_parser_quality"]["original_document_independently_verified"] is False

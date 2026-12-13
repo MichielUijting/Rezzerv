@@ -194,3 +194,12 @@ def test_pdf_comparison_does_not_parse_a_changed_anchored_document(tmp_path):
     assert report["pdf_integrity_counts"] == {"verified_sha256": 1, "integrity_conflict": 1}
     assert report["counts"] == {"conditional_match": 1, "not_comparable": 1}
     assert report["exceptions"][0]["reasons"] == ["pdf_integrity_conflict"]
+
+
+def test_structured_source_line_discount_comparison_does_not_change_pdf_contract():
+    from app.maintenance.ah_pdf_comparison import _line_facts
+    left = [line(discount_amount=-1)]
+    right = [line(discount_amount=-2)]
+    assert _line_facts(left) == _line_facts(right)
+    assert _line_facts(left, include_line_discount=True) != _line_facts(right, include_line_discount=True)
+    assert _line_facts([line(discount_amount="unknown")], include_line_discount=True)[2]

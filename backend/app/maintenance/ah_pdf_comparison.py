@@ -43,7 +43,7 @@ def _label(value):
     return " ".join(str(value or "").casefold().split())
 
 
-def _line_facts(lines):
+def _line_facts(lines, *, include_line_discount=False):
     products = Counter()
     financial = Counter()
     incomplete = False
@@ -60,7 +60,17 @@ def _line_facts(lines):
                 unit = "stuk"
             if not label or amount is None or quantity is None or price is None:
                 incomplete = True
-            products[(label, quantity, unit, price, amount)] += 1
+            facts = (label, quantity, unit, price, amount)
+            if include_line_discount:
+                # For structured source replay the line representation is
+                # directly comparable. PDF comparison deliberately keeps its
+                # separate header/line-discount reconciliation.
+                raw_discount = line.get("discount_amount")
+                discount = _number(raw_discount)
+                if raw_discount is not None and discount is None:
+                    incomplete = True
+                facts += (discount,)
+            products[facts] += 1
         elif role in {"financial", "loyalty"}:
             if amount is None or not label:
                 incomplete = True

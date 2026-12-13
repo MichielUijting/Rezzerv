@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from datetime import date
 import hashlib
 import json
 from pathlib import Path
@@ -314,6 +315,15 @@ def correction_field_evidence(lines, provider, *, source_lines=None):
     }
 
 
+def _purchase_day(value):
+    # Compare only the calendar day, as the historical product-day contract
+    # does. A date-only provider value cannot independently prove a time.
+    try:
+        return date.fromisoformat(str(value)[:10]) if value is not None else None
+    except (ValueError, TypeError):
+        return None
+
+
 def compare_source(raw, row, stored_lines, provider):
     """Compare persisted facts to canonical replay of the retained source.
     This is not an independent proof of the retailer's complete history.
@@ -321,6 +331,7 @@ def compare_source(raw, row, stored_lines, provider):
     from app.integrations.retailer_receipts import RetailerReceiptEnvelope, normalize_retailer_receipt
     from app.integrations.receipt_scanners.normalizer import canonical_to_receipt_parse_result
     from app.maintenance.ah_pdf_comparison import _line_facts, _number
+    from app.services.retailer_import_quality import build_import_quality
     from decimal import Decimal
     if hashlib.sha256(raw).hexdigest() != str(row["sha256_hash"]):
         return {"status":"not_proven","reasons":["source_hash_mismatch"]}
@@ -332,10 +343,17 @@ def compare_source(raw, row, stored_lines, provider):
                                             document_sha256=hashlib.sha256(raw).hexdigest())
         parsed=canonical_to_receipt_parse_result(canonical)
         active=[line for line in stored_lines if not line.get("is_deleted")]
-        expected_products,expected_financial,expected_incomplete=_line_facts(parsed.lines)
-        actual_products,actual_financial,actual_incomplete=_line_facts(active)
+        expected_products,expected_financial,expected_incomplete=_line_facts(parsed.lines, include_line_discount=True)
+        actual_products,actual_financial,actual_incomplete=_line_facts(active, include_line_discount=True)
+        current_quality = build_import_quality(parsed, provider)
         differences=[]
         missing=[]
+        expected_day = _purchase_day(parsed.purchase_at)
+        actual_day = _purchase_day(row.get("purchase_at"))
+        if expected_day is None or actual_day is None or row.get("purchase_at_source") == "import_default":
+            missing.append("purchase_day_unverified")
+        elif expected_day != actual_day:
+            differences.append("purchase_day")
         for key in ("total_amount","discount_total"):
             a,b=_number(getattr(parsed,key)),_number(row[key])
             if a is None or b is None:
@@ -372,6 +390,7 @@ def compare_source(raw, row, stored_lines, provider):
                 "not_proven" if missing else "conditional_match",
                 "differences":differences,"reasons":missing,
                 "correction_fields":corrections,
+                "current_parser_quality":current_quality,
                 "canonical_component_counts":dict(sorted(component_counts.items())),
                 "canonical_component_amounts":component_amounts,
                 "independent_original_document_proven":False}
@@ -744,6 +763,10 @@ def snapshot(conn, *, household_id, stage, roots, previous=None):
     identities = Counter()
     fingerprints = []
     provider_counts = {p:Counter() for p in (*PROVIDERS,"other")}
+    # Count review transitions and current reasons separately from the original
+    # persisted import observations. Every stored review receipt stays in scope,
+    # even when source replay or its original quality cannot be read.
+    review_quality = {p: {"statuses": Counter(), "issues": Counter()} for p in PROVIDERS}
     for row in rows:
         provider = row["provider"] if row["provider"] in PROVIDERS else "other"
         bucket = provider_counts[provider]
@@ -827,6 +850,14 @@ def snapshot(conn, *, household_id, stage, roots, previous=None):
                     issues.append("source_comparison_requires_review")
         except (ValueError,TypeError,KeyError,OSError,StopIteration,AttributeError):
             issues.append("source_unverified")
+        if provider in PROVIDERS and row["parse_status"] == "review_needed":
+            replay = source_comparison.get("current_parser_quality")
+            if replay is None:
+                review_quality[provider]["statuses"]["source_unverified"] += 1
+                review_quality[provider]["issues"].update(source_comparison.get("reasons") or ["source_unverified"])
+            else:
+                review_quality[provider]["statuses"][replay["parser_status"]] += 1
+                review_quality[provider]["issues"].update(set(replay["issues"]))
         original_quality = None
         if provider in PROVIDERS:
             if row["retailer_import_quality_json"] is None:
@@ -919,6 +950,8 @@ def snapshot(conn, *, household_id, stage, roots, previous=None):
               "household_defaults":defaults,
               "stage_result":observed,
               "providers":{k:dict(v) for k,v in provider_counts.items()},
+              "current_review_quality": {p: {"statuses": dict(v["statuses"]), "issues": dict(v["issues"])}
+                                         for p, v in review_quality.items()},
               "queue":[dict(row) for row in _rows(conn,_QUEUE,owner)],
               "personal":personal,"household_scope":household_scope,"observations":observations,
               "receipt_fingerprints":sorted(fingerprints),"stock_fingerprint":digest(stock),
