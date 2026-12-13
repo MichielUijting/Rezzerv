@@ -371,3 +371,31 @@ def test_independent_group_replacement_uses_latest_day_native_counts():
     assert _replacement_group_projection(("a", "b"), purchases) == {"a": 0, "b": 3}
     purchases["a"].append(("2026-02-01", 4))
     assert _replacement_group_projection(("a", "b"), purchases) == {"a": 4, "b": 3}
+
+
+def test_outside_window_purchases_do_not_block_independent_opening_stock():
+    from app.maintenance.pr732_independent_stock_audit import (
+        _blocks_initial_baseline, _simple_daily_projection, replay_independent_signed_stock_events,
+    )
+    for reason in (None, "outside_initial_stock_reference_window",
+                   "current_receipt_not_initial_historical_stock", "nonphysical_or_nonstock_line",
+                   "deleted_source_line", "duplicate_original_receipt", "explicit_direct_consumption"):
+        assert not _blocks_initial_baseline(reason)
+    for reason in ("purchase_date_missing_from_source", "unverified_purchase_date",
+                   "original_source_file_unverified", "unverified_household_or_catalog_identity",
+                   "historical_parse_status_ineligible", "unknown_future_reason"):
+        assert _blocks_initial_baseline(reason)
+    opening = _simple_daily_projection([("2026-01-01", 3), ("2026-01-04", 2)],
+                                       "consume_all_existing_before_purchase")
+    assert opening == 2
+    # A subsequent receipt is outside the opening-stock projection; its
+    # movements and a manual adjustment belong to the separate signed ledger.
+    calculated, verdict = replay_independent_signed_stock_events(
+        expected_baseline=opening, stored_baseline=2, baseline_event_consistent=True,
+        baseline_event_id="base", current_snapshot=5, events=[
+            {"id": "base", "event_type": "baseline", "source": "historical_auto_stock", "quantity": 2},
+            {"id": "purchase", "event_type": "purchase", "quantity": 4},
+            {"id": "manual", "event_type": "manual_adjustment", "quantity": -1},
+        ])
+    assert calculated == 5
+    assert verdict == "CONDITIONAL_MATCH_EVENT_LEDGER"

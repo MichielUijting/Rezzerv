@@ -44,6 +44,20 @@ _MODES = {
 }
 
 
+# Source rows intentionally outside the opening-stock scope cannot make
+# that earlier baseline uncertain. Unknown dates, identities and quantities
+# remain uncertainty, not exclusions.
+_NON_BASELINE_SOURCE_REASONS = frozenset({
+    "nonphysical_or_nonstock_line", "deleted_source_line",
+    "duplicate_original_receipt", "explicit_direct_consumption",
+    "outside_initial_stock_reference_window", "current_receipt_not_initial_historical_stock",
+})
+
+
+def _blocks_initial_baseline(reason):
+    return bool(reason) and reason not in _NON_BASELINE_SOURCE_REASONS
+
+
 def classify_package_count(quantity, unit, *, digital):
     """Independent dimensional check: a proven weighted purchase is one party."""
     try:
@@ -696,21 +710,15 @@ def audit(conn, *, source_roots=(Path("/app/data"),), household_id=None):
                                       else "household_mode_unverified"] += 1
             else:
                 purchases[aid].append((day, qty))
-        elif aid and reason not in {
-            "nonphysical_or_nonstock_line", "deleted_source_line",
-            "duplicate_original_receipt", "explicit_direct_consumption",
-            "outside_initial_stock_reference_window", "current_receipt_not_initial_historical_stock",
-            "historical_parse_status_ineligible",
-        }:
+        elif aid and _blocks_initial_baseline(reason) and reason != "historical_parse_status_ineligible":
             cadence_uncertainties[aid].add(reason)
         if (in_initial_window and str(r.get("line_role") or "").lower() == "product"
                 and r.get("inventory_eligible") and not r.get("is_deleted")
                 and not r.get("deleted_receipt") and not r.get("deleted_raw")
                 and not r.get("duplicate_of_raw_receipt_id") and prior_receipt == rid):
             identity_counts[(str(r.get("retailer_code") or "unknown"), identity_reason)] += 1
-        if aid and reason not in {"nonphysical_or_nonstock_line", "deleted_source_line", "duplicate_original_receipt", "explicit_direct_consumption"}:
-            if reason:
-                uncertainties[aid].append(reason)
+        if aid and _blocks_initial_baseline(reason):
+            uncertainties[aid].append(reason)
         outcomes.append({
             "receipt_id": rid, "line_id": line_id, "purchase_date": day or None,
             "in_initial_historical_window": in_initial_window,
