@@ -344,3 +344,29 @@ def test_worker_lock_is_released_even_when_recognition_fails(monkeypatch):
         worker.perform_recognition_pass(conn)
     assert not conn.session_locked
     assert not conn.invalidated
+
+
+def test_worker_retries_contention_without_quarter_hour_delay(monkeypatch):
+    import asyncio
+    waits = []
+    calls = []
+    def run(engine, *, classification_after=""):
+        calls.append(True)
+        return {"status": "busy"} if len(calls) == 1 else {"status": "applied", "linked": 0}
+    async def scenario():
+        stop = asyncio.Event()
+        async def thread_call(fn, *args, **kwargs):
+            if fn == worker._RECEIPT_COMMITTED.wait:
+                waits.append(args[0])
+                if len(waits) == 3:
+                    stop.set()
+                return True
+            return fn(*args, **kwargs)
+        monkeypatch.setattr(worker, "_STARTUP_DELAY_SECONDS", 0)
+        monkeypatch.setattr(worker.asyncio, "to_thread", thread_call)
+        monkeypatch.setattr(worker, "run_one_recognition_pass", run)
+        await worker._recognition_worker(object(), stop)
+        worker._RECEIPT_COMMITTED.clear()
+    asyncio.run(scenario())
+    assert waits == [worker._RETRY_INTERVAL_SECONDS, worker._CONTENTION_RETRY_SECONDS,
+                     worker._RETRY_INTERVAL_SECONDS]

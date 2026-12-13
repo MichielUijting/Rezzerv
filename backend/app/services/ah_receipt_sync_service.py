@@ -514,6 +514,8 @@ def sync_ah_receipts(
                             conn, household_id, user_id,
                             partial_counts=(proof["found"], proof["failed"]),
                         )
+                from app.services.article_recognition_background_worker import signal_receipt_committed
+                signal_receipt_committed()
 
         return {
             "provider": "ah",

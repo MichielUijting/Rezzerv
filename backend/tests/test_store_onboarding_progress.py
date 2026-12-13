@@ -399,3 +399,24 @@ class StoreOnboardingProgressTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_live_stock_activity_defers_but_never_confirms_canonical_stock(monkeypatch):
+    from app.services import store_onboarding_progress_service as onboarding
+    from app.services import historical_household_stock_writer as stock
+    from app.services.import_activity_service import observe_import_activity
+    from unittest.mock import patch
+    state = {"pending": False, "results": {"ah": "partial"}}
+    with observe_import_activity(("stock", "home")) as report:
+        report("receipt_lines", 50, 100)
+        with patch.object(stock, "read_historical_stock_completion") as proof:
+            try:
+                onboarding._require_final_historical_stock(object(), "home", state)
+            except onboarding.HistoricalStockProcessing as pending:
+                assert pending.progress["activity"]["checked"] == 50
+            else:
+                raise AssertionError("Live activity is not a stock completion proof")
+            proof.assert_not_called()
+    with patch.object(stock, "read_historical_stock_completion", return_value={"complete": True}) as proof:
+        onboarding._require_final_historical_stock(object(), "home", state)
+        proof.assert_called_once()

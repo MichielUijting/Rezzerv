@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from threading import Event
+from time import perf_counter
 
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
@@ -23,6 +24,7 @@ _RECEIPT_COMMITTED = Event()
 _GLOBAL_AUTO_WORKER_LOCK = 753909141
 _STARTUP_DELAY_SECONDS = 20
 _RETRY_INTERVAL_SECONDS = 15 * 60
+_CONTENTION_RETRY_SECONDS = 15
 _MAX_PASSES_PER_WAKE = 8
 _HOUSEHOLD_PAGE_SIZE = 200
 
@@ -67,6 +69,7 @@ def _perform_locked_recognition_pass(conn, *, classification_after: str = "") ->
     # variant creation/synonym edges requiring a human approval.
     from app.services.automatic_curated_identity_matching_service import automatically_match_curated_receipts
     from app.services.proven_exact_receipt_name_service import automatically_match_proven_exact_names
+    matching_started = perf_counter()
     family = automatically_match_curated_receipts(
         conn, actor_id=SERVICE_ACTOR_ID, actor_type="system_service"
     )
@@ -84,6 +87,7 @@ def _perform_locked_recognition_pass(conn, *, classification_after: str = "") ->
 
     # Publish central recognition before opening a household transaction.
     conn.commit()
+    LOG.info("historical_recognition_matching_seconds=%.3f", perf_counter() - matching_started)
 
     # Historical receipts are not ordinary Kassa approvals: after confirmed
     # identity matching, replay them asynchronously against canonical
@@ -126,6 +130,7 @@ def _perform_locked_recognition_pass(conn, *, classification_after: str = "") ->
         for household_id in historic_households:
             with observe_import_activity(("stock", str(household_id))) as report_progress:
                 report_progress("preflight")
+                household_started = perf_counter()
                 savepoint = conn.begin_nested()
                 attempt_evidence = {}
                 try:
@@ -155,6 +160,7 @@ def _perform_locked_recognition_pass(conn, *, classification_after: str = "") ->
                 # Keep each household replay atomic, but publish it before the
                 # next household or classification sweep can delay visibility.
                 conn.commit()
+                LOG.info("historical_stock_household_seconds=%.3f", perf_counter() - household_started)
 
     # Catalogus classification changes also apply to already linked legacy
     # households without a cutover. The private worker derives ownership from
@@ -223,8 +229,10 @@ async def _recognition_worker(engine: Engine, stop: asyncio.Event) -> None:
     except asyncio.TimeoutError:
         _RECEIPT_COMMITTED.set()
     classification_after = ""
+    retry_interval = _RETRY_INTERVAL_SECONDS
     while not stop.is_set():
-        await asyncio.to_thread(_RECEIPT_COMMITTED.wait, _RETRY_INTERVAL_SECONDS)
+        await asyncio.to_thread(_RECEIPT_COMMITTED.wait, retry_interval)
+        retry_interval = _RETRY_INTERVAL_SECONDS
         _RECEIPT_COMMITTED.clear()
         if stop.is_set():
             break
@@ -238,6 +246,8 @@ async def _recognition_worker(engine: Engine, stop: asyncio.Event) -> None:
                     classification_after=classification_after,
                 )
                 if last.get("status") != "applied":
+                    if last.get("status") in {"busy", "paused"}:
+                        retry_interval = _CONTENTION_RETRY_SECONDS
                     break
                 # Only advance after the owning transaction has committed.
                 classification_after = last.get("catalog_consumable_sync", {}).get("next_after", "")
