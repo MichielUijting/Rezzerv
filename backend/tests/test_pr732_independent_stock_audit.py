@@ -408,3 +408,8 @@ def test_unverified_purchase_day_cannot_exclude_opening_stock():
         day, reason = _verified_purchase_day(value, source)
         assert day is None and _blocks_initial_baseline(reason)
     assert _verified_purchase_day("2026-12-13T10:00:00", "receipt") == ("2026-12-13", None)
+
+
+def test_missing_default_date_retains_explicit_missing_reason():
+    from app.maintenance.pr732_independent_stock_audit import _verified_purchase_day
+    assert _verified_purchase_day(None, "import_default") == (None, "purchase_date_missing_from_source")

@@ -60,11 +60,11 @@ def _blocks_initial_baseline(reason):
 
 def _verified_purchase_day(value, source):
     """A default import timestamp or invalid calendar day cannot exclude a purchase."""
-    if str(source or "").strip().lower() == "import_default":
-        return None, "unverified_purchase_date"
     raw = str(value or "")[:10]
     if not raw:
         return None, "purchase_date_missing_from_source"
+    if str(source or "").strip().lower() == "import_default":
+        return None, "unverified_purchase_date"
     try:
         if date.fromisoformat(raw).isoformat() != raw:
             raise ValueError("invalid day")
