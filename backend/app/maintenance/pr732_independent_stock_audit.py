@@ -675,7 +675,15 @@ def audit(conn, *, source_roots=(Path("/app/data"),), household_id=None):
         reason = None
         source_hash = str(r.get("sha256_hash") or "").lower()
         prior_receipt = seen_source_hash.setdefault(source_hash, rid) if source_hash else rid
-        if r.get("deleted_receipt") or r.get("deleted_raw") or r.get("is_deleted"):
+        # Preserve the existing period/undated reporting contract. Only a
+        # verified calendar day can establish an outside-window exclusion.
+        if date_reason:
+            reason = date_reason
+        elif day < history_start:
+            reason = "outside_initial_stock_reference_window"
+        elif day >= str(cutoff)[:10]:
+            reason = "current_receipt_not_initial_historical_stock"
+        elif r.get("deleted_receipt") or r.get("deleted_raw") or r.get("is_deleted"):
             reason = "deleted_source_line"
         elif r.get("duplicate_of_raw_receipt_id") or (source_hash and prior_receipt != rid):
             reason = "duplicate_original_receipt"
@@ -683,12 +691,6 @@ def audit(conn, *, source_roots=(Path("/app/data"),), household_id=None):
             reason = "inactive_receipt_workflow"
         elif str(r.get("line_role") or "").lower() != "product" or not r.get("inventory_eligible"):
             reason = "nonphysical_or_nonstock_line"
-        elif date_reason:
-            reason = date_reason
-        elif day < history_start:
-            reason = "outside_initial_stock_reference_window"
-        elif day >= str(cutoff)[:10]:
-            reason = "current_receipt_not_initial_historical_stock"
         elif not r.get("sha256_hash"):
             reason = "missing_original_source_hash"
         elif files[rid] != "source_sha256_verified":

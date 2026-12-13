@@ -1077,6 +1077,26 @@ def _prove_pr732_independent_readonly_audit(conn):
                 """), {"path": str(path), "raw_id": fixture["raw_id"], "home": home})
             output = audit(conn, source_roots=(root,))
             assert output["unresolved_source_files"] == 0, output
+            # An import-default timestamp outside the opening-stock period
+            # is not evidence that the linked physical purchase is current.
+            original_date = conn.execute(text("""
+                SELECT purchase_at, purchase_at_source FROM receipt_tables
+                WHERE id=:receipt AND household_id=:home
+            """), {"receipt": receipt, "home": home}).mappings().one()
+            conn.execute(text("""
+                UPDATE receipt_tables SET purchase_at=:day, purchase_at_source='import_default'
+                WHERE id=:receipt AND household_id=:home
+            """), {"day": output["cutover"], "receipt": receipt, "home": home})
+            uncertain = audit(conn, source_roots=(root,))
+            assert any(row["reason"] == "unverified_purchase_date"
+                       and row["household_article_id"] == article for row in uncertain["lines"]), uncertain
+            assert any("unverified_purchase_date" in row["baseline_uncertainty_reasons"]
+                       for row in uncertain["comparisons"]), uncertain
+            conn.execute(text("""
+                UPDATE receipt_tables SET purchase_at=:day, purchase_at_source=:source
+                WHERE id=:receipt AND household_id=:home
+            """), {"day": original_date["purchase_at"], "source": original_date["purchase_at_source"],
+                   "receipt": receipt, "home": home})
             # Prove a wrong hash actually blocks the same physical line.
             historical_fixture = next(row for row in fixtures if row["receipt_id"] == receipt)
             (root / (str(historical_fixture["raw_id"]) + ".json")).write_bytes(b"corrupted synthetic source")
