@@ -62,6 +62,27 @@ export function describeMeasuredImportActivity(activity, scope) {
   return { phase, message, progress }
 }
 
+// Final historical stock is household-wide, regardless of which personal
+// retailer finishes last. Every retailer presents the same measured evidence.
+export function describeStockConfirmation(status, stockProgress) {
+  const activity = status === 'processing' ? describeMeasuredImportActivity(stockProgress?.activity, 'stock') : null
+  const total = stockProgress?.physical_lines
+  const linked = stockProgress?.linked_lines
+  const measured = Number.isSafeInteger(total) && total >= 0 &&
+    Number.isSafeInteger(linked) && linked >= 0 && linked <= total
+  const progress = activity ? activity.progress
+    : status === 'processing' && measured ? { processed: linked, total, unit: 'artikelregels', label: 'gekoppeld' } : null
+  const waitingMessage = status === 'connection_interrupted'
+    ? 'Verbinding tijdelijk onderbroken. Inhuis controleert de bestaande bevestiging opnieuw.'
+    : status === 'maintenance_paused'
+      ? 'De voorraadverwerking is tijdelijk gepauzeerd wegens onderhoud.'
+      : 'Bonnen ontvangen. Inhuis wacht op bevestiging van de beginvoorraad. Je hoeft niet opnieuw te koppelen.'
+  const baselines = stockProgress?.incomplete_baselines
+  const message = (activity?.message || waitingMessage) + (Number.isSafeInteger(baselines) && baselines > 0
+    ? ' ' + baselines + ' beginvoorraadposities nog niet bevestigd.' : '')
+  return { progress, message }
+}
+
 export function shouldOfferStoreConnectionOnboarding(onboarding) {
   return onboarding?.onboarding_status === 'completed'
     && onboarding?.can_manage === true

@@ -37,7 +37,7 @@ import ImportProgress from './ImportProgress.jsx'
 import StoreOnboardingSelection from '../onboarding/StoreOnboardingSelection.jsx'
 import {
   fetchStoreOnboardingProgress, saveStoreOnboardingSelection,
-  saveStoreOnboardingResult, nextStoreForOnboarding, skipStoreForOnboarding, awaitPersonalHistoryCompletion, findResumablePersonalHistory, confirmStoreOnboardingOnce, AutoImportPausedError, awaitHistoricalStockConfirmation, isFinishedStoreResult, describeAhPartial, describeMeasuredImportActivity,
+  saveStoreOnboardingResult, nextStoreForOnboarding, skipStoreForOnboarding, awaitPersonalHistoryCompletion, findResumablePersonalHistory, confirmStoreOnboardingOnce, AutoImportPausedError, awaitHistoricalStockConfirmation, isFinishedStoreResult, describeAhPartial, describeMeasuredImportActivity, describeStockConfirmation,
 } from '../onboarding/onboardingStoreConnections.js'
 import HistoricalImportProgress from './HistoricalImportProgress.jsx'
 import AhImportOutcome, { AH_REASON_LABELS, AH_SOURCE_DIAGNOSTIC_LABELS } from './AhImportOutcome.jsx'
@@ -414,7 +414,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
               jumboImportContextMatches(expectedContext, readStoredAuthContext())) {
             setActiveProvider('')
             showFeedback({ variant: 'warning', title: 'Albert Heijn',
-              message: 'Het importresultaat is nog niet bevestigd. Kies Opnieuw controleren om de bestaande koppeling te controleren.' })
+              message: 'Het importresultaat is nog niet bevestigd. Gebruik de bestaande koppelknop om de opgeslagen koppeling opnieuw te controleren.' })
           }
           return false
         }
@@ -456,8 +456,13 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
           onProgress: showProgress,
           onWaiting: () => {
             const message = 'Verbinding tijdelijk onderbroken. Inhuis controleert dezelfde opgeslagen bonimport opnieuw.'
-            if (provider === 'jumbo') setJumboPocProgress(message)
-            else setLidlWebProgress(message)
+            if (provider === 'jumbo') {
+              setJumboPhase('importing')
+              setJumboPocProgress(message)
+            } else {
+              setLidlPhase('importing')
+              setLidlWebProgress(message)
+            }
           },
           canContinue: () => lidlImportPageMountedRef.current &&
             jumboImportContextMatches(expectedContext, readStoredAuthContext()),
@@ -473,32 +478,19 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
             waitingForPersonalConfirmation = true
             setPersonalImportWaiting(true)
             setActiveProvider(provider)
-            const message = status === 'connection_interrupted'
-              ? 'Verbinding tijdelijk onderbroken. Inhuis controleert de bestaande bevestiging opnieuw.'
-              : status === 'maintenance_paused'
-                ? 'De voorraadverwerking is tijdelijk gepauzeerd wegens onderhoud.'
-                : 'Bonnen ontvangen. Inhuis verwerkt en controleert de beginvoorraad…'
+            const { progress, message } = describeStockConfirmation(status, stockProgress)
             if (provider === 'lidl') {
               setLidlPhase('importing')
-              setLidlTransferProgress(null)
+              setLidlTransferProgress(progress)
               setLidlWebProgress(message)
             } else if (provider === 'jumbo') {
               setJumboPhase('importing')
-              setJumboProgress(null)
+              setJumboProgress(progress)
               setJumboPocProgress(message)
             } else if (provider === 'ah') {
               setAhPhase('importing')
-              const activity = status === 'processing' ? describeMeasuredImportActivity(stockProgress?.activity, 'stock') : null
-              const total = stockProgress?.physical_lines
-              const linked = stockProgress?.linked_lines
-              const measured = Number.isSafeInteger(total) && total >= 0 &&
-                Number.isSafeInteger(linked) && linked >= 0 && linked <= total
-              setAhProgress(activity ? activity.progress : measured ? { processed: linked, total, unit: 'artikelregels', label: 'gekoppeld' } : null)
-              const baselines = stockProgress?.incomplete_baselines
-              const waitingMessage = status !== 'processing' ? message
-                : 'Bonnen ontvangen. Inhuis wacht op bevestiging van de beginvoorraad. Je hoeft niet opnieuw te koppelen.'
-              setAhSyncProgress((activity?.message || waitingMessage) + (Number.isSafeInteger(baselines) && baselines > 0
-                ? ' ' + baselines + ' beginvoorraadposities nog niet bevestigd.' : ''))
+              setAhProgress(progress)
+              setAhSyncProgress(message)
             }
           },
         },
@@ -2156,12 +2148,16 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         {activeProvider === 'jumbo' && jumboPhase ? (
           <Card><ImportProgress store="Jumbo" phase={jumboPhase} message={jumboPocProgress}
             processed={jumboProgress?.processed} total={jumboProgress?.total}
-            counts={jumboProgress?.counts} counterLabel={personalImportWaiting ? 'verwerkt' : 'ontvangen'} testId="jumbo-poc-progress" /></Card>
+            counts={jumboProgress?.counts} counterUnit={jumboProgress?.unit}
+            counterLabel={jumboProgress?.label || (personalImportWaiting ? 'verwerkt' : 'ontvangen')}
+            showPercent={onboardingMode} testId="jumbo-poc-progress" /></Card>
         ) : null}
         {activeProvider === 'lidl' && lidlPhase ? (
           <Card><ImportProgress store="Lidl" phase={lidlPhase} message={lidlWebProgress}
             processed={lidlTransferProgress?.processed} total={lidlTransferProgress?.total}
-            counts={lidlCountsView} counterLabel={personalImportWaiting ? 'verwerkt' : 'ontvangen'} testId={onboardingMode ? 'lidl-onboarding-progress' : 'lidl-web-progress'} /></Card>
+            counts={lidlCountsView} counterUnit={lidlTransferProgress?.unit}
+            counterLabel={lidlTransferProgress?.label || (personalImportWaiting ? 'verwerkt' : 'ontvangen')}
+            showPercent={onboardingMode} testId={onboardingMode ? 'lidl-onboarding-progress' : 'lidl-web-progress'} /></Card>
         ) : null}
         {!onboardingMode ? <Card>
           <div data-testid="receipt-connections-overview" style={{ display: 'grid', gap: '12px', minWidth: 0 }}>

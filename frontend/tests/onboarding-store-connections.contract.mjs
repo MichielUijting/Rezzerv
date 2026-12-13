@@ -4,7 +4,7 @@ import {
   shouldOfferStoreConnectionOnboarding,
   filterOnboardingReceiptStores,
   hasStoreOnboardingToResume,
-  nextStoreForOnboarding, skipStoreForOnboarding, awaitPersonalHistoryCompletion, findResumablePersonalHistory, confirmStoreOnboardingOnce, AutoImportPausedError, awaitHistoricalStockConfirmation, isFinishedStoreResult, describeAhPartial, describeMeasuredImportActivity,
+  nextStoreForOnboarding, skipStoreForOnboarding, awaitPersonalHistoryCompletion, findResumablePersonalHistory, confirmStoreOnboardingOnce, AutoImportPausedError, awaitHistoricalStockConfirmation, isFinishedStoreResult, describeAhPartial, describeMeasuredImportActivity, describeStockConfirmation,
 } from '../src/features/onboarding/onboardingStoreConnections.js'
 import { detectMobileRetailerEnvironment } from '../src/features/storeConnections/retailerMobileEnvironment.js'
 
@@ -453,7 +453,8 @@ console.log('PERSONAL_ONBOARDING_SINGLE_CONFIRMATION_GREEN')
 
 assert.match(nativeAuto, /isLoading \|\| personalImportWaiting \|\|/)
 assert.match(connections, /if \(lidlOnboardingRun\?\.completing\) return/)
-assert.match(connections, /counterLabel=\{personalImportWaiting \? 'verwerkt' : 'ontvangen'\}/)
+assert.match(connections, /counterLabel=\{jumboProgress\?\.label \|\| \(personalImportWaiting \? 'verwerkt' : 'ontvangen'\)\}/)
+assert.match(connections, /counterLabel=\{lidlTransferProgress\?\.label \|\| \(personalImportWaiting \? 'verwerkt' : 'ontvangen'\)\}/)
 
 
 // A paused worker must not spend the full polling timeout, mark the store
@@ -552,8 +553,8 @@ assert.match(connections, /if \(partialConfirmed\) return 'partial'/)
 assert.match(connections, /if \(!onboardingMode \|\| \(failed && !partialConfirmed\)\) showFeedback/)
 assert.match(connections, /finishConfirmedOnboarding\(confirmed\)/)
 assert.match(connections, /key: 'ah-onboarding-partial', variant: 'warning'/)
-assert.match(connections, /stockProgress\?\.physical_lines/)
-assert.match(connections, /unit: 'artikelregels', label: 'gekoppeld'/)
+assert.match(progressClient, /stockProgress\?\.physical_lines/)
+assert.match(progressClient, /unit: 'artikelregels', label: 'gekoppeld'/)
 {
   let attempts = 0, observed = null
   const proof = {physical_lines: 4093, linked_lines: 974, incomplete_baselines: 1}
@@ -635,3 +636,28 @@ assert.match(connections, /recoverAhOnboardingProof\(expectedContext\)/)
 assert.match(connections, /idleChecks = 0/)
 assert.match(connections, /processingProvider=\{personalImportWaiting \? activeProvider : ''\}/)
 console.log('PERSONAL_ONBOARDING_DURABLE_CONFIRMATION_TRANSPORT_GREEN')
+
+
+// Same real stock phases and units on AH, Jumbo and Lidl, including waiting
+// and uncertain proof. A 100% measured step is not a completion decision.
+{
+  const fallback = describeStockConfirmation('processing', {
+    physical_lines: 4103, linked_lines: 934, incomplete_baselines: 12,
+  })
+  assert.deepEqual(fallback.progress, {processed: 934, total: 4103, unit: 'artikelregels', label: 'gekoppeld'})
+  assert.match(fallback.message, /12 beginvoorraadposities nog niet bevestigd/)
+  const active = describeStockConfirmation('processing', {
+    activity: {phase: 'stock_positions', checked: 20, total: 100, age_seconds: 2},
+  })
+  assert.deepEqual(active.progress, {processed: 20, total: 100, unit: 'artikelgroepen voor voorraad', label: 'behandeld'})
+  assert.equal(describeStockConfirmation('processing', {physical_lines: 3, linked_lines: 4}).progress, null)
+  assert.equal(describeStockConfirmation('maintenance_paused', {physical_lines: 4, linked_lines: 4}).progress, null)
+  assert.equal(describeStockConfirmation('connection_interrupted').progress, null)
+  assert.match(describeStockConfirmation('processing', {physical_lines: 4, linked_lines: 4}).message, /wacht op bevestiging/)
+  for (const setter of ['setAhProgress', 'setJumboProgress', 'setLidlTransferProgress']) {
+    assert.ok(connections.includes(setter + '(progress)'), setter)
+  }
+  assert.match(connections, /showPercent=\{onboardingMode\} testId="jumbo-poc-progress"/)
+  assert.match(connections, /showPercent=\{onboardingMode\} testId=\{onboardingMode \? 'lidl-onboarding-progress'/)
+}
+console.log('PERSONAL_ONBOARDING_UNIFORM_STOCK_PROGRESS_GREEN')
