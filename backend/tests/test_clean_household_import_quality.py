@@ -164,6 +164,9 @@ def test_independent_stock_evidence_rejects_other_household(monkeypatch):
     (False, [{"user_id": "one"}], {"personal": True, "results": {"ah": "failed"}}, False, False),
     (False, [{"user_id": "one"}], {"personal": True, "results": {"ah": "success"}}, False, False),
     (False, [{"user_id": "one"}], {"personal": True, "results": {"ah": "success"}}, True, True),
+    (False, [{"user_id": "one"}], {"personal": True, "results": {"ah": "partial"}}, {"status": "partial", "found": 431, "failed": 8}, True),
+    (False, [{"user_id": "one"}], {"personal": True, "results": {"ah": "partial"}}, True, False),
+    (False, [{"user_id": "one"}], {"personal": True, "results": {"ah": "partial"}}, {"status": "partial", "found": 8, "failed": 8}, False),
 ])
 def test_m1_requires_confirmed_personal_ah_only(monkeypatch, later_data, accounts, state, sync, expected):
     from app.maintenance import clean_household_import_quality as quality
@@ -177,7 +180,7 @@ def test_m1_requires_confirmed_personal_ah_only(monkeypatch, later_data, account
             return Result()
     monkeypatch.setattr(quality, "_rows", lambda conn, query, owner: accounts)
     monkeypatch.setattr(onboarding, "read_store_onboarding", lambda *a, **k: state)
-    monkeypatch.setattr(onboarding, "personal_ah_sync_confirmed", lambda *a: sync)
+    monkeypatch.setattr(onboarding, "personal_ah_sync_proof", lambda *a: sync if isinstance(sync, dict) else ({"status": "success"} if sync else None))
     if expected == "missed":
         with pytest.raises(quality.M1NotObserved):
             quality.m1_window(Connection(), "home")
@@ -197,6 +200,7 @@ def _practice_member(role, key, *, stage="M2"):
     providers = ["ah", "jumbo", "lidl"]
     results = {} if stage == "M0" else {"ah": "success"} if stage == "M1" else dict.fromkeys(providers, "success")
     return {"role": role, "membership_key": key, "ah_sync_confirmed": stage != "M0",
+            "ah_initial_history_proof": None if stage == "M0" else {"status": "success"},
             "onboarding": {"available": True, "personal": True, "pending": stage in {"M0", "M1"},
                            "selected": [] if stage == "M0" else providers, "results": results}}
 
@@ -536,3 +540,33 @@ def test_lidl_audit_rejects_unreconciled_amounts_even_when_replay_agrees(
     result = correction_field_evidence([stored], "lidl", source_lines=[original])
     assert result["correction_values_not_proven"] == 1
     assert result["correction_origin_proven"] is False
+
+
+@pytest.mark.parametrize("stage", ["M1", "M2", "M3", "M4"])
+def test_practice_partial_ah_is_finished_but_rejected_receipts_remain_visible(stage):
+    from app.maintenance.clean_household_import_quality import practice_onboarding_evidence as check
+    members = {"a": _practice_member("household.admin", "ma", stage=stage)}
+    personal = {"a": _practice_personal(stage)}
+    accepted = []
+    if stage in {"M3", "M4"}:
+        members["b"] = _practice_member("household.member", "mb")
+        personal["b"] = _practice_personal()
+        accepted = [["a", "b"]]
+    members["a"]["onboarding"]["results"]["ah"] = "partial"
+    members["a"]["ah_sync_confirmed"] = False
+    members["a"]["ah_initial_history_proof"] = {"status": "partial", "found": 431, "failed": 8}
+    personal["a"]["ah"]["latest_outcome"] = {"status": "partial", "receipts_failed": 8,
+                                            "scan_counts": {"receipts_found": 431}}
+    result = check(stage, members, personal, accepted, {})
+    assert result["stage_requirements_observed"]
+    assert result["ah_partial_results"] == [{"member_key": "a", "found": 431, "received": 423,
+        "rejected": 8, "matching_latest_outcome_observed": True, "complete_source_history_proven": False}]
+    personal["a"]["ah"]["latest_outcome"]["receipts_failed"] = 7
+    result = check(stage, members, personal, accepted, {})
+    assert not result["stage_requirements_observed"]
+    assert "personal_ah_partial_outcome_not_proven" in result["issues"]
+    assert result["ah_partial_results"][0]["rejected"] == 8
+    members["a"]["ah_initial_history_proof"] = None
+    result = check(stage, members, personal, accepted, {})
+    assert "personal_ah_sync_not_proven" in result["issues"]
+    assert not result["stage_requirements_observed"]

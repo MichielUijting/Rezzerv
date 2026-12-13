@@ -497,7 +497,7 @@ def read_practice_members(conn, owner):
     )
     from app.services.authorization_membership_service import resolve_effective_household_role
     from app.services.store_onboarding_progress_service import (
-        read_store_onboarding, personal_ah_sync_confirmed,
+        read_store_onboarding, personal_ah_sync_proof,
     )
     if resolve_session_context_type(conn, owner) != "regular":
         raise ValueError("regular household required")
@@ -523,10 +523,12 @@ def read_practice_members(conn, owner):
             conn, household_id=owner, membership_id=mid, legacy_role=row["role"],
         )
         state = read_store_onboarding(conn, owner, user_id=uid)
+        ah_proof = personal_ah_sync_proof(conn, owner, uid)
         members[key] = {
             "membership_key": digest([owner, mid]), "role": role,
             "onboarding": {k: state.get(k) for k in ("available", "personal", "pending", "selected", "results")},
-            "ah_sync_confirmed": personal_ah_sync_confirmed(conn, owner, uid),
+            "ah_sync_confirmed": (ah_proof or {}).get("status") == "success",
+            "ah_initial_history_proof": ah_proof,
         }
     invitations = _rows(conn, """
         SELECT created_by_user_id, accepted_by_user_id
@@ -538,6 +540,18 @@ def read_practice_members(conn, owner):
                         digest([owner, str(row["accepted_by_user_id"])]))
                        for row in invitations if row["created_by_user_id"] and row["accepted_by_user_id"]})
     return members, [list(pair) for pair in accepted]
+
+
+def _confirmed_ah_practice_result(result, proof):
+    # The existing credential-bound service validates the durable proof. The
+    # audit must still reject mismatched result and absent/invalid evidence.
+    if not isinstance(proof, dict) or proof.get("status") != result:
+        return False
+    if result == "success":
+        return True
+    return (result == "partial" and type(proof.get("found")) is int
+            and type(proof.get("failed")) is int
+            and 0 < proof["failed"] < proof["found"])
 
 
 def practice_onboarding_evidence(stage, members, personal, accepted, household_scope, previous=None):
@@ -569,7 +583,8 @@ def practice_onboarding_evidence(stage, members, personal, accepted, household_s
         issues.append("legacy_household_store_scope_present")
     if set(personal) - set(members):
         issues.append("personal_store_state_without_active_membership")
-    required = {} if stage == "M0" else {"ah": "success"}
+    required = {} if stage == "M0" else {"ah": "finished"}
+    ah_partial_results = []
     if stage in {"M2", "M3", "M4"}:
         required.update(jumbo="finished", lidl="finished")
     for key, member in members.items():
@@ -586,14 +601,30 @@ def practice_onboarding_evidence(stage, members, personal, accepted, household_s
             issues.append("unexpected_store_selection_or_result")
         if state.get("pending") is not (stage == "M1"):
             issues.append("unexpected_onboarding_completion_state")
-        for provider, expected in required.items():
+        for provider in required:
             value = results.get(provider)
             proof = personal.get(key, {}).get(provider, {})
             if provider == "ah":
-                if value != expected or not member["ah_sync_confirmed"] or not proof:
+                initial = member.get("ah_initial_history_proof")
+                confirmed = _confirmed_ah_practice_result(value, initial)
+                if not confirmed or not proof:
                     issues.append("personal_ah_sync_not_proven")
                 outcome = proof.get("latest_outcome") or {}
-                if outcome.get("status") != "completed" or outcome.get("receipts_failed") != 0:
+                if confirmed and value == "partial":
+                    observed = (outcome.get("status") == "partial"
+                                and type(outcome.get("receipts_failed")) is int
+                                and outcome["receipts_failed"] == initial["failed"]
+                                and (outcome.get("scan_counts") or {}).get("receipts_found") == initial["found"])
+                    ah_partial_results.append({
+                        "member_key": key, "found": initial["found"],
+                        "received": initial["found"] - initial["failed"],
+                        "rejected": initial["failed"],
+                        "matching_latest_outcome_observed": observed,
+                        "complete_source_history_proven": False,
+                    })
+                    if not observed:
+                        issues.append("personal_ah_partial_outcome_not_proven")
+                elif outcome.get("status") != "completed" or outcome.get("receipts_failed") != 0:
                     issues.append("personal_ah_outcome_not_cleanly_observed")
             else:
                 if (value not in {"success", "empty"} or proof.get("available") is not True
@@ -612,6 +643,7 @@ def practice_onboarding_evidence(stage, members, personal, accepted, household_s
         "members": members, "admin_key": admin,
         "accepted_invitation_pairs": accepted,
         "issues": sorted(set(issues)), "stage_requirements_observed": not issues,
+        "ah_partial_results": ah_partial_results,
         "distinct_external_store_accounts_proven": False,
         "actual_browser_sequence_proven": False,
         "repeat_sync_execution_proven": False,
@@ -905,7 +937,7 @@ class M1NotObserved(ValueError):
 
 def m1_window(conn, owner):
     from app.services.store_onboarding_progress_service import (
-        read_store_onboarding, personal_ah_sync_confirmed,
+        read_store_onboarding, personal_ah_sync_proof,
     )
     # A browser may already have opened Jumbo; only actual later receipt data
     # or queues close the AH-only evidence window, not a browser transition.
@@ -930,8 +962,9 @@ def m1_window(conn, owner):
     state = read_store_onboarding(conn, owner, user_id=uid)
     return (
         state.get("personal") is True
-        and state.get("results", {}).get("ah") == "success"
-        and personal_ah_sync_confirmed(conn, owner, uid)
+        and _confirmed_ah_practice_result(
+            state.get("results", {}).get("ah"), personal_ah_sync_proof(conn, owner, uid)
+        )
     )
 
 
