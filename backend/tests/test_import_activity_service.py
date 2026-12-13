@@ -29,3 +29,23 @@ def test_old_reporter_cannot_clear_or_overwrite_newer_measurement():
             old("finalizing")
             assert activity.read_import_activity(scope)["phase"] == "receipt_lines"
     assert activity.read_import_activity(scope) is None
+
+
+def test_only_recent_incomplete_ah_transfer_defers_same_household(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(activity, "monotonic", lambda: clock[0])
+    with activity.observe_import_activity(("ah", "home", "member")) as report:
+        report("listing", 100)
+        assert not activity.has_recent_ah_receipt_transfer("home")
+        report("receipts", 20, 100)
+        assert activity.has_recent_ah_receipt_transfer("home")
+        assert not activity.has_recent_ah_receipt_transfer("other")
+        clock[0] += 31
+        assert not activity.has_recent_ah_receipt_transfer("home")
+        report("receipts", 99, 100)
+        assert activity.has_recent_ah_receipt_transfer("home")
+        report("receipts", 100, 100)
+        assert not activity.has_recent_ah_receipt_transfer("home")
+        report("documents")
+        assert not activity.has_recent_ah_receipt_transfer("home")
+    assert not activity.has_recent_ah_receipt_transfer("home")

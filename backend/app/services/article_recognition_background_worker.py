@@ -15,7 +15,9 @@ from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from app.services.article_recognition_service_actor import SERVICE_ACTOR_ID
-from app.services.import_activity_service import observe_import_activity
+from app.services.import_activity_service import (
+    observe_import_activity, has_recent_ah_receipt_transfer,
+)
 
 LOG = logging.getLogger(__name__)
 
@@ -128,6 +130,14 @@ def _perform_locked_recognition_pass(conn, *, classification_after: str = "") ->
     else:
         historical["status"] = "checked"
         for household_id in historic_households:
+            # Do not keep replaying an expanding history during a measured
+            # local AH transfer. Other households and central recognition
+            # continue. This hint is not a completion or isolation guard;
+            # cross-process races remain covered by the writer's proof.
+            if has_recent_ah_receipt_transfer(household_id):
+                historical["retry_pending"] = True
+                historical["deferred_active_import"] = historical.get("deferred_active_import", 0) + 1
+                continue
             with observe_import_activity(("stock", str(household_id))) as report_progress:
                 report_progress("preflight")
                 household_started = perf_counter()

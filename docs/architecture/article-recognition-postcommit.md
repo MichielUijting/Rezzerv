@@ -44,3 +44,8 @@ De bestaande interne worker past bevestigde Ja/Nee-besluiten toe via `household_
 ## PR-volgorde en versie
 
 PR #685 (functioneel ontwerp) en #686 (Werkvoorraad) zijn aparte producten. Deze backend-PR is voorbereid op dezelfde main als #686 en blijft Draft totdat alle vereiste L-gates en de geldige patchversie op het exacte kandidaat-SHA groen zijn. Na een eventuele merge van #686 moet deze branch opnieuw aan de actuele main worden getoetst en zo nodig de patchversie worden verhoogd. Geen merge of release zonder afzonderlijke PO-GO.
+
+
+### PR745 — gemeten actieve AH-overdracht en historische replay
+
+De bestaande private worker mag uitsluitend het kostbare historische voorraaddeel voor het betreffende huishouden tijdelijk uitstellen zolang in hetzelfde proces een recente, gemeten en nog niet volledige AH-bonoverdracht bestaat. Andere huishoudens, centrale herkenning en classificatie behouden hun normale route. Bij voltooiing, ontbrekende/stagnerende telemetrie of procesherstart is er geen uitstel op basis van deze hint. De bestaande korte retry-interval en post-commit-signalen hervatten de replay; geen tweede worker of queue. Deze optimalisatie is uitdrukkelijk geen bewijs van voltooiing, foutstatus of cross-processisolatie: de duurzame bronrevision, transactiegrenzen en finale voorraadcontrole blijven gezaghebbend.

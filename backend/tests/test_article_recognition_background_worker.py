@@ -405,3 +405,41 @@ def test_changed_historical_input_retries_at_bounded_interval_without_new_matche
     assert len(calls) == 2
     assert waits == [worker._RETRY_INTERVAL_SECONDS,
                      worker._CONTENTION_RETRY_SECONDS, worker._RETRY_INTERVAL_SECONDS]
+
+
+def test_recent_ah_transfer_defers_only_its_historical_household_and_resumes(monkeypatch):
+    from app.services import automatic_curated_identity_matching_service as curated
+    from app.services import proven_exact_receipt_name_service as exact
+    from app.services import historical_household_stock_writer as stock
+    from app.services.import_activity_service import observe_import_activity
+    for module, name in ((curated, "automatically_match_curated_receipts"),
+                         (exact, "automatically_match_proven_exact_names")):
+        monkeypatch.setattr(module, name, lambda *a, **kw: {
+            "ok": True, "linked": 0, "barcode_written": False,
+            "synonyms_created": 0, "limit_reached": False,
+        })
+
+    class HistoryConn(Conn):
+        def execute(self, sql, params=None):
+            if "FROM household_receipt_history_cutovers" in str(sql):
+                return Result(["active", "other"])
+            return super().execute(sql, params)
+
+    attempted = []
+    def refresh(conn, *, household_id, attempt_evidence, progress_callback):
+        attempted.append(household_id)
+        return {"created": 1}
+
+    monkeypatch.setattr(stock, "refresh_automatic_historical_stock", refresh)
+    conn = HistoryConn()
+    with observe_import_activity(("ah", "active", "member")) as report:
+        report("receipts", 20, 100)
+        deferred = worker.perform_recognition_pass(conn)["historical_auto_stock"]
+        assert attempted == ["other"]
+        assert deferred["deferred_active_import"] == 1
+        assert deferred["retry_pending"] is True
+        report("receipts", 100, 100)
+        resumed = worker.perform_recognition_pass(conn)["historical_auto_stock"]
+    assert attempted == ["other", "active", "other"]
+    assert resumed["processed"] == 2
+    assert not resumed.get("retry_pending")
