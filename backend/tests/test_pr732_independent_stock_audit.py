@@ -399,3 +399,12 @@ def test_outside_window_purchases_do_not_block_independent_opening_stock():
         ])
     assert calculated == 5
     assert verdict == "CONDITIONAL_MATCH_EVENT_LEDGER"
+
+
+def test_unverified_purchase_day_cannot_exclude_opening_stock():
+    from app.maintenance.pr732_independent_stock_audit import _verified_purchase_day, _blocks_initial_baseline
+    for value, source in (("2027-01-01", "import_default"), ("2024-01-01", " IMPORT_DEFAULT "),
+                          ("2026-02-30", "receipt"), ("not-a-date", "receipt"), (None, None)):
+        day, reason = _verified_purchase_day(value, source)
+        assert day is None and _blocks_initial_baseline(reason)
+    assert _verified_purchase_day("2026-12-13T10:00:00", "receipt") == ("2026-12-13", None)

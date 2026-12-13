@@ -58,6 +58,21 @@ def _blocks_initial_baseline(reason):
     return bool(reason) and reason not in _NON_BASELINE_SOURCE_REASONS
 
 
+def _verified_purchase_day(value, source):
+    """A default import timestamp or invalid calendar day cannot exclude a purchase."""
+    if str(source or "").strip().lower() == "import_default":
+        return None, "unverified_purchase_date"
+    raw = str(value or "")[:10]
+    if not raw:
+        return None, "purchase_date_missing_from_source"
+    try:
+        if date.fromisoformat(raw).isoformat() != raw:
+            raise ValueError("invalid day")
+    except ValueError:
+        return None, "unverified_purchase_date"
+    return raw, None
+
+
 def classify_package_count(quantity, unit, *, digital):
     """Independent dimensional check: a proven weighted purchase is one party."""
     try:
@@ -645,7 +660,7 @@ def audit(conn, *, source_roots=(Path("/app/data"),), household_id=None):
         if rid not in files:
             files[rid] = _receipt_file_proof(r.get("storage_path"), r.get("sha256_hash"),
                                              source_roots=source_roots)
-        day = str(r.get("purchase_at") or "")[:10]
+        day, date_reason = _verified_purchase_day(r.get("purchase_at"), r.get("purchase_at_source"))
         in_initial_window = bool(day) and history_start <= day < str(cutoff)[:10]
         aid = str(r.get("matched_article_id") or "")
         article = articles.get(aid)
@@ -660,22 +675,20 @@ def audit(conn, *, source_roots=(Path("/app/data"),), household_id=None):
         reason = None
         source_hash = str(r.get("sha256_hash") or "").lower()
         prior_receipt = seen_source_hash.setdefault(source_hash, rid) if source_hash else rid
-        if not day:
-            reason = "purchase_date_missing_from_source"
-        elif day < history_start:
-            reason = "outside_initial_stock_reference_window"
-        elif day >= str(cutoff)[:10]:
-            reason = "current_receipt_not_initial_historical_stock"
-        elif r.get("deleted_receipt") or r.get("deleted_raw") or r.get("is_deleted"):
+        if r.get("deleted_receipt") or r.get("deleted_raw") or r.get("is_deleted"):
             reason = "deleted_source_line"
         elif r.get("duplicate_of_raw_receipt_id") or (source_hash and prior_receipt != rid):
             reason = "duplicate_original_receipt"
         elif str(r.get("workflow_state") or "active").lower() != "active":
             reason = "inactive_receipt_workflow"
-        elif str(r.get("purchase_at_source") or "").lower() == "import_default":
-            reason = "unverified_purchase_date"
         elif str(r.get("line_role") or "").lower() != "product" or not r.get("inventory_eligible"):
             reason = "nonphysical_or_nonstock_line"
+        elif date_reason:
+            reason = date_reason
+        elif day < history_start:
+            reason = "outside_initial_stock_reference_window"
+        elif day >= str(cutoff)[:10]:
+            reason = "current_receipt_not_initial_historical_stock"
         elif not r.get("sha256_hash"):
             reason = "missing_original_source_hash"
         elif files[rid] != "source_sha256_verified":

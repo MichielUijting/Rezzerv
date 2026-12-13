@@ -105,6 +105,10 @@ def _array(raw):
 
 
 def stage_result(stage, counts, previous=None):
+    if stage == "A":
+        if previous is not None:
+            raise ValueError("existing household diagnosis cannot extend a practice sequence")
+        return "existing_household_diagnosis_only"
     if stage not in STAGES:
         raise ValueError("invalid stage")
     if stage == "M0":
@@ -117,6 +121,8 @@ def stage_result(stage, counts, previous=None):
 
 
 def compare(previous, current):
+    if previous.get("stage") not in STAGES or current.get("stage") not in STAGES:
+        raise ValueError("existing household diagnosis is not a practice checkpoint")
     if previous["household_id"] != current["household_id"]:
         raise ValueError("different household")
     if previous["schema"] != current["schema"]:
@@ -508,7 +514,7 @@ def independent_stock_evidence(conn, *, household_id, roots):
 
 
 
-def read_practice_members(conn, owner):
+def read_practice_members(conn, owner, *, existing_household=False):
     """Use the session membership authority, without reading names or credentials."""
     from app.services.server_session_service import (
         membership_active_condition, membership_id_expression,
@@ -529,8 +535,8 @@ def read_practice_members(conn, owner):
         WHERE hm.household_id=:owner AND {active}
         ORDER BY u.id
     """, owner)
-    if len(rows) > 2:
-        raise ValueError("practice requires an isolated household of at most two members")
+    if len(rows) > (200 if existing_household else 2):
+        raise ValueError("membership evidence limit exceeded")
     members = {}
     for row in rows:
         uid = str(row["user_id"] or "")
@@ -749,7 +755,10 @@ def snapshot(conn, *, household_id, stage, roots, previous=None):
     database_context = database_context_evidence(conn)
     if previous is not None and previous.get("database_context") != database_context:
         raise ValueError("different logical database or schema")
-    members, accepted = read_practice_members(conn, owner)
+    existing_household = stage == "A"
+    observed = stage_result(stage, {}, previous) if existing_household else None
+    members, accepted = (read_practice_members(conn, owner, existing_household=True)
+                         if existing_household else read_practice_members(conn, owner))
     defaults = read_practice_defaults(conn, owner)
     counts = {k:int(v) for k,v in _rows(conn, _COUNTS, owner)[0].items()}
     rows = _rows(conn, _RECEIPTS, owner, limit=MAX_RECEIPTS+1)
@@ -936,9 +945,16 @@ def snapshot(conn, *, household_id, stage, roots, previous=None):
             conn,f"SELECT * FROM {table} WHERE household_id=:owner LIMIT :limit",owner,limit=MAX_LINES+1))
         if len(stock[table])>MAX_LINES:
             raise ValueError("stock evidence limit")
-    onboarding_evidence = practice_onboarding_evidence(
+    onboarding_evidence = ({
+        "members": members, "accepted_invitation_pairs": accepted,
+        "stage_requirements_observed": False,
+        "issues": ["existing_household_diagnosis_not_clean_practice"],
+        "distinct_external_store_accounts_proven": False,
+        "actual_browser_sequence_proven": False,
+        "repeat_sync_execution_proven": False,
+    } if existing_household else practice_onboarding_evidence(
         stage, members, personal, accepted, household_scope, previous,
-    )
+    ))
     if stage == "M0" and not defaults["expected_defaults_observed"]:
         onboarding_evidence["issues"].append("initial_household_defaults_not_observed")
         onboarding_evidence["stage_requirements_observed"] = False
@@ -958,6 +974,19 @@ def snapshot(conn, *, household_id, stage, roots, previous=None):
               "complete_provider_history_proven":False,"financial_source_reconciliation_proven":False,
               "writes_database":False,"writes_source_files":False}
     report["independent_stock"] = independent_stock_evidence(conn, household_id=owner, roots=roots)
+    if existing_household:
+        from app.maintenance.ah_pdf_comparison import audit as audit_ah_pdf, parse_original_pdf
+        from app.services.historical_household_stock_source import load_automatic_historical_stock
+        report["ah_review_pdf_evidence"] = audit_ah_pdf(
+            conn, household_id=owner, roots=roots, parse_pdf=parse_original_pdf, review_only=True,
+        )
+        # Existing canonical diagnostic projection only; not independent stock proof.
+        projection = load_automatic_historical_stock(conn, household_id=owner)
+        report["historical_identity_review"] = projection.get("repair_evidence", {})
+        report["historical_identity_review_limitations"] = [
+            "Current stored identity observations, not proof of variant equivalence.",
+            "Rejected AH originals may never have been stored; latest personal outcomes remain separate.",
+        ]
     if previous is not None:
         report["comparison"] = compare(previous,report)
     report["snapshot_sha256"] = digest(report)
@@ -1030,7 +1059,7 @@ def main():
     parser = argparse.ArgumentParser(description="Inhuis schoon huishouden: kwaliteitsmeting")
     parser.add_argument("--list-households",action="store_true")
     parser.add_argument("--household-id")
-    parser.add_argument("--stage",choices=STAGES)
+    parser.add_argument("--stage",choices=(*STAGES, "A"))
     parser.add_argument("--previous-stdin",action="store_true")
     parser.add_argument("--household-name")
     parser.add_argument("--watch-m1", action="store_true")

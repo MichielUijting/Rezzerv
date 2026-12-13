@@ -590,3 +590,13 @@ def test_source_replay_detects_different_purchase_day_and_line_discount():
     assert original["status"] == "conditional_match"
     assert original["current_parser_quality"]["provider"] == "lidl"
     assert original["current_parser_quality"]["original_document_independently_verified"] is False
+
+
+def test_existing_household_diagnosis_never_counts_as_clean_practice():
+    assert stage_result("A", {"receipts": 460}) == "existing_household_diagnosis_only"
+    assert stage_result("A", {"receipts": 0}) == "existing_household_diagnosis_only"
+    with pytest.raises(ValueError):
+        stage_result("A", {"receipts": 460}, evidence("M0"))
+    for prior, current in ((evidence("A"), evidence("M1")), (evidence("M0"), evidence("A"))):
+        with pytest.raises(ValueError, match="not a practice checkpoint"):
+            compare(prior, current)

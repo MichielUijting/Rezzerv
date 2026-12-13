@@ -23,6 +23,8 @@ def summarize_historical_repair_evidence(rows, articles: dict) -> dict:
     """
     grouped = defaultdict(lambda: {"days": set(), "ids": set()})
     labels_by_code = defaultdict(set)
+    linked_by_code = defaultdict(set)
+    unlinked_codes = set()
     observed_ids = set()
     unmatched = 0
     unlinked_by_provider = dict.fromkeys(("ah", "jumbo", "lidl"), 0)
@@ -107,6 +109,10 @@ def summarize_historical_repair_evidence(rows, articles: dict) -> dict:
             continue
         key = (store, sku, label_key)
         labels_by_code[(store, sku)].add(label_key)
+        if linked:
+            linked_by_code[(store, sku)].add(article_id)
+        else:
+            unlinked_codes.add((store, sku))
         day = str(row.get("purchase_at") or "")[:10]
         if len(day) == 10:
             grouped[key]["days"].add(day)
@@ -126,8 +132,20 @@ def summarize_historical_repair_evidence(rows, articles: dict) -> dict:
         and infer_food_consumable_from_seed(articles[aid].get("naam")) is True
     )
 
+    conflict_counts = {store: {"single_stored_household_identity": 0,
+                               "multiple_stored_household_identities": 0,
+                               "unlinked_or_invalid_reference_present": 0}
+                       for store in ("ah", "jumbo", "lidl")}
+    for key, labels in labels_by_code.items():
+        if len(labels) < 2:
+            continue
+        category = ("unlinked_or_invalid_reference_present" if key in unlinked_codes else
+                    "multiple_stored_household_identities" if len(linked_by_code[key]) > 1 else
+                    "single_stored_household_identity")
+        conflict_counts[key[0]][category] += 1
     return {
         "status": "read_only_review_evidence",
+        "sku_description_conflicts_by_provider_and_link_observation": conflict_counts,
         "repeated_sku_description_groups": sum(
             len(group["days"]) >= 2 for group in grouped.values()
         ),

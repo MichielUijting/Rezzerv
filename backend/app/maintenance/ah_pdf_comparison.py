@@ -264,18 +264,18 @@ def audit(conn, *, household_id, roots, parse_pdf, review_only=False):
                             "No full source proof for payments, returns, gift cards, or semantic label equivalence."]}
 
 
+def parse_original_pdf(data):
+    from app.services.receipt_service import parse_receipt_content
+    from app.receipt_ingestion.service_parts.text_extraction import _extract_pdf_text
+    # Original digital AH PDFs should have a text layer. No OCR fallback.
+    if not _extract_pdf_text(data).strip():
+        raise ValueError("pdf_text_unavailable")
+    return parse_receipt_content(data, "source.pdf", "application/pdf")
+
+
 def main():
     import os
     from app.db import DATASTORE_KIND, engine, get_runtime_datastore_info
-    from app.services.receipt_service import parse_receipt_content
-    from app.receipt_ingestion.service_parts.text_extraction import _extract_pdf_text
-
-    def parse_pdf(data):
-        # Original digital AH PDFs should have a text layer. No OCR fallback
-        # on documents lacking one during this read-only diagnostic.
-        if not _extract_pdf_text(data).strip():
-            raise ValueError("pdf_text_unavailable")
-        return parse_receipt_content(data, "source.pdf", "application/pdf")
     from app.maintenance.pr732_independent_stock_audit import list_audit_households
     if DATASTORE_KIND != "postgresql" or get_runtime_datastore_info().get("policy") != "postgresql-only":
         raise SystemExit("STOP: PostgreSQL runtime vereist")
@@ -299,7 +299,7 @@ def main():
             # Existing runtime's data directory and configured retailer root.
             roots = (Path("/app/data"), Path(os.getenv("RETAILER_RECEIPT_STORAGE_ROOT", "/app/data/retailer-receipts/raw")))
             selected = choices[index - 1]
-            report = audit(conn, household_id=selected["id"], roots=roots, parse_pdf=parse_pdf, review_only=review_only)
+            report = audit(conn, household_id=selected["id"], roots=roots, parse_pdf=parse_original_pdf, review_only=review_only)
             if not review_only:
                 report["household_name"] = selected["name"]
             report["runtime_receipt_count"] = selected["receipts"]

@@ -161,3 +161,20 @@ def test_unlinked_diagnostic_reveals_blockers_without_names_or_mutations():
     assert "Melk" not in str(counts)
     assert result["physical_inventory_changed"] is False
     assert result["household_article_identities_changed"] is False
+
+
+def test_conflict_breakdown_is_observation_not_identity_authority():
+    rows = []
+    for store, sku, pair in (("ah", "private-1", ("a", "a")),
+                             ("jumbo", "private-2", ("a", "b")),
+                             ("lidl", "private-3", ("a", None))):
+        rows += [_row(day="2026-10-01", store=store, sku=sku, name="PRIVATE LABEL ONE", article=pair[0]),
+                 _row(day="2026-10-02", store=store, sku=sku, name="PRIVATE LABEL TWO", article=pair[1])]
+    result = summarize_historical_repair_evidence(rows, {"a": {}, "b": {}})
+    counts = result["sku_description_conflicts_by_provider_and_link_observation"]
+    assert result["retailer_sku_description_conflicts"] == 3
+    assert counts["ah"]["single_stored_household_identity"] == 1
+    assert counts["jumbo"]["multiple_stored_household_identities"] == 1
+    assert counts["lidl"]["unlinked_or_invalid_reference_present"] == 1
+    assert result["requires_canonical_proof_before_merge"] is True
+    assert "private-" not in str(result) and "PRIVATE LABEL" not in str(result)

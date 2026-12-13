@@ -29,7 +29,7 @@ set "REMOTE_SHA="
 for /f "tokens=1,2" %%A in ('git ls-remote --heads origin "refs/heads/%BRANCH%"') do if "%%B"=="refs/heads/%BRANCH%" set "REMOTE_SHA=%%A"
 if not defined REMOTE_SHA goto FAIL
 if /I not "%LOCAL_SHA%"=="%REMOTE_SHA%" goto FAIL
-for %%F in (VERSION.txt app/maintenance/clean_household_import_quality.py app/maintenance/pr732_independent_stock_audit.py app/services/store_onboarding_progress_service.py app/services/retailer_import_quality.py app/services/receipt_service.py) do (
+for %%F in (VERSION.txt app/maintenance/clean_household_import_quality.py app/maintenance/pr732_independent_stock_audit.py app/maintenance/ah_pdf_comparison.py app/services/historical_onboarding_repair_audit.py app/services/historical_household_stock_source.py app/services/store_onboarding_progress_service.py app/services/retailer_import_quality.py app/services/receipt_service.py) do (
     call :VERIFY_FILE %%F
     if errorlevel 1 goto FAIL
 )
@@ -37,28 +37,31 @@ set "OUT=%USERPROFILE%\Downloads\Inhuis_PR745_Kwaliteitsmetingen\%LOCAL_SHA%"
 if not exist "%OUT%" mkdir "%OUT%"
 if not exist "%OUT%" goto FAIL
 CLS
-echo INHUIS - KWALITEITSMETING SCHOON HUISHOUDEN
+echo INHUIS - KWALITEITSMETING
+echo A - Diagnose bestaand huishouden, zonder onboarding of wijzigingen
 echo 0 - Nulmeting, daarna automatisch AH-meetmoment observeren
 echo 1 - AH-meetmoment observeren als M0 al bestaat
 echo 2 - Na alle winkels beheerder
 echo 3 - Na alle winkels genodigde
 echo 4 - Na herhaalde synchronisatie
-choice /C 01234 /N /M "Kies meetmoment: "
+choice /C 01234A /N /M "Kies meetmoment: "
 set "N=%errorlevel%"
 if "%N%"=="1" goto M0
 if "%N%"=="2" (set "STAGE=M1"&set "PREV=M0"&goto NEXT)
 if "%N%"=="3" (set "STAGE=M2"&set "PREV=M0"&goto M2)
 if "%N%"=="4" (set "STAGE=M3"&set "PREV=M2"&goto NEXT)
 if "%N%"=="5" (set "STAGE=M4"&set "PREV=M3"&goto NEXT)
+if "%N%"=="6" (set "STAGE=A"&goto SELECTHOME)
 goto FAIL
 :M2
 if exist "%OUT%\M1.json" set "PREV=M1"
 goto NEXT
 :M0
 set "STAGE=M0"
-if exist "%OUT%\M0.json" goto EXISTS
+:SELECTHOME
+if exist "%OUT%\%STAGE%.json" goto EXISTS
 rem Resolve a numbered choice from the actual read-only list, never interpolate a name into cmd.
-powershell.exe -NoProfile -Command "$ErrorActionPreference='Stop'; $a=@('compose'); if(Test-Path '.env'){$a+=@('--env-file','.env')}; $a+=@('-f','docker-compose.yml','-f','docker-compose.postgresql.yml','--profile','postgresql','exec','-T','backend','python','-m','app.maintenance.clean_household_import_quality'); $raw=& docker.exe @a --list-households; if($LASTEXITCODE -ne 0){exit 2}; $homes=@(($raw -join [Environment]::NewLine | ConvertFrom-Json).households); if($homes.Count -eq 0){exit 2}; for($i=0;$i -lt $homes.Count;$i++){Write-Host ('{0}. {1}' -f ($i+1),$homes[$i].naam)}; $n=0; if(-not [int]::TryParse((Read-Host 'Nummer van het NIEUWE huishouden'),[ref]$n) -or $n -lt 1 -or $n -gt $homes.Count){exit 2}; $id=[string]$homes[$n-1].id; if($id -notmatch '^[A-Za-z0-9_-]+$' -or $id -eq '0'){exit 2}; $raw=& docker.exe @a --stage M0 --household-id $id; $code=$LASTEXITCODE; [IO.File]::WriteAllLines((Join-Path $env:OUT 'M0.tmp'),[string[]]$raw,[Text.Encoding]::ASCII); exit $code"
+powershell.exe -NoProfile -Command "$ErrorActionPreference='Stop'; $a=@('compose'); if(Test-Path '.env'){$a+=@('--env-file','.env')}; $a+=@('-f','docker-compose.yml','-f','docker-compose.postgresql.yml','--profile','postgresql','exec','-T','backend','python','-m','app.maintenance.clean_household_import_quality'); $raw=& docker.exe @a --list-households; if($LASTEXITCODE -ne 0){exit 2}; $homes=@(($raw -join [Environment]::NewLine | ConvertFrom-Json).households); if($homes.Count -eq 0){exit 2}; for($i=0;$i -lt $homes.Count;$i++){Write-Host ('{0}. {1}' -f ($i+1),$homes[$i].naam)}; $n=0; if(-not [int]::TryParse((Read-Host 'Nummer van het te meten huishouden'),[ref]$n) -or $n -lt 1 -or $n -gt $homes.Count){exit 2}; $id=[string]$homes[$n-1].id; if($id -notmatch '^[A-Za-z0-9_-]+$' -or $id -eq '0'){exit 2}; $raw=& docker.exe @a --stage $env:STAGE --household-id $id; $code=$LASTEXITCODE; [IO.File]::WriteAllLines((Join-Path $env:OUT ($env:STAGE+'.tmp')),[string[]]$raw,[Text.Encoding]::ASCII); exit $code"
 if errorlevel 1 goto REPORTFAIL
 goto SAVE
 :NEXT
