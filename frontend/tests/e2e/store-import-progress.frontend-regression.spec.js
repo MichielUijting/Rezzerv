@@ -826,7 +826,7 @@ test('Personal onboarding waits for the final Lidl queue and confirms once befor
   await page.goto('/onboarding/winkels')
   try {
     await expect.poll(() => historyReads).toBeGreaterThanOrEqual(2)
-    await expect(page.getByTestId('lidl-onboarding-progress-counter')).toHaveText('31 van 32 bonnen verwerkt')
+    await expect(page.getByTestId('lidl-onboarding-progress-counter')).toHaveText('31 van 32 bonnen verwerkt (97%)')
     await expect(page).toHaveURL(/\/onboarding\/winkels$/)
     await expect(page.getByTestId('onboarding-stores-later')).toHaveCount(0)
     await expect(page.getByTestId('onboarding-stores-start')).toHaveCount(0)
