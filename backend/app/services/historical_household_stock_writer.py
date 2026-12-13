@@ -83,16 +83,22 @@ def _block_existing_business_history(conn, owner, members) -> bool:
     """), {"household_id": owner, "article_ids": list(members)}).scalar_one())
 
 
-def _lock_owned_article(conn, owner: str, article_id: str) -> dict | None:
-    row = conn.execute(text("""
+def _lock_owned_articles(conn, owner: str, article_ids) -> dict:
+    # The same stable lock order as the former per-member reads.
+    rows = conn.execute(text("""
         SELECT id, naam
         FROM household_articles
         WHERE household_id = :household_id
-          AND id = :article_id
+          AND id = ANY(:article_ids)
           AND COALESCE(status, 'active') = 'active'
+        ORDER BY id
         FOR UPDATE
-    """), {"household_id": owner, "article_id": article_id}).mappings().first()
-    return dict(row) if row else None
+    """), {"household_id": owner, "article_ids": sorted(set(article_ids))}).mappings().all()
+    return {str(row["id"]): dict(row) for row in rows}
+
+
+def _lock_owned_article(conn, owner: str, article_id: str) -> dict | None:
+    return _lock_owned_articles(conn, owner, (article_id,)).get(article_id)
 
 
 def _existing_baseline_stock(conn, owner: str, article_id: str, baseline: dict):
@@ -114,30 +120,6 @@ def _existing_baseline_stock(conn, owner: str, article_id: str, baseline: dict):
     return rows[0]
 
 
-def _write_baseline_event(conn, *, owner, article_id, name, qty, cutoff, event_id):
-    occurred = str(cutoff)[:10] + "T00:00:00+00:00"
-    now = datetime.now(timezone.utc).isoformat()
-    conn.execute(text("""
-        INSERT INTO inventory_events (
-            id, household_id, article_id, household_article_id, article_name,
-            location_id, location_label, event_type, quantity, old_quantity,
-            new_quantity, source, note, effective_at, recorded_at,
-            effective_at_precision, event_priority, source_reference, created_at
-        ) VALUES (
-            :event_id, :household_id, :article_id, :article_id, :article_name,
-            NULL, NULL, 'baseline', :quantity, 0,
-            :quantity, :source, :note, :effective_at, :recorded_at,
-            'date', 0, :reference, CURRENT_TIMESTAMP
-        )
-    """), {
-        "event_id": event_id, "household_id": owner, "article_id": article_id,
-        "article_name": name, "quantity": qty, "source": SOURCE,
-        "note": "Automatische beginvoorraad op basis van historische kassabonnen en huishoudinstellingen",
-        "effective_at": occurred, "recorded_at": now,
-        "reference": "historical-auto:" + owner + ":" + article_id,
-    })
-
-
 def _create_baseline(conn, *, owner, article_id, article_name, qty,
                      fingerprint, cutoff):
     event_id = uuid4().hex
@@ -147,24 +129,45 @@ def _create_baseline(conn, *, owner, article_id, article_name, qty,
             conn, household_id=owner, household_article_id=article_id,
             quantity=qty, space_id=None, sublocation_id=None,
         )
-    _write_baseline_event(
-        conn, owner=owner, article_id=article_id, name=article_name,
-        qty=qty, cutoff=cutoff, event_id=event_id,
-    )
-    conn.execute(text("""
+    occurred = str(cutoff)[:10] + "T00:00:00+00:00"
+    now = datetime.now(timezone.utc).isoformat()
+    # Both records belong to the same canonical opening-stock operation.
+    # RETURNING makes the baseline dependent on the actual inserted event.
+    # The canonical inventory writer and all prior ownership guards remain.
+    written = conn.execute(text("""
+        WITH inserted_event AS (
+            INSERT INTO inventory_events (
+                id, household_id, article_id, household_article_id, article_name,
+                location_id, location_label, event_type, quantity, old_quantity,
+                new_quantity, source, note, effective_at, recorded_at,
+                effective_at_precision, event_priority, source_reference, created_at
+            ) VALUES (
+                :event_id, :household_id, :article_id, :article_id, :article_name,
+                NULL, NULL, 'baseline', :quantity, 0,
+                :quantity, :source, :note, :effective_at, :recorded_at,
+                'date', 0, :reference, CURRENT_TIMESTAMP
+            )
+            RETURNING id, household_id, household_article_id, quantity
+        )
         INSERT INTO household_historical_auto_stock_baselines (
             household_id, household_article_id, inventory_id,
             inventory_event_id, quantity, source_fingerprint,
             first_current_purchase_date, updated_at
-        ) VALUES (
-            :household_id, :article_id, :inventory_id,
-            :event_id, :quantity, :fingerprint, :cutover, CURRENT_TIMESTAMP
         )
+        SELECT household_id, household_article_id, :inventory_id,
+               id, quantity, :fingerprint, :cutover, CURRENT_TIMESTAMP
+        FROM inserted_event
+        RETURNING inventory_event_id
     """), {
-        "household_id": owner, "article_id": article_id,
-        "inventory_id": inventory_id, "event_id": event_id,
-        "quantity": qty, "fingerprint": fingerprint, "cutover": cutoff,
-    })
+        "event_id": event_id, "household_id": owner, "article_id": article_id,
+        "article_name": article_name, "quantity": qty, "source": SOURCE,
+        "note": "Automatische beginvoorraad op basis van historische kassabonnen en huishoudinstellingen",
+        "effective_at": occurred, "recorded_at": now,
+        "reference": "historical-auto:" + owner + ":" + article_id,
+        "inventory_id": inventory_id, "fingerprint": fingerprint, "cutover": cutoff,
+    }).scalar_one()
+    if str(written) != event_id:
+        raise ValueError("Automatische historische beginvoorraad kon niet atomair worden geregistreerd")
 
 
 def _revise_baseline(conn, *, owner, article_id, qty, baseline, fingerprint, cutoff):
@@ -973,8 +976,8 @@ def refresh_automatic_historical_stock(conn, *, household_id: str, attempt_evide
                for a in active_articles):
             skipped += len(active_articles)
             continue
-        owned = [_lock_owned_article(conn, owner, member) for member in members]
-        if any(row is None for row in owned):
+        owned = _lock_owned_articles(conn, owner, members)
+        if set(owned) != set(members):
             skipped += len(active_articles)
             continue
         if _block_existing_business_history(conn, owner, members):
@@ -983,7 +986,7 @@ def refresh_automatic_historical_stock(conn, *, household_id: str, attempt_evide
         for article_id in sorted(active_articles):
             current = baseline.get(article_id)
             qty = int(quantities[article_id])
-            row = next(row for row in owned if str(row["id"]) == article_id)
+            row = owned[article_id]
             if current is None:
                 _create_baseline(
                     conn, owner=owner, article_id=article_id,
