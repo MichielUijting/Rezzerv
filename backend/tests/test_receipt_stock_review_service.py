@@ -703,3 +703,27 @@ def test_historical_lock_reuse_never_reuses_identity_evidence(monkeypatch):
     assert resolve(held=set()) == "milk"
     assert resolve(historical=False) == "milk"
     assert sum("pg_advisory_xact_lock" in sql for sql, _ in conn.queries) == 6
+
+
+def test_catalog_cache_reuses_only_equivalent_central_tuple_keys(monkeypatch):
+    from app.services import receipt_stock_review_service as service
+
+    lookup = Mock(return_value="central-product")
+    monkeypatch.setattr(service, "_confirmed_catalog_product_for_receipt", lookup)
+    proofs = {}
+    conn = object()
+    def read(name, sku, *, store="ah", barcode=None):
+        return service._transaction_catalog_product(
+            conn, store=store, sku=sku, name=name, barcode=barcode, proofs=proofs)
+
+    assert read("Verse melk", "AB12") == "central-product"
+    assert read(" VERSE   MELK ", " ab 12 ") == "central-product"
+    assert lookup.call_count == 1
+    assert read("Verse melk 2", "AB12") == "central-product"
+    assert read("Verse melk", "AB13") == "central-product"
+    assert read("Verse melk", "AB12", store="jumbo") == "central-product"
+    assert read("Verse melk", "AB12", barcode="4006381333931") == "central-product"
+    assert lookup.call_count == 5
+    proofs.clear()
+    assert read("Verse melk", "AB12") == "central-product"
+    assert lookup.call_count == 6

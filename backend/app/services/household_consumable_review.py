@@ -145,6 +145,7 @@ def record_explicit_consumable_review(
 def _record_consumable_review(
     conn, *, household_id: str, article_id: str, actor_id: str,
     consumable: bool, expected_state: str, catalog_source: dict | None = None,
+    locked_catalog_article: dict | None = None,
 ) -> dict:
     """One audited household classification writer for manual and Catalogus decisions."""
     owner = _require_household_and_actor(household_id, actor_id)
@@ -157,13 +158,21 @@ def _record_consumable_review(
     if not isinstance(consumable, bool):
         raise ValueError("Een expliciete Ja/Nee-keuze is verplicht")
 
-    article = conn.execute(text("""
-        SELECT id, consumable
-        FROM household_articles
-        WHERE household_id = :household_id AND id = :article_id
-          AND COALESCE(status, 'active') = 'active'
-        FOR UPDATE
-    """), {"household_id": owner, "article_id": identifier}).mappings().first()
+    if locked_catalog_article is None:
+        article = conn.execute(text("""
+            SELECT id, consumable
+            FROM household_articles
+            WHERE household_id = :household_id AND id = :article_id
+              AND COALESCE(status, 'active') = 'active'
+            FOR UPDATE
+        """), {"household_id": owner, "article_id": identifier}).mappings().first()
+    else:
+        # Only the internal Catalogus path passes its freshly selected and
+        # locked row. The same transaction holds the household article lock.
+        if (catalog_source is None or locked_catalog_article.get("id") != identifier
+                or locked_catalog_article.get("household_id") != owner):
+            raise ReviewConflict("Ongeldig vergrendeld classificatiebewijs")
+        article = locked_catalog_article
     if not article:
         raise ReviewNotFound("Artikel ontbreekt of hoort bij een ander huishouden")
     previous = (
@@ -330,8 +339,8 @@ def apply_confirmed_catalog_consumable(conn, *, household_id: str, article_id: s
     """
     owner = _require_household_and_actor(household_id)
     row = conn.execute(text("""
-        SELECT ha.consumable AS previous_value, gp.id AS product_id,
-               d.version, d.consumable, d.confirmed_by, d.confirmed_at
+        SELECT ha.id, ha.household_id, ha.consumable, gp.id AS product_id,
+               d.version, d.consumable AS catalog_consumable, d.confirmed_by, d.confirmed_at
         FROM household_articles ha
         JOIN global_products gp ON gp.id = ha.global_product_id
           AND LOWER(COALESCE(gp.status, 'active')) = 'active'
@@ -346,8 +355,9 @@ def apply_confirmed_catalog_consumable(conn, *, household_id: str, article_id: s
         return False
     result = _record_consumable_review(
         conn, household_id=owner, article_id=article_id,
-        actor_id=str(row["confirmed_by"]), consumable=bool(row["consumable"]),
-        expected_state=_state(row["previous_value"]),
+        actor_id=str(row["confirmed_by"]), consumable=bool(row["catalog_consumable"]),
+        expected_state=_state(row["consumable"]),
+        locked_catalog_article=dict(row),
         catalog_source={"global_product_id": str(row["product_id"]),
                         "catalog_version": int(row["version"]),
                         "catalog_confirmed_at": str(row["confirmed_at"])},

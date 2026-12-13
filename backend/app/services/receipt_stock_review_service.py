@@ -231,15 +231,19 @@ def _find_proven_store_receipt_article(
     return target
 
 
+def _catalog_receipt_label(store, name):
+    from app.integrations.retailer_receipts.normalizer import clean_lidl_transaction_label
+
+    return clean_lidl_transaction_label(name)[0] if store == "lidl" else name
+
+
 def _confirmed_catalog_product_for_receipt(conn, *, store, sku, name, barcode):
     """Compatibility entry: Artikelbeheer's exact proof is resolved in Catalogus."""
     from app.services.catalog_identity_resolution_service import (
         resolve_strict_confirmed_receipt_identity,
     )
-    from app.integrations.retailer_receipts.normalizer import clean_lidl_transaction_label
-
     # Retailer-specific payment-tail parsing stays in the receipt adapter.
-    label = clean_lidl_transaction_label(name)[0] if store == "lidl" else name
+    label = _catalog_receipt_label(store, name)
     return resolve_strict_confirmed_receipt_identity(
         conn, retailer_code=store, external_article_code=sku,
         receipt_text=label, gtin=barcode,
@@ -249,14 +253,24 @@ def _confirmed_catalog_product_for_receipt(conn, *, store, sku, name, barcode):
 def _transaction_catalog_product(conn, *, store, sku, name, barcode, proofs=None):
     """Reuse the exact same source tuple within one historical writer pass.
 
-    No household IDs or unconfirmed matches are cached. Never carry the
-    cache across transactions, a new recognition pass, or a request.
+    Keys use the existing exact central tuple normalizers, not private
+    household identity rules. Cache the resolved product or absence of proof,
+    never a household ID. Never carry this cache into a new recognition pass,
+    transaction, or request.
     """
     if proofs is None:
         return _confirmed_catalog_product_for_receipt(
             conn, store=store, sku=sku, name=name, barcode=barcode,
         )
-    key = (store, str(sku or "").strip(), name, str(barcode or ""))
+    from app.services.external_article_product_link_service import (
+        normalize_external_link_article_code, normalize_external_link_receipt_text,
+    )
+    key = (
+        store,
+        normalize_external_link_article_code(sku),
+        normalize_external_link_receipt_text(_catalog_receipt_label(store, name)),
+        str(barcode or ""),
+    )
     if key not in proofs:
         proofs[key] = _confirmed_catalog_product_for_receipt(
             conn, store=store, sku=sku, name=name, barcode=barcode,

@@ -321,3 +321,43 @@ def test_historical_repair_classifies_only_unknown_proven_food_in_one_household(
     assert "consumable_origin" in conn.read_sql
     assert "consumable_review_history" in conn.read_sql
     assert "FOR UPDATE OF ha" in conn.read_sql
+
+
+def test_confirmed_catalog_reuses_locked_article_without_redundant_read():
+    from app.services.household_consumable_review import apply_confirmed_catalog_consumable
+
+    class CatalogConn(_ReviewConn):
+        def __init__(self):
+            super().__init__({"a": {"id": "a", "consumable": False}})
+            self.version = 1
+            self.decision = True
+
+        def execute(self, query, params):
+            sql = str(query)
+            if "JOIN global_product_consumable_decisions d" in sql:
+                self.calls.append((sql, dict(params)))
+                assert "FOR UPDATE OF ha" in sql
+                assert params["household_id"] == "home-1"
+                assert params["article_id"] == "a"
+                return _Rows(one={
+                    **self.articles["a"], "household_id": "home-1",
+                    "product_id": "p", "version": self.version,
+                    "consumable": self.articles["a"]["consumable"],
+                    # The central decision is selected separately from the
+                    # household article's own current value.
+                    "catalog_consumable": self.decision,
+                    "confirmed_by": "reviewer", "confirmed_at": "2026-12-01",
+                })
+            return super().execute(query, params)
+
+    conn = CatalogConn()
+    assert apply_confirmed_catalog_consumable(conn, household_id="home-1", article_id="a")
+    assert conn.articles["a"]["consumable"] == 1
+    assert not apply_confirmed_catalog_consumable(conn, household_id="home-1", article_id="a")
+    assert len(json.loads(conn.settings[("a", HISTORY_KEY)])) == 1
+    assert len([sql for sql, _ in conn.calls if "FROM household_articles" in sql and "FOR UPDATE" in sql]) == 2
+    conn.version = 2
+    conn.decision = False
+    assert apply_confirmed_catalog_consumable(conn, household_id="home-1", article_id="a")
+    assert conn.articles["a"]["consumable"] == 0
+    assert len(json.loads(conn.settings[("a", HISTORY_KEY)])) == 2
