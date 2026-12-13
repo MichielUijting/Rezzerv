@@ -788,7 +788,9 @@ def read_historical_stock_completion(conn, *, household_id: str, calculated=None
 def _stock_review_revision(proof):
     if not proof.get("processing_source_revision") or proof.get("complete"):
         return None
-    return sha256(json.dumps(proof, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+    # Older markers did not prove that the writer attempted the entire source.
+    # Invalidate them without changing any receipt, stock or user preference.
+    return "v2:" + sha256(json.dumps(proof, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
 def read_historical_stock_processing(conn, *, household_id: str, proof=None) -> str:
@@ -817,10 +819,11 @@ def read_historical_stock_processing(conn, *, household_id: str, proof=None) -> 
     return "processing" if maintenance in {"normal", "announced"} else "maintenance_paused"
 
 
-def _record_historical_stock_processing(conn, owner, proof, *, failed=False):
-    revision = _stock_review_revision(proof)
+def _record_historical_stock_processing(conn, owner, proof, *, failed=False,
+                                        source_changed=False):
+    revision = None if source_changed else _stock_review_revision(proof)
     if revision is None:
-        if proof["complete"]:
+        if proof["complete"] or source_changed:
             conn.execute(text("""
                 DELETE FROM household_settings
                 WHERE household_id=:household_id AND setting_key=:setting_key
@@ -988,10 +991,18 @@ def refresh_automatic_historical_stock(conn, *, household_id: str, attempt_evide
     if progress_callback is not None:
         progress_callback("finalizing")
     completion = read_historical_stock_completion(conn, household_id=owner, calculated=calculated)
-    # This marker is committed atomically with the existing worker's stock
-    # result. A rolled-back/unfinished pass cannot publish a review outcome.
-    _record_historical_stock_processing(conn, owner, completion)
+    # The import transaction may commit new receipts while this writer is
+    # preparing article links. A later replay can see rows that were never
+    # attempted by this pass. Commit safe progress, but never mark that
+    # changed source as a completed review. Retry via the existing worker.
+    initial_input = preflight.get("processing_input_revision")
+    final_input = calculated.get("processing_input_revision")
+    source_changed = not initial_input or initial_input != final_input
+    retry_pending = not completion["complete"] and source_changed
+    _record_historical_stock_processing(conn, owner, completion,
+                                        source_changed=retry_pending)
     return {
+        "retry_pending": retry_pending,
         "status": "applied" if quantities else "no_trusted_matches",
         "created": created, "revised": revised,
         "unchanged": unchanged, "expired": expired, "skipped": skipped,

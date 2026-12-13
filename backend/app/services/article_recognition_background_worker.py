@@ -140,6 +140,8 @@ def _perform_locked_recognition_pass(conn, *, classification_after: str = "") ->
                     )
                     savepoint.commit()
                     historical["processed"] += 1
+                    if report.get("retry_pending"):
+                        historical["retry_pending"] = True
                     for key in ("created", "revised", "skipped"):
                         historical[key] += int(report.get(key) or 0)
                 except Exception as error:
@@ -249,6 +251,10 @@ async def _recognition_worker(engine: Engine, stop: asyncio.Event) -> None:
                     if last.get("status") in {"busy", "paused"}:
                         retry_interval = _CONTENTION_RETRY_SECONDS
                     break
+                # Changed inputs require another bounded pass, even without
+                # new Catalogus matches or an in-process receipt signal.
+                if last.get("historical_auto_stock", {}).get("retry_pending"):
+                    retry_interval = _CONTENTION_RETRY_SECONDS
                 # Only advance after the owning transaction has committed.
                 classification_after = last.get("catalog_consumable_sync", {}).get("next_after", "")
                 if not classification_after and last.get("linked", 0) == 0:

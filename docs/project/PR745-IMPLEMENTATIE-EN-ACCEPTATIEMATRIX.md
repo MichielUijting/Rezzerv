@@ -240,3 +240,45 @@ De twee rode gerouteerde controles op 447456dc faalden op exact dezelfde bestaan
 TEST_LEVEL_PROVISIONAL: L — historische artikelidentiteit, canonieke voorraadwriter en persoonlijk onboardingresultaat. PO-verduidelijking 4A/26A: succesvolle bonontvangst is niet gelijk aan volledige aankoopverwerking. De bestaande resolver blijft nieuwe betrouwbare private identiteiten aanmaken zonder Cataloguskoppeling; een echte SKU-/naam-/GTIN- of ownershipbotsing blijft fail-closed, geen geforceerde match of spookartikel. De historische writer deelt dezelfde transactie-identiteitscache, koppelt alleen bij ongewijzigde bron en valideert exact één opgeslagen koppeling; een mislukte write rolt de nieuwe identiteit mee terug. De bestaande read-only replay telt fysieke digitale bronregels, ontbrekende/ongeldige huishoudartikelrelaties, ontbrekend hoeveelheids-/bronbewijs en directe consumptie afzonderlijk. Voltooiingsbewijs vergelijkt de canonieke berekening met daadwerkelijk vastgelegde baselinehoeveelheden en bijbehorende huishoudgebonden baseline-events; directe consumptie hoeft geen voorraadpositie te maken. Dit bewijs is geen onafhankelijke fysieke juistheidsverklaring, noch toestemming om latere handmatige voorraadcorrecties te herschrijven. Het laatste persoonlijke onboardingresultaat (ook afronding door overslaan na succesvolle import) wordt pas bevestigd als dit bewijs sluit; eerdere winkelovergangen en receipt/queue-ACK-semantiek blijven ongewijzigd. De bestaande feedbackroute meldt resterende regels en ontbrekende voorraadbewijzen, en de bestaande Historische aankopen-weergave toont de bronbonnen met onopgeloste regels. De frontend hercontroleert uitsluitend de specifieke nog-onvolledige finale bevestiging, begrensd en gebonden aan de lokale sessie; geen nieuwe winkelopening, scan of bonstaging. Na de grens blijft de concrete fout zichtbaar. De oorzaak van de 16 eerder waargenomen regels is niet regelgebonden bewezen; conflicten worden niet met een naamfallback omzeild. Gerichte PostgreSQL-proef controleert ontbrekend artikel vóór verwerking, automatische aanmaak, voorraad, idempotentie en een werkelijk conflict zonder nieuwe identiteit. Geen nieuwe tabel, voorraadwriter, productiemutatie of nieuwe CI-workflow. De werkelijke M2/M3-proef op de nieuwe kandidaat blijft vereist.
 
 Aanvulling controle: een ongewijzigde beginvoorraad moet ook daadwerkelijk een overeenkomstige locatievrije voorraadprojectie hebben (of geen fysieke positie bij nul). Bij latere events wordt de actuele voorraad niet verward met de beginvoorraad. De eerdere rode winkelonboardingauthority op 79e7ea8b faalde in de geisoleerde roltests door import van het gehele main/OCR-pakket (cv2 ontbreekt). De tests substitueren nu alleen de reeds gemockte sessieafhankelijkheid in hun eigen pytest-scope; dezelfde productie-router, canonical-role checks, negatieve identitytests en volledige PostgreSQL-authorities blijven intact. Geen extra OCR-dependency, gewijzigde CI-coverage of runtime-autorisatie.
+
+
+## Restpunten na praktijkproef 13 december 2026 — vervolgcontrole (Draft)
+
+TEST_LEVEL_PROVISIONAL: L. Historisch praktijkbewijs op 43c6d105 (460 bonnen, 4103/4103 fysieke regels gekoppeld, 1367 artikelen, 1355 posities en 574 cadansen); geen volledige onafhankelijke juistheidsverklaring. De remote opvolger 1494f2eb bevat alleen de AH-cookiecorrectie. Echte bronbonnen en lokale runtime blijven buiten Git. Geen nieuwe PO-acceptatie of F7-proof.
+
+| Restpunt | Status / nog benodigd bewijs |
+|---|---|
+| O1 | Cookiecorrectie aanwezig; herhaalde normale browsersessies en accountscheiding nog praktijkbewijzen. |
+| O2 | Concrete codefout: onder READ COMMITTED kan de replay nieuwe bonregels zien die na de preflight/voorbereiding zichtbaar worden; een incomplete reviewmarker kan dan ten onrechte die nieuwere bronrevision claimen. De exacte oude runtime-interleaving is niet gelogd. Vergelijk nu broninputs vóór en na; bij gewijzigde scope alleen veilige voortgang committen, oude marker ongeldig maken en bestaande worker begrensd hervatten. Bestaande volledige proof en echte review blijven verplicht. Gerichte PostgreSQL-interleaving/idempotentietest en worker-timertest toegevoegd; CI en praktijkbewijs nog open. |
+| O3 | Persoonlijk gedeeltelijk AH-bewijs en automatische overgang aanwezig; 423/431 ontvangen, acht afgewezen; eindovergang en herverwerking op definitieve kandidaat open. |
+| O4 | Circa één bon/sec historisch gemeld; veilige netwerk-/DB-optimalisatie en fasevergelijking open. |
+| O5 | Cache, onafhankelijke transacties en telemetrie aanwezig; gemeten resterende knelpunten en schaalproef open. |
+| O6 | Bestaande werkelijke procestellers; end-to-end alle fasen, geen volledige refresh of X, nog praktijkbewijzen. |
+| O7 | Bestaande persoonlijke checkpoints en queue-resume; onderbreking en herstart zonder dubbele opslag/auth opnieuw bewijzen. |
+| O8 | Persoonlijke autoriteiten aanwezig; externe accountidentiteiten niet onafhankelijk bewezen. |
+| O9 | Genodigde met alle drie winkels nog niet integraal bewezen. |
+| B1 | Acht AH-afwijzingen: bron/PDF per afwijking nodig, geen tolerantieverruiming. |
+| B2 | 63 reviewbonnen: inhoudelijke reviewcategorieën en bronvergelijking open. |
+| B3 | Originele AH-PDF-ophaalroute aanwezig; integriteit en volledigheid praktijkbewijs open. |
+| B4 | Financiële juistheid, korting, eenheden en heffingen onafhankelijk vergelijken met bron. |
+| B5 | Lidl-normalisatie aanwezig; vergelijking met originele namen/varianten open. |
+| B6 | Fysieke/financiële scheiding aanwezig; onafhankelijke bronregelaudit open. |
+| B7 | Idempotente writers aanwezig; volledige praktijk-M4 zonder nieuwe aankoop open. |
+| A1 | 21 omschrijvingsconflicten; onafhankelijke bronidentiteitsanalyse nodig, geen geforceerde merges. |
+| A2 | Technische normalisatie aanwezig; variant-/verpakkingbehoud praktijkbewijzen. |
+| A3 | Canonieke resolver aanwezig; alle beschikbare bevestigde Catalogusbewijzen controleren. |
+| A4 | Centrale Werkvoorraadprojectie aanwezig; gedeelde taak over meerdere huishoudens bewijzen. |
+| A5 | Synoniemautoriteiten aanwezig; voorraad/verbruik/cadans/Bijna op in praktijk bewijzen. |
+| A6 | Classificatie/13B aanwezig; onafhankelijke juistheid per bewijsstatus open. |
+| A7 | GS1/CBS en rolcontracten aanwezig; conflictscheiding en autorisatie op definitieve kandidaat toetsen. |
+| V1 | 1367 artikelen versus 1355 posities; onafhankelijke hoeveelheid- en nulpositieverklaring open. |
+| V2 | Automatische afboeking aanwezig; onafhankelijke productdag-/voorraadberekening open. |
+| V3 | Niet-verbruik/override-contract aanwezig; praktijkcontrole open. |
+| V4 | Productdagcontract aanwezig; onafhankelijke vergelijking over alle relevante dagen open. |
+| V5 | Gewogen/multipack-contract aanwezig; bronhoeveelheden/factoren onafhankelijk vergelijken. |
+| V6 | 574 cadansen geregistreerd; alle aankoopdagen en termijnen onafhankelijk narekenen. |
+| V7 | Bijna op-projectie aanwezig; onafhankelijke voorspelling en UI open. |
+| V8 | Bestaande correctiebescherming; behoud bij herverwerking en latere gebruikersacties bewijzen. |
+| V9 | Reguliere keten plus foto/handmatig/locatieplichtig na onboarding nog integraal bewijzen. |
+
+O2 behoudt de bestaande enige writer, replay, bron-/identiteitsautoriteiten en persoonlijke afrondingsroute. Geen schemawijziging, tweede queue, nieuwe API of wijziging aan bronbonnen. De test simuleert deterministisch de zichtbaarheid van een late bron tussen voorbereiding en replay; de ongewijzigde echte hoeveelheid-reviewproef blijft verplicht. De runtimewijziging blijft Draft; definitieve versiebump, versiesync, CI en exacte kandidaat-F7 volgen conform de bestaande gates. De restpunten zijn niet gesloten door deze registratie.

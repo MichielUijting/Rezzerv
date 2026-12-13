@@ -798,6 +798,51 @@ def _prove_pr745_lidl_multipack_bootstrap(conn):
     assert recovered["stock_completion"]["complete"] is True, recovered
     assert processing() == "complete"
     assert owned_state() == (3, 2, 3)
+
+    # Deterministically interleave a newly visible receipt after preparation
+    # but before replay (the same visibility boundary as a READ COMMITTED
+    # import commit). No thread scheduling or production data is needed.
+    late_receipt = []
+    def receive_during_replay(phase, *counts):
+        if phase != "replay" or late_receipt:
+            return
+        late, _ = _seed_receipt(
+            conn, household_id=home, provider_id=provider, connection_id=connection,
+            store="Lidl", purchase_date=cutoff - timedelta(days=4),
+            approved=False, with_line=True,
+        )
+        late_receipt.append(late)
+        conn.execute(text("""
+            UPDATE receipt_sources rs SET source_path='lidl'
+            FROM raw_receipts rr JOIN receipt_tables rt ON rt.raw_receipt_id=rr.id
+            WHERE rt.id=:receipt AND rr.source_id=rs.id
+              AND rr.household_id=:home AND rs.household_id=:home
+        """), {"receipt": late, "home": home})
+        conn.execute(text("""
+            UPDATE receipt_table_lines
+            SET raw_label='CI late product', normalized_label='ci late product',
+                quantity=1, unit='stuk', external_article_code='ci-late-proof',
+                line_role='product', inventory_eligible=1
+            WHERE receipt_table_id=:receipt
+        """), {"receipt": late})
+
+    interrupted = refresh_automatic_historical_stock(
+        conn, household_id=home, progress_callback=receive_during_replay,
+    )
+    assert late_receipt
+    assert interrupted["stock_completion"]["unresolved_identity_lines"] == 1, interrupted
+    assert interrupted["retry_pending"] is True, interrupted
+    assert processing() in {"processing", "maintenance_paused"}, interrupted
+    assert owned_state() == (3, 2, 3)
+    resumed = refresh_automatic_historical_stock(conn, household_id=home)
+    assert resumed["stock_completion"]["complete"] is True, resumed
+    assert resumed["retry_pending"] is False, resumed
+    assert processing() == "complete"
+    assert owned_state() == (4, 2, 4)
+    repeat = refresh_automatic_historical_stock(conn, household_id=home)
+    assert repeat["created"] == repeat["revised"] == 0, repeat
+    assert owned_state() == (4, 2, 4)
+    print("PR745_HISTORICAL_STOCK_CHANGED_INPUT_RETRY_GREEN")
     print("PR745_LIDL_MULTIPACK_BOOTSTRAP_IDEMPOTENT_GREEN")
     print("PR745_HISTORICAL_STOCK_COMPLETION_GUARD_GREEN")
 

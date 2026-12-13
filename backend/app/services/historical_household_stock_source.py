@@ -344,6 +344,17 @@ def _load_automatic_historical_stock(conn, *, household_id: str,
         # The replay fingerprint omits unresolved lines. For processing-status
         # evidence include ALL source rows, including those not yet linked,
         # plus the canonical replay. Never store or expose the source content.
+        # Unlike the review revision, this scope excludes the derived article
+        # and Catalogus links that the writer itself may change. It proves
+        # whether a later replay contains newly arrived or changed raw inputs.
+        "processing_input_revision": sha256(json.dumps([
+            [row.get(key) for key in (
+                "receipt_table_id", "line_id", "sha256_hash", "purchase_at",
+                "purchase_at_source", "source_type", "source_provider", "raw_label",
+                "external_article_code", "barcode", "quantity", "unit",
+                "line_role", "inventory_eligible",
+            )] for row in sorted(source, key=lambda row: str(row["line_id"]))
+        ], default=str, separators=(",", ":")).encode("utf-8")).hexdigest(),
         "processing_source_revision": sha256(json.dumps({
             "rows": sorted((dict(row) for row in source), key=lambda row: str(row["line_id"])),
             "replay": result["source_fingerprint"],

@@ -370,3 +370,38 @@ def test_worker_retries_contention_without_quarter_hour_delay(monkeypatch):
     asyncio.run(scenario())
     assert waits == [worker._RETRY_INTERVAL_SECONDS, worker._CONTENTION_RETRY_SECONDS,
                      worker._RETRY_INTERVAL_SECONDS]
+
+
+
+def test_changed_historical_input_retries_at_bounded_interval_without_new_matches(monkeypatch):
+    import asyncio
+    waits = []
+    calls = []
+
+    def run(engine, *, classification_after=""):
+        calls.append(classification_after)
+        return {"status": "applied", "linked": 0, "catalog_consumable_sync": {},
+                "historical_auto_stock": {"retry_pending": len(calls) == 1}}
+
+    async def scenario():
+        stop = asyncio.Event()
+        async def thread_call(fn, *args, **kwargs):
+            if fn == worker._RECEIPT_COMMITTED.wait:
+                waits.append(args[0])
+                if len(waits) == 3:
+                    stop.set()
+                return True
+            return fn(*args, **kwargs)
+
+        monkeypatch.setattr(worker, "_STARTUP_DELAY_SECONDS", 0)
+        monkeypatch.setattr(worker.asyncio, "to_thread", thread_call)
+        monkeypatch.setattr(worker, "run_one_recognition_pass", run)
+        try:
+            await worker._recognition_worker(object(), stop)
+        finally:
+            worker._RECEIPT_COMMITTED.clear()
+
+    asyncio.run(scenario())
+    assert len(calls) == 2
+    assert waits == [worker._RETRY_INTERVAL_SECONDS,
+                     worker._CONTENTION_RETRY_SECONDS, worker._RETRY_INTERVAL_SECONDS]
