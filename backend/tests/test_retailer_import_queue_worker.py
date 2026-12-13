@@ -81,7 +81,7 @@ def test_manual_platform_pause_leaves_pending_receipts_untouched(monkeypatch, tm
 
 def test_success_records_result_and_closes_same_transaction(monkeypatch, tmp_path, caplog):
     import logging
-    caplog.set_level(logging.INFO, logger="app.services.import_activity_service")
+    caplog.set_level(logging.INFO, logger="uvicorn.error")
     engine = _Engine()
     monkeypatch.setattr(worker, "_claim_one", lambda *_: _claim())
     monkeypatch.setattr(worker, "_decode_claim", lambda *_: SimpleNamespace(provider="lidl"))

@@ -10,7 +10,8 @@ import logging
 from threading import Lock
 from time import monotonic
 
-_LOG = logging.getLogger(__name__)
+# Use the normal runtime log channel configured by Uvicorn (INFO).
+_LOG = logging.getLogger("uvicorn.error")
 _LOCK = Lock()
 _ACTIVE = {}
 _PHASES = frozenset({

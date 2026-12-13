@@ -33,7 +33,7 @@ class FakeClient:
 
 def test_sync_fetches_details_only_for_new_ah_receipts(tmp_path, monkeypatch, caplog):
     import logging
-    caplog.set_level(logging.INFO, logger="app.services.import_activity_service")
+    caplog.set_level(logging.INFO, logger="uvicorn.error")
     engine = object()
     session = AHAccountSession(
         "access",

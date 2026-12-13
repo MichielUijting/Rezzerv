@@ -55,7 +55,7 @@ def test_phase_timing_counts_elapsed_not_poll_ticks_and_never_logs_scope(monkeyp
     import logging
     clock = [100.0]
     monkeypatch.setattr(activity, "monotonic", lambda: clock[0])
-    with caplog.at_level(logging.INFO, logger=activity.__name__):
+    with caplog.at_level(logging.INFO, logger=activity._LOG.name):
         with activity.observe_import_activity(("stock", "private-household")) as report:
             report("preflight")
             clock[0] += 2
@@ -87,7 +87,7 @@ def test_timing_accumulates_failed_steps_without_exposing_exception(monkeypatch,
             clock[0] += 2
             raise ValueError("private-receipt")
     assert totals == {"details": (3.0, 2)}
-    with caplog.at_level(logging.INFO, logger=activity.__name__):
+    with caplog.at_level(logging.INFO, logger=activity._LOG.name):
         activity.log_import_timing("ah", "details", *totals["details"], "observed")
         activity.log_import_timing("private-household", "details", 3, 2, "observed")
         activity.log_import_timing("ah", "private-receipt", 3, 2, "observed")
@@ -98,7 +98,7 @@ def test_timing_accumulates_failed_steps_without_exposing_exception(monkeypatch,
 def test_interrupted_observer_does_not_claim_success(caplog):
     import logging
     import pytest
-    with caplog.at_level(logging.INFO, logger=activity.__name__):
+    with caplog.at_level(logging.INFO, logger=activity._LOG.name):
         with pytest.raises(RuntimeError):
             with activity.observe_import_activity(("ah", "private-owner", "private-member")) as report:
                 report("receipts", 2, 10)
