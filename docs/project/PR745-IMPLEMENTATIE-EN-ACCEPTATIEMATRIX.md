@@ -282,3 +282,7 @@ TEST_LEVEL_PROVISIONAL: L. Historisch praktijkbewijs op 43c6d105 (460 bonnen, 41
 | V9 | Reguliere keten plus foto/handmatig/locatieplichtig na onboarding nog integraal bewijzen. |
 
 O2 behoudt de bestaande enige writer, replay, bron-/identiteitsautoriteiten en persoonlijke afrondingsroute. Geen schemawijziging, tweede queue, nieuwe API of wijziging aan bronbonnen. De test simuleert deterministisch de zichtbaarheid van een late bron tussen voorbereiding en replay; de ongewijzigde echte hoeveelheid-reviewproef blijft verplicht. De runtimewijziging blijft Draft; definitieve versiebump, versiesync, CI en exacte kandidaat-F7 volgen conform de bestaande gates. De restpunten zijn niet gesloten door deze registratie.
+
+### O10 — registratievoorbeeld huishoudnaam (PO-aanvulling)
+
+Feitelijk defect: RegisterPage initialiseert de echte veldwaarde als 'Mijn huishouden'. Voor nieuwe reguliere accounts is dit voortaan uitsluitend een neutraalgrijze placeholder op het lege verplichte veld. De centrale Input en bestaande submit-/trimvalidatie blijven leidend. De al bestaande profiel-/quick-startroute met opgeslagen huishoudnaam en de uitnodigingsroute blijven ongemoeid; geen wijziging aan backend of gebruikersdata. De bestaande registratiecontracttest en L4-01-browserproef controleren lege beginwaarde, eerste teken zonder voorbeeldtekst, leegmaken, verplicht veld en de daadwerkelijk opgeslagen naam. Canonieke styleguide aangepast. Implementatie gereed voor CI; praktijkacceptatie nog open. TEST_LEVEL_PROVISIONAL: L blijft voor de volledige PR gelden.

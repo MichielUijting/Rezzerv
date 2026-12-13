@@ -18,9 +18,17 @@ test('L4-01 one-screen registration -> Wat Inhuis defaults -> stores -> usable a
   await expect(page.getByTestId('register-page')).toBeVisible()
   await expect(page.getByTestId('register-quick-start-defaults')).toContainText('Wat Inhuis · Aantallen · Alleen')
   await expect(page.getByTestId('register-password-repeat')).toHaveCount(0)
-  await expect(page.getByTestId('register-household-name')).toHaveValue('Mijn huishouden')
+  const householdField = page.getByTestId('register-household-name')
+  await expect(householdField).toHaveValue('')
+  await expect(householdField).toHaveAttribute('placeholder', 'Mijn huishouden')
+  await householdField.pressSequentially('H')
+  await expect(householdField).toHaveValue('H')
+  await householdField.fill('')
+  await expect(householdField).toHaveValue('')
+  expect(await householdField.evaluate((field) => field.matches(':placeholder-shown'))).toBe(true)
+  expect(await householdField.evaluate((field) => field.validity.valueMissing)).toBe(true)
 
-  // The user enters only account credentials and optionally changes the household name.
+  // The user enters account credentials and a household name explicitly.
   // Inhuis does not navigate through separate onboarding forms or reload the document.
   await page.evaluate(() => { window.__l4RegistrationDocumentMarker = 'single-page-registration' })
   const followUpPosts = []
