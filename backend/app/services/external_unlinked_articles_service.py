@@ -193,6 +193,28 @@ def _central_link_keys(conn):
     return codes, labels
 
 
+def _pending_review_claims(conn):
+    """Expose staged claims for review, not as operational identity evidence."""
+    if not inspect(conn).has_table("external_article_product_links"):
+        return {}, set()
+    rows = conn.execute(text("""
+        SELECT l.id, l.retailer_code, l.receipt_text_normalized,
+               l.external_article_code, l.global_product_id, l.confirmed_by,
+               gp.name AS global_product_name, gp.primary_gtin
+        FROM external_article_product_links l
+        LEFT JOIN global_products gp ON gp.id = l.global_product_id
+        WHERE l.status = 'classification_pending'
+    """)).mappings()
+    exact, numbers = {}, set()
+    for row in rows:
+        key = _ed2_manual_barcode_identity(
+            row["retailer_code"], row["receipt_text_normalized"], row["external_article_code"])
+        exact.setdefault(key, []).append(dict(row))
+        if key[2]:
+            numbers.add((key[0], key[2]))
+    return exact, numbers
+
+
 def _requires_central_resolution(source, keys) -> bool:
     """Keep the authoritative resolver for any possible link or GTIN fallback."""
     if keys is None:
@@ -369,6 +391,7 @@ def list_all_external_articles(*, conn=None, source_rows=None, on_progress=None)
         saved_evidence = _saved_ed2_catalog_evidence(conn)
         family_evidence = _confirmed_barcode_free_family_lookup(conn)
         central_keys = _central_link_keys(conn)
+        pending_claims, pending_numbers = _pending_review_claims(conn)
         setup_done = perf_counter()
         removed_keys = _removed_ed2_keys(conn)
         source_iterator = _source_articles(conn) if source_rows is None else source_rows
@@ -430,6 +453,17 @@ def list_all_external_articles(*, conn=None, source_rows=None, on_progress=None)
                 pending_gtin = str((pending or {}).get("primary_gtin") or "")
                 article_code = pending_gtin if is_valid_gtin(pending_gtin) else ""
                 central_link = pending or {}
+            exact_key = _ed2_manual_barcode_identity(
+                source.get("retailer_code"), receipt_text, article_number)
+            raw_pending = pending_claims.get(exact_key, [])
+            # The operational resolver can omit incomplete or contradictory
+            # staged products. The explicit OFF review/unlink route must still
+            # see a uniquely stored pending relation for this exact source.
+            hidden_pending = status == "unlinked" and len(raw_pending) == 1
+            if hidden_pending:
+                central_link = {**raw_pending[0], "status": "classification_pending"}
+                status = "classification_pending"
+                # Raw staging data is not a validated barcode or match witness.
             evidence = saved_evidence.get(_ed2_manual_barcode_identity(
                 source.get("retailer_code"), receipt_text, article_number,
             ), {})
@@ -453,7 +487,10 @@ def list_all_external_articles(*, conn=None, source_rows=None, on_progress=None)
             # Preserve the product, GTIN and classification action, but never
             # offer the pending link as a confirmed receipt matching witness.
             pending_review = status == "classification_pending"
-            if pending_review:
+            hidden_number_claim = (identity_status == "not_identified"
+                                   and (exact_key[0], exact_key[2]) in pending_numbers)
+            pending_conflict_review = bool(raw_pending and not pending_review) or hidden_number_claim
+            if pending_review or pending_conflict_review:
                 identity_status = "review"
             identity_labels = {
                 "not_identified": "Nog identificeren",
@@ -495,16 +532,20 @@ def list_all_external_articles(*, conn=None, source_rows=None, on_progress=None)
                 "identity_status": identity_status,
                 "identity_status_label": identity_labels[identity_status],
                 "workqueue_review_reason": (
-                    "De Cataloguskoppeling wacht op classificatie; deze bonartikelidentiteit "
-                    "is nog niet definitief bevestigd voor Matchen."
-                    if pending_review else ""
+                    "Er bestaat een wachtende koppeling voor dit bonartikel of winkelartikelnummer. "
+                    "Controleer de bestaande registratie voordat je matcht."
+                    if hidden_pending or pending_conflict_review else (
+                        "De Cataloguskoppeling wacht op classificatie; deze bonartikelidentiteit "
+                        "is nog niet definitief bevestigd voor Matchen."
+                        if pending_review else ""
+                    )
                 ),
                 "identity_repairable": identity_status == "saved_only",
                 "identity_catalog_product_id": evidence.get("catalog_product_id")
                     or (family.get("product_id") if identity_status == "catalog_linked" else "") or "",
                 "is_generic_catalog_link": bool(projected.get("is_generic_catalog_link")),
                 "pending_global_product_id": str(central_link.get("global_product_id") or "")
-                if status == "classification_pending" and str(central_link.get("confirmed_by") or "")
+                if status == "classification_pending" and not hidden_pending and str(central_link.get("confirmed_by") or "")
                 in {"external_databases_off_pending_gpc", "external_databases_off_pending_gpc_brand_override"} else "",
                 # Alleen expliciete OFF-koppelingen mogen vanuit ED2 worden
                 # ontkoppeld. Een GTIN-fallback of generieke Cataloguskoppeling

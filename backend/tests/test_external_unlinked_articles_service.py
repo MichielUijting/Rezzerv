@@ -457,3 +457,33 @@ def test_staged_catalog_claim_is_reviewable_not_a_confirmed_receipt_witness(monk
         assert not row["automatic_match_review_reason"]
     assert next(row for row in rows if row["receipt_article_number"] == "00002")[
         "identity_status"] == "catalog_linked"
+
+
+def test_hidden_pending_claim_is_visible_for_review_not_matching(monkeypatch):
+    article_sources(monkeypatch, [("Voorbeeld alfa", "00001"),
+                                 ("Voorbeeld alf", "00001"),
+                                 ("Voorbeeld alfa", "00002")])
+    monkeypatch.setattr(service, "project_central_link_truth", lambda conn, row: row)
+    monkeypatch.setattr(service, "_pending_review_claims", lambda conn: (
+        {("lidl", "voorbeeld alf", "00001"): [{
+            "id": "staged-id", "global_product_id": "other-product",
+            "global_product_name": "Voorbeeld", "primary_gtin": "",
+            "confirmed_by": "external_databases_off_pending_gpc",
+        }]}, {("lidl", "00001")}))
+    monkeypatch.setattr(service, "_saved_ed2_catalog_evidence", lambda conn: {
+        ("lidl", "voorbeeld alfa", "00001"): {
+            "state": "catalog_linked", "catalog_product_id": "confirmed-product"}
+    })
+    rows = service.list_all_external_articles()["items"]
+    staged = next(row for row in rows if row["receipt_line_text"] == "Voorbeeld alf")
+    assert staged["identity_status"] == "review"
+    assert staged["link_status"] == "classification_pending"
+    assert staged["off_link_id"] == "staged-id"
+    assert not staged["pending_global_product_id"]
+    assert staged["workqueue_review_reason"]
+    assert not staged["automatic_match_review_reason"]
+    anchor = next(row for row in rows if row["receipt_article_number"] == "00001"
+                  and row["receipt_line_text"] == "Voorbeeld alfa")
+    assert anchor["identity_status"] == "catalog_linked"
+    other = next(row for row in rows if row["receipt_article_number"] == "00002")
+    assert other["identity_status"] == "not_identified"
