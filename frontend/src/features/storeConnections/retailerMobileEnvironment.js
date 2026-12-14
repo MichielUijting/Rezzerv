@@ -24,3 +24,9 @@ export function retailerBrowserHandoff(browserUrl, device, origin) {
     return null
   }
 }
+
+// A PWA or ordinary Android browser cannot execute the native retailer bridge.
+// This is UI routing only, never authorization or evidence of account ownership.
+export function needsAndroidNativeOnboardingChoice({ onboardingMode, device, native, browserChosen }) {
+  return Boolean(onboardingMode && device === 'android' && !native && !browserChosen)
+}

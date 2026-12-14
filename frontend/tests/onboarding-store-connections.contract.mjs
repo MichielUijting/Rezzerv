@@ -6,7 +6,7 @@ import {
   hasStoreOnboardingToResume,
   nextStoreForOnboarding, skipStoreForOnboarding, awaitPersonalHistoryCompletion, findResumablePersonalHistory, confirmStoreOnboardingOnce, AutoImportPausedError, awaitHistoricalStockConfirmation, isFinishedStoreResult, describeAhPartial, describeMeasuredImportActivity, describeStockConfirmation,
 } from '../src/features/onboarding/onboardingStoreConnections.js'
-import { detectMobileRetailerEnvironment } from '../src/features/storeConnections/retailerMobileEnvironment.js'
+import { detectMobileRetailerEnvironment, needsAndroidNativeOnboardingChoice } from '../src/features/storeConnections/retailerMobileEnvironment.js'
 
 function read(path) {
   return readFileSync(new URL(path, import.meta.url), 'utf8')
@@ -661,3 +661,19 @@ console.log('PERSONAL_ONBOARDING_DURABLE_CONFIRMATION_TRANSPORT_GREEN')
   assert.match(connections, /showPercent=\{onboardingMode\} testId=\{onboardingMode \? 'lidl-onboarding-progress'/)
 }
 console.log('PERSONAL_ONBOARDING_UNIFORM_STOCK_PROGRESS_GREEN')
+
+// Same gate for both household roles; only explicit browser consent or a
+// validated native bridge allows leaving the Android continuation prompt.
+const androidChoice = { onboardingMode: true, device: 'android', native: false, browserChosen: false }
+assert.equal(needsAndroidNativeOnboardingChoice(androidChoice), true)
+assert.equal(needsAndroidNativeOnboardingChoice({ ...androidChoice, native: true }), false)
+assert.equal(needsAndroidNativeOnboardingChoice({ ...androidChoice, browserChosen: true }), false)
+assert.equal(needsAndroidNativeOnboardingChoice({ ...androidChoice, onboardingMode: false }), false)
+assert.equal(needsAndroidNativeOnboardingChoice({ ...androidChoice, device: 'desktop' }), false)
+assert.equal(needsAndroidNativeOnboardingChoice({ ...androidChoice, device: 'iphone' }), false)
+assert.match(connections, /onboarding-native-android-required/)
+assert.match(connections, /onboarding-explicit-browser-choice/)
+assert.match(connections, /onClick=\{\(\) => setBrowserOnboardingChosen\(true\)\}/)
+assert.match(connections, /!needsNativeChoice && !personalImportWaiting/)
+assert.match(connections, /!nativeJumbo && !needsNativeChoice && \(activeProvider/)
+assert.match(connections, /nativeJumbo && nativeJumboShell\(\) && storeOnboarding\.auto_import_enabled !== false/)

@@ -105,3 +105,19 @@ Nieuwe reguliere registraties en quick-start van een nieuw huishouden seeden de 
 ## PR745: gedeeltelijke AH-ontvangst
 
 Een volledig geïnventariseerde persoonlijke AH-historie kan een afzonderlijk, server-side bewezen gedeeltelijk resultaat krijgen als minstens één bon ontvangen/bekend is en de overige afwijzingen uitsluitend toegestane inhoudelijke bronfouten zijn. De exacte persoonlijke credential blijft de bewijsautoriteit. Een gedeeltelijk resultaat bewijst niet dat alle bonnen geïmporteerd zijn. De finale historische voorraadcontrole blijft onverkort vereist; na geslaagde verwerking volgt automatische onboardingafronding met waarschuwing. De reguliere AH-achtergrondimport wacht tot persoonlijke onboarding is afgerond en herhaalt bij gedeeltelijk bewijs de volledige historie voor dezelfde credential. Andere leden en Jumbo/Lidl behouden hun eigen bestaande autoriteit. Nieuwe expliciete OAuth-login verwijdert het eerdere bewijs; cookies zijn geïsoleerd per poging.
+
+## PR745: Android-uitnodiging en hervatting van winkelonboarding
+
+Dezelfde persoonlijke winkelroute geldt voor beheerder en genodigd lid. De
+uitnodigingspagina onderscheidt de optionele webapp-installatie van de native
+Android-testapp. Android-onboarding zonder geldige native winkelbrug biedt bij
+Jumbo/Lidl eerst hervatting in de native app aan; de bestaande browserroute is
+alleen na een expliciete keuze beschikbaar. De opgeslagen persoonlijke keuze,
+AH-resultaten en ontvangen bonnen blijven intact. Bij normaal aanmelden in de
+native app controleert de bestaande hervatting eerst de persoonlijke runbewijzen
+en start daarna de volgende nog niet gestarte geselecteerde winkel automatisch
+als een eerder winkelresultaat is afgerond. Geen automatische retry van
+mislukte winkels en geen overdracht van tokens, cookies of accountcredentials.
+De bestaande desktop-, iOS- en reguliere winkelbeheer/browserfuncties blijven
+beschikbaar. Dit is geen geverifieerde Android App Link of automatische
+APK-installatie; de bestaande beveiligde startschermroute blijft leidend.
