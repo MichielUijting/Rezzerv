@@ -108,19 +108,28 @@ Een volledig geïnventariseerde persoonlijke AH-historie kan een afzonderlijk, s
 
 ## PR745: Android-uitnodiging en hervatting van winkelonboarding
 
-Dezelfde persoonlijke winkelroute geldt voor beheerder en genodigd lid. De
-uitnodigingspagina onderscheidt de optionele webapp-installatie van de native
-Android-testapp. Android-onboarding zonder geldige native winkelbrug biedt bij
-Jumbo/Lidl eerst hervatting in de native app aan; de bestaande browserroute is
-alleen na een expliciete keuze beschikbaar. De opgeslagen persoonlijke keuze,
-AH-resultaten en ontvangen bonnen blijven intact. Bij normaal aanmelden in de
-native app controleert de bestaande hervatting eerst de persoonlijke runbewijzen
-en start daarna de volgende nog niet gestarte geselecteerde winkel automatisch
-als een eerder winkelresultaat is afgerond. Geen automatische retry van
-mislukte winkels en geen overdracht van tokens, cookies of accountcredentials.
-De bestaande desktop-, iOS- en reguliere winkelbeheer/browserfuncties blijven
-beschikbaar. Dit is geen geverifieerde Android App Link of automatische
-APK-installatie; de bestaande beveiligde startschermroute blijft leidend.
+Dezelfde persoonlijke winkelroute geldt voor beheerder en genodigd lid, op
+Android, iOS en web/desktop. PO-besluit 14 december 2026: geen
+platformafhankelijke functionele processturing. De opgeslagen persoonlijke
+selectie, winkelresultaten, runbewijzen en canonieke volgende-winkelkeuze zijn
+leidend. Een gedeeltelijk AH-resultaat verhindert Jumbo/Lidl niet. De
+hervattingsroute controleert eerst de persoonlijke runbewijzen en kiest daarna
+de eerstvolgende nog niet gestarte geselecteerde winkel; de bestaande
+AH-credentialhervatting blijft intact. Geen automatische retry van mislukte
+winkels of nieuwe start bij gepauzeerde verwerking. De speciale Android-gate,
+browserkeuzeknop en providerselectie via een browser-handoffquery zijn
+verwijderd. Geen parallelle onboarding, dubbele statuslogica of oude
+alternatieve beslisroute behouden.
+
+Uitsluitend de technische winkeltransportadapter mag verschillen: een geldige
+native brug opent de gekozen winkel; zonder die brug wordt de bestaande
+browsertransportinstructie voor dezelfde winkel getoond. Browserbeperkingen
+kunnen een expliciete gebruikersactie vereisen; dit verandert geen
+onboardingstatus of volgorde. Geen overdracht van tokens, cookies of
+accountcredentials. De uitnodigingspagina kan nog installatiemogelijkheden
+tonen vóór de onboarding; geverifieerde Android App Links en automatische
+APK-installatie zijn niet bewezen. Praktijkbewijs voor beide gebruikersrollen
+en de toepasselijke clients blijft vereist.
 
 ### PR745: hervattingsreparatie na Android-praktijkproef
 

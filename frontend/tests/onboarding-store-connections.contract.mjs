@@ -4,9 +4,9 @@ import {
   shouldOfferStoreConnectionOnboarding,
   filterOnboardingReceiptStores,
   hasStoreOnboardingToResume,
-  nextStoreForOnboarding, skipStoreForOnboarding, awaitPersonalHistoryCompletion, findResumablePersonalHistory, confirmStoreOnboardingOnce, AutoImportPausedError, awaitHistoricalStockConfirmation, isFinishedStoreResult, describeAhPartial, describeMeasuredImportActivity, describeStockConfirmation,
+  nextStoreForOnboarding, nextStoreForAutomaticResume, skipStoreForOnboarding, awaitPersonalHistoryCompletion, findResumablePersonalHistory, confirmStoreOnboardingOnce, AutoImportPausedError, awaitHistoricalStockConfirmation, isFinishedStoreResult, describeAhPartial, describeMeasuredImportActivity, describeStockConfirmation,
 } from '../src/features/onboarding/onboardingStoreConnections.js'
-import { detectMobileRetailerEnvironment, needsAndroidNativeOnboardingChoice } from '../src/features/storeConnections/retailerMobileEnvironment.js'
+import { detectMobileRetailerEnvironment } from '../src/features/storeConnections/retailerMobileEnvironment.js'
 
 function read(path) {
   return readFileSync(new URL(path, import.meta.url), 'utf8')
@@ -662,21 +662,32 @@ console.log('PERSONAL_ONBOARDING_DURABLE_CONFIRMATION_TRANSPORT_GREEN')
 }
 console.log('PERSONAL_ONBOARDING_UNIFORM_STOCK_PROGRESS_GREEN')
 
-// Same gate for both household roles; only explicit browser consent or a
-// validated native bridge allows leaving the Android continuation prompt.
-const androidChoice = { onboardingMode: true, device: 'android', native: false, browserChosen: false }
-assert.equal(needsAndroidNativeOnboardingChoice(androidChoice), true)
-assert.equal(needsAndroidNativeOnboardingChoice({ ...androidChoice, native: true }), false)
-assert.equal(needsAndroidNativeOnboardingChoice({ ...androidChoice, browserChosen: true }), false)
-assert.equal(needsAndroidNativeOnboardingChoice({ ...androidChoice, onboardingMode: false }), false)
-assert.equal(needsAndroidNativeOnboardingChoice({ ...androidChoice, device: 'desktop' }), false)
-assert.equal(needsAndroidNativeOnboardingChoice({ ...androidChoice, device: 'iphone' }), false)
-assert.match(connections, /onboarding-native-android-required/)
-assert.match(connections, /onboarding-explicit-browser-choice/)
-assert.match(connections, /onClick=\{\(\) => setBrowserOnboardingChosen\(true\)\}/)
-assert.match(connections, /!needsNativeChoice && !personalImportWaiting/)
-assert.match(connections, /!nativeJumbo && !needsNativeChoice && \(activeProvider/)
-assert.match(connections, /nativeJumbo && nativeJumboShell\(\) && storeOnboarding\.auto_import_enabled !== false/)
+// The same persisted decision is authoritative on every client. Native
+// capabilities affect only the adapter, never whether a retailer may run.
+{
+  const state = {available: true, personal: true, pending: true,
+    selected: ['ah', 'jumbo', 'lidl'], results: {ah: 'partial'}}
+  for (const client of ['android-native', 'android-web', 'ios', 'desktop']) {
+    for (const role of ['administrator', 'member']) {
+      const current = {...state, client, role}
+      assert.equal(nextStoreForAutomaticResume(current), 'jumbo')
+      assert.equal(nextStoreForAutomaticResume({...current, results: {ah: 'partial', jumbo: 'success'}}), 'lidl')
+      assert.equal(nextStoreForAutomaticResume({...current, results: {ah: 'partial', jumbo: 'failed', lidl: 'success'}}), '')
+    }
+  }
+  assert.equal(nextStoreForAutomaticResume({...state, selected: ['lidl'], results: {}}), 'lidl')
+  assert.equal(nextStoreForAutomaticResume({...state, selected: [], results: {}}), '')
+  assert.equal(nextStoreForAutomaticResume({...state, results: {}}), '')
+  assert.equal(nextStoreForAutomaticResume({...state, auto_import_enabled: false}), '')
+  assert.equal(nextStoreForAutomaticResume({...state, pending: false}), '')
+  assert.equal(nextStoreForAutomaticResume({...state, available: false}), '')
+}
+assert.doesNotMatch(connections, /needsNativeChoice|needsAndroidNativeOnboardingChoice|browserOnboardingChosen|onboarding-native-android-required|onboarding-explicit-browser-choice|inhuis_setup/)
+const resumeDecision = connections.slice(connections.indexOf('const saved = await findResumablePersonalHistory(storeOnboarding,'), connections.indexOf('const { provider, progress, key } = saved', connections.indexOf('const saved = await findResumablePersonalHistory(storeOnboarding,')))
+assert.match(resumeDecision, /nextStoreForAutomaticResume\(storeOnboarding\)/)
+assert.match(resumeDecision, /launchConfirmedOnboardingStore\(storeOnboarding, null, next\)/)
+assert.doesNotMatch(resumeDecision, /nativeJumbo|mobileRetailer|retailerEnvironment/)
+assert.doesNotMatch(read('../src/features/storeConnections/retailerMobileEnvironment.js'), /needsAndroidNativeOnboardingChoice/)
 
 // Practice state: AH partially received, no Jumbo or Lidl run. Do not start
 // AH again or let a transient progress-read failure strand the next store.

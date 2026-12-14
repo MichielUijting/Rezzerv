@@ -306,6 +306,19 @@ export function nextStoreForOnboarding(selected, results = {}, previous = '', in
 }
 
 
+/** Resume a persisted selection through the existing retailer order.
+ * No user-agent, role or transport input: AH's existing confirmed-credential
+ * recovery is separate from opening an untouched Jumbo/Lidl session.
+ * The caller must first check the durable personal runs. Failed stores require
+ * an explicit retry and a paused import never opens another retailer.
+ */
+export function nextStoreForAutomaticResume(state) {
+  if (state?.available !== true || state.personal !== true || state.pending !== true ||
+      state.auto_import_enabled === false) return ''
+  const next = nextStoreForOnboarding(state.selected, state.results)
+  return ['jumbo', 'lidl'].includes(next) ? next : ''
+}
+
 /** Explicitly skip a store without recording a false connection or failure. */
 export function skipStoreForOnboarding(selected, provider) {
   return Array.isArray(selected) ? selected.filter(code => code !== provider) : []
