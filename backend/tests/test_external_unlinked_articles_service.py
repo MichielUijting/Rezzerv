@@ -480,6 +480,8 @@ def test_hidden_pending_claim_is_visible_for_review_not_matching(monkeypatch):
     assert staged["link_status"] == "classification_pending"
     assert staged["off_link_id"] == "staged-id"
     assert not staged["pending_global_product_id"]
+    assert not staged["catalog_product_id"]
+    assert not staged["identity_catalog_product_id"]
     assert staged["workqueue_review_reason"]
     assert not staged["automatic_match_review_reason"]
     anchor = next(row for row in rows if row["receipt_article_number"] == "00001"

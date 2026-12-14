@@ -508,7 +508,7 @@ def list_all_external_articles(*, conn=None, source_rows=None, on_progress=None)
                 "quantity_label": str(source.get("quantity_label") or ""),
                 # Only the server-resolved confirmed/staged/fallback identity is
                 # eligible for coordinated Catalogus soft-deletion.
-                "catalog_product_id": str(
+                "catalog_product_id": "" if hidden_pending else str(
                     central_link.get("global_product_id")
                     or projected.get("central_global_product_id") or ""
                 ),
