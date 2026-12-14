@@ -798,8 +798,15 @@ test('Superuser matcht een ongeïdentificeerd melkartikel via twee identieke tab
       link_status: 'linked' },
   ]
   const posts = []
+  let starts = 0
+  let finishes = 0
   await page.route('**/api/**', async (route) => {
     const url = new URL(route.request().url())
+    if (url.pathname === '/api/catalog/ed2/bonnamen-matchen/progress/start') starts += 1
+    if (url.pathname === '/api/catalog/ed2/manual-receipt-match/finish') {
+      finishes += 1
+      return route.fulfill({ json: { ok: true } })
+    }
     if (url.pathname === '/api/catalog/ed2/manual-receipt-match/confirm') {
       posts.push(route.request().postDataJSON())
       rows[0].identity_status = 'catalog_linked'
@@ -833,8 +840,13 @@ test('Superuser matcht een ongeïdentificeerd melkartikel via twee identieke tab
   await overlay.getByRole('button', { name: 'Match bevestigen' }).click()
   await expect.poll(() => posts.length).toBe(1)
   expect(posts[0]).toEqual({ source_receipt_item_id: 'receipt-table-line:unknown',
-    target_receipt_item_id: 'receipt-table-line:proven' })
+    target_receipt_item_id: 'receipt-table-line:proven', defer_recognition: true })
   await expect(left).not.toContainText('11943')
+  expect(starts).toBe(1)
+  expect(finishes).toBe(0)
+  await nav.getByRole('button', { name: 'Identificeren' }).click()
+  await expect.poll(() => finishes).toBe(1)
+  expect(starts).toBe(1)
 })
 
 
