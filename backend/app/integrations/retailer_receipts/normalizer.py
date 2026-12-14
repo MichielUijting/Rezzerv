@@ -509,6 +509,7 @@ def normalize_retailer_receipt(
             item['_inhuis_unresolved_weight_detail'] = True
     ah_missing_product_fields = 0
     ah_financial_conflicts = []
+    ah_nested_deposit_total = Decimal("0")
     if envelope.provider == "ah":
         for item in raw_lines:
             if _line_type(item) == "product" and (
@@ -536,6 +537,8 @@ def normalize_retailer_receipt(
                         continue
                     elif amount != 0:
                         components.append(amount)
+                if key == "deposit" and components and all(amount > 0 for amount in components):
+                    ah_nested_deposit_total = sum(components, Decimal("0"))
                 explicit = [item for item in raw_lines if _line_type(item) == kind]
                 if components and explicit:
                     amounts = [_decimal(_first(item, "line_total", "lineTotal", "totalPrice", "total", "amount", "finalPrice"))
@@ -716,7 +719,21 @@ def normalize_retailer_receipt(
         gross_matches = abs(product_total - applied_discount - grand_total) <= tolerance
         net_matches = abs(product_total - grand_total) <= tolerance
         if source_subtotal is not None:
-            gross_matches = gross_matches and abs(physical_total - source_subtotal) <= tolerance
+            # AH's structured gross subtotal can include separately reported
+            # positive product deposits. Admit that convention only when the
+            # retained product metadata and canonical deposit rows agree.
+            # The grand-total and discount checks remain independently required.
+            subtotal_matches = abs(physical_total - source_subtotal) <= tolerance
+            if ah_nested_deposit_total > 0 and not ah_financial_conflicts:
+                canonical_deposit_total = sum(
+                    (line.line_total for line in lines if line.line_type == "deposit"),
+                    Decimal("0"),
+                )
+                if canonical_deposit_total == ah_nested_deposit_total:
+                    subtotal_matches = subtotal_matches or (
+                        abs(physical_total + canonical_deposit_total - source_subtotal) <= tolerance
+                    )
+            gross_matches = gross_matches and subtotal_matches
             net_matches = net_matches and abs(physical_total + applied_discount - source_subtotal) <= tolerance
         elif applied_discount:
             net_matches = False

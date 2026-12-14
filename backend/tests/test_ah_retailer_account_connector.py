@@ -729,3 +729,49 @@ def test_ah_included_package_levy_is_not_a_second_charge():
     # Bad included metadata is still reviewable, not silently trusted.
     source.receipt["products"][0]["packageTax"] = {"name": "INCL.HEF.SUP", "amount": "unknown"}
     assert normalize_retailer_receipt(source, scan_id="synthetic", document_sha256="a"*64).quality.requires_review
+
+@pytest.mark.parametrize("subtotal, total, deposit, discount, explicit_deposit, refund, expected", [
+    ("12.30", "11.30", "0.30", "2.00", None, None, "approved"),
+    ("12.30", "13.30", "0.30", "0.00", None, None, "approved"),
+    ("12.00", "11.30", "0.30", "2.00", None, None, "approved"),
+    ("12.30", "11.30", "0.30", "2.00", "0.30", None, "approved"),
+    ("12.60", "11.30", "0.30", "2.00", None, None, "review_needed"),
+    ("12.30", "11.00", "0.30", "2.00", None, None, "review_needed"),
+    ("12.30", "11.30", None, "2.00", "0.30", None, "review_needed"),
+    ("12.30", "11.30", "0.60", "2.00", "0.30", None, "review_needed"),
+    ("12.30", "11.30", "0.30", "2.00", None, "5.00", "review_needed"),
+])
+def test_ah_structured_gross_subtotal_with_product_deposit(
+    subtotal, total, deposit, discount, explicit_deposit, refund, expected
+):
+    from decimal import Decimal
+    from app.integrations.retailer_receipts import RetailerReceiptEnvelope
+    from app.integrations.receipt_scanners.normalizer import canonical_to_receipt_parse_result
+    from app.receipt_ingestion.service_parts.receipt_result_helpers import determine_final_parse_status
+
+    product = {"name": "Synthetic product", "quantity": 2, "unitPrice": "6.00", "lineTotal": "12.00"}
+    if deposit is not None:
+        product["deposit"] = {"amount": deposit}
+    products = [product]
+    if explicit_deposit is not None:
+        products.append({"name": "Statiegeld", "lineType": "deposit", "lineTotal": explicit_deposit})
+    payload = {
+        "totalAmount": total, "total": {"amount": total},
+        "subtotalProducts": {"amount": {"amount": subtotal}},
+        "discountTotal": discount, "discounts": [{"amount": {"amount": discount}}],
+        "products": products, "stamps": {"amount": {"amount": "1.00"}},
+    }
+    if refund is not None:
+        payload["returnPayment"] = {"amount": {"amount": refund}}
+    source = RetailerReceiptEnvelope(provider="ah", external_receipt_id="synthetic-deposit-subtotal", receipt=payload)
+    from copy import deepcopy
+    original = deepcopy(source.receipt)
+    canonical = normalize_retailer_receipt(source, scan_id="synthetic", document_sha256="a"*64)
+    assert source.receipt == original
+    assert canonical.quality.requires_review == (expected == "review_needed")
+    parsed = canonical_to_receipt_parse_result(canonical)
+    assert determine_final_parse_status(parsed) == expected
+    assert [line.line_type for line in canonical.receipt.lines].count("product") == 1
+    assert sum(line.line_total for line in canonical.receipt.lines if line.line_type == "product") == Decimal("12.00")
+    assert [line.line_type for line in canonical.receipt.lines].count("deposit") == 1
+    assert canonical.receipt.totals.grand_total == Decimal(total)
