@@ -226,6 +226,14 @@ def test_explicit_same_sku_variant_preserves_existing_exact_anchor_and_rejects_c
                 id TEXT PRIMARY KEY, status TEXT NOT NULL, name TEXT, primary_gtin TEXT
             )
         """))
+        # The strict Catalogus resolver also queries GTIN identity evidence
+        # when checking a numbered source. Mirror the isolated schema used
+        # by test_catalog_identity_resolution_service; no production tables.
+        conn.execute(text("""
+            CREATE TEMP TABLE product_identities (
+                id TEXT, global_product_id TEXT, identity_type TEXT, identity_value TEXT
+            )
+        """))
         conn.execute(text("""
             CREATE TEMP TABLE ed2_receipt_family_links (
                 retailer_code TEXT NOT NULL, receipt_text_normalized TEXT NOT NULL,
