@@ -64,7 +64,8 @@ export function projectArticleWorkQueue(receiptItems, products, classificationTa
     const manualEligible = status === 'not_identified'
       && !hasClaim && Boolean(String(source.automatic_match_review_reason || '').trim())
     let type = 'identify'
-    let reason = 'Er is nog geen betrouwbaar bevestigd Catalogusproduct.'
+    let reason = String(source.same_sku_variant_review_reason || '').trim()
+      || 'Er is nog geen betrouwbaar bevestigd Catalogusproduct.'
     if (status === 'review' && source.workqueue_review_reason) {
       type = 'review'
       reason = String(source.workqueue_review_reason)

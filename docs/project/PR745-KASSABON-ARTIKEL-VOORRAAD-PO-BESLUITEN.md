@@ -242,3 +242,25 @@ De bestaande AH-route rapporteert gemeten volledige-lijsttelling en per-bon-afha
 ### DRIEL11 — AH-proxycookie-lifecycle (13 december 2026)
 
 De browserproef toont een Nginx 400 Request Header Or Cookie Too Large direct na AH-aanmelding. De actuele cookieomvang is niet gemeten; de eerdere implementatie liet aantoonbaar lange upstream-vervaltermijnen en per-flow cookienamen achter zonder volledige opruiming. Behoud de afzonderlijke per-flow namespace en persoonsgebonden credentialbinding. Alle nieuwe proxycookies hebben maximaal de resterende levensduur van de flow; kortere expiratie en deletie blijven leidend. Expireer uitsluitend gereserveerde AH-proxycookies: oude zichtbare cookies bij launch/proxy, de geregistreerde exacte cookiepaden (alleen naam/pad, geen waarde) bij succes/fout callback. Late upstreamresponses na consume mogen geen nieuwe proxycookies zetten. Geen verhoging van Nginx-headerlimieten, geen Clear-Site-Data, geen verwijdering van Inhuis-authenticatiecookies of databasegegevens. Legacy cookies met onbekende paden kunnen alleen bij een passend verzoek worden opgeruimd; een browser die vóór de app al door Nginx wordt geweigerd moet eenmalig een schone browsersessie gebruiken of uitsluitend de sitecookies wissen. Regressies bewaken herhaalde login, expiry, callbackcleanup en late response. Werkelijke AH-browserproef blijft noodzakelijk.
+
+
+## Aanvullend PO-besluit 14 december 2026 — bonnaamvarianten bij dezelfde winkelcode
+
+**TEST_LEVEL_PROVISIONAL: L** — artikelidentiteit, bestaande centrale matching en historische voorraadketen.
+
+Bij dezelfde winkel én hetzelfde bekende winkelartikelnummer mogen technisch opgeschoonde
+omschrijvingen met aantoonbare afkortings-, afkappings- of woordvolgordevarianten als
+kandidaten voor dezelfde artikelidentiteit worden behandeld. Dit is een aanvulling op 1B
+en 3B uitsluitend voor kandidaatbeoordeling, geen autonome identiteitsbeslissing.
+Betekenisdragende productkenmerken, aantallen, varianten en verpakkingsgrootten blijven
+beschermd. Een gelijke winkelcode is geen GTIN en bewijst nooit zelfstandig equivalentie.
+
+Gebruik de bestaande Artikelbeheer-Werkvoorraad en exact-tuple-bevestiging door een
+bevoegde actor. Een plausibele bonnaamvariant met eenduidig bevestigd Catalogusanker
+wordt zichtbaar in Matchen; zonder bewezen anker of bij conflicterende claims blijft
+Identificeren de aangewezen route. Geen globale vrije naamalias, nieuw product,
+automatische huishoudmerge of tweede matchingautoriteit. Na bevestiging hergebruiken
+nieuwe imports de bestaande exacte bronkoppeling. Historisch herstel gebruikt de
+bestaande gecontroleerde doublurereparatie, voorraadreplay en cadansberekening;
+oorspronkelijke bonnen, handmatige instellingen en latere gebruikersacties blijven
+beschermd. Alleen daadwerkelijk bewezen en veilig herstelbare gevallen muteren.

@@ -228,6 +228,113 @@ def confirmed_product_variant_review_reasons(rows):
             result[str(row.get("id") or "")] = reason
     return result
 
+
+def _same_sku_label_variant(left, right):
+    """Conservative presentation hint, NOT evidence of product equivalence.
+
+    Work on the technical labels with punctuation and meaningful quantities
+    preserved. Never remove a qualifier or a number. Only the position of
+    a standalone Bio qualifier, an explicit prefix abbreviation, or an
+    unfinished final word can produce this hint. The operator must confirm
+    the exact source tuple through the existing Catalogus authority.
+    """
+    if left == right:
+        return False
+    a, b = left.split(), right.split()
+    if len(a) != len(b):
+        return False
+    if (len(a) == 2 and a == list(reversed(b)) and "bio" in a
+            and all(word.isalpha() for word in a)):
+        return True
+    differences = [(i, x, y) for i, (x, y) in enumerate(zip(a, b)) if x != y]
+    if len(differences) != 1:
+        return False
+    i, x, y = differences[0]
+    short, long = sorted((x, y), key=len)
+    if short.endswith("."):
+        prefix = short[:-1]
+        return (len(prefix) >= 2 and prefix.isalpha()
+                and long.isalpha() and long.startswith(prefix)
+                and len(long) > len(prefix))
+    return (i == len(a) - 1 and len(short) >= 4
+            and short.isalpha() and long.isalpha()
+            and len(long) > len(short) and long.startswith(short))
+
+
+def same_sku_variant_review_reasons(rows):
+    """Read-only same-retailer/number review in the existing Artikelbeheer.
+
+    Return two independent sets of explanations. Only a plausible text
+    variation with an independently confirmed, unambiguous product anchor
+    can enter Matchen. All other unresolved variants remain in Identificeren.
+    No alias or identity is inferred, and automatic matching is unchanged.
+    """
+    from app.integrations.retailer_receipts.normalizer import normalized_receipt_identity_label
+
+    groups = {}
+    for row in rows:
+        key = _key(row.get("retailer_code"), row.get("receipt_line_text"),
+                   row.get("receipt_article_number"))
+        if not key or not key[2]:
+            continue
+        label = normalized_receipt_identity_label(key[0], row.get("receipt_line_text"))
+        if not label:
+            continue
+        # Preserve the actual store-number value, including leading zeroes.
+        number = str(row.get("receipt_article_number") or "").strip()
+        groups.setdefault((key[0], number), []).append((label, row))
+
+    matching, identifying = {}, {}
+    for (_retailer, _number), entries in groups.items():
+        labels = sorted({label for label, _ in entries})
+        if len(labels) < 2:
+            continue
+        anchors, disputed = {}, False
+        for label, row in entries:
+            state = row.get("identity_status")
+            explicit = str(row.get("identity_catalog_product_id") or "").strip()
+            central = str(row.get("catalog_product_id") or "").strip()
+            barcode_conflict = bool(row.get("manual_barcode") and row.get("article_code")
+                                    and row["manual_barcode"] != row["article_code"])
+            if state == "catalog_linked" and (explicit or central) and not (
+                    explicit and central and explicit != central or barcode_conflict):
+                anchors.setdefault(label, set()).add(explicit or central)
+            elif (state != "not_identified" or explicit or central
+                  or row.get("article_code") or row.get("manual_barcode")):
+                disputed = True
+        products = {pid for ids in anchors.values() for pid in ids}
+        for label, row in entries:
+            if row.get("identity_status") != "not_identified" or any(
+                    row.get(field) for field in ("article_code", "manual_barcode",
+                        "identity_catalog_product_id", "catalog_product_id")):
+                continue
+            row_id = str(row.get("id") or "")
+            if not row_id:
+                continue
+            # Bound expensive comparisons and text size; oversized groups stay
+            # visible as review, never assumed complete for a matching proposal.
+            if len(labels) > 50:
+                identifying[row_id] = (
+                    "Meerdere bonnamen bij hetzelfde winkelartikelnummer; "
+                    "beoordeel de bronartikelen afzonderlijk."
+                )
+                continue
+            variants = [other for other in labels if other != label]
+            plausible = [other for other in variants if _same_sku_label_variant(label, other)]
+            examples = "; ".join((plausible or variants)[:3])
+            if not disputed and len(products) == 1 and any(other in anchors for other in plausible):
+                matching[row_id] = (
+                    "Mogelijke bonnaamvariant bij hetzelfde winkelartikelnummer: "
+                    + examples + ". Bevestig alleen bij bewezen hetzelfde product en dezelfde verpakking."
+                )
+            else:
+                identifying[row_id] = (
+                    "Andere bonnaam bij hetzelfde winkelartikelnummer: "
+                    + examples + ". Controleer product en verpakking; geen automatische koppeling."
+                )
+    return matching, identifying
+
+
 def _candidate_plan(rows, aliases=None):
     """All unresolved shop+label+number tuples may reuse a unique proven ID.
 

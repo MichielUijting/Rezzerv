@@ -854,3 +854,56 @@ def test_unified_route_passes_zero_write_matching_snapshot(monkeypatch):
     result = api.auto_ed2_bonnamen_matchen()
     assert result["linked"] == 0
     assert result["matching_overview"] == overview
+
+
+def test_same_sku_variant_review_requires_explicit_catalog_confirmation():
+    entries = [
+        row("lidl", "Biologische wortel extr", "00071", "p1", "catalog_linked"),
+        row("lidl", "Biologische wortel extra", "00071"),
+        row("lidl", "Biologische wortel extra 500g", "00071"),
+        row("jumbo", "Biologische wortel extr", "00071"),
+        row("lidl", "Biologische wortel extra", "71"),
+    ]
+    match, identify = service.same_sku_variant_review_reasons(entries)
+    assert set(match) == {entries[1]["id"]}
+    assert set(identify) == {entries[2]["id"]}
+    assert "Bevestig alleen" in match[entries[1]["id"]]
+    assert "geen automatische koppeling" in identify[entries[2]["id"]]
+    # The independent exact-name policy may still match the Jumbo row; the
+    # new projection itself never puts a different label into the auto plan.
+    assert entries[1]["id"] not in {x["receipt_item_id"] for x in service._candidate_plan(entries)[0]}
+
+
+@pytest.mark.parametrize("left,right,expected", [
+    ("bio tomaat", "tomaat bio", True),
+    ("appel ex. zoet", "appel extra zoet", True),
+    ("groentemeng", "groentemengsel", True),
+    ("room", "room 30%", False),
+    ("kip blokjes", "kip blokjes bl", False),
+    ("volle melk", "halfvolle melk", False),
+    ("thee 20", "thee 200", False),
+    ("bio appel", "appel", False),
+])
+def test_same_sku_variant_lexical_hint_never_drops_qualifiers(left, right, expected):
+    assert service._same_sku_label_variant(left, right) is expected
+    assert service._same_sku_label_variant(right, left) is expected
+
+
+def test_same_sku_unconfirmed_or_disputed_variants_stay_in_identification():
+    entries = [row("lidl", "Groentemeng", "008"),
+               row("lidl", "Groentemengsel", "008")]
+    matching, identifying = service.same_sku_variant_review_reasons(entries)
+    assert not matching and set(identifying) == {r["id"] for r in entries}
+    entries += [row("lidl", "Groentemengsel", "008", "a", "catalog_linked"),
+                row("lidl", "Groentemeng bio", "008", "b", "catalog_linked")]
+    matching, identifying = service.same_sku_variant_review_reasons(entries)
+    assert not matching and entries[0]["id"] in identifying
+
+
+def test_same_sku_saved_claim_prevents_variant_suggestion():
+    entries = [row("lidl", "Groentemeng", "008"),
+               row("lidl", "Groentemengsel", "008", "a", "catalog_linked"),
+               row("lidl", "Groentemengsel bio", "008", status="saved_only",
+                   manual_barcode="8712345678906")]
+    matching, identifying = service.same_sku_variant_review_reasons(entries)
+    assert not matching and set(identifying) == {entries[0]["id"]}

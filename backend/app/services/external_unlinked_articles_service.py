@@ -511,11 +511,14 @@ def list_all_external_articles(*, conn=None, source_rows=None, on_progress=None)
     # A stable read-only explanation on each affected article. Keep the
     # normal overview path authoritative and avoid a second database scan.
     from app.services.proven_exact_receipt_name_service import (
-        confirmed_product_variant_review_reasons,
+        confirmed_product_variant_review_reasons, same_sku_variant_review_reasons,
     )
     review_reasons = confirmed_product_variant_review_reasons(items)
+    variant_matches, variant_identification = same_sku_variant_review_reasons(items)
     for item in items:
-        item["automatic_match_review_reason"] = review_reasons.get(str(item["id"]), "")
+        item_id = str(item["id"])
+        item["automatic_match_review_reason"] = review_reasons.get(item_id) or variant_matches.get(item_id, "")
+        item["same_sku_variant_review_reason"] = variant_identification.get(item_id, "")
 
     elapsed_ms = (perf_counter() - started) * 1000
     if elapsed_ms >= 250:

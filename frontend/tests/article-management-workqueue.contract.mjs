@@ -225,3 +225,19 @@ assert.equal(groupedReview.tasks.length, 1)
 assert.equal(groupedReview.counts.review, 1)
 assert.match(groupedReview.tasks[0].reason, /Technische bronvarianten/)
 assert.equal(groupedReview.tasks[0].sourceId, 'group-representative')
+
+
+// Same-SKU hints keep unknown identities in Identificeren. Only the server's
+// separately proven matching proposal enters the existing authorized workflow.
+const variants = projectArticleWorkQueue([
+  { id: 'variant-unknown', retailer_code: 'lidl', receipt_line_text: 'Groentemeng',
+    receipt_article_number: '008', identity_status: 'not_identified',
+    same_sku_variant_review_reason: 'Controleer product en verpakking.' },
+  { id: 'variant-anchor', retailer_code: 'lidl', receipt_line_text: 'Appel ex. zoet',
+    receipt_article_number: '009', identity_status: 'not_identified',
+    automatic_match_review_reason: 'Bevestig alleen bij hetzelfde product.' },
+], [], [], { canMatch: true })
+assert.equal(variants.tasks.find(t => t.sourceId === 'variant-unknown').type, 'identify')
+assert.equal(variants.tasks.find(t => t.sourceId === 'variant-unknown').reason,
+  'Controleer product en verpakking.')
+assert.equal(variants.tasks.find(t => t.sourceId === 'variant-anchor').type, 'matching')
