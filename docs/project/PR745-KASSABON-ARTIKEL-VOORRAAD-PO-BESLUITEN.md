@@ -281,3 +281,22 @@ worden niet gewijzigd.
 ### Generieke praktijkcorrectie — verborgen voorlopige bronkoppelingen
 
 **TEST_LEVEL_PROVISIONAL: L.** De werkvoorraad toont ook een nog opgeslagen voorlopige exacte bronkoppeling die de operationele Catalogusresolver afwijst. Deze blijft reviewbewijs, geen GTIN/identiteitsbewijs; een unieke expliciete OFF-stagingrelatie is via de bestaande bevoegde ontkoppelroute corrigeerbaar. Tegenstrijdigheden worden niet automatisch overschreven of verwijderd. Een onopgeloste bron met een wachtende winkelcodeclaim gaat naar beoordeling. Geen nieuwe writer of productgegevens in code.
+
+
+### PO-besluit 14 december 2026 — Bijna op zonder historische inhaalvraag
+
+**TEST_LEVEL_PROVISIONAL: L.** Behoud de bestaande bewezen aankoopkalender,
+laatste vervangingshoeveelheid, minimumgrens, veilige groepsprojectie en
+signalering. In het uitsluitend-historische, ongemuteerde baseline-pad is de
+geschatte resterende voorraad vandaag `max(0, baseline - dagverbruik ×
+verstreken dagen)`. Pas daarna wordt het verwachte verbruik binnen de effectieve
+toekomstige horizon afgetrokken. Een negatieve horizonhoeveelheid is uitsluitend
+toekomstige onvervulde behoefte, geen historische inhaalschuld en geen werkelijke
+negatieve voorraad. De historische en actuele voorraad blijven ongewijzigd.
+De bestaande `Te kopen`-berekening vult tot de streefvoorraad aan met die
+horizonhoeveelheid; een expliciete positieve verpakkingsstap blijft leidend,
+anders hele native koopeenheden (bij groepen de bewezen referentieverpakking).
+De huidige minimumvoorraadroute, bestaande live-volumeprognoses, identiteiten,
+hoeveelheidsconversies en instellingen blijven behouden. De afzonderlijke
+onafhankelijke audit volgt dezelfde functionele regel zonder de runtimeformule
+te importeren. Geen specifieke bon-, artikel- of huishoudgegevens in code.

@@ -234,3 +234,23 @@ def test_confirmed_synonym_group_predicts_using_combined_stock_without_writes():
 def test_prediction_term_uses_session_role_not_display_label(role, display_role, household_id, allowed):
     context = {"role": role, "display_role": display_role, "active_household_id": household_id}
     assert api.can_edit_household_prediction_days(context) is allowed
+
+
+@pytest.mark.parametrize("packaging, expected", [(None, 3), (0, 3), (0.25, 2.75), (2, 4)])
+def test_buy_advice_uses_whole_native_units_or_explicit_package_step(monkeypatch, packaging, expected):
+    monkeypatch.setattr(api, "get_household_product_inventory_rows", lambda *_: [{"quantity": 1}])
+    monkeypatch.setattr(api, "get_household_product_event_rows", lambda *_: [])
+    monkeypatch.setattr(api, "compute_household_product_prediction", lambda *args, **kwargs: {
+        "prediction_available": True, "prediction_triggered": True,
+        "predicted_quantity_at_horizon": -0.6,
+    })
+    result = api.evaluate_household_article_almost_out(
+        object(), "home-a", {"id": "article-a", "naam": "Testproduct",
+                             "min_stock": 0, "ideal_stock": 2},
+        household_settings={"shopping_days": 7, "prediction_enabled": True,
+                            "prediction_days": 7, "policy_mode": "advisory"},
+        article_settings_map={"packaging_quantity": packaging},
+    )
+    assert result["trigger_type"] == "predicted"
+    assert result["amount_to_buy"] == expected
+    assert result["current_quantity"] == 1

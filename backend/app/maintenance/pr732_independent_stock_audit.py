@@ -205,7 +205,10 @@ def independent_baseline_replacement_forecast(
             return None
         elapsed = Decimal((now - latest).days)
         daily = latest_quantity / interval
-        horizon_stock = stock - daily * (elapsed + horizon)
+        # Independently bound past estimated consumption by available stock.
+        # A negative horizon result represents only prospective unmet demand.
+        remaining_today = max(Decimal(0), stock - daily * elapsed)
+        horizon_stock = remaining_today - daily * horizon
         return {
             "status": "CONDITIONAL_ORIGINAL_PURCHASE_FORECAST_NOT_UI_VERIFIED",
             "predicted_quantity_at_horizon": str(round(horizon_stock, 3)),

@@ -324,6 +324,10 @@ def test_independent_bijna_op_baseline_forecast_is_conditional_not_ui_proof():
     assert forecast(purchase_days, **{**args, "minimum_stock": None}) is None
     assert forecast(purchase_days, **{**args, "today": date(2025, 12, 31)}) is None
     assert forecast(purchase_days[:1], **args) is None
+    # Even long-expired opening stock can generate only future unmet demand.
+    overdue = forecast(purchase_days, **{**args, "today": date(2027, 1, 11)})
+    assert overdue["predicted_quantity_at_horizon"] == "-2.400"
+    assert overdue["low_stock_at_horizon"] is True
 
 
 def test_independent_multipack_count_is_not_inner_count_or_mass():

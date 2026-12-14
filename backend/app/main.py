@@ -4549,7 +4549,10 @@ def evaluate_household_article_almost_out(conn, household_id: str, article_row: 
     if trigger_type == 'predicted' and prediction_payload is not None:
         target_stock = float(prediction_payload['predicted_quantity_at_horizon'])
     amount_to_buy = max(fallback_ideal_stock - target_stock, 0.0)
-    package_step = 1 if group_projection else packaging_quantity
+    # Stock is counted in native purchase units (or proven group reference
+    # packages). Honor an explicitly configured positive package step; when
+    # absent, advise whole purchase units instead of fractional packages.
+    package_step = 1 if group_projection or packaging_quantity is None or packaging_quantity <= 0 else packaging_quantity
     amount_to_buy = round_up_quantity_to_packaging(amount_to_buy, package_step)
     if include_item and amount_to_buy <= 0:
         # A signal at a minimum equal to the ideal still requires at least

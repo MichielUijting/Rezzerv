@@ -246,7 +246,11 @@ def prediction_from_untouched_historical_baseline(
     rate = last_replacement / interval
     elapsed = (today - last).days
     remaining = max((stock - minimum) / rate - elapsed, 0.0)
-    predicted = stock - rate * (elapsed + horizon)
+    # Historical consumption can exhaust opening stock, never create a debt
+    # to buy back today. Only demand inside the future horizon may make the
+    # projected quantity negative (an unmet future need, not actual stock).
+    estimated_today = max(stock - rate * elapsed, 0.0)
+    predicted = estimated_today - rate * horizon
     if not all(math.isfinite(value) for value in (remaining, predicted)):
         return None
     try:

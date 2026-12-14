@@ -210,7 +210,24 @@ def test_historical_only_opening_stock_forecasts_with_proven_replacement_mode():
     assert result["prediction_basis"] == "confirmed_historical_replacement_and_untouched_opening_stock"
     assert result["purchase_event_count"] == 2
     assert result["observed_historical_last_purchase_quantity"] == 2
-    assert result["predicted_quantity_at_horizon"] == pytest.approx(-1.6)
+    assert result["predicted_quantity_at_horizon"] == pytest.approx(-1.4)
+
+
+@pytest.mark.parametrize("elapsed, expected, triggered", [(0, 0.6, False), (4, -0.2, True), (10, -1.4, True), (600, -1.4, True)])
+def test_past_historical_consumption_cannot_accumulate_purchase_debt(elapsed, expected, triggered):
+    from datetime import timedelta
+    last = date(2025, 1, 1)
+    known = cadence(("article-a",), interval=10, count=2, last=last)
+    baseline = [{"article_id": "article-a", "event_type": "baseline",
+                 "source": "historical_auto_stock", "quantity": 2}]
+    result = prediction_from_untouched_historical_baseline(
+        known, baseline, 7, current_quantity=2, minimum_stock=0,
+        member_article_ids=["article-a"], replacement_policy_proven=True,
+        now=last + timedelta(days=elapsed),
+    )
+    assert result["predicted_quantity_at_horizon"] == pytest.approx(expected)
+    assert result["prediction_triggered"] is triggered
+    assert result["observed_historical_last_purchase_quantity"] == 2
 
 
 def test_historical_only_fails_closed_on_stock_movement_or_policy_change():
