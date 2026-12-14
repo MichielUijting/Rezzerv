@@ -300,13 +300,15 @@ def same_sku_variant_review_reasons(rows):
                     explicit and central and explicit != central or barcode_conflict):
                 anchors.setdefault(label, set()).add(explicit or central)
             elif (state != "not_identified" or explicit or central
-                  or row.get("article_code") or row.get("manual_barcode")):
+                  or row.get("article_code") or row.get("manual_barcode")
+                  or row.get("pending_global_product_id")):
                 disputed = True
         products = {pid for ids in anchors.values() for pid in ids}
         for label, row in entries:
             if row.get("identity_status") != "not_identified" or any(
                     row.get(field) for field in ("article_code", "manual_barcode",
-                        "identity_catalog_product_id", "catalog_product_id")):
+                        "identity_catalog_product_id", "catalog_product_id",
+                        "pending_global_product_id")):
                 continue
             row_id = str(row.get("id") or "")
             if not row_id:
@@ -702,9 +704,11 @@ def manually_match_confirmed_receipt(
                 == str(target.get("receipt_article_number") or "").strip()):
         from app.integrations.retailer_receipts.normalizer import normalized_receipt_identity_label
         variant_matches, _ = same_sku_variant_review_reasons(rows)
-        if str(source["id"]) in variant_matches and _same_sku_label_variant(
+        if _same_sku_label_variant(
                 normalized_receipt_identity_label(source_key[0], source["receipt_line_text"]),
                 normalized_receipt_identity_label(target_key[0], target["receipt_line_text"])):
+            if str(source["id"]) not in variant_matches:
+                raise ValueError("De variant of het Catalogusbewijs is gewijzigd. Beoordeel opnieuw.")
             variant_options = {"confirmed_variant_target": target_key}
 
     witness = {

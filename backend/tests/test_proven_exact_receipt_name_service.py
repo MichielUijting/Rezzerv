@@ -932,7 +932,8 @@ def test_manual_same_sku_variant_only_passes_selected_target_to_existing_writer(
     # A disputed same-number claim cancels the scoped exception, even when
     # the operator previously saw a plausible variant on the screen.
     rows.append(row("lidl", "Appel andere soort", "0005", "other", "catalog_linked"))
-    service.manually_match_confirmed_receipt(
-        FakeConn(), source_receipt_item_id=source["id"],
-        target_receipt_item_id=target["id"], actor_id="frontteam")
-    assert "confirmed_variant_target" not in writes[1]
+    with pytest.raises(ValueError, match="Catalogusbewijs is gewijzigd"):
+        service.manually_match_confirmed_receipt(
+            FakeConn(), source_receipt_item_id=source["id"],
+            target_receipt_item_id=target["id"], actor_id="frontteam")
+    assert len(writes) == 1
