@@ -18,7 +18,11 @@ _ALLOWED = frozenset({
 })
 # Supplemental evidence overlaps the primary failure counts; never count it as
 # a second failed receipt or persist a raw provider payload.
-_SOURCE_DIAGNOSTIC_CODES = frozenset({
+_PDF_TOTAL_EVIDENCE_CODES = frozenset({
+    "ah_pdf_api_total_missing", "ah_pdf_api_totals_conflict",
+    "ah_pdf_detail_total_missing", "ah_pdf_original_total_unproven",
+})
+_SOURCE_DIAGNOSTIC_CODES = _PDF_TOTAL_EVIDENCE_CODES | frozenset({
     "basic_query_has_products", "basic_query_no_products", "basic_query_unavailable",
     "basic_query_identity_conflict", "missing_products_pdf_available", "missing_products_pdf_unavailable",
     "ah_pdf_fallback_review_required",
@@ -65,6 +69,9 @@ def _reasons(result, failure):
         code = item.get("reason_code") if isinstance(item, dict) else None
         code = code if isinstance(code, str) and code in _ALLOWED else "other_import_failure"
         codes[code] = codes.get(code, 0) + 1
+        evidence = item.get("pdf_total_evidence") if isinstance(item, dict) else None
+        if code == "ah_pdf_total_conflict" and isinstance(evidence, str) and evidence in _PDF_TOTAL_EVIDENCE_CODES:
+            codes[evidence] = codes.get(evidence, 0) + 1
         diagnostic = item.get("structure_diagnostic") if isinstance(item, dict) else None
         if code in {
             "missing_article_lines", "ah_pdf_unavailable", "ah_pdf_storage_failed",

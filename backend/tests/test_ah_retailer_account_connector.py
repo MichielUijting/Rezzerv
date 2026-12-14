@@ -380,11 +380,23 @@ def test_ah_return_payment_is_retained_and_requires_review_without_stock_line():
     }
     envelope = RetailerReceiptEnvelope(provider="ah", external_receipt_id="synthetic-return", receipt=payload)
     canonical = normalize_retailer_receipt(envelope, scan_id="synthetic", document_sha256="c"*64)
-    assert [line.line_type for line in canonical.receipt.lines] == ["product"]
+    from app.receipt_ingestion.receipt_line_semantics import derive_receipt_line_semantics
+    assert [line.line_type for line in canonical.receipt.lines] == ["product", "payment"]
+    assert canonical.receipt.lines[1].line_total == Decimal("2")
+    assert canonical.receipt.lines[1].quantity is None
+    assert canonical.receipt.lines[1].unit_price is None
     assert canonical.receipt.totals.grand_total == Decimal("10")
     assert envelope.receipt["returnPayment"]["amount"]["amount"] == 2
+    assert derive_receipt_line_semantics(canonical_to_receipt_parse_result(canonical).lines[1]) == {
+        "line_role": "financial", "inventory_eligible": False,
+    }
     assert any(w["code"] == "AH_RETURN_PAYMENT_REVIEW_REQUIRED" for w in canonical.receipt.warnings)
     assert determine_final_parse_status(canonical_to_receipt_parse_result(canonical)) == "review_needed"
+    payload["products"].append({"name": "Retourbetaling", "lineType": "payment", "lineTotal": "2"})
+    canonical = normalize_retailer_receipt(envelope, scan_id="synthetic", document_sha256="c"*64)
+    assert [line.line_type for line in canonical.receipt.lines].count("payment") == 1
+    assert determine_final_parse_status(canonical_to_receipt_parse_result(canonical)) == "review_needed"
+    payload["products"].pop()
     for value in (None, {"method": "PIN", "amount": {"amount": 0}}):
         envelope.receipt["returnPayment"] = value
         canonical = normalize_retailer_receipt(envelope, scan_id="synthetic", document_sha256="c"*64)

@@ -145,3 +145,36 @@ def test_fallback_reparse_rejects_missing_or_tampered_pdf_and_manual_edits(recov
     doc.write_bytes(PDF + b"\nmodified")
     with pytest.raises(ValueError, match="bronbewijs is gewijzigd"):
         _assert_safe_original_ah_pdf_reparse(engine, tmp_path, record, source)
+
+@pytest.mark.parametrize("pdf_text,detail_total,expected_code", [
+    ("Albert Heijn\nTOTAAL 2,00", {"amount": 2}, None),
+    ("Albert Heijn\nTOTAAL 2,00\nTE BETALEN 3,00", {"amount": 2}, "ah_pdf_original_total_unproven"),
+    ("Albert Heijn\nTOTAAL 3,00", {"amount": 2}, "ah_pdf_original_total_unproven"),
+    ("Albert Heijn\nTOTAAL 2,00 3,00", {"amount": 2}, "ah_pdf_original_total_unproven"),
+    ("Albert Heijn\nTOTAA 2,00", {"amount": 2}, "ah_pdf_original_total_unproven"),
+    ("Albert Heijn\nTOTAAL 2,00", None, "ah_pdf_detail_total_missing"),
+    ("Albert Heijn\nTOTAAL 2,00", {"amount": 3}, "ah_pdf_api_totals_conflict"),
+    ("Albert Heijn\nTOTAAL 2,00", {"amount": "invalid"}, "ah_pdf_api_totals_conflict"),
+])
+def test_pdf_header_recovery_requires_unambiguous_original_total_and_both_api_totals(
+    monkeypatch, pdf_text, detail_total, expected_code
+):
+    monkeypatch.setattr(recovery, "_extract_pdf_text", lambda *_: pdf_text)
+    monkeypatch.setattr(recovery, "parse_receipt_content", lambda *_: parsed(total_amount=3))
+    source = envelope()
+    source.receipt["total"] = detail_total
+    summary = SimpleNamespace(receipt_id="test-id", date_time="2026-01-02T10:00:00", total_amount=2)
+    if expected_code is not None:
+        with pytest.raises(recovery.AHPdfTotalConflict) as exc:
+            recovery.prepare_authenticated_ah_pdf_fallback(source, summary)
+        assert exc.value.evidence_code == expected_code
+        return
+    recovered = recovery.prepare_authenticated_ah_pdf_fallback(source, summary)
+    assert source.receipt["products"] == []
+    assert "_ah_pdf_fallback_lines" not in source.receipt
+    assert recovered.receipt["totalAmount"] == 2
+    stripped, doc = _sanitize_envelope_and_snapshot(recovered, trusted_ah_pdf_fallback=True)
+    assert doc == PDF
+    canonical = normalize_retailer_receipt(stripped, scan_id="test", document_sha256="a"*64)
+    assert canonical.quality.requires_review
+    assert canonical_to_receipt_parse_result(canonical).parser_diagnostics["ah_pdf_fallback_review"] is True

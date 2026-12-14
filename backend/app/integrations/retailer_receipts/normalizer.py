@@ -549,6 +549,14 @@ def normalize_retailer_receipt(
                 elif components:
                     raw_lines.extend({"name": label, "lineType": kind, "lineTotal": amount}
                                      for amount in components)
+        # A structured refund is a settlement observation, not an additive
+        # charge or purchased stamp. Retain the reported amount separately,
+        # without inventing a quantity or duplicating existing payment rows.
+        refund_amount = _decimal(_mapping(payload.get("returnPayment")).get("amount"))
+        if (not pdf_fallback and refund_amount is not None and refund_amount != 0
+                and not any(_line_type(item) == "payment" for item in raw_lines)):
+            raw_lines.append({"name": "Retourbetaling", "lineType": "payment",
+                              "lineTotal": refund_amount})
         stamps = _mapping(payload.get("stamps"))
         stamp_amount = _decimal(stamps.get("amount"))
         explicit_stamps = [item for item in raw_lines if _line_type(item) == "loyalty"]

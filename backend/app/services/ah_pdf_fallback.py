@@ -13,6 +13,7 @@ from typing import Any
 from app.integrations.retailer_receipts import RetailerReceiptEnvelope
 from app.integrations.receipt_scanners.adapters.rezzerv_legacy import _canonical_line_type_from_legacy
 from app.receipt_ingestion.service_parts.text_extraction import _extract_pdf_text
+from app.receipt_ingestion.profiles.ah.totals import AMOUNT_RE, extract_ah_total_amount
 from app.services.receipt_service import parse_receipt_content
 from app.services.retailer_receipt_import_service import _decode_source_pdf_data_url
 
@@ -43,6 +44,38 @@ def _date(value: Any) -> date | None:
         return None
 
 
+class AHPdfTotalConflict(ValueError):
+    """Fixed diagnostic category; never carry source text or monetary values."""
+
+    def __init__(self, evidence_code: str):
+        super().__init__("Bontotaal van AH-PDF en API komt niet overeen")
+        self.evidence_code = evidence_code
+
+
+def _explicit_pdf_total_matches(pdf_text: str, expected: Decimal, store_name: str) -> bool:
+    # Reuse the existing AH total authority. Do not choose an alternative
+    # candidate merely because it matches the API: every observed candidate
+    # must agree and at least one must have an exact (not fuzzy) anchor.
+    observed = extract_ah_total_amount(pdf_text.splitlines(), store_name=store_name)
+    if not observed.explicit_total_found or not observed.candidates:
+        return False
+    exact_anchor = False
+    for candidate in observed.candidates:
+        amount = _amount(candidate.get("amount"))
+        if amount is None or abs(amount - expected) > Decimal("0.01"):
+            return False
+        label = " ".join(AMOUNT_RE.sub("", candidate["raw_line"]).strip(" .:-\t|").upper().split())
+        if label == candidate["anchor"]:
+            exact_anchor = True
+    # Ambiguous multi-amount total lines cannot be used to recover a total.
+    for rejected in observed.rejected:
+        if rejected.get("reason") == "multiple_amounts":
+            raw = str(rejected.get("raw_line") or "").upper()
+            if "TOTAAL" in raw or "TE BETALEN" in raw:
+                return False
+    return exact_anchor
+
+
 def prepare_authenticated_ah_pdf_fallback(envelope: RetailerReceiptEnvelope, summary: Any) -> RetailerReceiptEnvelope:
     """Recover missing AH API rows with the same authenticated PDF.
 
@@ -58,7 +91,8 @@ def prepare_authenticated_ah_pdf_fallback(envelope: RetailerReceiptEnvelope, sum
     pdf = _decode_source_pdf_data_url(envelope.receipt.get("_sourcePdfDataUrl"))
     if pdf is None:
         raise ValueError("Originele AH-PDF ontbreekt voor controle")
-    if not _extract_pdf_text(pdf).strip():
+    pdf_text = _extract_pdf_text(pdf)
+    if not pdf_text.strip():
         raise ValueError("Originele AH-PDF bevat geen verifieerbare tekstlaag")
 
     parsed = parse_receipt_content(pdf, "originele-ah-bon.pdf", "application/pdf")
@@ -79,10 +113,20 @@ def prepare_authenticated_ah_pdf_fallback(envelope: RetailerReceiptEnvelope, sum
     pdf_total = _amount(parsed.total_amount)
     api_total = _amount(envelope.receipt.get("totalAmount"))
     detail_total = _amount(envelope.receipt.get("total"))
-    if (expected_total is None or pdf_total is None or api_total is None
-            or any(abs(amount - expected_total) > Decimal("0.01")
-                   for amount in (pdf_total, api_total, detail_total) if amount is not None)):
-        raise ValueError("Bontotaal van AH-PDF en API komt niet overeen")
+    if expected_total is None or api_total is None:
+        raise AHPdfTotalConflict("ah_pdf_api_total_missing")
+    if (abs(api_total - expected_total) > Decimal("0.01")
+            or (detail_total is not None and abs(detail_total - expected_total) > Decimal("0.01"))
+            or (envelope.receipt.get("total") is not None and detail_total is None)):
+        raise AHPdfTotalConflict("ah_pdf_api_totals_conflict")
+    if pdf_total is None or abs(pdf_total - expected_total) > Decimal("0.01"):
+        # A parsed header can be wrong even when the original document has
+        # one unambiguous explicit total. Recovery is review-only and uses
+        # both independent AH header observations, never a line-sum guess.
+        if detail_total is None:
+            raise AHPdfTotalConflict("ah_pdf_detail_total_missing")
+        if not _explicit_pdf_total_matches(pdf_text, expected_total, parsed.store_name):
+            raise AHPdfTotalConflict("ah_pdf_original_total_unproven")
 
     lines = []
     physical_lines = 0

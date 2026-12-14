@@ -264,3 +264,22 @@ def test_base64_pdf_transport_reasons_are_retained_without_raw_response():
         assert codes["pdf_retrieval_" + code] == 1
         assert codes["backfill_pdf_retrieval_" + code] == 1
     assert not any("private-response" in code for code in codes)
+
+def test_pdf_total_evidence_is_allowlisted_and_not_counted_as_an_extra_failure():
+    db = FakeDB()
+    save_ah_outcome(FakeEngine(db), "house-a", "user-a", result={
+        "receipts_new": 3, "receipts_processed": 0, "receipts_failed": 3,
+        "errors": [
+            {"reason_code": "ah_pdf_total_conflict", "pdf_total_evidence": "ah_pdf_api_totals_conflict"},
+            {"reason_code": "ah_pdf_total_conflict", "pdf_total_evidence": "ah_pdf_original_total_unproven"},
+            {"reason_code": "ah_pdf_total_conflict", "pdf_total_evidence": "private source amount"},
+        ],
+    })
+    values = db.calls[0][1]
+    assert "private source amount" not in repr(values)
+    db.row = {**values, "checked_at": datetime(2026, 12, 8, tzinfo=timezone.utc)}
+    outcome = read_ah_outcome(db, "house-a", "user-a")
+    assert outcome["reasons"] == [{"code": "ah_pdf_total_conflict", "count": 3}]
+    assert {item["code"]: item["count"] for item in outcome["source_diagnostics"]} == {
+        "ah_pdf_api_totals_conflict": 1, "ah_pdf_original_total_unproven": 1,
+    }
