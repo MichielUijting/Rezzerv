@@ -437,7 +437,7 @@ def list_all_external_articles(*, conn=None, source_rows=None, on_progress=None)
                 source.get("retailer_code"), receipt_text, article_number,
             ), {})
             identity_status = evidence.get("state") or (
-                "catalog_linked" if status in ("linked", "classification_pending")
+                "catalog_linked" if status == "linked"
                 and central_link.get("global_product_id") else "not_identified"
             )
             if family:
@@ -446,8 +446,15 @@ def list_all_external_articles(*, conn=None, source_rows=None, on_progress=None)
                     identity_status = "review"
                 elif identity_status == "not_identified":
                     identity_status = "catalog_linked"
-            if identity_status == "saved_only" and status != "unlinked":
+            if identity_status == "saved_only" and status == "linked":
                 identity_status = "catalog_linked"
+            # A staged central link can be projected to other receipt labels
+            # sharing a store number. It is not exact receipt confirmation.
+            # Preserve the product, GTIN and classification action, but never
+            # offer the pending link as a confirmed receipt matching witness.
+            pending_review = status == "classification_pending"
+            if pending_review:
+                identity_status = "review"
             identity_labels = {
                 "not_identified": "Nog identificeren",
                 "saved_only": "Barcode bewaard - Catalogus herstellen",
@@ -487,6 +494,11 @@ def list_all_external_articles(*, conn=None, source_rows=None, on_progress=None)
                 "link_status": status,
                 "identity_status": identity_status,
                 "identity_status_label": identity_labels[identity_status],
+                "workqueue_review_reason": (
+                    "De Cataloguskoppeling wacht op classificatie; deze bonartikelidentiteit "
+                    "is nog niet definitief bevestigd voor Matchen."
+                    if pending_review else ""
+                ),
                 "identity_repairable": identity_status == "saved_only",
                 "identity_catalog_product_id": evidence.get("catalog_product_id")
                     or (family.get("product_id") if identity_status == "catalog_linked" else "") or "",

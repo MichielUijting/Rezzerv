@@ -425,3 +425,35 @@ def test_saved_barcode_reader_is_read_only_and_flags_invalid_codes(monkeypatch):
     assert states[("jumbo", "courgette groen", "0082346")]["state"] == "review"
     assert len(seen) == 1
 
+
+
+def test_staged_catalog_claim_is_reviewable_not_a_confirmed_receipt_witness(monkeypatch):
+    article_sources(monkeypatch, [("Voorbeeld alfa", "00001"),
+                                 ("Voorbeeld alf", "00001"),
+                                 ("Voorbeeld beta", "00002")])
+    def projection(conn, source):
+        pending = source["external_article_code"] == "00001"
+        return {
+            **source, "central_link_active": True,
+            "linked_gtin": "8712345678906",
+            "central_external_article_product_link": {
+                "id": "synthetic-link", "global_product_id": "synthetic-product",
+                "status": "classification_pending" if pending else "confirmed",
+                "confirmed_by": ("external_databases_off_pending_gpc" if pending
+                                 else "synthetic-reviewer"),
+            },
+        }
+    monkeypatch.setattr(service, "project_central_link_truth", projection)
+    rows = service.list_all_external_articles()["items"]
+    staged = [row for row in rows if row["receipt_article_number"] == "00001"]
+    assert len(staged) == 2
+    for row in staged:
+        assert row["identity_status"] == "review"
+        assert row["link_status"] == "classification_pending"
+        assert row["pending_global_product_id"] == "synthetic-product"
+        assert row["off_link_id"] == "synthetic-link"
+        assert row["article_code"] == "8712345678906"
+        assert row["workqueue_review_reason"]
+        assert not row["automatic_match_review_reason"]
+    assert next(row for row in rows if row["receipt_article_number"] == "00002")[
+        "identity_status"] == "catalog_linked"

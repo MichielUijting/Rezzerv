@@ -884,13 +884,19 @@ def confirm_ed2_manual_receipt_match(payload: Ed2ManualReceiptMatchRequest):
     actor = _require_authorized_bonnaam_actor()
     with engine.begin() as conn:
         try:
-            return manually_match_confirmed_receipt(
+            result = manually_match_confirmed_receipt(
                 conn, source_receipt_item_id=payload.source_receipt_item_id,
                 target_receipt_item_id=payload.target_receipt_item_id,
                 actor_id=actor.user_id,
             )
         except ValueError as error:
             raise HTTPException(status_code=409, detail=str(error)) from error
+    # The committed exact tuple is new evidence for the existing historical
+    # stock/cadence worker. Do not repair a household inside this platform API.
+    if result.get("linked", 0):
+        from app.services.article_recognition_background_worker import signal_receipt_committed
+        signal_receipt_committed()
+    return result
 
 
 @router.post("/ed2/bonnamen-matchen/auto")

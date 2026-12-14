@@ -92,6 +92,12 @@ def _matching_name(retailer, receipt_name):
     return " ".join(words)
 
 
+def _has_pending_catalog_claim(row):
+    """Staged classification is not an independently confirmed match witness."""
+    return (row.get("link_status") == "classification_pending"
+            or bool(row.get("pending_global_product_id")))
+
+
 def _confirmed_catalog_barcode(row):
     """One verified barcode for this receipt identity, never inferred by name.
 
@@ -99,7 +105,7 @@ def _confirmed_catalog_barcode(row):
     Barcode-free family links do not inherit the central product's GTIN.
     """
     if (str(row.get("identity_status") or "") != "catalog_linked" or
-            row.get("barcode_free_catalog_link")):
+            row.get("barcode_free_catalog_link") or _has_pending_catalog_claim(row)):
         return ""
     saved = str(row.get("manual_barcode") or "").strip()
     linked = str(row.get("article_code") or "").strip()
@@ -129,7 +135,7 @@ def _proven_name_targets(rows):
         retailer, original_name, code = key
         name = _matching_name(retailer, original_name)
         status = str(row.get("identity_status") or "")
-        if status in {"saved_only", "review"}:
+        if status in {"saved_only", "review"} or _has_pending_catalog_claim(row):
             disputed.add(name)
             continue
         if status != "catalog_linked":
@@ -174,7 +180,7 @@ def confirmed_product_variant_review_reasons(rows):
     """
     products_by_name = {}
     for row in rows:
-        if row.get("identity_status") != "catalog_linked":
+        if row.get("identity_status") != "catalog_linked" or _has_pending_catalog_claim(row):
             continue
         key = _key(row.get("retailer_code"), row.get("receipt_line_text"),
                    row.get("receipt_article_number"))
@@ -296,16 +302,17 @@ def same_sku_variant_review_reasons(rows):
             central = str(row.get("catalog_product_id") or "").strip()
             barcode_conflict = bool(row.get("manual_barcode") and row.get("article_code")
                                     and row["manual_barcode"] != row["article_code"])
-            if state == "catalog_linked" and (explicit or central) and not (
-                    explicit and central and explicit != central or barcode_conflict):
+            if (state == "catalog_linked" and (explicit or central)
+                    and not _has_pending_catalog_claim(row) and not (
+                        explicit and central and explicit != central or barcode_conflict)):
                 anchors.setdefault(label, set()).add(explicit or central)
             elif (state != "not_identified" or explicit or central
                   or row.get("article_code") or row.get("manual_barcode")
-                  or row.get("pending_global_product_id")):
+                  or _has_pending_catalog_claim(row)):
                 disputed = True
         products = {pid for ids in anchors.values() for pid in ids}
         for label, row in entries:
-            if row.get("identity_status") != "not_identified" or any(
+            if row.get("identity_status") != "not_identified" or _has_pending_catalog_claim(row) or any(
                     row.get(field) for field in ("article_code", "manual_barcode",
                         "identity_catalog_product_id", "catalog_product_id",
                         "pending_global_product_id")):
@@ -355,7 +362,7 @@ def _candidate_plan(rows, aliases=None):
             continue
         if (row.get("article_code") or row.get("manual_barcode") or
                 row.get("identity_catalog_product_id") or
-                row.get("catalog_product_id")):
+                row.get("catalog_product_id") or _has_pending_catalog_claim(row)):
             blocked += 1
             continue
         seen.add(key)
@@ -667,9 +674,9 @@ def manually_match_confirmed_receipt(
     if (source.get("identity_status") != "not_identified"
             or source.get("manual_barcode") or source.get("article_code")
             or source.get("identity_catalog_product_id")
-            or source.get("catalog_product_id")):
+            or source.get("catalog_product_id") or _has_pending_catalog_claim(source)):
         raise ValueError("Het linker bonartikel is niet meer ongeïdentificeerd.")
-    if target.get("identity_status") != "catalog_linked":
+    if target.get("identity_status") != "catalog_linked" or _has_pending_catalog_claim(target):
         raise ValueError("Het rechter bonartikel heeft geen bevestigde Catalogusidentiteit.")
     explicit = str(target.get("identity_catalog_product_id") or "").strip()
     central = str(target.get("catalog_product_id") or "").strip()

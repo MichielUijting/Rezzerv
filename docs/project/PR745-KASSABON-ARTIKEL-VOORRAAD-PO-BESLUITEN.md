@@ -273,3 +273,7 @@ tegenstrijdige producten en niet-bevestigde ankers blokkeren. De bestaande
 code-/tuplelocks en auditroute worden gebruikt. Automatisch Matchen krijgt
 deze uitzondering niet; de oorspronkelijke bron, barcode en het Catalogusproduct
 worden niet gewijzigd.
+
+### Generieke praktijkcorrectie — voorlopige Catalogusclaims en hersteltrigger
+
+**TEST_LEVEL_PROVISIONAL: L.** De bestaande centrale read-projectie houdt een classificatie-pending relatie zichtbaar, inclusief haar bewaarde product-/barcodebewijs en bestaande classificatieroute. Zij is geen definitieve bonidentiteit voor Matchen. De werkvoorraad markeert deze claim als te beoordelen; automatische exacte naamherkenning, variantvoorstellen en handmatige Matchen-bevestiging mogen haar niet als bevestigd anker gebruiken. Onafhankelijk bevestigde exacte bronrelaties blijven toegestaan zonder dat GS1/CBS-classificatie op zichzelf een identiteit bepaalt. De bestaande handmatige bevestigingsroute wekt na een werkelijk gecommitte nieuwe koppeling de bestaande herkennings-/historische voorraadworker. Geen tweede writer, nieuwe matchingmotor, naamalias, product-specifieke uitzondering of huishoudmutatie in de centrale API. Onbewezen naamvarianten blijven afzonderlijk met behoud van bonnen en aankopen totdat de bestaande identiteitsautoriteit voldoende bewijs heeft. Synthetische tests borgen staging, hergebruik, afwijzing en post-commit-volgorde. Praktijkbevestiging en historisch herstel blijven te bewijzen.

@@ -220,6 +220,7 @@ def test_catalog_identity_confirmation_only_wakes_after_successful_write():
               / "catalog_routes.py").read_text(encoding="utf-8")
     module = ast.parse(source)
     expected = {
+        "confirm_ed2_manual_receipt_match": 1,
         "materialize_existing_ed2_manual_barcodes": 1,
         "save_ed2_manual_barcode": 3,
     }

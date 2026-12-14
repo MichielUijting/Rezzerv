@@ -937,3 +937,60 @@ def test_manual_same_sku_variant_only_passes_selected_target_to_existing_writer(
             FakeConn(), source_receipt_item_id=source["id"],
             target_receipt_item_id=target["id"], actor_id="frontteam")
     assert len(writes) == 1
+
+
+@pytest.mark.parametrize("pending", [
+    {"link_status": "classification_pending"},
+    {"pending_global_product_id": "synthetic-product"},
+])
+def test_pending_claim_cannot_supply_matching_evidence_even_in_stale_projection(monkeypatch, pending):
+    staged = row("lidl", "Voorbeeld alfa", "00001", "synthetic-product",
+                 "catalog_linked", article_code="8712345678906", **pending)
+    variant = row("lidl", "Voorbeeld alf", "00001")
+    other = row("jumbo", "Voorbeeld alfa", "00002")
+    rows = [staged, variant, other]
+    assert service._confirmed_catalog_barcode(staged) == ""
+    assert not service._candidate_plan(rows)[0]
+    matching, identifying = service.same_sku_variant_review_reasons(rows)
+    assert not matching and variant["id"] in identifying
+    monkeypatch.setattr(service, "list_all_external_articles", lambda **_: {"items": rows})
+    monkeypatch.setattr(service, "_persist_exact_name_match",
+                        lambda *a, **kw: pytest.fail("Pending witness must not write"))
+    with pytest.raises(ValueError, match="geen bevestigde"):
+        service.manually_match_confirmed_receipt(
+            FakeConn(), source_receipt_item_id=variant["id"],
+            target_receipt_item_id=staged["id"], actor_id="frontteam")
+
+
+def test_manual_confirmation_wakes_existing_worker_only_after_successful_commit(monkeypatch):
+    from app.api import catalog_routes
+    from app.services import article_recognition_background_worker as worker
+    events = []
+    @contextmanager
+    def begin():
+        events.append("begin")
+        yield FakeConn()
+        events.append("commit")
+    monkeypatch.setattr(catalog_routes, "engine", SimpleNamespace(begin=begin))
+    monkeypatch.setattr(catalog_routes, "_require_authorized_bonnaam_actor",
+                        lambda: SimpleNamespace(user_id="synthetic-reviewer"))
+    monkeypatch.setattr(worker, "signal_receipt_committed", lambda: events.append("wake"))
+    payload = catalog_routes.Ed2ManualReceiptMatchRequest(
+        source_receipt_item_id="receipt-table-line:synthetic-a",
+        target_receipt_item_id="receipt-table-line:synthetic-b")
+    monkeypatch.setattr(catalog_routes, "manually_match_confirmed_receipt",
+                        lambda *a, **kw: {"ok": True, "linked": 1})
+    assert catalog_routes.confirm_ed2_manual_receipt_match(payload)["linked"] == 1
+    assert events == ["begin", "commit", "wake"]
+    events.clear()
+    monkeypatch.setattr(catalog_routes, "manually_match_confirmed_receipt",
+                        lambda *a, **kw: {"ok": True, "linked": 0})
+    assert catalog_routes.confirm_ed2_manual_receipt_match(payload)["linked"] == 0
+    assert events == ["begin", "commit"]
+    events.clear()
+    def reject(*a, **kw):
+        raise ValueError("synthetic conflict")
+    monkeypatch.setattr(catalog_routes, "manually_match_confirmed_receipt", reject)
+    with pytest.raises(service.HTTPException) as error:
+        catalog_routes.confirm_ed2_manual_receipt_match(payload)
+    assert error.value.status_code == 409 and events == ["begin"]
