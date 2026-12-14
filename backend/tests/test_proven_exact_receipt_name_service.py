@@ -907,3 +907,32 @@ def test_same_sku_saved_claim_prevents_variant_suggestion():
                    manual_barcode="8712345678906")]
     matching, identifying = service.same_sku_variant_review_reasons(entries)
     assert not matching and set(identifying) == {entries[0]["id"]}
+
+
+def test_manual_same_sku_variant_only_passes_selected_target_to_existing_writer(monkeypatch):
+    source = row("lidl", "Appel ex. zoet", "0005")
+    target = row("lidl", "Appel extra zoet", "0005", "p", "catalog_linked")
+    rows = [source, target]
+    monkeypatch.setattr(service, "list_all_external_articles", lambda **_: {"items": rows})
+    def identity(conn, receipt_item_id):
+        entry = next(r for r in rows if r["id"] == receipt_item_id)
+        return {"retailer_code": entry["retailer_code"],
+                "receipt_text": entry["receipt_line_text"],
+                "external_article_code": entry["receipt_article_number"]}
+    monkeypatch.setattr(service, "resolve_external_article_identity", identity)
+    writes = []
+    monkeypatch.setattr(service, "_persist_exact_name_match",
+                        lambda conn, **kw: writes.append(kw) or True)
+    service.manually_match_confirmed_receipt(
+        FakeConn(), source_receipt_item_id=source["id"],
+        target_receipt_item_id=target["id"], actor_id="frontteam")
+    assert writes[0]["confirmed_variant_target"] == ("lidl", "appel extra zoet", "0005")
+    assert writes[0]["audit_reason"] == "explicit_same_sku_label_variant_v1"
+    assert not service._candidate_plan(rows)[0]
+    # A disputed same-number claim cancels the scoped exception, even when
+    # the operator previously saw a plausible variant on the screen.
+    rows.append(row("lidl", "Appel andere soort", "0005", "other", "catalog_linked"))
+    service.manually_match_confirmed_receipt(
+        FakeConn(), source_receipt_item_id=source["id"],
+        target_receipt_item_id=target["id"], actor_id="frontteam")
+    assert "confirmed_variant_target" not in writes[1]

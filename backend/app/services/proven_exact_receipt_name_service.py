@@ -465,10 +465,64 @@ def _ensure_active_product(conn, product_id):
     """), {"product_id": product_id}).first() is not None
 
 
+
+def _guard_explicit_same_sku_variant(conn, *, source_key, target_key, product_id):
+    """Allow only the selected, independently proven exact target's claims.
+
+    Called under the existing source/target tuple locks and retailer-code
+    lock, only for an authorized human-confirmed variant. Every other
+    saved barcode, pending link, or competing product remains a veto.
+    No pre-existing claim is overwritten or copied to the source.
+    """
+    from app.services.catalog_identity_resolution_service import resolve_strict_confirmed_receipt_identity
+
+    retailer, name, code = source_key
+    target_name = target_key[1]
+    params = {"aliases": list(catalog_retailer_aliases(retailer)), "name": name, "code": code}
+    predicate = """
+        retailer_code IN :aliases
+          AND ((receipt_text_normalized=:name AND COALESCE(TRIM(external_article_code), '')=:code)
+               OR external_article_code=:code)
+    """
+    for table, status_filter, description in (
+        ("ed2_manual_barcodes", "", "bewaarde barcode"),
+        ("external_article_product_links",
+         " AND status IN ('confirmed', 'classification_pending')", "bestaande of wachtende koppeling"),
+    ):
+        # Both table names and the optional status predicate are fixed above.
+        columns = "receipt_text_normalized, external_article_code, global_product_id, confirmed_by"
+        if status_filter:
+            columns += ", status"
+        claims = conn.execute(text(
+            f"SELECT {columns} FROM {table} WHERE {predicate}{status_filter} FOR UPDATE"
+        ).bindparams(bindparam("aliases", expanding=True)), params).mappings().all()
+        if len(claims) > 1 or any(
+                claim["receipt_text_normalized"] != target_name
+                or claim["external_article_code"] != code
+                or str(claim.get("global_product_id") or "") != product_id
+                or not str(claim.get("confirmed_by") or "").strip()
+                or (status_filter and claim["status"] != "confirmed")
+                for claim in claims):
+            raise ValueError("Dit winkelartikelnummer heeft een tegenstrijdige " + description + ".")
+    family = conn.execute(text("""
+        SELECT retailer_code, receipt_text_normalized, global_product_id, confirmed_by
+        FROM ed2_receipt_family_links
+        WHERE retailer_code IN :aliases AND external_article_code=:code FOR UPDATE
+    """).bindparams(bindparam("aliases", expanding=True)), params).mappings().all()
+    if any(str(claim["global_product_id"]) != product_id
+           or not str(claim.get("confirmed_by") or "").strip()
+           or claim["receipt_text_normalized"] == name for claim in family):
+        raise ValueError("Dit winkelartikelnummer heeft een tegenstrijdige exacte bronkoppeling.")
+    if resolve_strict_confirmed_receipt_identity(
+            conn, retailer_code=retailer, external_article_code=code,
+            receipt_text=target_name) != product_id:
+        raise ValueError("De gekozen doelbonnaam heeft niet meer dezelfde bewezen exacte Catalogusidentiteit.")
+
+
 def _persist_exact_name_match(conn, *, source_key, product_id, witness, actor_id,
                               audit_action="catalog.ed2.proven_receipt_name.confirmed",
                               audit_reason="automatic_confirmed_receipt_name_v2",
-                              actor_type="platform_user"):
+                              actor_type="platform_user", confirmed_variant_target=None):
     """Store one exact retailer+name+number tuple under the central write lock.
 
     Receipt item numbers are NOT GTINs. A different number is no reason to
@@ -479,9 +533,26 @@ def _persist_exact_name_match(conn, *, source_key, product_id, witness, actor_id
     retailer, name, code = source_key
     if not _ensure_active_product(conn, product_id):
         raise ValueError("Het bewezen Catalogusproduct is niet meer actief.")
-    conn.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 677))"), {
-        "key": "ed2-receipt:" + "|".join(source_key),
-    })
+    if confirmed_variant_target is not None:
+        if (actor_type != "platform_user"
+                or audit_action != "catalog.ed2.manual_receipt_match.confirmed"
+                or audit_reason != "explicit_same_sku_label_variant_v1"
+                or not code or confirmed_variant_target[0] != retailer
+                or confirmed_variant_target[2] != code
+                or confirmed_variant_target[1] == name):
+            raise ValueError("Bonnaamvariant vereist een expliciete bevoegde bevestiging.")
+        # Reuse the canonical retailer-code lock and the existing sorted
+        # exact-tuple locks. Neither a barcode nor another link is changed.
+        conn.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 671))"), {
+            "key": "identity:" + retailer + ":" + code,
+        })
+    lock_keys = [source_key]
+    if confirmed_variant_target is not None:
+        lock_keys.append(confirmed_variant_target)
+    for lock_key in sorted(lock_keys):
+        conn.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 677))"), {
+            "key": "ed2-receipt:" + "|".join(lock_key),
+        })
     existing = conn.execute(text("""
         SELECT global_product_id, match_mode FROM ed2_receipt_family_links
         WHERE retailer_code=:retailer AND receipt_text_normalized=:name
@@ -493,44 +564,50 @@ def _persist_exact_name_match(conn, *, source_key, product_id, witness, actor_id
             return False
         raise ValueError("Het bonartikel heeft al een andere bevestigde Catalogusidentiteit.")
 
-    aliases = list(catalog_retailer_aliases(retailer))
-    # Store-code collisions and historically saved barcodes always override
-    # name-derived suggestions. Never promote a retailer number into a GTIN.
-    saved = conn.execute(text("""
-        SELECT 1 FROM ed2_manual_barcodes
-        WHERE retailer_code IN :aliases
-          AND (receipt_text_normalized=:name AND
-                COALESCE(TRIM(external_article_code), '')=:code
-               OR (:has_code AND external_article_code=:code))
-        LIMIT 1
-    """).bindparams(bindparam("aliases", expanding=True)), {
-        "aliases": aliases, "name": name, "code": code,
-        "has_code": bool(code),
-    }).first()
-    if saved:
-        raise ValueError("Het bonartikel heeft al een bewaarde barcode.")
-    central = conn.execute(text("""
-        SELECT 1 FROM external_article_product_links
-        WHERE retailer_code IN :aliases
-          AND status IN ('confirmed', 'classification_pending')
-          AND (receipt_text_normalized=:name AND
-                COALESCE(TRIM(external_article_code), '')=:code
-               OR (:has_code AND external_article_code=:code))
-        LIMIT 1
-    """).bindparams(bindparam("aliases", expanding=True)), {
-        "aliases": aliases, "name": name, "code": code,
-        "has_code": bool(code),
-    }).first()
-    if central:
-        raise ValueError("Het bonartikel heeft al een bestaande of wachtende koppeling.")
-    if code:
-        conflicting_number = conn.execute(text("""
-            SELECT 1 FROM ed2_receipt_family_links
-            WHERE retailer_code=:retailer AND external_article_code=:code
-              AND global_product_id<>:product LIMIT 1
-        """), {"retailer": retailer, "code": code, "product": product_id}).first()
-        if conflicting_number:
-            raise ValueError("Dit winkelartikelnummer verwijst al naar een ander product.")
+    if confirmed_variant_target is not None:
+        _guard_explicit_same_sku_variant(
+            conn, source_key=source_key, target_key=confirmed_variant_target,
+            product_id=product_id,
+        )
+    else:
+        aliases = list(catalog_retailer_aliases(retailer))
+        # Store-code collisions and historically saved barcodes always override
+        # name-derived suggestions. Never promote a retailer number into a GTIN.
+        saved = conn.execute(text("""
+            SELECT 1 FROM ed2_manual_barcodes
+            WHERE retailer_code IN :aliases
+              AND (receipt_text_normalized=:name AND
+                    COALESCE(TRIM(external_article_code), '')=:code
+                   OR (:has_code AND external_article_code=:code))
+            LIMIT 1
+        """).bindparams(bindparam("aliases", expanding=True)), {
+            "aliases": aliases, "name": name, "code": code,
+            "has_code": bool(code),
+        }).first()
+        if saved:
+            raise ValueError("Het bonartikel heeft al een bewaarde barcode.")
+        central = conn.execute(text("""
+            SELECT 1 FROM external_article_product_links
+            WHERE retailer_code IN :aliases
+              AND status IN ('confirmed', 'classification_pending')
+              AND (receipt_text_normalized=:name AND
+                    COALESCE(TRIM(external_article_code), '')=:code
+                   OR (:has_code AND external_article_code=:code))
+            LIMIT 1
+        """).bindparams(bindparam("aliases", expanding=True)), {
+            "aliases": aliases, "name": name, "code": code,
+            "has_code": bool(code),
+        }).first()
+        if central:
+            raise ValueError("Het bonartikel heeft al een bestaande of wachtende koppeling.")
+        if code:
+            conflicting_number = conn.execute(text("""
+                SELECT 1 FROM ed2_receipt_family_links
+                WHERE retailer_code=:retailer AND external_article_code=:code
+                  AND global_product_id<>:product LIMIT 1
+            """), {"retailer": retailer, "code": code, "product": product_id}).first()
+            if conflicting_number:
+                raise ValueError("Dit winkelartikelnummer verwijst al naar een ander product.")
 
     conn.execute(text("""
         INSERT INTO ed2_receipt_family_links
@@ -554,6 +631,8 @@ def _persist_exact_name_match(conn, *, source_key, product_id, witness, actor_id
             "witness_store": witness["retailer"],
             "witness_article_number": witness["receipt_article_number"],
             "witness_confirmed_barcode": witness.get("confirmed_barcode") or "",
+            **({"confirmed_variant_target": list(confirmed_variant_target)}
+               if confirmed_variant_target is not None else {}),
         },
         reason=audit_reason,
     )
@@ -610,9 +689,24 @@ def manually_match_confirmed_receipt(
             raise ValueError("De bonartikelidentiteit is veranderd. Vernieuw Matchen.")
     source_key = _key(source["retailer_code"], source["receipt_line_text"],
                       source["receipt_article_number"])
-    if source_key == _key(target["retailer_code"], target["receipt_line_text"],
-                           target["receipt_article_number"]):
+    target_key = _key(target["retailer_code"], target["receipt_line_text"],
+                      target["receipt_article_number"])
+    if source_key == target_key:
         raise ValueError("Een bonartikel kan niet met zichzelf worden gematcht.")
+    # Only the existing manual route can confirm an explicitly selected
+    # same-SKU variant. Candidate hints never reach the automatic writer.
+    variant_options = {}
+    if (source_key[0] == target_key[0] and source_key[2]
+            and source_key[2] == target_key[2]
+            and str(source.get("receipt_article_number") or "").strip()
+                == str(target.get("receipt_article_number") or "").strip()):
+        from app.integrations.retailer_receipts.normalizer import normalized_receipt_identity_label
+        variant_matches, _ = same_sku_variant_review_reasons(rows)
+        if str(source["id"]) in variant_matches and _same_sku_label_variant(
+                normalized_receipt_identity_label(source_key[0], source["receipt_line_text"]),
+                normalized_receipt_identity_label(target_key[0], target["receipt_line_text"])):
+            variant_options = {"confirmed_variant_target": target_key}
+
     witness = {
         "retailer": canonical_catalog_retailer(target["retailer_code"]),
         "receipt_article_number": normalize_external_link_article_code(
@@ -623,7 +717,9 @@ def manually_match_confirmed_receipt(
         conn, source_key=source_key, product_id=product_id,
         witness=witness, actor_id=actor_id,
         audit_action="catalog.ed2.manual_receipt_match.confirmed",
-        audit_reason="explicit_superuser_two_table_match_v1",
+        audit_reason=("explicit_same_sku_label_variant_v1" if variant_options
+                      else "explicit_superuser_two_table_match_v1"),
+        **variant_options,
     )
     return {"ok": True, "linked": int(linked), "barcode_written": False,
             "catalog_product_id": product_id}

@@ -264,3 +264,12 @@ nieuwe imports de bestaande exacte bronkoppeling. Historisch herstel gebruikt de
 bestaande gecontroleerde doublurereparatie, voorraadreplay en cadansberekening;
 oorspronkelijke bonnen, handmatige instellingen en latere gebruikersacties blijven
 beschermd. Alleen daadwerkelijk bewezen en veilig herstelbare gevallen muteren.
+
+
+De expliciete Matchen-bevestiging mag bij zo'n variant uitsluitend de bestaande
+claims van het geselecteerde, opnieuw exact bewezen Catalogusanker naast de nieuwe
+exacte bonnaam laten bestaan. Alle andere barcodeclaims, wachtende koppelingen,
+tegenstrijdige producten en niet-bevestigde ankers blokkeren. De bestaande
+code-/tuplelocks en auditroute worden gebruikt. Automatisch Matchen krijgt
+deze uitzondering niet; de oorspronkelijke bron, barcode en het Catalogusproduct
+worden niet gewijzigd.
