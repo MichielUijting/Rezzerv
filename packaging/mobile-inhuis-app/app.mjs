@@ -6,13 +6,15 @@ import {
 } from './probe.mjs'
 import {
   secureInhuisUrl, secureInvitationUrl, validShellMessage, jumboNativeEventAllowed, lidlNativeEventAllowed,
-  validNativeAhLaunch, nativeAhReturn,
+  validNativeAhLaunch, nativeAhReturn, nativeBridgeAdvertisementScript,
 } from './app-contract.mjs'
 
 const form = document.getElementById('connect')
 const input = document.getElementById('inhuis-url')
 const status = document.getElementById('status')
 const button = form.querySelector('button')
+button.disabled = true // Register all native listeners before accepting a launch.
+let initialized = false
 const store = stores.jumbo
 const lidlStore = stores.lidl
 let inhuis = null
@@ -71,14 +73,7 @@ async function transmitToInhuis(run, data) {
 async function advertiseInhuisBridge() {
   if (!inhuis?.id) return
   const { id, origin, channel } = inhuis
-  const code = `(() => {
-    if (window.top !== window || location.origin !== ${JSON.stringify(origin)} ||
-        typeof window.mobileApp?.postMessage !== 'function') return;
-    window.__inhuisNativeShell = Object.freeze({
-      version: 1, channel: ${JSON.stringify(channel)},
-    });
-    window.dispatchEvent(new Event('inhuis-native-shell-ready'));
-  })()`
+  const code = nativeBridgeAdvertisementScript(origin, channel)
   try { await InAppBrowser.executeScript({ id, code }) }
   catch { say('Inhuis kon de native browserkoppeling nog niet voorbereiden. Open het scherm opnieuw.') }
 }
@@ -619,7 +614,7 @@ async function handleLidlMessage(event) {
 }
 
 async function startInhuis(url) {
-  if (opening || inhuis) return
+  if (!initialized || opening || inhuis) return
   const stored = secureInhuisUrl(localStorage.getItem('inhuis-secure-origin'))
   const invitation = secureInvitationUrl(url, stored)
   const origin = invitation?.origin || secureInhuisUrl(url)
@@ -702,6 +697,8 @@ async function initialize() {
       say('Inhuis is gesloten. Je kunt Inhuis opnieuw openen.')
     }
   }))
+  initialized = true
+  button.disabled = false
 }
 form.addEventListener('submit', event => {
   event.preventDefault()

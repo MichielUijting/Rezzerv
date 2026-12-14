@@ -86,6 +86,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
   const [personalImportWaiting, setPersonalImportWaiting] = useState(false)
   const lidlOnboardingQueueIdRef = useRef(null)
   const resumedPersonalRunRef = useRef(new Set())
+  const automaticResumeFailedRef = useRef(false)
   const lastStoreAttemptRef = useRef('')
   const nativeAutoOpenedRef = useRef('')
   const [connectionHelpOpen, setConnectionHelpOpen] = useState(() => new URLSearchParams(window.location.search).has('ah'))
@@ -553,10 +554,15 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
   // Never create another retailer run or reopen the shop just to wait for Kassa.
   useEffect(() => {
     if (!onboardingMode || !storeOnboarding?.personal || !storeOnboarding.pending ||
-        activeProvider || personalImportWaiting || storeOnboardingBusy || isLoading || ahBusy) return undefined
+        activeProvider || personalImportWaiting || storeOnboardingBusy || isLoading || ahBusy ||
+        automaticResumeFailedRef.current) return undefined
     let cancelled = false
+    let expectedContext
+    const canContinue = () => !cancelled && lidlImportPageMountedRef.current &&
+      jumboImportContextMatches(expectedContext, readStoredAuthContext())
     async function resumeConfirmedHistory() {
       try {
+        expectedContext = snapshotJumboImportContext(readStoredAuthContext())
         // A confirmed personal AH history can resume the same final check
         // after a page interruption without another login or receipt import.
         if (storeOnboarding.selected.includes('ah') &&
@@ -568,9 +574,9 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
           return
         }
         const saved = await findResumablePersonalHistory(storeOnboarding, {
-          skipped: resumedPersonalRunRef.current,
+          skipped: resumedPersonalRunRef.current, canContinue,
         })
-        if (cancelled) return
+        if (!canContinue()) return
         if (!saved) {
           // A member switching from the browser to the native app can sign in
           // normally. Resume the next untouched store only after checking
@@ -588,7 +594,15 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         await markOnboardingStoreResult(provider, progress.total > 0 ? 'success' : 'empty',
           progress.queue_id, progress.run_id)
       } catch {
-        // Explicit retry checks the durable run again before opening a shop.
+        if (cancelled || !lidlImportPageMountedRef.current ||
+            (expectedContext && !jumboImportContextMatches(expectedContext, readStoredAuthContext()))) return
+        automaticResumeFailedRef.current = true
+        // No false failure or completed state. Keep the saved choice intact;
+        // the existing retry button rechecks the exact personal history.
+        showFeedback({
+          variant: 'error', title: 'Winkelonboarding',
+          message: 'Inhuis kon de opgeslagen winkelvoortgang niet controleren. Je ontvangen bonnen blijven bewaard. Kies Overige winkels koppelen om de controle opnieuw uit te voeren.',
+        })
       }
     }
     void resumeConfirmedHistory()
@@ -703,6 +717,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       !hasMobileBookmarkletSetup(setupKeys[code])
       ? copyRetailerBookmarklet(universalBookmarklet) : null
     setStoreOnboardingBusy(true)
+    automaticResumeFailedRef.current = false
     try {
       const confirmed = await saveStoreOnboardingSelection(selected)
       setStoreOnboarding(confirmed)

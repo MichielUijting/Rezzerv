@@ -121,3 +121,17 @@ mislukte winkels en geen overdracht van tokens, cookies of accountcredentials.
 De bestaande desktop-, iOS- en reguliere winkelbeheer/browserfuncties blijven
 beschikbaar. Dit is geen geverifieerde Android App Link of automatische
 APK-installatie; de bestaande beveiligde startschermroute blijft leidend.
+
+### PR745: hervattingsreparatie na Android-praktijkproef
+
+Een laat beschikbare native JavaScript-interface wordt binnen de vertrouwde
+document-origin begrensd opnieuw gecontroleerd. De app accepteert pas een
+start nadat de native listeners geregistreerd zijn. Een tijdelijke transportfout
+bij het lezen van de persoonlijke runstatus wordt maximaal driemaal geprobeerd;
+autorisatie- of protocolfouten blijven fail-closed. Bij blijvende onzekerheid
+toont de centrale feedback een herstelbare fout, zonder de winkelkeuze, bonnen
+of onboardingresultaten te veranderen. Een opgeslagen gedeeltelijk AH-resultaat
+wordt niet opnieuw geopend; de bestaande volgende-winkelkeuze blijft leidend.
+Automatische overdracht van een HTTPS-uitnodiging naar de test-APK blijft
+afhankelijk van geverifieerde Android App Links en signing; geen bearer-token
+via een custom URI-scheme. Praktijkbewijs voor de hervatting blijft verplicht.

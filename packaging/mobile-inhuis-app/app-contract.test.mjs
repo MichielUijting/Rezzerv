@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { secureInhuisUrl, secureInvitationUrl, validShellMessage, jumboNativeEventAllowed, lidlNativeEventAllowed, validNativeAhLaunch, nativeAhReturn } from './app-contract.mjs'
+import { secureInhuisUrl, secureInvitationUrl, validShellMessage, jumboNativeEventAllowed, lidlNativeEventAllowed, validNativeAhLaunch, nativeAhReturn, nativeBridgeAdvertisementScript } from './app-contract.mjs'
 assert.equal(secureInhuisUrl('https://inhuis.example.nl'), 'https://inhuis.example.nl')
 for (const url of ['http://inhuis.example.nl', 'https://inhuis.example.nl?token=secret',
   'https://user:pw@inhuis.example.nl', 'https://inhuis.example.nl:8011',
@@ -103,3 +103,53 @@ assert.match(appSource, /localStorage\.setItem\('inhuis-secure-origin', origin\)
 
 assert.match(appSource, /inhuisMessages = inhuisMessages\.then\(\(\) => handleInhuisMessage\(event\)\)/)
 assert.match(appSource, /jumbo === run && run\.scriptInjected\) await InAppBrowser\.hide/)
+
+// Exercise the actual advertisement script, including the late JS interface.
+{
+  const { runInNewContext } = await import('node:vm')
+  const origin = 'https://inhuis.example.nl'
+  const makeDocument = (actualOrigin = origin, subframe = false) => {
+    const timers = [], events = []
+    const win = { dispatchEvent: event => events.push(event.type) }
+    win.top = subframe ? {} : win
+    const location = { origin: actualOrigin }
+    const context = { window: win, location, Event: class { constructor(type) { this.type = type } },
+      setTimeout: fn => timers.push(fn) }
+    return { win, location, timers, events, context }
+  }
+  const code = nativeBridgeAdvertisementScript(origin, channel)
+  const late = makeDocument()
+  runInNewContext(code, late.context)
+  runInNewContext(code, late.context)
+  assert.equal(late.timers.length, 1)
+  assert.equal(late.win.__inhuisNativeShell, undefined)
+  late.win.mobileApp = {postMessage() {}}
+  late.timers.shift()()
+  assert.equal(late.win.__inhuisNativeShell.channel, channel)
+  assert.equal(late.win.__inhuisNativeShell.version, 1)
+  assert.deepEqual(late.events, ['inhuis-native-shell-ready'])
+  const wrong = makeDocument('https://other.example.nl')
+  runInNewContext(code, wrong.context)
+  assert.equal(wrong.timers.length, 0)
+  assert.equal(wrong.win.__inhuisNativeShell, undefined)
+  const frame = makeDocument(origin, true)
+  runInNewContext(code, frame.context)
+  assert.equal(frame.timers.length, 0)
+  const moved = makeDocument()
+  runInNewContext(code, moved.context)
+  moved.location.origin = 'https://other.example.nl'
+  moved.win.mobileApp = {postMessage() {}}
+  moved.timers.shift()()
+  assert.equal(moved.win.__inhuisNativeShell, undefined)
+  const absent = makeDocument()
+  runInNewContext(code, absent.context)
+  let attempts = 0
+  while (absent.timers.length && attempts++ < 50) absent.timers.shift()()
+  assert.equal(attempts, 39)
+  assert.equal(absent.timers.length, 0)
+  assert.equal(absent.win.__inhuisNativeShell, undefined)
+  assert.throws(() => nativeBridgeAdvertisementScript('http://inhuis.example.nl', channel))
+  assert.throws(() => nativeBridgeAdvertisementScript(origin, 'invalid'))
+}
+assert.match(appSource, /nativeBridgeAdvertisementScript\(origin, channel\)/)
+assert.match(appSource, /if \(!initialized \|\| opening \|\| inhuis\) return/)

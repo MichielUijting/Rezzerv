@@ -677,3 +677,48 @@ assert.match(connections, /onClick=\{\(\) => setBrowserOnboardingChosen\(true\)\
 assert.match(connections, /!needsNativeChoice && !personalImportWaiting/)
 assert.match(connections, /!nativeJumbo && !needsNativeChoice && \(activeProvider/)
 assert.match(connections, /nativeJumbo && nativeJumboShell\(\) && storeOnboarding\.auto_import_enabled !== false/)
+
+// Practice state: AH partially received, no Jumbo or Lidl run. Do not start
+// AH again or let a transient progress-read failure strand the next store.
+{
+  const state = {available: true, personal: true, pending: true,
+    selected: ['ah', 'jumbo', 'lidl'], results: {ah: 'partial'}}
+  const requests = [], delays = []
+  let transient = true
+  const noRun = {available: false, run_id: null, scan_complete: false,
+    total: 0, processed: 0, review_required: 0, queue_completed: false}
+  assert.equal(await findResumablePersonalHistory(state, {
+    fetchProgress: async provider => {
+      requests.push(provider)
+      if (transient) {
+        transient = false
+        throw Object.assign(new Error('temporary'), {confirmationUnavailable: true})
+      }
+      return noRun
+    },
+    delay: async ms => delays.push(ms),
+  }), null)
+  assert.deepEqual(requests, ['jumbo', 'jumbo', 'lidl'])
+  assert.deepEqual(delays, [1000])
+  assert.equal(nextStoreForOnboarding(state.selected, state.results), 'jumbo')
+  let reads = 0
+  await assert.rejects(() => findResumablePersonalHistory(state, {
+    fetchProgress: async () => { reads++; throw new Error('forbidden') },
+    delay: async () => assert.fail('Authorization must not retry'),
+  }), /forbidden/)
+  assert.equal(reads, 1)
+  let current = true
+  await assert.rejects(() => findResumablePersonalHistory(state, {
+    canContinue: () => current,
+    fetchProgress: async () => { current = false; return noRun },
+  }), /veilig gestopt/)
+  reads = 0
+  await assert.rejects(() => findResumablePersonalHistory(state, {
+    fetchProgress: async () => { reads++; throw Object.assign(new Error('temporary'), {confirmationUnavailable: true}) },
+    delay: async () => {},
+  }), /temporary/)
+  assert.equal(reads, 3)
+}
+assert.match(connections, /skipped: resumedPersonalRunRef\.current, canContinue/)
+assert.match(connections, /automaticResumeFailedRef\.current = true/)
+assert.match(connections, /Inhuis kon de opgeslagen winkelvoortgang niet controleren/)

@@ -196,11 +196,30 @@ export function hasStoreOnboardingToResume(state) {
 export async function findResumablePersonalHistory(state, {
   fetchProgress = code => storeOnboardingRequest('/api/receipts/retailers/personal-history/progress?provider=' + encodeURIComponent(code)),
   skipped = new Set(),
+  canContinue = () => true,
+  delay = ms => new Promise(resolve => setTimeout(resolve, ms)),
 } = {}) {
   if (state?.personal !== true || state.pending !== true) return null
+  const requireCurrent = () => {
+    if (!canContinue()) throw new Error('De Inhuis-sessie is gewijzigd; de hervatting is veilig gestopt.')
+  }
   for (const provider of state.selected || []) {
     if (!['jumbo', 'lidl'].includes(provider) || isFinishedStoreResult(state.results?.[provider])) continue
-    const progress = await fetchProgress(provider)
+    let progress
+    for (let attempt = 0; attempt < 3; attempt++) {
+      requireCurrent()
+      try {
+        progress = await fetchProgress(provider)
+        requireCurrent()
+        break
+      } catch (error) {
+        requireCurrent()
+        // Retry only transport uncertainty. Never treat an authorization,
+        // protocol or server error as proof of an untouched retailer.
+        if (error?.confirmationUnavailable !== true || attempt === 2) throw error
+        await delay(1000 * (attempt + 1))
+      }
+    }
     if (!progress || typeof progress.scan_complete !== 'boolean') throw new Error('De opgeslagen winkelimport kon niet worden gecontroleerd.')
     if (progress.scan_complete !== true) continue
     if (!progress.run_id || !Number.isInteger(progress.total) || progress.total < 0) {
