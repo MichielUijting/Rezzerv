@@ -864,6 +864,7 @@ class Ed2BonnaamAliasConfirmation(BaseModel):
 class Ed2ManualReceiptMatchRequest(BaseModel):
     source_receipt_item_id: str = Field(min_length=1, max_length=200)
     target_receipt_item_id: str = Field(min_length=1, max_length=200)
+    defer_recognition: bool = False
 
 
 def _require_authorized_bonnaam_actor(*, superuser_only: bool = False):
@@ -893,10 +894,19 @@ def confirm_ed2_manual_receipt_match(payload: Ed2ManualReceiptMatchRequest):
             raise HTTPException(status_code=409, detail=str(error)) from error
     # The committed exact tuple is new evidence for the existing historical
     # stock/cadence worker. Do not repair a household inside this platform API.
-    if result.get("linked", 0):
+    if result.get("linked", 0) and not payload.defer_recognition:
         from app.services.article_recognition_background_worker import signal_receipt_committed
         signal_receipt_committed()
     return result
+
+
+@router.post("/ed2/manual-receipt-match/finish")
+def finish_ed2_manual_receipt_matching():
+    """Wake the existing worker once after an authorized matching workspace."""
+    _require_authorized_bonnaam_actor()
+    from app.services.article_recognition_background_worker import signal_receipt_committed
+    signal_receipt_committed()
+    return {"ok": True}
 
 
 @router.post("/ed2/bonnamen-matchen/auto")

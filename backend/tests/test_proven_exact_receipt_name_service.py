@@ -994,3 +994,27 @@ def test_manual_confirmation_wakes_existing_worker_only_after_successful_commit(
     with pytest.raises(service.HTTPException) as error:
         catalog_routes.confirm_ed2_manual_receipt_match(payload)
     assert error.value.status_code == 409 and events == ["begin"]
+
+
+def test_deferred_manual_matching_commits_then_finishes_once(monkeypatch):
+    from app.api import catalog_routes
+    from app.services import article_recognition_background_worker as worker
+    events = []
+    @contextmanager
+    def begin():
+        yield FakeConn()
+        events.append("commit")
+    monkeypatch.setattr(catalog_routes, "engine", SimpleNamespace(begin=begin))
+    monkeypatch.setattr(catalog_routes, "_require_authorized_bonnaam_actor",
+                        lambda: SimpleNamespace(user_id="synthetic-reviewer"))
+    monkeypatch.setattr(worker, "signal_receipt_committed", lambda: events.append("wake"))
+    monkeypatch.setattr(catalog_routes, "manually_match_confirmed_receipt",
+                        lambda *a, **kw: {"ok": True, "linked": 1})
+    payload = catalog_routes.Ed2ManualReceiptMatchRequest(
+        source_receipt_item_id="synthetic-a", target_receipt_item_id="synthetic-b",
+        defer_recognition=True)
+    for _ in range(2):
+        assert catalog_routes.confirm_ed2_manual_receipt_match(payload)["ok"]
+    assert events == ["commit", "commit"]
+    assert catalog_routes.finish_ed2_manual_receipt_matching()["ok"]
+    assert events == ["commit", "commit", "wake"]
