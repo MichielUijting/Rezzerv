@@ -478,6 +478,68 @@ def infer_food_consumable_from_seed(value: str | None) -> bool | None:
     return None
 
 
+# PR745 12B (extended): exact, independently recognizable non-food items.
+# Ambiguous brands, partial generic labels and unidentified items stay unknown.
+# These sets are attributes only; never use them to match product identities.
+_NONFOOD_CONSUMABLE_EXACT_NAMES = frozenset({
+    "afwasmiddel", "ah afwas", "ah bleek", "ah paracetam",
+    "ah servetten", "ah toiletpapier 3 laags 8 12 rollen", "ah vaatwas", "ah wasmiddel",
+    "ah wasverz", "ah zakdoekje", "allesreiniger", "aluminiumfolie",
+    "babydoekjes", "bakpapier", "bleekmiddel", "boterhamzak",
+    "boterhamzakjes", "cadeaupapier", "conditioner", "deodorant",
+    "douchegel", "glor wc blok", "glorix wc bl", "guhl cond",
+    "guhl shamp", "handzeep", "houtskool", "keukenpapier",
+    "keukenrol", "keukenrollen", "luiers", "maandverband",
+    "neusspray", "papieren zakdoekjes", "paracetamol", "robijn wvz",
+    "sanex roller", "schoonmaakazijn", "schoonmazijn", "sens tandp",
+    "servet happy", "servetten", "shampoo", "tampons",
+    "tandpasta", "toiletblok", "toiletpapier", "trekbandzak",
+    "trekbandzakken", "vaatwasmiddel", "vaatwastabletten", "vaatwaszout",
+    "vershoudfolie", "vochtig toiletpapier", "vochtig tp", "vuilniszak",
+    "vuilniszakken", "wasmiddel", "wasverzachter", "waterwipes babydoekjes",
+    "wc eend", "wc papier", "wc reiniger", "wenskaart",
+    "wvz abrikoos 0 75l", "wvz orichide", "wvz zeebries", "zeep",
+    "zwit doekjes", "zwitsal doekjes",
+})
+_DURABLE_EXACT_NAMES = frozenset({
+    "ah jute tas", "ah kerstdorp", "air up fles", "airfryer",
+    "badlaken", "beddengoed", "bestekset", "bewaarblik",
+    "bewaardoos", "bewaardozen", "bier glas", "bierglas",
+    "bio jute tas", "blender", "boek", "boeken",
+    "boodschappentas", "braadpan", "broodrooster", "cutterset",
+    "dekbed", "deurmat", "disney krans", "drinkglas",
+    "eiersnijder", "flesopener", "frituurpan", "hamer",
+    "handdoek", "handscanner", "jute tas", "kaasschaaf",
+    "kerstdorp", "keukenmachine", "koekenpan", "koeltas",
+    "koffiemachine", "koffiemok", "kookpan", "kop en schotel",
+    "kurkentrekker", "kussen", "kwastenset", "lepel",
+    "maatbeker", "meetlint", "melkopschuimer", "micro cable",
+    "mok", "opbergdoos", "schaar", "schroevendraaier",
+    "serviesset", "sneeuwpop decoratie", "snijplank", "soundbox",
+    "staafmixer", "steelpan", "stofzuiger", "stopcontact",
+    "strijkijzer", "tafelmes", "theedoek", "theelepel",
+    "usb kabel", "vergiet", "verlengsnoer", "vliegtuigje speelgoed",
+    "vork", "waterglas", "waterkoker", "wijnglas",
+    "wijnglazen", "zoutstrooier",
+})
+
+
+def infer_consumable_classification(value: str | None) -> bool | None:
+    """One tri-state classification authority; None means insufficient evidence."""
+    normalized = normalize_taxonomy_text(value)
+    if not normalized:
+        return None
+    positive = normalized in _NONFOOD_CONSUMABLE_EXACT_NAMES
+    negative = normalized in _DURABLE_EXACT_NAMES
+    if positive and negative:
+        return None
+    if negative:
+        return False
+    if positive:
+        return True
+    return infer_food_consumable_from_seed(value)
+
+
 def _fallback_rules_from_seed(retailer_code: str | None = None) -> list[dict[str, Any]]:
     payload = _seed_payload()
     rules: list[dict[str, Any]] = []

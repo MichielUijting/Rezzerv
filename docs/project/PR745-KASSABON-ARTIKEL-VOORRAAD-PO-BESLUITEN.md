@@ -300,3 +300,8 @@ De huidige minimumvoorraadroute, bestaande live-volumeprognoses, identiteiten,
 hoeveelheidsconversies en instellingen blijven behouden. De afzonderlijke
 onafhankelijke audit volgt dezelfde functionele regel zonder de runtimeformule
 te importeren. Geen specifieke bon-, artikel- of huishoudgegevens in code.
+
+
+### PO-besluit 15 december 2026 — uitbreiding 12B, stap 3D
+
+De PO heeft de uitbreiding van besluit 12B expliciet goedgekeurd: eenduidig herkenbare levensmiddelen én niet-eetbare verbruiksartikelen mogen automatisch Ja krijgen; eenduidig herkenbare duurzame artikelen mogen automatisch Nee krijgen; bij onvoldoende of tegenstrijdig bewijs blijft de waarde Onbekend (NULL). Alleen de bestaande centrale taxonomie-authority en canonieke huishoudschrijfroutes zijn toegestaan. Geen merk-only-, substring- of identiteitsspeculatie voor de nieuwe categorieën. Bestaande bekende waarden, herkomst, beoordeling en artikelinstellingen blijven beschermd, behalve de reeds goedgekeurde bevestigde Catalogusvoorrang (13B). Automatisch Nee krijgt afzonderlijke herkomst automatic_negative; het bestaande afboekbeleid 14A/16A blijft leidend. Geen nieuwe matchautoriteit, schema, voorraadschrijver of directe datamigratie. Historische reparatie volgt de bestaande gecontroleerde replay en behoudt originele bonnen en handmatige voorraadcorrecties. Praktijkacceptatie volgt op de exacte kandidaat.

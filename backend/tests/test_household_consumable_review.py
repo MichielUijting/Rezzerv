@@ -212,13 +212,13 @@ def test_catalog_food_fills_unknown_only(monkeypatch):
             return Result()
 
     origin = []
-    monkeypatch.setattr(review, "infer_food_consumable_from_seed",
+    monkeypatch.setattr(review, "infer_consumable_classification",
                         lambda name: True if name == "Halfvolle melk" else None)
     monkeypatch.setattr(review, "record_classification_origin",
                         lambda conn, **kw: origin.append(kw))
     conn = Conn()
     assert review.fill_unknown_catalog_consumables(conn, household_id="home") == 1
-    assert conn.writes == [{"household_id": "home", "article_id": "food"}]
+    assert conn.writes == [{"household_id": "home", "article_id": "food", "consumable": 1}]
     assert origin[0]["kind"] == "automatic_positive"
 
 
@@ -318,10 +318,12 @@ def test_historical_repair_classifies_only_unknown_proven_food_in_one_household(
         lambda conn, **kw: recorded.append(kw),
     )
     conn = Conn()
-    assert review.fill_unknown_catalog_consumables(conn, household_id="home-1") == 2
-    assert conn.writes == ["catalog-food", "private-food"]
-    assert {item["article_id"] for item in recorded} == set(conn.writes)
-    assert all(item["kind"] == "automatic_positive" for item in recorded)
+    assert review.fill_unknown_catalog_consumables(conn, household_id="home-1") == 3
+    assert conn.writes == ["catalog-food", "private-food", "kitchen-tool"]
+    assert {item["article_id"]: item["kind"] for item in recorded} == {
+        "catalog-food": "automatic_positive", "private-food": "automatic_positive",
+        "kitchen-tool": "automatic_negative",
+    }
     assert "LEFT JOIN global_products gp" in conn.read_sql
     assert "ha.consumable IS NULL" in conn.read_sql
     assert "consumable_origin" in conn.read_sql
@@ -367,3 +369,25 @@ def test_confirmed_catalog_reuses_locked_article_without_redundant_read():
     assert apply_confirmed_catalog_consumable(conn, household_id="home-1", article_id="a")
     assert conn.articles["a"]["consumable"] == 0
     assert len(json.loads(conn.settings[("a", HISTORY_KEY)])) == 2
+
+
+def test_automatic_negative_writer_is_guarded_and_idempotent(monkeypatch):
+    from app.services import household_consumable_review as review
+    class Conn:
+        def __init__(self):
+            self.params = []
+        def execute(self, query, params):
+            sql = str(query)
+            assert "consumable IS NULL" in sql
+            assert "consumable_review_history" in sql
+            assert "global_product_consumable_decisions" in sql
+            assert "household_id = :household_id AND id = :article_id" in sql
+            self.params.append(params)
+            return _Rows(rowcount=int(len(self.params) == 1))
+    recorded = []
+    monkeypatch.setattr(review, "record_classification_origin", lambda conn, **kw: recorded.append(kw))
+    conn = Conn()
+    assert review.persist_unknown_consumable(conn, household_id="home-1", article_id="a", decision=False)
+    assert not review.persist_unknown_consumable(conn, household_id="home-1", article_id="a", decision=False)
+    assert conn.params[0]["consumable"] == 0
+    assert recorded == [{"household_id": "home-1", "article_id": "a", "kind": "automatic_negative"}]

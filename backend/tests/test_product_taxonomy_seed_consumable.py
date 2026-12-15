@@ -41,7 +41,7 @@ def test_stock_consumable_adapter_delegates_to_only_taxonomy_decision(monkeypatc
     def one_authority(value):
         observed.append(value)
         return True if value == "verified food" else None
-    monkeypatch.setattr(product_taxonomy_store, "infer_food_consumable_from_seed", one_authority)
+    monkeypatch.setattr(product_taxonomy_store, "infer_consumable_classification", one_authority)
     assert infer_consumable_from_name("verified food") is True
     assert infer_consumable_from_name("unverified tool") is False
     assert observed == ["verified food", "unverified tool"]
@@ -104,3 +104,19 @@ def test_exact_food_vocabulary_extended_without_new_matcher(article):
 ])
 def test_extended_food_vocabulary_does_not_infer_durable_or_ambiguous_names(article):
     assert infer_food_consumable_from_seed(article) is None
+
+
+@pytest.mark.parametrize(("article", "expected"), [
+    ("Wasmiddel", True), ("AH WASMIDDEL", True), ("Tandpasta", True),
+    ("AH toiletpapier 3-laags 8=12 rollen", True), ("Babydoekjes", True),
+    ("Boeken", False), ("Wijnglas", False), ("Frituurpan", False),
+    ("Melkopschuimer", False), ("Kwastenset", False), ("AH MINI", None),
+    ("AH BIO BABY", None), ("Dove", None), ("Witte Reus", None),
+    ("Diepvriestas", None), ("Wasmiddel dispenser", None),
+    ("Wijnglas cadeau", None), ("Leverworst", True),
+])
+def test_extended_po_tristate_name_classification(article, expected):
+    from app.services.product_taxonomy_store import infer_consumable_classification
+    from app.services.product_day_auto_consume_service import infer_consumable_from_name
+    assert infer_consumable_classification(article) is expected
+    assert infer_consumable_from_name(article) is (expected is True)

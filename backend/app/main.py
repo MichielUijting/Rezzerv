@@ -68,6 +68,7 @@ from app.services.canonical_inventory_identity_service import (
     apply_inventory_purchase_by_identity,
     get_inventory_total_by_household_article,
 )
+from app.services.product_taxonomy_store import infer_consumable_classification
 from app.services.product_day_auto_consume_service import (
     compute_product_day_auto_deduction,
     KNOWN_CONSUMABLE_ARTICLE_NAMES,
@@ -1979,11 +1980,22 @@ def get_article_consumable_state(conn, household_id: str, article_id: str | None
     if normalized_article_id and not alias:
         row = conn.execute(
             text("""
-                SELECT id, consumable, naam
-                FROM household_articles
-                WHERE household_id = :household_id AND id = :article_id
-                  AND COALESCE(status, 'active') = 'active'
+                SELECT ha.id, ha.consumable, ha.naam, ha.global_product_id,
+                       gp.id AS active_product_id, gp.name AS product_name,
+                       EXISTS (SELECT 1 FROM household_article_settings hs
+                               WHERE hs.household_article_id = ha.id
+                               AND hs.setting_key IN ('consumable_origin', 'consumable_review_history'))
+                           AS protected_classification,
+                       EXISTS (SELECT 1 FROM global_product_consumable_decisions d
+                               WHERE d.global_product_id = ha.global_product_id)
+                           AS confirmed_classification
+                FROM household_articles ha
+                LEFT JOIN global_products gp ON gp.id = ha.global_product_id
+                  AND LOWER(COALESCE(gp.status, 'active')) = 'active'
+                WHERE ha.household_id = :household_id AND ha.id = :article_id
+                  AND COALESCE(ha.status, 'active') = 'active'
                 LIMIT 1
+                FOR UPDATE OF ha
             """),
             {"household_id": str(household_id), "article_id": normalized_article_id},
         ).mappings().first()
@@ -2011,29 +2023,24 @@ def get_article_consumable_state(conn, household_id: str, article_id: str | None
             return False
     if row and row.get("consumable") is not None:
         return bool(row["consumable"])
-    inferred = infer_consumable_from_name(row.get("naam") if row else normalized_name)
-    # Only positive automatic evidence may fill an unknown value. A NULL must
-    # never become False; an explicit True/False must never be overwritten.
-    # Persist by the *exact owned article ID*, never by its display name.
-    if row and normalized_article_id and not alias and inferred:
-        updated = conn.execute(
-            text("""
-                UPDATE household_articles
-                SET consumable = 1, updated_at = CURRENT_TIMESTAMP
-                WHERE household_id = :household_id AND id = :article_id
-                  AND consumable IS NULL
-            """),
-            {"household_id": str(household_id), "article_id": normalized_article_id},
-        )
-        if getattr(updated, "rowcount", 0) == 1:
-            from app.services.household_consumable_review import record_classification_origin
-            record_classification_origin(
-                conn, household_id=household_id, article_id=normalized_article_id,
-                kind="automatic_positive",
-            )
-    # No food hint is not proof of an explicit non-consumable classification.
-    # Preserve NULL for the canonical live/historical automation decision.
-    return True if inferred else None
+    # The canonical owned row, not a supplied label, supplies the evidence.
+    # Linked articles use the active Catalogus name; unresolved links and
+    # protected history are never inferred from a private fallback name.
+    if not row or not normalized_article_id or alias:
+        return None
+    if row.get("protected_classification") or row.get("confirmed_classification"):
+        return None
+    if row.get("global_product_id") and not row.get("active_product_id"):
+        return None
+    name = row.get("product_name") if row.get("global_product_id") else row.get("naam")
+    inferred = infer_consumable_classification(name)
+    if inferred is None:
+        return None
+    from app.services.household_consumable_review import persist_unknown_consumable
+    return inferred if persist_unknown_consumable(
+        conn, household_id=household_id, article_id=normalized_article_id,
+        decision=inferred,
+    ) else None
 
 
 def find_existing_household_article_name(conn, household_id: str, article_name: str) -> str | None:
@@ -2144,9 +2151,8 @@ def ensure_household_article(
     # Tristate provenance: an unrecognized auto-created item is unknown,
     # never a persisted, falsely explicit non-consumable user decision.
     # A caller-provided False is a deliberate value and must remain False.
-    inferred_consumable = infer_consumable_from_name(final_name)
     resolved_consumable = (
-        (True if inferred_consumable else None)
+        infer_consumable_classification(final_name)
         if consumable is None else bool(consumable)
     )
     if not existing_name:
@@ -2188,14 +2194,16 @@ def ensure_household_article(
                 WHERE household_id = :household_id AND id = :article_id
                 """
             ),
-            {"household_id": str(household_id), "article_id": article_id, "consumable": None if resolved_consumable is None else int(resolved_consumable)},
+            {"household_id": str(household_id), "article_id": article_id,
+             "consumable": None if consumable is None else int(bool(consumable))},
         )
     if article_id:
         if not existing_name and resolved_consumable is not None:
             from app.services.household_consumable_review import record_classification_origin
             record_classification_origin(
                 conn, household_id=household_id, article_id=article_id,
-                kind=("automatic_positive" if consumable is None else "caller_supplied"),
+                kind=("caller_supplied" if consumable is not None else
+                      "automatic_positive" if resolved_consumable else "automatic_negative"),
             )
         if str(article_id).startswith("live::"):
             article_id = _adopt_synthetic_household_article_identity(conn, household_id, str(article_id))
@@ -2364,8 +2372,8 @@ def resolve_household_article_reference(conn, household_id: str, article_id: str
                     return row
             # Uiterste fallback: maak een minimale artikelregel direct aan zodat detailschermen niet stuklopen.
             direct_id = str(uuid.uuid4())
-            resolved_consumable = infer_consumable_from_name(normalized_name)
-            conn.execute(
+            resolved_consumable = infer_consumable_classification(normalized_name)
+            created = conn.execute(
                 text(
                     """
                     INSERT INTO household_articles (id, household_id, naam, consumable, created_at, updated_at)
@@ -2377,9 +2385,15 @@ def resolve_household_article_reference(conn, household_id: str, article_id: str
                     'id': direct_id,
                     'household_id': str(household_id),
                     'naam': normalized_name,
-                    'consumable': 1 if resolved_consumable else None,
+                    'consumable': None if resolved_consumable is None else int(resolved_consumable),
                 },
             )
+            if getattr(created, "rowcount", 0) == 1 and resolved_consumable is not None:
+                from app.services.household_consumable_review import record_classification_origin
+                record_classification_origin(
+                    conn, household_id=household_id, article_id=direct_id,
+                    kind="automatic_positive" if resolved_consumable else "automatic_negative",
+                )
             row = get_household_article_row_by_name(conn, household_id, normalized_name)
             if row:
                 return row
@@ -5818,7 +5832,6 @@ def ensure_household_article_for_global_product(conn, household_id: str, global_
     # creation for this exact household+Catalogus ID in PostgreSQL.
     option_id = ensure_household_article(
         conn, normalized_household_id, product_name,
-        consumable=(True if infer_consumable_from_name(product_name) else None),
         force_distinct_identity=True,
     )
     article_row = get_household_article_row_by_id(conn, normalized_household_id, option_id)
@@ -8614,7 +8627,7 @@ def resolve_or_create_inventory_household_article(
     household_article_id = str(uuid.uuid4())
     # A new article created as a side-effect of a stock event is not a
     # deliberate user decision that the product is non-consumable.
-    inferred_consumable = infer_consumable_from_name(normalized_article_name)
+    inferred_consumable = infer_consumable_classification(normalized_article_name)
     conn.execute(
         text(
             """
@@ -8630,15 +8643,15 @@ def resolve_or_create_inventory_household_article(
             "id": household_article_id,
             "household_id": normalized_household_id,
             "naam": normalized_article_name,
-            "consumable": 1 if inferred_consumable else None,
+            "consumable": None if inferred_consumable is None else int(inferred_consumable),
             "source": str(source or "inventory").strip() or "inventory",
         },
     )
-    if inferred_consumable:
+    if inferred_consumable is not None:
         from app.services.household_consumable_review import record_classification_origin
         record_classification_origin(
             conn, household_id=normalized_household_id, article_id=household_article_id,
-            kind="automatic_positive",
+            kind="automatic_positive" if inferred_consumable else "automatic_negative",
         )
     return household_article_id
 

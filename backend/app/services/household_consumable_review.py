@@ -14,7 +14,9 @@ from uuid import uuid4
 
 from sqlalchemy import text
 
-from app.services.product_taxonomy_store import infer_food_consumable_from_seed
+from app.services.product_taxonomy_store import (
+    infer_food_consumable_from_seed, infer_consumable_classification,
+)
 
 ORIGIN_KEY = "consumable_origin"
 HISTORY_KEY = "consumable_review_history"
@@ -234,7 +236,7 @@ def _record_consumable_review(
     return {"status": "reviewed", "article_id": identifier,
             "consumable": consumable, "provenance": kind}
 
-CLASSIFICATION_ORIGINS = {"automatic_positive", "caller_supplied"}
+CLASSIFICATION_ORIGINS = {"automatic_positive", "automatic_negative", "caller_supplied"}
 
 
 def record_classification_origin(
@@ -242,7 +244,7 @@ def record_classification_origin(
 ) -> None:
     """Persist a proven automatic/caller source without overwriting user provenance.
 
-    The owning transaction has already created or positively classified the
+    The owning transaction has already created or classified the
     article. An explicit later administrator choice always takes precedence.
     """
     owner = _require_household_and_actor(household_id)
@@ -272,12 +274,44 @@ def record_classification_origin(
     })
 
 
+def persist_unknown_consumable(conn, *, household_id: str, article_id: str,
+                               decision: bool) -> bool:
+    """One guarded automatic write for live and historical owned articles."""
+    owner = _require_household_and_actor(household_id)
+    if not isinstance(decision, bool):
+        raise ValueError("Een bewezen Ja/Nee-classificatie is verplicht")
+    changed = conn.execute(text("""
+        UPDATE household_articles
+        SET consumable = :consumable, updated_at = CURRENT_TIMESTAMP
+        WHERE household_id = :household_id AND id = :article_id
+          AND COALESCE(status, 'active') = 'active'
+          AND consumable IS NULL
+          AND NOT EXISTS (
+              SELECT 1 FROM household_article_settings hs
+              WHERE hs.household_article_id = household_articles.id
+                AND hs.setting_key IN ('consumable_origin', 'consumable_review_history')
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM global_product_consumable_decisions d
+              WHERE d.global_product_id = household_articles.global_product_id
+          )
+    """), {"household_id": owner, "article_id": article_id,
+           "consumable": int(decision)})
+    if getattr(changed, "rowcount", 0) != 1:
+        return False
+    record_classification_origin(
+        conn, household_id=owner, article_id=article_id,
+        kind="automatic_positive" if decision else "automatic_negative",
+    )
+    return True
+
+
 def fill_unknown_catalog_consumables(conn, *, household_id: str) -> int:
-    """Classify only unknown owned food articles using one taxonomy authority.
+    """Classify only unknown owned articles using one tri-state taxonomy authority.
 
     Prefer an active linked Catalogus name; when no Catalogus identity exists,
     the canonical *household article's own* name may supply a conservative
-    positive food taxonomy match. This is a consumption hint, NEVER a product
+    exact consumable or durable taxonomy match. This is a hint, NEVER a product
     identity match. A dangling/inactive Catalogus link is not fallback proof.
     Existing False, explicit choices and any historical provenance are untouched.
     All writes occur within the caller's single maintenance transaction.
@@ -311,20 +345,11 @@ def fill_unknown_catalog_consumables(conn, *, household_id: str) -> int:
             row.get("product_name") if row.get("global_product_id")
             else row.get("article_name") or row.get("product_name")
         )
-        if infer_food_consumable_from_seed(name) is not True:
+        decision = infer_consumable_classification(name)
+        if decision is None:
             continue
-        article_id = str(row["id"])
-        changed = conn.execute(text("""
-            UPDATE household_articles
-            SET consumable = 1, updated_at = CURRENT_TIMESTAMP
-            WHERE household_id = :household_id AND id = :article_id
-              AND consumable IS NULL
-        """), {"household_id": owner, "article_id": article_id})
-        if changed.rowcount == 1:
-            record_classification_origin(
-                conn, household_id=owner, article_id=article_id,
-                kind="automatic_positive",
-            )
+        if persist_unknown_consumable(conn, household_id=owner,
+                                      article_id=str(row["id"]), decision=decision):
             count += 1
     return count
 

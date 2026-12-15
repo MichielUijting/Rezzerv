@@ -31,7 +31,6 @@ from app.services.product_day_auto_consume_service import (
     AUTO_CONSUME_ALL_EXISTING,
     normalize_household_auto_consume_mode,
     normalize_article_auto_consume_mode,
-    infer_consumable_from_name,
     resolve_auto_consume_effective_mode,
     normalize_article_auto_consume_overrides_map,
 )
@@ -116,14 +115,11 @@ def _setting_modes(conn, owner):
 
 
 def _effective_mode(article: dict, household_mode: str, overrides: dict) -> str:
-    # Use the same classification decision as the live path, without writes.
+    # Read only persisted classifications. Unknown follows the household
+    # mode (14A); only an audited stored No changes that mode. The historical
+    # writer synchronizes Catalogus decisions and guarded hints before replay.
     stored = article.get("consumable")
-    # Positive seed evidence may classify an unknown food as Yes. A negative
-    # name hint is NOT a confirmed No: keep unknown for household automation.
-    consumable = (
-        bool(stored) if stored is not None
-        else (True if infer_consumable_from_name(article.get("naam")) else None)
-    )
+    consumable = bool(stored) if stored is not None else None
     override = normalize_article_auto_consume_mode(overrides.get(str(article["id"])))
     return resolve_auto_consume_effective_mode(household_mode, override, consumable)
 

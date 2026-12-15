@@ -68,14 +68,14 @@ def normalize_article_auto_consume_overrides_map(value) -> dict:
 
 
 def infer_consumable_from_name(article_name: str | None) -> bool:
-    """Compatibility adapter: one product-taxonomy food inference authority.
+    """Compatibility adapter: one product-taxonomy tri-state inference authority.
 
     This helper must not maintain independent keyword/substring rules: such
     rules would incorrectly treat 'waterkoker' or 'melkopschuimer' as food.
     Unknown legacy values remain unknown; explicit household choices win.
     """
-    from app.services.product_taxonomy_store import infer_food_consumable_from_seed
-    return infer_food_consumable_from_seed(article_name) is True
+    from app.services.product_taxonomy_store import infer_consumable_classification
+    return infer_consumable_classification(article_name) is True
 
 
 def resolve_auto_consume_effective_mode(
