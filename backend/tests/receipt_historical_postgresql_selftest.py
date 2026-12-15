@@ -713,7 +713,10 @@ def _prove_pr745_ah_campaign_source_repair(conn):
             FROM receipt_tables rt WHERE rt.id=:rid AND rt.raw_receipt_id=rr.id
               AND rr.household_id=:home
         """), {"path":str(path),"digest":digest,"rid":rid,"home":home})
-        with patch.dict(os.environ,{"RECEIPT_STORAGE_ROOT":tmp}):
+        # Match the actual Compose retailer root; the generic receipt root
+        # must not be used to admit or reject a digital retailer source.
+        with patch.dict(os.environ, {"RETAILER_RECEIPT_STORAGE_ROOT": tmp,
+                                     "RECEIPT_STORAGE_ROOT": str(Path(tmp) / "wrong-root")}):
             # Tampering must not remove any stock.
             path.write_bytes(raw+b" ")
             denied=refresh_automatic_historical_stock(conn,household_id=home)

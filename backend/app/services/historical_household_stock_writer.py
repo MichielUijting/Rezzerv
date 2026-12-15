@@ -597,7 +597,8 @@ def _repair_verified_ah_free_campaign_lines(conn, owner, cutoff):
         is_ah_zero_value_campaign_label, load_spaarzegels_terms,
     )
 
-    root = Path(os.getenv("RECEIPT_STORAGE_ROOT", "/app/data/receipts/raw"))
+    # Use the same configured source boundary as the digital retailer importer.
+    root = Path(os.getenv("RETAILER_RECEIPT_STORAGE_ROOT", "/app/data/retailer-receipts/raw"))
     labels = list(load_spaarzegels_terms()["ah_zero_value_campaign_labels"])
     if not labels:
         return 0
