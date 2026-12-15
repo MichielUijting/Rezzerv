@@ -724,7 +724,12 @@ def _prove_verified_ah_stamp_settlement(conn):
             conn.execute(text("UPDATE receipt_table_lines SET corrected_quantity=1 WHERE id=:id"),{"id":line_id})
             assert not repair()
             conn.execute(text("UPDATE receipt_table_lines SET corrected_quantity=NULL WHERE id=:id"),{"id":line_id})
-            assert repair()
+            # Even without user correction markers, a mismatching stored fact
+            # must fail closed. The RowMapping conversion must not weaken this.
+            conn.execute(text("UPDATE receipt_table_lines SET line_total=13 WHERE id=:id"),{"id":line_id})
+            assert not repair()
+            conn.execute(text("UPDATE receipt_table_lines SET line_total=12 WHERE id=:id"),{"id":line_id})
+            assert repair(), "Exact original source and persisted RowMapping must reconcile"
             assert not repair()
         rows = conn.execute(text("""
             SELECT id,raw_label,line_role,inventory_eligible,line_total FROM receipt_table_lines

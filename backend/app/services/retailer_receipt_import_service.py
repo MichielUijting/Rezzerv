@@ -707,6 +707,9 @@ def repair_verified_ah_stamp_settlement(conn, root, *, household_id, receipt_id)
                     "corrected_unit","corrected_unit_price","corrected_line_total")) for line in stored)):
             return False
         def facts(line, *, persisted=False):
+            # SQLAlchemy mappings() yields RowMapping, not dict. The shared
+            # semantics authority deliberately accepts only a dictionary.
+            line = dict(line)
             role = derive_receipt_line_semantics(line)
             return (line["raw_label"], line.get("normalized_label"),
                     *(number(line.get(key)) for key in ("quantity","unit_price","line_total","discount_amount")),
