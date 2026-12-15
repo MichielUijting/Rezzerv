@@ -763,3 +763,25 @@ def test_ah_explicit_stamp_tender_is_not_a_product_or_charge(monkeypatch):
 def test_ah_stamp_tender_rejects_ambiguous_or_conflicting_blocks(text):
     from app.receipt_ingestion.profiles.ah.savings import explicit_stamp_settlement
     assert explicit_stamp_settlement(text, total=Decimal("12"), refund=Decimal("8")) is None
+
+
+def test_purchase_stamp_settlement_still_requires_refund_api_evidence():
+    from app.receipt_ingestion.profiles.ah.savings import explicit_stamp_settlement
+    text = "TOTAAL 12,00\nBETAALD MET:\nKOOPZEGELS 20,00\nTERUG:\nRETOUR PIN 8,00"
+    assert explicit_stamp_settlement(text, total=Decimal("12"), refund=None) is None
+    assert explicit_stamp_settlement(text, total=Decimal("12"), refund=Decimal("8")) == Decimal("20")
+    assert explicit_stamp_settlement("TOTAAL 0,00\nBETAALD MET:\nKOOPZEGELS 20,00\nTERUG:\nRETOUR PIN 20,00", total=Decimal(0), refund=Decimal("20")) is None
+
+
+def test_purchase_stamp_settlement_cannot_use_empty_purchase_document(monkeypatch):
+    import hashlib
+    from app.receipt_ingestion.profiles.ah import savings
+    pdf = b"%PDF-1.4\nsynthetic\n%%EOF"
+    text = ("AANTAL OMSCHRIJVING PRIJS BEDRAG\n0 SUBTOTAAL 0,00\nTOTAAL 0,00\n"
+            "BETAALD MET:\nKOOPZEGELS 25,00\nTERUG:\nRETOUR PIN 25,00")
+    monkeypatch.setattr(savings, "_extract_pdf_text", lambda _: text)
+    assert savings.explicit_stamp_settlement(text, total=Decimal(0), refund=Decimal(25)) == Decimal(25)
+    assert savings.verified_stamp_settlement(
+        pdf, expected_sha256=hashlib.sha256(pdf).hexdigest(),
+        total=Decimal(0), refund=Decimal(25),
+    ) is None

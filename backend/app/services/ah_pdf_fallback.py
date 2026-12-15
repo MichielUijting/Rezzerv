@@ -14,6 +14,7 @@ from app.integrations.retailer_receipts import RetailerReceiptEnvelope
 from app.integrations.receipt_scanners.adapters.rezzerv_legacy import _canonical_line_type_from_legacy
 from app.receipt_ingestion.service_parts.text_extraction import _extract_pdf_text
 from app.receipt_ingestion.profiles.ah.totals import AMOUNT_RE, extract_ah_total_amount
+from app.receipt_ingestion.profiles.ah.savings import explicit_stamp_settlement
 from app.services.receipt_service import parse_receipt_content
 from app.services.retailer_receipt_import_service import _decode_source_pdf_data_url
 
@@ -82,6 +83,64 @@ def _explicit_pdf_total_matches(pdf_text: str, expected: Decimal, store_name: st
             if "TOTAAL" in raw or "TE BETALEN" in raw:
                 return False
     return exact_anchor
+
+
+def _zero_purchase_stamp_payment_lines(payload: dict, pdf_text: str, *,
+                                       expected_total, api_total, detail_total) -> list[dict] | None:
+    """Existing PDF authority, narrowly extended to an exclusive redemption.
+
+    Preserve the original API payload. A missing refund observation is not
+    manufactured; an explicitly conflicting refund or charge blocks recovery.
+    As for other PDF fallback receipts, the canonical import remains review-only.
+    """
+    if (expected_total != 0 or api_total != 0
+            or (payload.get("total") is not None and detail_total != 0)
+            or payload.get("products") != []):
+        return None
+    diagnostic = payload.get("_ah_structure_diagnostic")
+    if isinstance(diagnostic, dict) and diagnostic.get("basic_query_status") not in (None, "basic_query_no_products"):
+        return None
+    # Do not let the normalizer create an extra purchased-stamp or other
+    # charge from a contradictory structured observation.
+    for key in ("stamps", "subtotalProducts", "subtotalDiscount", "discountPersonal", "discountTotal"):
+        value = payload.get(key)
+        if value is None:
+            continue
+        if isinstance(value, dict):
+            if value.get("quantity") is not None and _amount(value["quantity"]) != 0:
+                return None
+            if value.get("amount") is not None and _amount(value["amount"]) != 0:
+                return None
+        elif _amount(value) != 0:
+            return None
+    discounts = payload.get("discounts")
+    if discounts is not None and (not isinstance(discounts, list) or any(
+        not isinstance(row, dict) or _amount(row.get("amount")) != 0 for row in discounts
+    )):
+        return None
+    gift_cards = payload.get("giftCards")
+    if gift_cards and (not isinstance(gift_cards, dict) or gift_cards.get("activations")):
+        return None
+    refund = payload.get("returnPayment")
+    amount = None
+    if refund is not None:
+        if not isinstance(refund, dict):
+            return None
+        amount = _amount(refund.get("amount"))
+        if amount is None or amount <= 0:
+            return None
+    redeemed = explicit_stamp_settlement(pdf_text, total=Decimal(0), refund=amount)
+    if redeemed is None:
+        return None
+    change = payload.get("change")
+    if change is not None and _amount(change) not in (Decimal(0), redeemed):
+        return None
+    # Same non-additive payment labels as the existing stamp-settlement
+    # normalizer. No fabricated quantity, unit price, SKU, or stamp purchase.
+    return [
+        {"name": "Retourbetaling", "rawText": "Retourbetaling", "lineType": "payment", "lineTotal": str(redeemed)},
+        {"name": "Koopzegels verzilverd", "rawText": "Koopzegels verzilverd", "lineType": "payment", "lineTotal": str(redeemed)},
+    ]
 
 
 def prepare_authenticated_ah_pdf_fallback(envelope: RetailerReceiptEnvelope, summary: Any) -> RetailerReceiptEnvelope:
@@ -170,7 +229,13 @@ def prepare_authenticated_ah_pdf_fallback(envelope: RetailerReceiptEnvelope, sum
         # PDF text is NOT an authoritative retailer SKU or GTIN.
         lines.append(line)
     if not physical_lines:
-        raise AHPdfVerificationFailure("ah_pdf_fallback_no_physical_lines", "Originele AH-PDF heeft geen bewezen fysieke artikelregels")
+        settlement_lines = _zero_purchase_stamp_payment_lines(
+            envelope.receipt, pdf_text, expected_total=expected_total, api_total=api_total,
+            detail_total=detail_total,
+        )
+        if settlement_lines is None:
+            raise AHPdfVerificationFailure("ah_pdf_fallback_no_physical_lines", "Originele AH-PDF heeft geen bewezen fysieke artikelregels")
+        lines = settlement_lines
 
     receipt = dict(envelope.receipt)
     receipt["_ah_pdf_fallback_source"] = "authenticated_original_pdf_v1"
