@@ -657,3 +657,60 @@ def test_lidl_net_discount_is_not_applied_twice(total, header_discount, gross, l
     assert quality["financial_check"] == (
         "conditional_arithmetic_match" if expected == "approved" else "not_proven")
     assert quality["original_document_independently_verified"] is False
+
+
+@pytest.mark.parametrize("label", ["BRABANTIAZGL", "DISNEY ZEGEL", "GLAZENZEGEL"])
+def test_ah_zero_value_campaign_is_metadata_not_physical_stock(label):
+    from app.receipt_ingestion.receipt_line_semantics import derive_receipt_line_semantics
+    receipt = {"totalAmount": "2.50", "items": [
+        {"name": "CI product", "articleNumber": "123", "quantity": 1, "unitPrice": "2.50", "lineTotal": "2.50"},
+        {"name": label, "articleNumber": 0, "quantity": 1, "unitPrice": "0.00", "lineTotal": "0.00"},
+    ]}
+    envelope = RetailerReceiptEnvelope(provider="ah", external_receipt_id="ci-campaign", receipt=receipt)
+    canonical = normalize_retailer_receipt(envelope, scan_id="rscan_campaign", document_sha256="b"*64)
+    assert canonical.receipt.lines[1].line_type == "footer"
+    assert canonical.receipt.lines[1].identifiers is None
+    assert canonical.receipt.totals.grand_total == Decimal("2.50")
+    assert not canonical.quality.requires_review
+    legacy = canonical_to_receipt_parse_result(canonical)
+    assert derive_receipt_line_semantics(legacy.lines[1]) == {"line_role": "metadata", "inventory_eligible": False}
+    assert envelope.receipt["items"][1]["articleNumber"] == 0
+
+
+def test_ah_zero_code_is_no_product_identity_and_ambiguous_free_entry_requires_review():
+    envelope = RetailerReceiptEnvelope(provider="ah", external_receipt_id="ci-zero",
+        receipt={"totalAmount": "2.50", "items": [
+            {"name": "CI ordinary product", "articleNumber": "0", "quantity": 1, "unitPrice": "2.50", "lineTotal": "2.50"},
+            {"name": "MINI", "articleNumber": "0", "quantity": 1, "unitPrice": "0", "lineTotal": "0"},
+        ]})
+    canonical = normalize_retailer_receipt(envelope, scan_id="rscan_zero", document_sha256="b"*64)
+    assert canonical.receipt.lines[0].line_type == "product"
+    assert canonical.receipt.lines[0].identifiers is None
+    assert canonical.receipt.lines[1].line_type == "unknown"
+    assert canonical.quality.requires_review
+    assert "AH_ZERO_CODE_PRODUCT_UNVERIFIED" in {w["code"] for w in canonical.receipt.warnings}
+
+
+def test_ah_zero_code_paid_koopzegels_preserve_charge_without_inventory():
+    from app.receipt_ingestion.receipt_line_semantics import derive_receipt_line_semantics
+    envelope = RetailerReceiptEnvelope(provider="ah", external_receipt_id="ci-stamps",
+        receipt={"totalAmount": "2.70", "stamps": {"amount": "0.20"}, "items": [
+            {"name": "CI product", "articleNumber": 123, "quantity": 1, "unitPrice": "2.50", "lineTotal": "2.50"},
+            {"name": "Koopzegels", "articleNumber": 0, "quantity": 2, "unitPrice": "0.10", "lineTotal": "0.20"},
+        ]})
+    canonical = normalize_retailer_receipt(envelope, scan_id="rscan_paid", document_sha256="b"*64)
+    assert len(canonical.receipt.lines) == 2
+    assert canonical.receipt.lines[1].line_type == "loyalty"
+    assert not canonical.quality.requires_review
+    legacy = canonical_to_receipt_parse_result(canonical)
+    assert derive_receipt_line_semantics(legacy.lines[1]) == {"line_role": "loyalty", "inventory_eligible": False}
+
+
+def test_ah_campaign_name_alone_does_not_remove_real_numbered_product():
+    envelope = RetailerReceiptEnvelope(provider="ah", external_receipt_id="ci-numbered",
+        receipt={"totalAmount": "2.50", "items": [
+            {"name": "DISNEY ZEGEL", "articleNumber": 123, "quantity": 1, "unitPrice": "2.50", "lineTotal": "2.50"},
+        ]})
+    canonical = normalize_retailer_receipt(envelope, scan_id="rscan_numbered", document_sha256="b"*64)
+    assert canonical.receipt.lines[0].line_type == "product"
+    assert canonical.receipt.lines[0].identifiers.retailer_sku == "123"

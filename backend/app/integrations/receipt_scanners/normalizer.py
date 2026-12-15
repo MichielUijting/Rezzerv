@@ -100,7 +100,7 @@ def canonical_to_receipt_parse_result(value: CanonicalReceiptV1) -> ReceiptParse
         allowed = {"AH_PRODUCT_FIELDS_MISSING", "MISSING_LINE_TOTAL", "UNRESOLVED_WEIGHT_DETAIL",
                    "AH_RETURN_PAYMENT_REVIEW_REQUIRED", "AH_TOTAL_SOURCE_CONFLICT",
                    "AH_TOTAL_RECONCILIATION_REQUIRED",
-                   "AH_PDF_FALLBACK_REVIEW_REQUIRED"}
+                   "AH_PDF_FALLBACK_REVIEW_REQUIRED", "AH_ZERO_CODE_PRODUCT_UNVERIFIED"}
         parser_diagnostics["ah_review_reasons"] = sorted({
             item.get("code") if isinstance(item.get("code"), str) and item["code"] in allowed
             else "OTHER_REVIEW"
