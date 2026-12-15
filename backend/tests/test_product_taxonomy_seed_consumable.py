@@ -52,3 +52,36 @@ def test_existing_main_consumable_name_import_is_canonical_alias():
     from app.services import product_taxonomy_store as authority
     assert legacy.KNOWN_CONSUMABLE_ARTICLE_NAMES is authority._CONSUMABLE_EXACT_LEGACY_NAMES
     assert "mosterd" in legacy.KNOWN_CONSUMABLE_ARTICLE_NAMES
+
+
+@pytest.mark.parametrize("article", [
+    "aardappelen", "aubergine", "ah aubergine", "avocado",
+    "boerenkool", "granaatappel", "ijsbergsla", "veldsla",
+    "witlof", "mandarijnen", "knoflook", "paprika mix",
+    "passievrucht", "peterselie", "sjalotten", "bio citroen",
+    "bio peterselie", "ah veldsla", "ah wortelen", "ah elstar",
+    "ah zalmfilet", "ah boter", "ah slagroom", "ah cake",
+    "ah koekjes", "ah cervelaat", "ah rosbief", "ah chipolata",
+    "cervelaat", "fricandeau", "mortadella", "prosciutto",
+    "fuet extra", "kipblokjes", "kipfiletblok", "kipfiletblokjes bl",
+    "kipfiletreepjes bl", "fusilli", "tagliatelle", "ah macaroni",
+    "ah noedels", "focaccia", "kersen cake", "kersencake",
+    "cheesecake", "tarwebloem", "tomatenpuree", "pastasaus",
+    "kappertjes", "kruidenboter", "tonijnsalade", "mini mozzarella",
+    "volle weidemelk hou", "volle weidemelk houd", "witte bollen", "zuurkool",
+    "hutspot", "ribbelchips", "groentebouillonblokjes", "ah roomboter gezouten in kuip",
+])
+def test_exact_food_review_extension(article):
+    from app.services.product_day_auto_consume_service import infer_consumable_from_name
+    assert infer_food_consumable_from_seed(article.upper()) is True
+    assert infer_consumable_from_name(article) is True
+
+
+@pytest.mark.parametrize("article", [
+    "AH BIO", "AH BIO BABY", "AH MINI", "AH SCH", "ORIGINAL",
+    "AH DRUPPELS", "KOOPMANS", "ROBIJN WVZ", "BEWAARDOOS",
+    "Aardappelen bewaardoos", "Fusilli bewaarpot", "IJsbergsla snijder",
+    "Mini", "AH MUNT", "Drumsticks",
+])
+def test_exact_food_review_does_not_infer_ambiguous_names_or_new_substrings(article):
+    assert infer_food_consumable_from_seed(article) is None

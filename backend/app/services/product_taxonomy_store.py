@@ -314,6 +314,23 @@ _CONSUMABLE_EXACT_LEGACY_NAMES = frozenset({
     "tomaten", "spaghetti", "koffie", "melk", "banaan",
     "volkoren pasta", "mosterd", "halfvolle melk", "appelsap",
     "pindakaas", "tomatenblokjes", "pasta",
+    # Exact, unambiguous food descriptions only. Never promote a brand,
+    # incomplete generic label or arbitrary substring to product evidence.
+    "aardappelen", "aubergine", "ah aubergine", "avocado",
+    "boerenkool", "granaatappel", "ijsbergsla", "veldsla",
+    "witlof", "mandarijnen", "knoflook", "paprika mix",
+    "passievrucht", "peterselie", "sjalotten", "bio citroen",
+    "bio peterselie", "ah veldsla", "ah wortelen", "ah elstar",
+    "ah zalmfilet", "ah boter", "ah slagroom", "ah cake",
+    "ah koekjes", "ah cervelaat", "ah rosbief", "ah chipolata",
+    "cervelaat", "fricandeau", "mortadella", "prosciutto",
+    "fuet extra", "kipblokjes", "kipfiletblok", "kipfiletblokjes bl",
+    "kipfiletreepjes bl", "fusilli", "tagliatelle", "ah macaroni",
+    "ah noedels", "focaccia", "kersen cake", "kersencake",
+    "cheesecake", "tarwebloem", "tomatenpuree", "pastasaus",
+    "kappertjes", "kruidenboter", "tonijnsalade", "mini mozzarella",
+    "volle weidemelk hou", "volle weidemelk houd", "witte bollen", "zuurkool",
+    "hutspot", "ribbelchips", "groentebouillonblokjes", "ah roomboter gezouten in kuip",
 })
 _CONSUMABLE_SEED_CATEGORIES = frozenset({
     "zuivel", "broodbeleg", "fruit", "bakkerij", "groente", "peulvrucht",
