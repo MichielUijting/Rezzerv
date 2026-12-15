@@ -9,7 +9,7 @@ Een nieuwe beheerder die kassabonnen heeft ingeschakeld kan na het afronden van 
 - De bestaande winkelkoppelingen en importverwerkingen worden hergebruikt; onboarding beperkt de keuze tot AH, Lidl en Jumbo.
 - AH OAuth mag na controle van dezelfde host naar exact `/onboarding/winkels` terugkeren; andere returnpaden blijven verboden.
 - Een beheerder mag winkels nu koppelen of later vanaf Instellingen. Bestaande bonnen, historische voorraad en matching worden niet aangepast.
-- Lidl/Jumbo vereisen nog steeds een browserfavoriet en expliciete actie; niet alle mobiele browsers ondersteunen dit.
+- Automatische onboarding van Lidl/Jumbo gebruikt de bestaande automatische winkeltransportadapter. Zonder die adapter blijft de selectie pending; de handmatige browserfavoriet hoort uitsluitend bij expliciete winkelimport via Instellingen. Geen platform- of gebruikersrolspecifieke processturing. Zie PR740-uitnodigingscontract.
 
 ## Gerichte controle
 - `node frontend/tests/onboarding-store-connections.contract.mjs`

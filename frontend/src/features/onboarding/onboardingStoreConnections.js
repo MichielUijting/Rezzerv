@@ -319,7 +319,11 @@ export function nextStoreForAutomaticResume(state) {
   return ['jumbo', 'lidl'].includes(next) ? next : ''
 }
 
-/** Explicitly skip a store without recording a false connection or failure. */
-export function skipStoreForOnboarding(selected, provider) {
-  return Array.isArray(selected) ? selected.filter(code => code !== provider) : []
+/** An automatic retailer run requires an available secure transport.
+ * AH has its existing OAuth adapter; Jumbo and Lidl require the automatic
+ * retailer bridge. Do not select, complete or skip anything here.
+ */
+export function missingAutomaticStoreTransport(selected, results = {}, automaticBridge = false) {
+  if (automaticBridge || !Array.isArray(selected)) return []
+  return selected.filter(code => ['jumbo', 'lidl'].includes(code) && !isFinishedStoreResult(results?.[code]))
 }

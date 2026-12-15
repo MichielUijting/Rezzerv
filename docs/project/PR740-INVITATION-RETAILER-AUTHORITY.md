@@ -121,12 +121,17 @@ browserkeuzeknop en providerselectie via een browser-handoffquery zijn
 verwijderd. Geen parallelle onboarding, dubbele statuslogica of oude
 alternatieve beslisroute behouden.
 
-Uitsluitend de technische winkeltransportadapter mag verschillen: een geldige
-native brug opent de gekozen winkel; zonder die brug wordt de bestaande
-browsertransportinstructie voor dezelfde winkel getoond. Browserbeperkingen
-kunnen een expliciete gebruikersactie vereisen; dit verandert geen
-onboardingstatus of volgorde. Geen overdracht van tokens, cookies of
-accountcredentials. De uitnodigingspagina kan nog installatiemogelijkheden
+PO-correctie 15 december 2026: automatische onboarding gebruikt uitsluitend
+de automatische winkeltransportadapter. De oude bladwijzerroute, Chrome-intent,
+browseradresoverdracht en winkel-overslaanactie zijn uit de onboarding verwijderd.
+Handmatige bonimport blijft uitsluitend beschikbaar via de bestaande Instellingen.
+Een ontbrekende automatische brug wordt generiek vóór een nieuwe geselecteerde
+winkelreeks gecontroleerd, ongeacht OS, rol of user-agent; bij ontbrekende
+capaciteit blijft de opgeslagen keuze pending en worden geen bonnen, resultaten
+of winkelkeuzes gewijzigd. AH-only blijft via de bestaande OAuth mogelijk.
+Een gewone browser zonder automatische Jumbo/Lidl-adapter kan die geselecteerde
+reeks niet automatisch uitvoeren, ook niet op desktop. Geen overdracht van
+tokens, cookies of accountcredentials. De uitnodigingspagina kan nog installatiemogelijkheden
 tonen vóór de onboarding; geverifieerde Android App Links en automatische
 APK-installatie zijn niet bewezen. Praktijkbewijs voor beide gebruikersrollen
 en de toepasselijke clients blijft vereist.

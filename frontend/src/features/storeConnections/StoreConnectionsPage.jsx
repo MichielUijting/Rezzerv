@@ -22,7 +22,7 @@ import {
   JUMBO_POC_FRAGMENT_PREFIX,
   buildJumboPocBookmarklet,
 } from './jumboReceiptPocBridge.js'
-import { buildUniversalRetailerBookmarklet, mobileBookmarkletSetupKeys, hasMobileBookmarkletSetup, copyRetailerBookmarklet } from './universalRetailerBookmarklet.js'
+import { buildUniversalRetailerBookmarklet, mobileBookmarkletSetupKeys } from './universalRetailerBookmarklet.js'
 import { JUMBO_WEB_ORIGIN, buildJumboImportEnvelope } from './jumboReceiptImport.js'
 import { jumboDateWindow, stageJumboBatch } from './jumboReceiptBatch.js'
 import { snapshotJumboImportContext, jumboImportContextMatches, verifyJumboImportContext, verifyRetailerQueueContext } from './jumboImportContext.js'
@@ -37,7 +37,7 @@ import ImportProgress from './ImportProgress.jsx'
 import StoreOnboardingSelection from '../onboarding/StoreOnboardingSelection.jsx'
 import {
   fetchStoreOnboardingProgress, saveStoreOnboardingSelection,
-  saveStoreOnboardingResult, nextStoreForOnboarding, nextStoreForAutomaticResume, skipStoreForOnboarding, awaitPersonalHistoryCompletion, findResumablePersonalHistory, confirmStoreOnboardingOnce, AutoImportPausedError, awaitHistoricalStockConfirmation, isFinishedStoreResult, describeAhPartial, describeMeasuredImportActivity, describeStockConfirmation,
+  saveStoreOnboardingResult, nextStoreForOnboarding, nextStoreForAutomaticResume, missingAutomaticStoreTransport, awaitPersonalHistoryCompletion, findResumablePersonalHistory, confirmStoreOnboardingOnce, AutoImportPausedError, awaitHistoricalStockConfirmation, isFinishedStoreResult, describeAhPartial, describeMeasuredImportActivity, describeStockConfirmation,
 } from '../onboarding/onboardingStoreConnections.js'
 import HistoricalImportProgress from './HistoricalImportProgress.jsx'
 import AhImportOutcome, { AH_REASON_LABELS, AH_SOURCE_DIAGNOSTIC_LABELS } from './AhImportOutcome.jsx'
@@ -88,7 +88,6 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
   const [historyLoading, setHistoryLoading] = useState(false)
   const [historyError, setHistoryError] = useState('')
   const [setupHelpStore, setSetupHelpStore] = useState('')
-  const [preparedCopy, setPreparedCopy] = useState(null)
   const jumboReturningRef = useRef(String(window.location.hash || '').startsWith(JUMBO_POC_FRAGMENT_PREFIX))
   const ahSyncPageMountedRef = useRef(false)
   const ahLoginNavigatingRef = useRef(false)
@@ -170,9 +169,11 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
   )
   const setupKeys = useMemo(() => mobileBookmarkletSetupKeys(), [])
   const visibleOnboardingSelection = pendingStoreSelection ?? storeOnboarding?.selected ?? []
-  // A browser transport can resume the same canonical route. The URL must
-  // not decide which selected retailer runs next.
-  const setupBrowserUrl = new URL(window.location.pathname, window.location.origin).href
+  // Capability, not OS, account role or user-agent, determines whether
+  // automatic retailer transport is available.
+  const missingAutomaticTransport = missingAutomaticStoreTransport(
+    visibleOnboardingSelection, storeOnboarding?.results, nativeJumbo,
+  )
 
   const receiptConnectionColumns = useMemo(() => [
     {
@@ -573,7 +574,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
           // The server-confirmed selection determines the next step on every
           // client. Only the transport used to open that step may differ.
           const next = nextStoreForAutomaticResume(storeOnboarding)
-          if (next) launchConfirmedOnboardingStore(storeOnboarding, null, next)
+          if (next) launchConfirmedOnboardingStore(storeOnboarding, next)
           return
         }
         const { provider, progress, key } = saved
@@ -594,7 +595,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
     }
     void resumeConfirmedHistory()
     return () => { cancelled = true }
-  }, [onboardingMode, storeOnboarding, activeProvider, personalImportWaiting, storeOnboardingBusy, isLoading, ahBusy, ahConnection?.full_history_confirmed, ahConnection?.initial_history_proof?.status])
+  }, [onboardingMode, storeOnboarding, activeProvider, personalImportWaiting, storeOnboardingBusy, isLoading, ahBusy, ahConnection?.full_history_confirmed, ahConnection?.initial_history_proof?.status, nativeJumbo])
 
   // Checkbox clicks never call the backend, open a browser or navigate.
   function chooseOnboardingStore(provider, checked) {
@@ -607,52 +608,19 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
     })
   }
 
-  async function skipCurrentOnboardingStore(provider) {
-    if (!onboardingMode || !storeOnboarding?.available || storeOnboardingBusy) return
-    setStoreOnboardingBusy(true)
-    try {
-      const expectedContext = snapshotJumboImportContext(readStoredAuthContext())
-      const confirmed = await awaitHistoricalStockConfirmation(
-        () => saveStoreOnboardingSelection(skipStoreForOnboarding(storeOnboarding.selected, provider)),
-        { canContinue: () => lidlImportPageMountedRef.current &&
-            jumboImportContextMatches(expectedContext, readStoredAuthContext()) },
-      )
-      setStoreOnboarding(confirmed)
-      setSetupHelpStore('')
-      const next = nextStoreForOnboarding(confirmed.selected, confirmed.results, provider)
-      if (next) {
-        lastStoreAttemptRef.current = provider
-        launchConfirmedOnboardingStore(confirmed)
-      } else {
-        setActiveProvider('')
-        if (confirmed.selected.every(code => isFinishedStoreResult(confirmed.results[code])) &&
-            (confirmed.personal !== true || confirmed.pending === false)) {
-          finishConfirmedOnboarding(confirmed)
-        }
-      }
-    } catch (err) {
-      showFeedback({ variant: 'error', title: 'Winkel overslaan',
-        message: normalizeErrorMessage(err?.message) || 'De keuze kon niet worden opgeslagen.' })
-    } finally {
-      setStoreOnboardingBusy(false)
-    }
-  }
-
-  // No second start screen after selecting stores. Do not cover a returned
-  // Jumbo import preview with the installation guide.
-  useEffect(() => {
-    if (onboardingMode && mobileRetailer && !nativeJumbo && (activeProvider === 'jumbo' || activeProvider === 'lidl') &&
-        !(activeProvider === 'jumbo' && jumboReturningRef.current)) {
-      setSetupHelpStore(activeProvider)
-    }
-  }, [activeProvider, onboardingMode, mobileRetailer, nativeJumbo])
-
-  function launchConfirmedOnboardingStore(confirmed, preparedPromise = null, code = nextStoreForOnboarding(
+  function launchConfirmedOnboardingStore(confirmed, code = nextStoreForOnboarding(
     confirmed.selected, confirmed.results, lastStoreAttemptRef.current, true,
   )) {
     if (!code) return
     if (confirmed.auto_import_enabled === false) {
       pauseStoreOnboarding()
+      return
+    }
+    // Never start an automatic sequence which requires a transport that
+    // is absent. The saved selection remains pending; no browser fallback,
+    // fabricated result, skipped retailer or new status authority.
+    if (missingAutomaticStoreTransport(confirmed.selected, confirmed.results, Boolean(nativeJumboShell())).length) {
+      setActiveProvider('')
       return
     }
     lastStoreAttemptRef.current = code
@@ -666,13 +634,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
     }
     jumboReturningRef.current = false
     nativeAutoOpenedRef.current = ''
-    if (mobileRetailer && !nativeJumboShell()) {
-      const value = universalBookmarklet
-      if (value && !hasMobileBookmarkletSetup(setupKeys[code])) {
-        setPreparedCopy(preparedPromise ? { value, promise: preparedPromise } : null)
-      } else setPreparedCopy(null)
-    }
-    setSetupHelpStore(nativeJumboShell() ? '' : code)
+    setSetupHelpStore('')
     setActiveProvider(code)
   }
 
@@ -681,11 +643,6 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
     const selected = visibleOnboardingSelection
     const code = nextStoreForOnboarding(selected, storeOnboarding.results, lastStoreAttemptRef.current, true)
     if (!code) return
-    // Clipboard activation runs during the click, not after an awaited PUT.
-    // Copying only prepares a favorite: it never starts retailer login/import.
-    const preparedPromise = mobileRetailer && !nativeJumbo && ['jumbo', 'lidl'].includes(code) &&
-      !hasMobileBookmarkletSetup(setupKeys[code])
-      ? copyRetailerBookmarklet(universalBookmarklet) : null
     setStoreOnboardingBusy(true)
     automaticResumeFailedRef.current = false
     try {
@@ -702,7 +659,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         await markOnboardingStoreResult(provider, progress.total > 0 ? 'success' : 'empty',
           progress.queue_id, progress.run_id)
       } else {
-        launchConfirmedOnboardingStore(confirmed, preparedPromise)
+        launchConfirmedOnboardingStore(confirmed)
       }
     } catch (err) {
       // Retain every local checkbox for an explicit retry of the same selection.
@@ -749,10 +706,12 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       expectedJumboWindowRef.current = transport
       return true
     }
+    // Automatic onboarding never falls through to the manual popup adapter.
+    if (onboardingMode) return false
     let expectedContext, manualPeriod
     try {
       expectedContext = snapshotJumboImportContext(readStoredAuthContext())
-      manualPeriod = !mobileRetailer && !onboardingMode ? jumboDateWindow(jumboFrom, jumboTo) : null
+      manualPeriod = !mobileRetailer ? jumboDateWindow(jumboFrom, jumboTo) : null
     } catch (error) {
       showFeedback({ variant: 'error', title: 'Jumbo openen', message: normalizeErrorMessage(error?.message) })
       return false
@@ -825,6 +784,8 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       return true
     }
 
+    // No implicit browser fallback for an automatic onboarding run.
+    if (onboardingMode) return false
     // Open synchronously within the user click. An async window.open would
     // otherwise be blocked by Firefox/other browser popup protection.
     // The fresh window retains its opener reference for Lidl's existing postMessage
@@ -2126,6 +2087,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
               processingProvider={personalImportWaiting ? activeProvider : ''}
               ahPartialProof={storeOnboarding.ah_initial_history_proof}
               importPaused={storeOnboarding.auto_import_enabled === false}
+              missingAutomaticTransport={missingAutomaticTransport}
               busy={storeOnboardingBusy || personalImportWaiting || isLoading || ahBusy || jumboImportBusy || lidlWindowSaving || (nativeJumbo && ((activeProvider === 'jumbo' && jumboPhase !== 'failed') || (activeProvider === 'lidl' && lidlPhase !== 'failed')))}
               onSelect={chooseOnboardingStore}
               onStart={startOnboardingStore}
@@ -2242,7 +2204,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         </Card>
         ) : null}
 
-        {activeProvider === 'jumbo' && !(onboardingMode && nativeJumbo) && !personalImportWaiting ? (
+        {activeProvider === 'jumbo' && !onboardingMode && !personalImportWaiting ? (
         <Card>
           <RetailerReceiptPanel
             retailer="Jumbo"
@@ -2284,14 +2246,10 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
                 open={setupHelpStore === 'jumbo'}
                 onClose={() => setSetupHelpStore('')}
                 bookmarklet={universalBookmarklet}
-                onboardingMode={onboardingMode}
                 universalBookmarklet={universalBookmarklet}
                 setupKeys={setupKeys}
-                preparedCopy={preparedCopy}
-                browserUrl={setupBrowserUrl}
                 valid={mobileRetailer || onboardingMode || jumboPeriodValid}
                 onOpenStore={() => { if (openJumboFromInhuis()) setSetupHelpStore('') }}
-                onSkip={onboardingMode ? () => { void skipCurrentOnboardingStore('jumbo') } : null}
                 instructions={<>Gebruik daarna <strong>Open mijn Jumbo</strong> en klik op de favoriet
                   wanneer je op de website van Jumbo bent. Dezelfde favoriet gebruikt de gekozen periode.</>}
               />
@@ -2323,7 +2281,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         </Card>
         ) : null}
 
-        {activeProvider === 'lidl' && !(onboardingMode && nativeJumbo) && !personalImportWaiting ? (
+        {activeProvider === 'lidl' && !onboardingMode && !personalImportWaiting ? (
         <Card>
           <RetailerReceiptPanel
             retailer="Lidl"
@@ -2353,13 +2311,9 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
                 open={setupHelpStore === 'lidl'}
                 onClose={() => setSetupHelpStore('')}
                 bookmarklet={lidlBookmarklet}
-                onboardingMode={onboardingMode}
                 universalBookmarklet={universalBookmarklet}
                 setupKeys={setupKeys}
-                preparedCopy={preparedCopy}
-                browserUrl={setupBrowserUrl}
                 onOpenStore={() => { void openLidlWithSavedPeriod().then(opened => { if (opened) setSetupHelpStore('') }) }}
-                onSkip={onboardingMode ? () => { void skipCurrentOnboardingStore('lidl') } : null}
                 instructions={<>Open daarna <strong>mijn Lidl</strong>, meld je aan bij Lidl en klik op de
                   opgeslagen favoriet. Laat het Inhuis-tabblad open terwijl Lidl de bonnen doorgeeft.</>}
               />

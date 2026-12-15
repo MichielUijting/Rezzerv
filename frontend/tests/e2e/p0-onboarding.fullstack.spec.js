@@ -137,7 +137,9 @@ test('L4-01 one-screen registration -> Wat Inhuis defaults -> stores -> usable a
   const savedResponse = await savedSelection
   expect(savedResponse.ok()).toBeTruthy()
   expect(selectionWrites).toEqual([{ selected: ['lidl'] }])
-  await expect(page.getByTestId('lidl-digital-receipts')).toBeVisible()
+  await expect(page.getByTestId('onboarding-transport-unavailable')).toBeVisible()
+  await expect(page.getByTestId('lidl-digital-receipts')).toHaveCount(0)
+  await expect(page.getByTestId('lidl-bookmarklet-help')).toHaveCount(0)
   expect(await page.evaluate(() => window.__inhuisSelectionPageMarker)).toBe('same-document')
   selectionResponse = await page.request.get('/api/onboarding/stores')
   expect(selectionResponse.status()).toBe(200)
@@ -224,8 +226,8 @@ test('L4-01 one-screen registration -> Wat Inhuis defaults -> stores -> usable a
   const mobileContext = await browser.newContext({ baseURL: new URL(page.url()).origin })
   try {
     const mobilePage = await mobileContext.newPage()
-    // Touch-sized Android Chrome onboarding uses the retailer's actual import
-    // bookmarklet, not the desktop drag-to-favorites control or a fake login.
+    // The same server-owned onboarding must not open a manual retailer flow
+    // on a touch-sized browser lacking the automatic bridge.
     await mobilePage.addInitScript(() => {
       Object.defineProperty(navigator, 'userAgent', {
         configurable: true,
@@ -257,15 +259,18 @@ test('L4-01 one-screen registration -> Wat Inhuis defaults -> stores -> usable a
     await mobilePage.getByTestId('onboarding-store-row-lidl').locator('label').click()
     await expect(mobilePage.getByTestId('onboarding-select-lidl')).toBeChecked()
     await mobilePage.getByTestId('onboarding-stores-start').click()
-    await expect(mobilePage.getByTestId('lidl-mobile-setup')).toHaveAttribute('data-browser', 'chrome')
-    await expect(mobilePage.getByTestId('lidl-mobile-open-store')).toBeVisible()
-    await expect(mobilePage.getByTestId('lidl-mobile-copy')).toHaveCount(0)
-    await expect(mobilePage.getByTestId('lidl-mobile-setup')).toContainText('Adres gekopieerd')
-    expect(await mobilePage.evaluate(() => window.__inhuisCopiedBookmarklet?.startsWith('javascript:'))).toBe(true)
-    await expect(mobilePage.getByTestId('lidl-mobile-setup')).not.toContainText('Stap 3 van 3')
-    await expect(mobilePage.getByTestId('lidl-web-bookmarklet')).toHaveCount(0)
+    await expect(mobilePage.getByTestId('onboarding-transport-unavailable')).toBeVisible()
+    await expect(mobilePage.getByTestId('lidl-bookmarklet-help')).toHaveCount(0)
+    await expect(mobilePage.getByTestId('lidl-digital-receipts')).toHaveCount(0)
+    expect(await mobilePage.evaluate(() => window.__inhuisCopiedBookmarklet)).toBeUndefined()
+    await expect.poll(async () => (await (await mobilePage.request.get('/api/onboarding/stores')).json()).selected).toEqual(['lidl'])
+    expect(await (await mobilePage.request.get('/api/onboarding/stores')).json()).toMatchObject({results: {}, pending: true})
+    await mobilePage.reload()
+    await expect(mobilePage.getByTestId('onboarding-select-lidl')).toBeChecked()
+    await expect(mobilePage.getByTestId('onboarding-transport-unavailable')).toBeVisible()
+    await expect(mobilePage.getByTestId('lidl-bookmarklet-help')).toHaveCount(0)
     expect(await mobilePage.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 2)).toBe(true)
-    await mobilePage.getByTestId('lidl-mobile-skip').click()
+    await mobilePage.getByTestId('onboarding-stores-later').click()
     await expect(mobilePage).toHaveURL(/\/home$/)
     await expect(mobilePage.getByTestId('first-use-dashboard-guide')).toHaveCount(0)
     } finally {

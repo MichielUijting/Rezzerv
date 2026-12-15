@@ -13,7 +13,7 @@ const resultLabels = { success: 'Geslaagd', empty: 'Geen kassabonnen', partial: 
 
 export default function StoreOnboardingSelection({
   selected = [], results = {}, busy = false, importPaused = false,
-  processingProvider = '', ahPartialProof = null, onSelect, onStart, onLater, onRetry,
+  processingProvider = '', ahPartialProof = null, missingAutomaticTransport = [], onSelect, onStart, onLater, onRetry,
 }) {
   const hasResults = Object.keys(results).length > 0
   const hasFailures = selected.some(code => results[code] === 'failed')
@@ -48,6 +48,9 @@ export default function StoreOnboardingSelection({
           </tbody>
         </table>
         {results.ah === 'partial' && <p role="status" data-testid="onboarding-ah-partial-summary">Albert Heijn is gekoppeld. {describeAhPartial(ahPartialProof)} Inhuis probeert de ontbrekende bonnen opnieuw bij een volgende synchronisatie.</p>}
+        {!busy && !importPaused && missingAutomaticTransport.length > 0 && <p role="status" data-testid="onboarding-transport-unavailable">
+          Automatisch koppelen is hier nog niet beschikbaar voor {missingAutomaticTransport.map(code => ONBOARDING_STORES.find(store => store.code === code)?.label).join(' en ')}. Je winkelkeuze en ontvangen kassabonnen blijven bewaard. Open de geïnstalleerde Inhuis-app om de opgeslagen onboarding te hervatten.
+        </p>}
         {importPaused && <p role="status" data-testid="store-onboarding-import-paused">
           Automatische kassabonverwerking is tijdelijk gepauzeerd door Platformbeheer.
           Je winkelkeuze en ontvangen bonnen blijven bewaard. Controleer opnieuw zodra de verwerking is ingeschakeld.

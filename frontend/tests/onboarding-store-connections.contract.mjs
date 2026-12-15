@@ -4,7 +4,7 @@ import {
   shouldOfferStoreConnectionOnboarding,
   filterOnboardingReceiptStores,
   hasStoreOnboardingToResume,
-  nextStoreForOnboarding, nextStoreForAutomaticResume, skipStoreForOnboarding, awaitPersonalHistoryCompletion, findResumablePersonalHistory, confirmStoreOnboardingOnce, AutoImportPausedError, awaitHistoricalStockConfirmation, isFinishedStoreResult, describeAhPartial, describeMeasuredImportActivity, describeStockConfirmation,
+  nextStoreForOnboarding, nextStoreForAutomaticResume, missingAutomaticStoreTransport, awaitPersonalHistoryCompletion, findResumablePersonalHistory, confirmStoreOnboardingOnce, AutoImportPausedError, awaitHistoricalStockConfirmation, isFinishedStoreResult, describeAhPartial, describeMeasuredImportActivity, describeStockConfirmation,
 } from '../src/features/onboarding/onboardingStoreConnections.js'
 import { detectMobileRetailerEnvironment } from '../src/features/storeConnections/retailerMobileEnvironment.js'
 
@@ -120,7 +120,7 @@ assert.match(connections, /onboardingMode \|\| jumboPeriodValid/)
 assert.doesNotMatch(connections, /openHref=.*JUMBO_ORDERS_URL/)
 assert.match(connections, /jumboBrowserLaunchRef\.current = \{ window: tab, expectedContext, manualPeriod \}/)
 assert.match(connections, /bookmarklet=\{universalBookmarklet\}/)
-assert.match(connections, /onboardingMode=\{onboardingMode\}/)
+assert.doesNotMatch(connections, /onboardingMode=\{onboardingMode\}/)
 assert.match(choice, /empty: 'Geen kassabonnen'/)
 assert.match(progressBackend, /SETTING_KEY = "first_store_onboarding_v1"/)
 assert.match(defaults, /seed_store_onboarding\(conn, household_id, user_id=user_id\)/)
@@ -132,23 +132,20 @@ assert.match(compactStyle, /rz-onboarding-arrow-overlay/)
 assert.match(mobileHelp, /Kopieer adres/)
 assert.doesNotMatch(mobileHelp, /Stap [123] van 3/)
 assert.match(mobileHelp, /document.title = universalBookmarklet/)
-assert.match(connections, /copyRetailerBookmarklet\(universalBookmarklet\)/)
+assert.doesNotMatch(connections, /copyRetailerBookmarklet\(universalBookmarklet\)/)
 assert.match(connections, /jumboReturningRef\.current = true/)
 assert.match(mobileHelp, /onOpenStore/)
-assert.match(connections, /skipCurrentOnboardingStore/)
+assert.doesNotMatch(connections, /skipCurrentOnboardingStore/)
 assert.match(connections, /async function finishGuidance\(\)/)
 assert.match(connections, /const completed = storeOnboarding\.selected\.filter\(code =>/)
 assert.match(connections, /await awaitHistoricalStockConfirmation\(\s*\(\) => saveStoreOnboardingSelection\(completed\)/)
-assert.match(connections, /saveStoreOnboardingSelection\(skipStoreForOnboarding/)
+assert.doesNotMatch(connections, /saveStoreOnboardingSelection\(skipStoreForOnboarding/)
 assert.match(connections, /detectMobileRetailerEnvironment/)
 assert.match(connections, /onOpenStore=\{\(\) =>/)
 assert.equal(detectMobileRetailerEnvironment({ userAgent: 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/130.0.0.0 Mobile Safari/537.36' }).browser, 'chrome')
 assert.deepEqual(detectMobileRetailerEnvironment({ userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Version/17.0 Mobile/15E148 Safari/604.1' }), { device: 'iphone', browser: 'safari' })
 assert.equal(detectMobileRetailerEnvironment({ userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 CriOS/120.0.0 Mobile Safari/604.1' }).browser, 'other')
 assert.equal(detectMobileRetailerEnvironment({ userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/129.0.0.0' }).device, 'desktop')
-assert.deepEqual(skipStoreForOnboarding(['ah','jumbo','lidl'], 'jumbo'), ['ah','lidl'])
-assert.deepEqual(skipStoreForOnboarding(['lidl'], 'lidl'), [])
-assert.equal(nextStoreForOnboarding(skipStoreForOnboarding(['jumbo','lidl'], 'jumbo'), {}, 'jumbo'), 'lidl')
 assert.match(oauth, /parsed\.path in \{"\/instellingen\/winkelkoppelingen", "\/onboarding\/winkels"\}/)
 
 // Android return and browser OAuth never substitute navigation for proof.
@@ -286,7 +283,7 @@ assert.equal(detectMobileRetailerEnvironment({ userAgent: 'Mozilla/5.0 (Linux; A
 // starts an AH/Jumbo/Lidl flow. A failed PUT leaves the pending state intact.
 const selectHandler = connections.slice(
   connections.indexOf('function chooseOnboardingStore('),
-  connections.indexOf('async function skipCurrentOnboardingStore('))
+  connections.indexOf('function launchConfirmedOnboardingStore('))
 assert.match(selectHandler, /setPendingStoreSelection/)
 assert.doesNotMatch(selectHandler, /saveStoreOnboardingSelection|fetchJson|setStoreOnboardingBusy|window\.location|navigate\(|setActiveProvider/)
 const startHandler = connections.slice(
@@ -294,7 +291,7 @@ const startHandler = connections.slice(
   connections.indexOf('function openJumboFromInhuis('))
 assert.match(startHandler, /await saveStoreOnboardingSelection\(selected\)/)
 assert.ok(startHandler.indexOf('await saveStoreOnboardingSelection(selected)') <
-  startHandler.indexOf('launchConfirmedOnboardingStore(confirmed, preparedPromise)'))
+  startHandler.indexOf('launchConfirmedOnboardingStore(confirmed)'))
 assert.match(startHandler, /setPendingStoreSelection\(null\)/)
 assert.match(connections, /currentJumboImportPeriod\(response\.dates\.jumbo\)/)
 assert.match(connections, /event\.origin !== JUMBO_WEB_ORIGIN/)
@@ -304,16 +301,6 @@ assert.match(connections, /openJumboFromInhuis\(\)/)
 assert.match(connections, /universalBookmarklet=\{universalBookmarklet\}/)
 console.log('UNIVERSAL_MOBILE_BOOKMARKLET_CONTRACT_GREEN')
 
-import { retailerBrowserHandoff } from '../src/features/storeConnections/retailerMobileEnvironment.js'
-assert.equal(retailerBrowserHandoff('http://inhuis.example:5174/onboarding/winkels?inhuis_setup=jumbo','android','http://inhuis.example:5174'),
-  'intent://inhuis.example:5174/onboarding/winkels?inhuis_setup=jumbo#Intent;scheme=http;package=com.android.chrome;end')
-assert.equal(retailerBrowserHandoff('https://inhuis.example/onboarding/winkels?inhuis_setup=lidl','android','https://inhuis.example'),
-  'intent://inhuis.example/onboarding/winkels?inhuis_setup=lidl#Intent;scheme=https;package=com.android.chrome;end')
-assert.equal(retailerBrowserHandoff('https://evil.example/','android','https://inhuis.example'),null)
-assert.equal(retailerBrowserHandoff('https://inhuis.example/','iphone','https://inhuis.example'),null)
-assert.equal(retailerBrowserHandoff('javascript:alert(1)','android','https://inhuis.example'),null)
-assert.match(mobileHelp,/href=\{handoff\}/)
-assert.match(mobileHelp,/Kopieer Inhuis-adres/)
 assert.match(compactStyle,/\.rz-retailer-help-dialog\{grid-template-columns:minmax\(0,1fr\);max-width:100%/)
 
 assert.match(connections, /startNativeLidlTransport/)
@@ -338,9 +325,9 @@ assert.match(nativeAuto, /!lidlWindow \|\| lidlWindowSaving/)
 assert.match(connections, /window\.addEventListener\('inhuis-native-shell-ready', refresh\)/)
 
 // One shared progress component per provider; native onboarding never renders
-// the regular retailer controls. Existing browser onboarding stays available.
-assert.match(connections, /activeProvider === 'jumbo' && !\(onboardingMode && nativeJumbo\)/)
-assert.match(connections, /activeProvider === 'lidl' && !\(onboardingMode && nativeJumbo\)/)
+// the regular retailer controls, regardless of available transport.
+assert.match(connections, /activeProvider === 'jumbo' && !onboardingMode && !personalImportWaiting/)
+assert.match(connections, /activeProvider === 'lidl' && !onboardingMode && !personalImportWaiting/)
 for (const provider of ['Albert Heijn', 'Jumbo', 'Lidl']) {
   assert.equal(connections.split('<ImportProgress store="' + provider + '"').length, 2)
 }
@@ -685,7 +672,7 @@ console.log('PERSONAL_ONBOARDING_UNIFORM_STOCK_PROGRESS_GREEN')
 assert.doesNotMatch(connections, /needsNativeChoice|needsAndroidNativeOnboardingChoice|browserOnboardingChosen|onboarding-native-android-required|onboarding-explicit-browser-choice|inhuis_setup/)
 const resumeDecision = connections.slice(connections.indexOf('const saved = await findResumablePersonalHistory(storeOnboarding,'), connections.indexOf('const { provider, progress, key } = saved', connections.indexOf('const saved = await findResumablePersonalHistory(storeOnboarding,')))
 assert.match(resumeDecision, /nextStoreForAutomaticResume\(storeOnboarding\)/)
-assert.match(resumeDecision, /launchConfirmedOnboardingStore\(storeOnboarding, null, next\)/)
+assert.match(resumeDecision, /launchConfirmedOnboardingStore\(storeOnboarding, next\)/)
 assert.doesNotMatch(resumeDecision, /nativeJumbo|mobileRetailer|retailerEnvironment/)
 assert.doesNotMatch(read('../src/features/storeConnections/retailerMobileEnvironment.js'), /needsAndroidNativeOnboardingChoice/)
 
@@ -733,3 +720,14 @@ assert.doesNotMatch(read('../src/features/storeConnections/retailerMobileEnviron
 assert.match(connections, /skipped: resumedPersonalRunRef\.current, canContinue/)
 assert.match(connections, /automaticResumeFailedRef\.current = true/)
 assert.match(connections, /Inhuis kon de opgeslagen winkelvoortgang niet controleren/)
+
+// Automatic onboarding has no manual or browser-switch alternative.
+assert.deepEqual(missingAutomaticStoreTransport(['ah','jumbo','lidl'], {ah:'partial'}, false), ['jumbo','lidl'])
+assert.deepEqual(missingAutomaticStoreTransport(['ah','jumbo','lidl'], {ah:'success',jumbo:'success'}, false), ['lidl'])
+assert.deepEqual(missingAutomaticStoreTransport(['ah'], {}, false), [])
+assert.deepEqual(missingAutomaticStoreTransport(['ah','jumbo','lidl'], {}, true), [])
+assert.deepEqual(missingAutomaticStoreTransport(['jumbo','lidl'], {jumbo:'success',lidl:'empty'}, false), [])
+assert.match(connections, /missingAutomaticStoreTransport\(confirmed\.selected, confirmed\.results, Boolean\(nativeJumboShell\(\)\)\)\.length/)
+assert.match(choice, /onboarding-transport-unavailable/)
+assert.doesNotMatch(mobileHelp, /Ga verder in|Open in Chrome|Kopieer Inhuis-adres|onboardingMode|retailerBrowserHandoff/)
+assert.doesNotMatch(read('../src/features/storeConnections/retailerMobileEnvironment.js'), /retailerBrowserHandoff/)
