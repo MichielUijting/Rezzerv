@@ -283,3 +283,21 @@ def test_pdf_total_evidence_is_allowlisted_and_not_counted_as_an_extra_failure()
     assert {item["code"]: item["count"] for item in outcome["source_diagnostics"]} == {
         "ah_pdf_api_totals_conflict": 1, "ah_pdf_original_total_unproven": 1,
     }
+
+
+def test_verification_checkpoint_is_allowlisted_and_never_double_counts_failures():
+    db = FakeDB()
+    save_ah_outcome(FakeEngine(db), "house-a", "user-a", result={
+        "receipts_new": 3, "receipts_processed": 0, "receipts_failed": 3,
+        "errors": [
+            {"reason_code": "ah_pdf_unverifiable", "pdf_verification_evidence": "ah_pdf_fallback_parser_blocking"},
+            {"reason_code": "ah_pdf_unverifiable", "pdf_verification_evidence": "private-receipt-text"},
+            {"reason_code": "ah_pdf_unavailable", "pdf_verification_evidence": "ah_pdf_fallback_line_limit"},
+        ],
+    })
+    values = db.calls[0][1]
+    assert "private-receipt-text" not in repr(values)
+    db.row = {**values, "checked_at": datetime(2026, 12, 8, tzinfo=timezone.utc)}
+    outcome = read_ah_outcome(db, "house-a", "user-a")
+    assert sum(item["count"] for item in outcome["reasons"]) == 3
+    assert outcome["source_diagnostics"] == [{"code": "ah_pdf_fallback_parser_blocking", "count": 1}]

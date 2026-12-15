@@ -44,6 +44,14 @@ def _date(value: Any) -> date | None:
         return None
 
 
+class AHPdfVerificationFailure(ValueError):
+    """Fixed verification checkpoint, without receipt text or private values."""
+
+    def __init__(self, evidence_code: str, message: str):
+        super().__init__(message)
+        self.evidence_code = evidence_code
+
+
 class AHPdfTotalConflict(ValueError):
     """Fixed diagnostic category; never carry source text or monetary values."""
 
@@ -93,15 +101,15 @@ def prepare_authenticated_ah_pdf_fallback(envelope: RetailerReceiptEnvelope, sum
         raise ValueError("Originele AH-PDF ontbreekt voor controle")
     pdf_text = _extract_pdf_text(pdf)
     if not pdf_text.strip():
-        raise ValueError("Originele AH-PDF bevat geen verifieerbare tekstlaag")
+        raise AHPdfVerificationFailure("ah_pdf_fallback_text_layer_missing", "Originele AH-PDF bevat geen verifieerbare tekstlaag")
 
     parsed = parse_receipt_content(pdf, "originele-ah-bon.pdf", "application/pdf")
     if not parsed.is_receipt or not parsed.lines:
-        raise ValueError("Originele AH-PDF bevat geen bruikbare artikelregels")
+        raise AHPdfVerificationFailure("ah_pdf_fallback_no_usable_lines", "Originele AH-PDF bevat geen bruikbare artikelregels")
     if "albert heijn" not in " ".join(str(parsed.store_name or "").casefold().split()):
         raise ValueError("Winkelidentiteit in AH-PDF wijkt af")
     if (parsed.parser_diagnostics or {}).get("blocking_error"):
-        raise ValueError("Originele AH-PDF bevat onzekere parserregels")
+        raise AHPdfVerificationFailure("ah_pdf_fallback_parser_blocking", "Originele AH-PDF bevat onzekere parserregels")
 
     expected_date = _date(summary.date_time)
     pdf_date = _date(parsed.purchase_at)
@@ -131,23 +139,23 @@ def prepare_authenticated_ah_pdf_fallback(envelope: RetailerReceiptEnvelope, sum
     lines = []
     physical_lines = 0
     if len(parsed.lines) > 2000:
-        raise ValueError("AH-PDF heeft te veel regels voor gecontroleerde verwerking")
+        raise AHPdfVerificationFailure("ah_pdf_fallback_line_limit", "AH-PDF heeft te veel regels voor gecontroleerde verwerking")
     for item in parsed.lines:
         if not isinstance(item, dict):
-            raise ValueError("AH-PDF bevat niet-geclassificeerde regels")
+            raise AHPdfVerificationFailure("ah_pdf_fallback_unclassified_line", "AH-PDF bevat niet-geclassificeerde regels")
         line_type = _canonical_line_type_from_legacy(item)
         if line_type not in _SUPPORTED_TYPES:
-            raise ValueError("AH-PDF bevat financiële of artikelregels zonder betrouwbare typering")
+            raise AHPdfVerificationFailure("ah_pdf_fallback_unsupported_line_type", "AH-PDF bevat financiële of artikelregels zonder betrouwbare typering")
         name = str(item.get("normalized_label") or item.get("raw_label") or "").strip()
         raw = str(item.get("raw_label") or name).strip()
         total = _amount(item.get("line_total"))
         quantity = _amount(item.get("quantity"))
         price = _amount(item.get("unit_price"))
         if not name or not raw or total is None:
-            raise ValueError("AH-PDF bevat onvolledige regelgegevens")
+            raise AHPdfVerificationFailure("ah_pdf_fallback_incomplete_line", "AH-PDF bevat onvolledige regelgegevens")
         if line_type == "product":
             if quantity is None or quantity <= 0 or price is None or price < 0 or total < 0:
-                raise ValueError("AH-PDF bevat onvolledige fysieke artikelgegevens")
+                raise AHPdfVerificationFailure("ah_pdf_fallback_invalid_physical_values", "AH-PDF bevat onvolledige fysieke artikelgegevens")
             physical_lines += 1
         line = {"name": name, "rawText": raw, "lineType": line_type, "lineTotal": str(total)}
         if quantity is not None:
@@ -162,7 +170,7 @@ def prepare_authenticated_ah_pdf_fallback(envelope: RetailerReceiptEnvelope, sum
         # PDF text is NOT an authoritative retailer SKU or GTIN.
         lines.append(line)
     if not physical_lines:
-        raise ValueError("Originele AH-PDF heeft geen bewezen fysieke artikelregels")
+        raise AHPdfVerificationFailure("ah_pdf_fallback_no_physical_lines", "Originele AH-PDF heeft geen bewezen fysieke artikelregels")
 
     receipt = dict(envelope.receipt)
     receipt["_ah_pdf_fallback_source"] = "authenticated_original_pdf_v1"

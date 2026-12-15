@@ -178,3 +178,34 @@ def test_pdf_header_recovery_requires_unambiguous_original_total_and_both_api_to
     canonical = normalize_retailer_receipt(stripped, scan_id="test", document_sha256="a"*64)
     assert canonical.quality.requires_review
     assert canonical_to_receipt_parse_result(canonical).parser_diagnostics["ah_pdf_fallback_review"] is True
+
+
+@pytest.mark.parametrize(("changes", "code"), [
+    ({"is_receipt": False}, "no_usable_lines"),
+    ({"parser_diagnostics": {"blocking_error": True}}, "parser_blocking"),
+    ({"lines": [None]}, "unclassified_line"),
+    ({"lines": [{"raw_label": "X", "line_type": "unknown", "line_total": 2}]}, "unsupported_line_type"),
+    ({"lines": [{"raw_label": "X", "line_type": "product"}]}, "incomplete_line"),
+    ({"lines": [{"raw_label": "X", "line_type": "product", "line_total": 2}]}, "invalid_physical_values"),
+    ({"lines": [{"raw_label": "X", "line_type": "deposit", "line_total": 2}]}, "no_physical_lines"),
+    ({"lines": [{}] * 2001}, "line_limit"),
+])
+def test_verification_checkpoint_is_specific_without_relaxing_rejection(monkeypatch, changes, code):
+    from app.services.ah_receipt_sync_service import _safe_ah_import_failure_reason
+    monkeypatch.setattr(recovery, "_extract_pdf_text", lambda *_: "AH text")
+    monkeypatch.setattr(recovery, "parse_receipt_content", lambda *_: parsed(**changes))
+    with pytest.raises(recovery.AHPdfVerificationFailure) as exc:
+        recovery.prepare_authenticated_ah_pdf_fallback(
+            envelope(), SimpleNamespace(receipt_id="test-id", date_time="2026-01-02T10:00:00", total_amount=2)
+        )
+    assert exc.value.evidence_code == "ah_pdf_fallback_" + code
+    assert _safe_ah_import_failure_reason(exc.value, "import") == "ah_pdf_unverifiable"
+
+
+def test_empty_pdf_text_checkpoint(monkeypatch):
+    monkeypatch.setattr(recovery, "_extract_pdf_text", lambda *_: "")
+    with pytest.raises(recovery.AHPdfVerificationFailure) as exc:
+        recovery.prepare_authenticated_ah_pdf_fallback(
+            envelope(), SimpleNamespace(receipt_id="test-id", date_time="2026-01-02T10:00:00", total_amount=2)
+        )
+    assert exc.value.evidence_code == "ah_pdf_fallback_text_layer_missing"

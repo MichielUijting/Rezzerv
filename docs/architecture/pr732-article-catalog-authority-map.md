@@ -292,3 +292,8 @@ De canonieke taxonomie biedt infer_consumable_classification (Ja/Nee/NULL); de o
 ### PR745 4F — exacte historische voorspelgrens
 
 TEST_LEVEL_PROVISIONAL: L. De ongemuteerde historische baselineprojectie vergelijkt interval-geschaalde hoeveelheden exact vóór conversie naar float. Een voorspelde voorraad precies op de minimumgrens signaleert; werkelijk positieve restvoorraad boven de grens wordt niet met een willekeurige epsilon weggepoetst. De onafhankelijke audit gebruikt kruisvermenigvuldiging vanuit de oorspronkelijke aankoopkalender. Dezelfde bestaande helper bedient individuele en bewezen groepsprojecties; geen nieuwe voorraadschrijver of wijziging van de actuele voorraad. Synthetische tests voor onder/op/boven de grens en groepsprojectie. Praktijkbewijs voor de volledige API/UI en actuele aankopen blijft afzonderlijk vereist.
+
+
+### PR745 4F — AH-PDF-verificatiebewijs
+
+TEST_LEVEL_PROVISIONAL: L. De bestaande geauthenticeerde PDF-terugval geeft bij de bestaande onverifieerbare controles een vaste checkpointcode mee. Alleen negen allowlisted codes worden via de reeds bestaande persoonsgebonden AH-importuitkomst als aanvullend bewijs geteld. De primaire foutcategorie, gedeeltelijke-historiebewijsvoering, retry, bron-, parser-, identiteit- en financiële afwijzingsvoorwaarden blijven ongewijzigd. Geen extra mislukte bon tellen, geen ruwe fouttekst, PDF-inhoud, bonidentiteit of credentials opslaan in de diagnose. Geen broncontrole versoepelen zonder concreet bewijs. Het volgende normale herhaalresultaat moet de werkelijke blokkade bevestigen; oudere uitkomsten hebben geen checkpointbewijs.

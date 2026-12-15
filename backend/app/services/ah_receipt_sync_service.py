@@ -11,7 +11,9 @@ from typing import Any
 from sqlalchemy.engine import Engine
 
 from app.integrations.retailer_accounts import AHReceiptClient
-from app.services.ah_pdf_fallback import AHPdfTotalConflict, prepare_authenticated_ah_pdf_fallback
+from app.services.ah_pdf_fallback import (
+    AHPdfTotalConflict, AHPdfVerificationFailure, prepare_authenticated_ah_pdf_fallback,
+)
 from app.services.import_activity_service import measure_import_step, log_import_timing
 from app.services.retailer_account_secure_store import (
     ah_session_status,
@@ -470,6 +472,9 @@ def sync_ah_receipts(
                         "error_type": type(exc).__name__,
                         "reason_code": _safe_ah_import_failure_reason(exc, stage),
                         "pdf_total_evidence": exc.evidence_code if isinstance(exc, AHPdfTotalConflict) else None,
+                        "pdf_verification_evidence": (
+                            exc.evidence_code if isinstance(exc, AHPdfVerificationFailure) else None
+                        ),
                         "structure_diagnostic": (
                             envelope.receipt.get("_ah_structure_diagnostic")
                             if stage == "import"

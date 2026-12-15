@@ -22,7 +22,18 @@ _PDF_TOTAL_EVIDENCE_CODES = frozenset({
     "ah_pdf_api_total_missing", "ah_pdf_api_totals_conflict",
     "ah_pdf_detail_total_missing", "ah_pdf_original_total_unproven",
 })
-_SOURCE_DIAGNOSTIC_CODES = _PDF_TOTAL_EVIDENCE_CODES | frozenset({
+_PDF_VERIFICATION_EVIDENCE_CODES = frozenset({
+    "ah_pdf_fallback_text_layer_missing",
+    "ah_pdf_fallback_no_usable_lines",
+    "ah_pdf_fallback_parser_blocking",
+    "ah_pdf_fallback_line_limit",
+    "ah_pdf_fallback_unclassified_line",
+    "ah_pdf_fallback_unsupported_line_type",
+    "ah_pdf_fallback_incomplete_line",
+    "ah_pdf_fallback_invalid_physical_values",
+    "ah_pdf_fallback_no_physical_lines",
+})
+_SOURCE_DIAGNOSTIC_CODES = _PDF_TOTAL_EVIDENCE_CODES | _PDF_VERIFICATION_EVIDENCE_CODES | frozenset({
     "basic_query_has_products", "basic_query_no_products", "basic_query_unavailable",
     "basic_query_identity_conflict", "missing_products_pdf_available", "missing_products_pdf_unavailable",
     "ah_pdf_fallback_review_required",
@@ -72,6 +83,9 @@ def _reasons(result, failure):
         evidence = item.get("pdf_total_evidence") if isinstance(item, dict) else None
         if code == "ah_pdf_total_conflict" and isinstance(evidence, str) and evidence in _PDF_TOTAL_EVIDENCE_CODES:
             codes[evidence] = codes.get(evidence, 0) + 1
+        verification = item.get("pdf_verification_evidence") if isinstance(item, dict) else None
+        if code == "ah_pdf_unverifiable" and isinstance(verification, str) and verification in _PDF_VERIFICATION_EVIDENCE_CODES:
+            codes[verification] = codes.get(verification, 0) + 1
         diagnostic = item.get("structure_diagnostic") if isinstance(item, dict) else None
         if code in {
             "missing_article_lines", "ah_pdf_unavailable", "ah_pdf_storage_failed",
