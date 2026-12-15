@@ -253,3 +253,34 @@ def test_historical_only_fails_closed_on_stock_movement_or_policy_change():
     assert project(untouched + untouched) is None
     assert project([{"article_id": "article-ah", "event_type": "baseline",
                     "source": "manual", "quantity": 2}]) is None
+
+
+@pytest.mark.parametrize(("horizon", "triggered"), [(29, False), (30, True), (31, True)])
+@pytest.mark.parametrize("members", [("single",), ("single", "synonym")])
+def test_exact_historical_depletion_boundary_without_rounding_residue(horizon, triggered, members):
+    from datetime import timedelta
+    last = date(2026, 1, 1)
+    known = cadence(members, interval=70, count=2, last=last)
+    events = [{"article_id": member, "event_type": "baseline",
+               "source": "historical_auto_stock", "quantity": 1 if index == 0 else 0}
+              for index, member in enumerate(members)]
+    result = prediction_from_untouched_historical_baseline(
+        known, events, horizon, current_quantity=1, minimum_stock=0,
+        member_article_ids=members, replacement_policy_proven=True,
+        now=last + timedelta(days=40),
+    )
+    assert result["prediction_triggered"] is triggered
+    assert result["predicted_quantity_at_horizon"] == pytest.approx((30-horizon)/70)
+    if horizon == 30:
+        assert result["predicted_quantity_at_horizon"] == 0
+
+
+def test_tiny_real_positive_quantity_is_not_rounded_into_signal():
+    known = cadence(("single",), interval=70.00000000001, count=2, last=date(2026, 1, 1))
+    event = {"article_id": "single", "event_type": "baseline", "source": "historical_auto_stock", "quantity": 1}
+    result = prediction_from_untouched_historical_baseline(
+        known, [event], 30, current_quantity=1, member_article_ids=["single"],
+        replacement_policy_proven=True, now=date(2026, 2, 10),
+    )
+    assert result["predicted_quantity_at_horizon"] > 0
+    assert result["prediction_triggered"] is False

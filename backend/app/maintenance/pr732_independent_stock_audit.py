@@ -204,15 +204,19 @@ def independent_baseline_replacement_forecast(
                 or stock < 0 or threshold < 0 or latest_quantity <= 0):
             return None
         elapsed = Decimal((now - latest).days)
-        daily = latest_quantity / interval
-        # Independently bound past estimated consumption by available stock.
-        # A negative horizon result represents only prospective unmet demand.
-        remaining_today = max(Decimal(0), stock - daily * elapsed)
-        horizon_stock = remaining_today - daily * horizon
+        # Use the original calendar span and repeat count, independently of
+        # runtime cadence rounding. Cross multiplication avoids division
+        # before the threshold decision; no historical demand debt.
+        span = Decimal((latest - first).days)
+        repeats = Decimal(len(days) - 1)
+        rate_numerator = latest_quantity * repeats
+        remaining_scaled = max(Decimal(0), stock * span - rate_numerator * elapsed)
+        horizon_scaled = remaining_scaled - rate_numerator * horizon
+        horizon_stock = horizon_scaled / span
         return {
             "status": "CONDITIONAL_ORIGINAL_PURCHASE_FORECAST_NOT_UI_VERIFIED",
             "predicted_quantity_at_horizon": str(round(horizon_stock, 3)),
-            "low_stock_at_horizon": horizon_stock <= threshold,
+            "low_stock_at_horizon": horizon_scaled <= threshold * span,
             "source_purchase_days": len(days),
             "latest_source_purchase_date": days[-1],
         }
