@@ -85,3 +85,22 @@ def test_exact_food_review_extension(article):
 ])
 def test_exact_food_review_does_not_infer_ambiguous_names_or_new_substrings(article):
     assert infer_food_consumable_from_seed(article) is None
+
+
+@pytest.mark.parametrize("article", [
+    "Leverworst", "Kaneel", "Kippensoep", "Bloemkoolrijst",
+    "Zonnebloemolie", "Honing", "Runderchipolata", "Ricotta",
+    "AH BIESLOOK", "BIO BIETEN", "AH APPELMOES", "Pinda's gezouten",
+    "Chinese kool", "Roerbak italiaanse groenten", "Appelmoes cups",
+])
+def test_exact_food_vocabulary_extended_without_new_matcher(article):
+    assert infer_food_consumable_from_seed(article) is True
+
+
+@pytest.mark.parametrize("article", [
+    "Leverworst mes", "Kaneel bewaardoos", "Kippensoep kom",
+    "Zonnebloemolie dispenser", "Honing pot leeg", "AH BIO BABY",
+    "Dove", "Witte Reus", "Boeken", "Diepvriestas", "Fr ituurpan",
+])
+def test_extended_food_vocabulary_does_not_infer_durable_or_ambiguous_names(article):
+    assert infer_food_consumable_from_seed(article) is None

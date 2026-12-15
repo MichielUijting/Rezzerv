@@ -271,9 +271,9 @@ def test_historical_repair_classifies_only_unknown_proven_food_in_one_household(
     candidates = [
         {"id": "catalog-food", "global_product_id": "gp-food",
          "active_product_id": "gp-food", "article_name": "Legacy label",
-         "product_name": "Aardappelen"},
+         "product_name": "Kaneel"},
         {"id": "private-food", "global_product_id": None,
-         "active_product_id": None, "article_name": "Fusilli",
+         "active_product_id": None, "article_name": "Leverworst",
          "product_name": None},
         {"id": "kitchen-tool", "global_product_id": None,
          "active_product_id": None, "article_name": "Melkopschuimer",

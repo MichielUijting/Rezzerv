@@ -277,3 +277,8 @@ Een positieve retourbetaling wordt alleen als wisselgeld bij koopzegelverzilveri
 ### PR745 3D — beperkte positieve verbruiksclassificatie
 
 De bestaande exacte levensmiddelenlijst in `product_taxonomy_store.infer_food_consumable_from_seed` is aangevuld met eenduidige voedselnamen die eerder buiten de dekking vielen. Alleen exacte normalisatie, geen nieuwe substring- of merkheuristiek. De bestaande `fill_unknown_catalog_consumables`-route behoudt haar NULL-, herkomst-, historie-, actieve-Catalogus- en huishoudguards; de bestaande expliciet bevestigde Catalogusbeslissing behoudt voorrang (13B). Niet-herkende, afgekorte generieke of ambigue namen worden niet als Nee of Ja ingevuld. Onbekend blijft de bestaande huishoudautomatisering volgen (14A). Er ontstaat geen nieuwe classificatie-, match- of voorraadschrijver. De bestaande taxonomie- en herkomsttests dekken de uitbreiding en de ongewijzigde schrijfbescherming. Geen productidentiteit afleiden uit deze namen.
+
+
+### PR745 3D — dekking exacte voedseltermen
+
+De bestaande positieve taxonomie-authority krijgt aanvullende algemene, exact genormaliseerde levensmiddelentermen. De bestaande voorrang van actieve bevestigde Catalogusbeslissingen, herkomstbescherming en huishoudscope blijven onveranderd; er wordt geen tweede matcher of writer toegevoegd. Conform besluit 12B blijft automatische naamclassificatie beperkt tot herkenbaar voedsel. Niet-eetbare verbruiksartikelen en expliciete Nee vereisen een bevestigde beslissing; een onbekende naam wordt niet automatisch Nee. Testen dekken positieve en dubbelzinnige termen, en de bestaande historische NULL-only route. Geen lokale praktijkgegevens, identifiers of bonnen opgenomen.
