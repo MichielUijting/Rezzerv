@@ -1052,6 +1052,25 @@ def refresh_automatic_historical_stock(conn, *, household_id: str, attempt_evide
     ensure_store_onboarding_prediction_defaults_if_missing(conn, owner)
     progress_options = ({"progress_callback": progress_callback} if progress_callback is not None else {})
     repaired_campaign_lines = _repair_verified_ah_free_campaign_lines(conn, owner, cutoff)
+    # Existing historical receipt, not a new import or a second stock writer.
+    # Limit candidates to the existing nonphysical AH return-payment row.
+    from pathlib import Path
+    import os
+    from app.services.retailer_receipt_import_service import repair_verified_ah_stamp_settlement
+    settlement_candidates = conn.execute(text("""
+        SELECT DISTINCT rt.id FROM receipt_tables rt
+        JOIN receipt_table_lines rtl ON rtl.receipt_table_id=rt.id
+        WHERE rt.household_id=:owner AND rt.parse_status='review_needed'
+          AND rt.deleted_at IS NULL AND rtl.raw_label='Retourbetaling'
+          AND rtl.line_role='financial' AND rtl.inventory_eligible=0
+        ORDER BY rt.id LIMIT 101
+    """), {"owner": owner}).scalars().all()
+    repaired_settlements = 0
+    if len(settlement_candidates) <= 100:
+        root = Path(os.getenv("RETAILER_RECEIPT_STORAGE_ROOT", "/app/data/retailer-receipts/raw"))
+        for receipt_id in settlement_candidates:
+            repaired_settlements += int(repair_verified_ah_stamp_settlement(
+                conn, root, household_id=owner, receipt_id=receipt_id))
     _prepare_historical_article_links(conn, owner, cutoff, **progress_options)
     if progress_callback is not None:
         progress_callback("replay")
@@ -1187,6 +1206,7 @@ def refresh_automatic_historical_stock(conn, *, household_id: str, attempt_evide
         "excluded_rows": calculated.get("excluded_untrusted_rows", 0),
         "canonical_repair": recovered,
         "repaired_ah_campaign_lines": repaired_campaign_lines,
+        "repaired_ah_stamp_settlements": repaired_settlements,
         "repair_evidence": calculated.get("repair_evidence", {}),
         "older_history_article_coverage": calculated.get("older_history_article_coverage", {}),
         # "applied" describes this writer pass, not complete purchase coverage.

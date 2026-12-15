@@ -538,6 +538,7 @@ def normalize_retailer_receipt(
     *,
     scan_id: str,
     document_sha256: str,
+    original_ah_pdf: bytes | None = None,
 ) -> CanonicalReceiptV1:
     payload = envelope.receipt
     raw_lines = _line_candidates(payload)
@@ -719,15 +720,31 @@ def normalize_retailer_receipt(
             "code": "AH_PDF_FALLBACK_REVIEW_REQUIRED",
             "message": "Artikelregels uit de originele AH-PDF vereisen controle.",
         })
+    stamp_redemption = None
     if envelope.provider == "ah":
-        # A refund is a settlement fact, not a purchased product or a discount.
-        # Its relationship to physical returns is not established by the AH
-        # amount alone. Retain the source payload and require review rather
-        # than treating a return receipt as an ordinary approved purchase.
+        # Only the receipt-bound original payment block can distinguish stamp
+        # tender with change from an actual article return.
         refund = payload.get("returnPayment")
         if refund is not None:
             refund_amount = _decimal(_mapping(refund).get("amount"))
-            if refund_amount is None or refund_amount != 0:
+            if (not pdf_fallback and refund_amount is not None and refund_amount > 0
+                    and currency == "EUR" and purchase_date is not None
+                    and not payload.get("giftCards") and not payload.get("change")
+                    and _decimal(_nested_first(payload, "grand_total", "grandTotal",
+                            "totalAmount", "totalPrice", "total", "amountPaid", "finalAmount")) == grand_total
+                    and any(line.line_type == "product" for line in lines)
+                    and all(line.quantity is not None and line.quantity > 0
+                            and line.unit_price is not None and line.unit_price >= 0
+                            and line.line_total is not None and line.line_total >= 0
+                            for line in lines if line.line_type == "product")
+                    and len([line for line in lines if line.line_type == "payment"]) == 1
+                    and any(line.line_type == "payment" and line.raw_text == "Retourbetaling"
+                            and line.line_total == refund_amount for line in lines)):
+                from app.receipt_ingestion.profiles.ah.savings import verified_stamp_settlement
+                stamp_redemption = verified_stamp_settlement(
+                    original_ah_pdf, expected_sha256=payload.get("_ah_pdf_sha256"),
+                    total=grand_total, refund=refund_amount)
+            if (refund_amount is None or refund_amount != 0) and stamp_redemption is None:
                 warnings.append({
                     "code": "AH_RETURN_PAYMENT_REVIEW_REQUIRED",
                     "message": "AH-retourbetaling vereist controle van de oorspronkelijke aankoop.",
@@ -812,6 +829,15 @@ def normalize_retailer_receipt(
                 "code": "AH_TOTAL_RECONCILIATION_REQUIRED",
                 "message": "Artikelregels, kortingen en AH-bontotaal sluiten niet op elkaar aan.",
             })
+
+    # The settlement is a payment, never an additional purchase or stamp
+    # acquisition. Do not admit it when any other source warning survives.
+    if stamp_redemption is not None and not warnings:
+        lines.append(ReceiptLineV1(
+            line_number=len(lines) + 1, line_type="payment",
+            raw_text="Koopzegels verzilverd", description="Koopzegels verzilverd",
+            line_total=stamp_redemption,
+        ))
 
     quality_score = 1.0 if missing_line_totals == 0 else max(0.7, 1.0 - (missing_line_totals / max(1, len(lines))))
     return CanonicalReceiptV1(

@@ -628,6 +628,120 @@ def import_retailer_receipt(
             snapshot_bytes=snapshot_bytes)
 
 
+
+def repair_verified_ah_stamp_settlement(conn, root, *, household_id, receipt_id):
+    """Repair only a proven settlement on the original owned receipt.
+
+    Caller owns the transaction. No reparse/delete of stored article lines,
+    no inventory writes, no original-source or original-import evidence edits.
+    """
+    from collections import Counter
+    from decimal import Decimal
+    from uuid import uuid4
+    from app.integrations.retailer_receipts import normalize_retailer_receipt
+    from app.integrations.receipt_scanners.normalizer import canonical_to_receipt_parse_result
+    from app.receipt_ingestion.receipt_line_semantics import derive_receipt_line_semantics
+    from app.receipt_ingestion.service_parts.receipt_result_helpers import determine_final_parse_status
+
+    row = conn.execute(text("""
+        SELECT rt.id, rt.total_amount, rt.discount_total, rt.purchase_at,
+               rt.line_count, rr.id AS raw_id, rr.storage_path, rr.sha256_hash
+        FROM receipt_tables rt
+        JOIN raw_receipts rr ON rr.id=rt.raw_receipt_id AND rr.household_id=rt.household_id
+        JOIN receipt_sources rs ON rs.id=rr.source_id AND rs.household_id=rt.household_id
+        WHERE rt.id=:receipt AND rt.household_id=:owner
+          AND rs.type='retailer_api' AND rs.source_path='ah'
+          AND rt.deleted_at IS NULL AND rr.deleted_at IS NULL
+          AND rr.duplicate_of_raw_receipt_id IS NULL
+          AND rt.workflow_state='active' AND rt.approved_at IS NULL
+          AND NOT COALESCE(rt.totals_overridden,FALSE)
+          AND rt.reviewed_at IS NULL AND rt.parse_status='review_needed'
+        FOR UPDATE OF rt,rr
+    """), {"receipt": receipt_id, "owner": household_id}).mappings().first()
+    if not row:
+        return False
+
+    def number(value):
+        return None if value is None else Decimal(str(value))
+
+    try:
+        path = Path(str(row["storage_path"]))
+        raw = read_bounded(path, root)
+        digest = hashlib.sha256(raw).hexdigest()
+        if digest != row["sha256_hash"]:
+            return False
+        envelope = RetailerReceiptEnvelope.model_validate_json(raw)
+        if envelope.provider != "ah" or not envelope.receipt.get("returnPayment"):
+            return False
+        state, pdf = observe_original_pdf(path, root, envelope.receipt, digest)
+        if state != "verified_sha256":
+            return False
+        previous = normalize_retailer_receipt(envelope, scan_id="stamp-repair", document_sha256=digest)
+        if {w["code"] for w in previous.receipt.warnings} != {"AH_RETURN_PAYMENT_REVIEW_REQUIRED"}:
+            return False
+        verified = normalize_retailer_receipt(envelope, scan_id="stamp-repair",
+                                              document_sha256=digest, original_ah_pdf=pdf)
+        parsed = canonical_to_receipt_parse_result(verified)
+        if determine_final_parse_status(parsed) != "approved" or len(verified.receipt.lines) != len(previous.receipt.lines) + 1:
+            return False
+        settlement = verified.receipt.lines[-1]
+        if settlement.line_type != "payment" or settlement.raw_text != "Koopzegels verzilverd":
+            return False
+        if (number(row["total_amount"]) != number(parsed.total_amount)
+                or number(row["discount_total"]) != number(parsed.discount_total)
+                or not parsed.purchase_at or not row["purchase_at"]
+                or str(row["purchase_at"])[:10] != str(parsed.purchase_at)[:10]):
+            return False
+        stored = conn.execute(text("""
+            SELECT id,line_index,raw_label,normalized_label,quantity,unit,unit_price,line_total,
+                   discount_amount,barcode,external_article_code,line_role,inventory_eligible,
+                   is_deleted,is_validated,corrected_raw_label,corrected_quantity,corrected_unit,
+                   corrected_unit_price,corrected_line_total
+            FROM receipt_table_lines WHERE receipt_table_id=:receipt
+            ORDER BY line_index,id LIMIT 2001 FOR UPDATE
+        """), {"receipt": receipt_id}).mappings().all()
+        if (not stored or len(stored) > 2000 or len(stored) != row["line_count"]
+                or len({line["line_index"] for line in stored}) != len(stored)
+                or any(line["is_deleted"] or line["is_validated"] or any(
+                    line[field] is not None for field in ("corrected_raw_label","corrected_quantity",
+                    "corrected_unit","corrected_unit_price","corrected_line_total")) for line in stored)):
+            return False
+        def facts(line, *, persisted=False):
+            role = derive_receipt_line_semantics(line)
+            return (line["raw_label"], line.get("normalized_label"),
+                    *(number(line.get(key)) for key in ("quantity","unit_price","line_total","discount_amount")),
+                    line.get("unit"), line.get("barcode"),
+                    line.get("external_article_code" if persisted else "retailer_sku"),
+                    role["line_role"], role["inventory_eligible"])
+        before = canonical_to_receipt_parse_result(previous)
+        if Counter(facts(line, persisted=True) for line in stored) != Counter(facts(line) for line in before.lines):
+            return False
+    except (ValueError, TypeError, KeyError, OSError, ArithmeticError, AttributeError):
+        return False
+
+    # Financial-only append; retain every existing line ID and match.
+    conn.execute(text("""
+        INSERT INTO receipt_table_lines
+            (id,receipt_table_id,line_index,logical_line_key,raw_label,normalized_label,
+             line_total,line_role,inventory_eligible,article_match_status,is_validated)
+        VALUES (:id,:receipt,:index,:key,:label,:label,:amount,'financial',0,'unmatched',FALSE)
+    """), {"id": uuid4().hex, "receipt": receipt_id,
+           "index": max(line["line_index"] for line in stored)+1, "key": uuid4().hex,
+           "label": settlement.raw_text, "amount": settlement.line_total})
+    changed = conn.execute(text("""
+        UPDATE receipt_tables SET parse_status=:status,line_count=:count,updated_at=CURRENT_TIMESTAMP
+        WHERE id=:receipt AND household_id=:owner AND parse_status='review_needed'
+    """), {"status": determine_final_parse_status(parsed), "count": len(stored)+1,
+           "receipt": receipt_id, "owner": household_id})
+    if changed.rowcount != 1:
+        raise ValueError("AH settlement receipt changed during repair")
+    conn.execute(text("""
+        UPDATE raw_receipts SET raw_status=:status
+        WHERE id=:raw_id AND household_id=:owner
+    """), {"status": parsed.parse_status, "raw_id": row["raw_id"], "owner": household_id})
+    return True
+
+
 def _import_retailer_receipt_locked(engine, receipt_storage_root, *, household_id,
                                     sanitized_envelope, snapshot_bytes):
     is_ah = sanitized_envelope.provider == "ah"
@@ -689,6 +803,14 @@ def _import_retailer_receipt_locked(engine, receipt_storage_root, *, household_i
     if sanitized_envelope.receipt.get("_ah_pdf_fallback_source") and pdf_status != "stored":
         # A PDF-derived import cannot complete without its original evidence.
         raise ValueError("Originele AH-PDF kon niet duurzaam worden opgeslagen")
+    if (is_ah and pdf_status == "stored" and result.get("receipt_table_id")
+            and result.get("parse_status") == "review_needed"
+            and sanitized_envelope.receipt.get("returnPayment")):
+        with engine.begin() as conn:
+            repaired = repair_verified_ah_stamp_settlement(conn, receipt_storage_root,
+                household_id=household_id, receipt_id=result["receipt_table_id"])
+        if repaired:
+            result = {**result, "parse_status": "approved", "ah_stamp_settlement_verified": True}
     return {
         **result,
         "provider": sanitized_envelope.provider,

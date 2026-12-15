@@ -330,7 +330,7 @@ def _purchase_day(value):
         return None
 
 
-def compare_source(raw, row, stored_lines, provider):
+def compare_source(raw, row, stored_lines, provider, *, original_ah_pdf=None):
     """Compare persisted facts to canonical replay of the retained source.
     This is not an independent proof of the retailer's complete history.
     """
@@ -346,7 +346,7 @@ def compare_source(raw, row, stored_lines, provider):
         if envelope.provider!=provider:
             raise ValueError("provider mismatch")
         canonical=normalize_retailer_receipt(envelope,scan_id="quality-audit",
-                                            document_sha256=hashlib.sha256(raw).hexdigest())
+                                            document_sha256=hashlib.sha256(raw).hexdigest(), original_ah_pdf=original_ah_pdf)
         parsed=canonical_to_receipt_parse_result(canonical)
         active=[line for line in stored_lines if not line.get("is_deleted")]
         expected_products,expected_financial,expected_incomplete=_line_facts(parsed.lines, include_line_discount=True)
@@ -853,7 +853,14 @@ def snapshot(conn, *, household_id, stage, roots, previous=None):
             if provider in PROVIDERS and rid:
                 path = Path(str(row["storage_path"] or ""))
                 root = next(r for r in roots if path.resolve().is_relative_to(r.resolve()))
-                source_comparison = compare_source(_read_bounded(path,root),row,receipt_lines,provider)
+                raw = _read_bounded(path,root)
+                pdf = None
+                if provider == "ah" and pdf_state == "verified_sha256":
+                    from app.integrations.retailer_receipts.source_document_evidence import observe_original_pdf
+                    state, observed = observe_original_pdf(path, root, json.loads(raw)["receipt"], str(row["sha256_hash"]))
+                    if state == "verified_sha256":
+                        pdf = observed
+                source_comparison = compare_source(raw,row,receipt_lines,provider,original_ah_pdf=pdf)
                 bucket["source_comparison_"+source_comparison["status"]] += 1
                 if source_comparison["status"] != "conditional_match":
                     issues.append("source_comparison_requires_review")

@@ -663,6 +663,83 @@ def _prove_pr732_phase3_calendar(conn):
 
 
 
+def _prove_verified_ah_stamp_settlement(conn):
+    """Existing PostgreSQL receipt retains physical lines and original evidence."""
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    from app.integrations.retailer_receipts import RetailerReceiptEnvelope
+    from app.integrations.retailer_receipts.source_document_evidence import original_pdf_path
+    from app.receipt_ingestion.profiles.ah import savings
+    from app.services.retailer_receipt_import_service import repair_verified_ah_stamp_settlement
+
+    home = _seed_household(conn)
+    provider, connection = _seed_provider_and_connection(conn, home)
+    day = date(2026, 1, 3)
+    rid, _ = _seed_receipt(conn, household_id=home, provider_id=provider,
+        connection_id=connection, store="Albert Heijn", purchase_date=day,
+        approved=False, with_line=True)
+    conn.execute(text("""
+        UPDATE receipt_sources rs SET source_path='ah'
+        FROM raw_receipts rr JOIN receipt_tables rt ON rt.raw_receipt_id=rr.id
+        WHERE rt.id=:rid AND rs.id=rr.source_id
+    """), {"rid":rid})
+    conn.execute(text("""
+        UPDATE receipt_tables SET total_amount=12,discount_total=NULL,
+            parse_status='review_needed',line_count=2 WHERE id=:rid
+    """), {"rid":rid})
+    line_id = conn.execute(text("""
+        UPDATE receipt_table_lines SET raw_label='CI product',normalized_label='CI product',
+            quantity=1,unit=NULL,unit_price=12,line_total=12,external_article_code='123',
+            line_role='product',inventory_eligible=1
+        WHERE receipt_table_id=:rid RETURNING id
+    """), {"rid":rid}).scalar_one()
+    conn.execute(text("""
+        INSERT INTO receipt_table_lines (id,receipt_table_id,line_index,raw_label,normalized_label,
+            line_total,article_match_status,logical_line_key,line_role,inventory_eligible)
+        VALUES (:id,:rid,1,'Retourbetaling','Retourbetaling',8,'unmatched',:key,'financial',0)
+    """), {"id":_id(),"rid":rid,"key":_id()})
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        path = root / "synthetic.json"
+        pdf = b"%PDF-1.4\nsynthetic\n%%EOF"
+        envelope = RetailerReceiptEnvelope(provider="ah",external_receipt_id="ci-stamp-tender",
+            receipt={"totalAmount":"12.00","purchaseAt":str(day),
+                     "returnPayment":{"amount":"8.00"},
+                     "_ah_pdf_sha256":hashlib.sha256(pdf).hexdigest(),
+                     "items":[{"name":"CI product","articleNumber":123,"quantity":1,
+                               "unitPrice":"12.00","lineTotal":"12.00"}]})
+        raw = envelope.stable_json_bytes()
+        path.write_bytes(raw)
+        conn.execute(text("""
+            UPDATE raw_receipts SET storage_path=:path,sha256_hash=:digest
+            WHERE id=(SELECT raw_receipt_id FROM receipt_tables WHERE id=:rid)
+        """), {"path":str(path),"digest":hashlib.sha256(raw).hexdigest(),"rid":rid})
+        def repair(owner=home):
+            return repair_verified_ah_stamp_settlement(conn,root,household_id=owner,receipt_id=rid)
+        assert not repair()
+        original_pdf_path(path).write_bytes(pdf)
+        with patch.object(savings,"_extract_pdf_text",return_value=
+            "TOTAAL 12,00\nBETAALD MET:\nKOOPZEGELS 20,00\nTERUG:\nRETOUR PIN 8,00\nPOI: TEST"):
+            assert not repair(_seed_household(conn))
+            conn.execute(text("UPDATE receipt_table_lines SET corrected_quantity=1 WHERE id=:id"),{"id":line_id})
+            assert not repair()
+            conn.execute(text("UPDATE receipt_table_lines SET corrected_quantity=NULL WHERE id=:id"),{"id":line_id})
+            assert repair()
+            assert not repair()
+        rows = conn.execute(text("""
+            SELECT id,raw_label,line_role,inventory_eligible,line_total FROM receipt_table_lines
+            WHERE receipt_table_id=:rid ORDER BY line_index
+        """),{"rid":rid}).mappings().all()
+        assert len(rows)==3 and rows[0]["id"]==line_id
+        assert rows[0]["inventory_eligible"]==1 and rows[0]["line_total"]==12
+        assert rows[-1]["line_role"]=="financial" and rows[-1]["inventory_eligible"]==0
+        assert rows[-1]["line_total"]==20
+        assert conn.execute(text("SELECT parse_status FROM receipt_tables WHERE id=:rid"),{"rid":rid}).scalar_one()=="approved"
+        assert path.read_bytes()==raw and original_pdf_path(path).read_bytes()==pdf
+        assert conn.execute(text("SELECT COUNT(*) FROM inventory_events WHERE household_id=:home"),{"home":home}).scalar_one()==0
+    print("PR745_AH_STAMP_SETTLEMENT_POSTGRESQL_GREEN")
+
+
 def _prove_pr745_ah_campaign_source_repair(conn):
     """Real stored source, wrong legacy role, guarded baseline expiration."""
     from pathlib import Path
@@ -2155,6 +2232,7 @@ def main() -> None:
                     personal_lidl_savepoint.rollback()
                 with conn.begin_nested() as campaign_savepoint:
                     _prove_pr745_ah_campaign_source_repair(conn)
+                    _prove_verified_ah_stamp_settlement(conn)
                     campaign_savepoint.rollback()
                 with conn.begin_nested() as archive_savepoint:
                     _prove_pr745_older_receipt_identity_calendar(conn)

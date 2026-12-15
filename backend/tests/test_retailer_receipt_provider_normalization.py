@@ -714,3 +714,52 @@ def test_ah_campaign_name_alone_does_not_remove_real_numbered_product():
     canonical = normalize_retailer_receipt(envelope, scan_id="rscan_numbered", document_sha256="b"*64)
     assert canonical.receipt.lines[0].line_type == "product"
     assert canonical.receipt.lines[0].identifiers.retailer_sku == "123"
+
+
+
+def _stamp_example():
+    return RetailerReceiptEnvelope(provider="ah", external_receipt_id="synthetic-tender",
+        receipt={"purchaseAt": "2026-01-03T11:00:00", "totalAmount": "12.00",
+                 "returnPayment": {"amount": "8.00"},
+                 "items": [{"name": "CI product", "articleNumber": 123,
+                            "quantity": 1, "unitPrice": "12.00", "lineTotal": "12.00"}]})
+
+
+def test_ah_explicit_stamp_tender_is_not_a_product_or_charge(monkeypatch):
+    import hashlib
+    from app.receipt_ingestion.profiles.ah import savings
+    from app.receipt_ingestion.receipt_line_semantics import derive_receipt_line_semantics
+    from app.receipt_ingestion.service_parts.receipt_result_helpers import determine_final_parse_status
+    pdf = b"%PDF-1.4\nsynthetic\n%%EOF"
+    envelope = _stamp_example()
+    envelope.receipt["_ah_pdf_sha256"] = hashlib.sha256(pdf).hexdigest()
+    monkeypatch.setattr(savings, "_extract_pdf_text", lambda _: (
+        "TOTAAL 12,00\nBETAALD MET:\nKOOPZEGELS 20,00\nTERUG:\nRETOUR PIN 8,00\nPOI: TEST"))
+    canonical = normalize_retailer_receipt(envelope, scan_id="synthetic",
+                                           document_sha256="b"*64, original_ah_pdf=pdf)
+    assert not canonical.quality.requires_review, canonical.receipt.warnings
+    assert canonical.receipt.totals.grand_total == Decimal("12")
+    assert [line.line_type for line in canonical.receipt.lines] == ["product", "payment", "payment"]
+    assert canonical.receipt.lines[-1].line_total == Decimal("20")
+    parsed = canonical_to_receipt_parse_result(canonical)
+    assert determine_final_parse_status(parsed) == "approved"
+    assert derive_receipt_line_semantics(parsed.lines[-1]) == {"line_role": "financial", "inventory_eligible": False}
+    for invalid_pdf in (None, pdf + b"changed"):
+        replay = normalize_retailer_receipt(envelope, scan_id="synthetic",
+                                           document_sha256="b"*64, original_ah_pdf=invalid_pdf)
+        assert replay.quality.requires_review
+    envelope.receipt["items"][0]["quantity"] = -1
+    assert normalize_retailer_receipt(envelope, scan_id="synthetic",
+        document_sha256="b"*64, original_ah_pdf=pdf).quality.requires_review
+
+
+@pytest.mark.parametrize("text", [
+    "TOTAAL 12,00\nKOOPZEGELS 20,00\nTERUG:\nRETOUR PIN 8,00",
+    "TOTAAL 12,00\nBETAALD MET:\nKOOPZEGELS 21,00\nTERUG:\nRETOUR PIN 8,00",
+    "TOTAAL 12,00\nBETAALD MET:\nKOOPZEGELS 20,00\nPIN 1,00\nTERUG:\nRETOUR PIN 8,00",
+    "TOTAAL 13,00\nBETAALD MET:\nKOOPZEGELS 20,00\nTERUG:\nRETOUR PIN 8,00",
+    "TOTAAL 12,00\nBETAALD MET:\nKOOPZEGELS 20,00\nTERUG:\nRETOUR PIN 8,00\nCONTANT 1,00",
+])
+def test_ah_stamp_tender_rejects_ambiguous_or_conflicting_blocks(text):
+    from app.receipt_ingestion.profiles.ah.savings import explicit_stamp_settlement
+    assert explicit_stamp_settlement(text, total=Decimal("12"), refund=Decimal("8")) is None
