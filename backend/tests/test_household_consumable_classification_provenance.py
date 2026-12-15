@@ -272,3 +272,15 @@ def test_live_unknown_durable_is_persisted_without_overwriting_other_articles():
     assert legacy.get_article_consumable_state(conn, "home-1", "dangling") is None
     assert legacy.get_article_consumable_state(conn, "home-1", "confirmed") is None
     assert conn.writes == ["new", "linked"]
+
+
+@pytest.mark.parametrize(("dialect_name", "has_lock"), [("postgresql", True), ("sqlite", False)])
+def test_owned_classification_read_locks_only_on_postgresql(dialect_name, has_lock):
+    from types import SimpleNamespace
+    conn = _Conn()
+    conn.dialect = SimpleNamespace(name=dialect_name)
+    conn.first = lambda: {"naam": "Wijnglas", "consumable": 0}
+    assert legacy.get_article_consumable_state(conn, "house-1", "article-1") is False
+    assert len(conn.writes) == 1
+    assert ("FOR UPDATE OF ha" in conn.writes[0][0]) is has_lock
+    assert conn.writes[0][1] == {"household_id": "house-1", "article_id": "article-1"}

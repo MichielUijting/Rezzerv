@@ -1978,6 +1978,9 @@ def get_article_consumable_state(conn, household_id: str, article_id: str | None
     # different items may legitimately have the same label.
     row = None
     if normalized_article_id and not alias:
+        # SQLite exists only for the legacy compatibility contract. Keep the
+        # PostgreSQL row lock in the operational datastore.
+        lock = " FOR UPDATE OF ha" if getattr(getattr(conn, 'dialect', None), 'name', None) == 'postgresql' else ""
         row = conn.execute(
             text("""
                 SELECT ha.id, ha.consumable, ha.naam, ha.global_product_id,
@@ -1995,8 +1998,7 @@ def get_article_consumable_state(conn, household_id: str, article_id: str | None
                 WHERE ha.household_id = :household_id AND ha.id = :article_id
                   AND COALESCE(ha.status, 'active') = 'active'
                 LIMIT 1
-                FOR UPDATE OF ha
-            """),
+            """ + lock),
             {"household_id": str(household_id), "article_id": normalized_article_id},
         ).mappings().first()
         if not row:
