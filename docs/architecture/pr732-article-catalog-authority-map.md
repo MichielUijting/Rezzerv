@@ -262,3 +262,8 @@ datacorrectieproces en mogen niet blind worden samengevoegd.
 
 
 **PR745, 12 december 2026:** het aanvullende PO-besluit 1B/4A/26A laat een afzonderlijke private huishoudidentiteit toe voor betrouwbare fysieke aankopen met een nog niet bewezen gelijkwaardige naamvariant bij dezelfde SKU. De bestaande `receipt_stock_review_service` blijft de enige autoriteit: exacte of beperkt aantoonbaar equivalente private labels, unieke doelselectie, barcodecontrole en dezelfde huishouden/SKU-lock; verschillende namen zonder gelijkwaardigheidsbewijs worden niet geforceerd gekoppeld. De bestaande strikte Catalogusautoriteit blijft ongewijzigd. Geen tweede herkenner of Werkvoorraad.
+
+
+### Verwijderde Catalogusproducten en synoniemgroepen (PR #745)
+
+Een expliciet soft-verwijderd centraal product (status `deleted`) neemt niet deel aan de actieve synoniemgraaf. Bestaande bevestigde relaties met zo'n product blijven als historische gegevens behouden maar worden logisch uitgesloten, zowel in de centrale graaf als in de huishoudelijke voorraad-/cadansresolver en de onafhankelijke audit. Er ontstaat nooit een nieuwe verbinding via een verwijderd product. Andere inactieve of ontbrekende producten, dubbele huishoudrepresentaties en te grote groepen blijven fail-closed. Het bestaande historische voorraad-/cadansonderhoud blijft de enige schrijver. De Catalogus-bulkverwijderroute weigert een selectie met nog bevestigde relaties naar niet-verwijderde producten, atomair onder dezelfde lock als bevestigen/ontkoppelen. Eerst expliciet ontkoppelen; geen impliciete verwijdering van bevestigde relaties of historische gegevens. Heractivering van dezelfde centrale identiteit behoudt de oorspronkelijke bevestigde relaties; er wordt geen nieuwe relatie afgeleid.

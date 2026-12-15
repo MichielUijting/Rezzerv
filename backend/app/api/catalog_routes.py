@@ -1822,7 +1822,12 @@ def bulk_delete_catalog_products(payload: CatalogBulkDeleteRequest):
     not_found_ids: list[str] = []
     updated_at_sql = ", updated_at = CURRENT_TIMESTAMP" if "updated_at" in product_columns else ""
 
+    has_synonym_links = "article_synonym_links" in _tables()
     with engine.begin() as conn:
+        # Same transaction lock as confirm_pairs/unlink_pairs. A concurrent
+        # confirmation must not create a new live edge during soft deletion.
+        if has_synonym_links and conn.dialect.name == "postgresql":
+            conn.execute(text("SELECT pg_advisory_xact_lock(639643644)"))
         for product_id in payload.global_product_ids:
             row = conn.execute(
                 text("""
@@ -1839,6 +1844,30 @@ def bulk_delete_catalog_products(payload: CatalogBulkDeleteRequest):
             if str(row.get("status") or "").strip().lower() == "deleted":
                 already_deleted_ids.append(product_id)
                 continue
+            if has_synonym_links:
+                # The existing ED2 deletion rule also protects confirmed
+                # synonyms: explicitly unlink live relationships first.
+                # Historical edges to an already deleted peer do not count.
+                linked = conn.execute(text("""
+                    SELECT 1 AS linked
+                    FROM article_synonym_links sl
+                    LEFT JOIN global_products peer ON peer.id = CASE
+                        WHEN sl.left_product_id = :global_product_id
+                        THEN sl.right_product_id ELSE sl.left_product_id END
+                    WHERE (sl.left_product_id = :global_product_id
+                           OR sl.right_product_id = :global_product_id)
+                      AND TRIM(sl.confirmed_by) <> ''
+                      AND COALESCE(peer.status, '') <> 'deleted'
+                    LIMIT 1
+                """), {"global_product_id": product_id}).mappings().first()
+                if linked:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Ontkoppel eerst de bevestigde artikelsynoniemen. Er zijn geen artikelen verwijderd.",
+                    )
+            deleted_ids.append(product_id)
+        # All selections must pass before any product is changed.
+        for product_id in deleted_ids:
             conn.execute(
                 text(f"""
                     UPDATE global_products
@@ -1847,7 +1876,6 @@ def bulk_delete_catalog_products(payload: CatalogBulkDeleteRequest):
                 """),
                 {"global_product_id": product_id},
             )
-            deleted_ids.append(product_id)
 
     return {
         "deleted_count": len(deleted_ids),

@@ -15,8 +15,9 @@ def confirmed_household_synonym_group(
 ) -> tuple[str, ...]:
     """Return unique active household members of the confirmed connected component.
 
-    Missing/invalid identities, inactive Catalogus products, duplicate household
-    representations or oversized groups fail closed to the original article.
+    Explicitly deleted products are historical tombstones, not graph vertices.
+    Missing/invalid identities, other inactive Catalogus products, duplicate
+    household representations or oversized groups fail closed to the original article.
     Central group members not represented in this household are permitted: they
     cannot contribute inventory, but retain the connected graph identity.
     """
@@ -55,7 +56,11 @@ def confirmed_household_synonym_group(
             )
             -- The schema forbids NULL but not an empty confirmation actor.
             -- An unconfirmed/legacy empty edge must never join stock or cadence.
+            LEFT JOIN global_products next_product ON next_product.id = CASE
+                WHEN link.left_product_id = connected.product_id
+                THEN link.right_product_id ELSE link.left_product_id END
             WHERE TRIM(link.confirmed_by) <> ''
+              AND COALESCE(next_product.status, '') <> 'deleted'
         )
         SELECT connected.product_id, gp.id AS existing_product_id,
                gp.status AS catalog_status

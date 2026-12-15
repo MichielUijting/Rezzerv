@@ -36,11 +36,13 @@ class _Fake:
             # Empty confirmed_by is allowed by the old NOT NULL schema, but
             # must not propagate into the graph used for stock and cadence.
             assert "TRIM(link.confirmed_by) <> ''" in sql
+            assert "COALESCE(next_product.status, '') <> 'deleted'" in sql
             component = {params["catalog_id"]}
             while True:
                 expanded = component | {other for a, b, actor in self.links
                     if str(actor or "").strip()
-                    for x, other in ((a, b), (b, a)) if x in component}
+                    for x, other in ((a, b), (b, a))
+                    if x in component and self.products.get(other) != "deleted"}
                 if expanded == component:
                     break
                 component = expanded
@@ -146,3 +148,14 @@ def test_catalog_confirmation_requires_nonempty_actor():
     with pytest.raises(HTTPException) as exc:
         confirm_pairs(None, [], " ")
     assert exc.value.status_code == 409
+
+
+def test_deleted_leaf_does_not_block_active_pair_or_bridge():
+    db = _Fake()
+    db.products["C"] = "deleted"
+    db.links.append(("C", "D", "reviewer"))
+    db.articles.append({"id": "d", "household_id": "h1",
+                        "global_product_id": "D", "status": "active"})
+    assert confirmed_household_synonym_group(db, "h1", "a") == ("a", "b")
+    assert confirmed_household_synonym_group(db, "h1", "d") == ("d",)
+    assert confirmed_household_synonym_group(db, "h1", "c") == ("c",)

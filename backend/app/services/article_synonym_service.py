@@ -397,7 +397,10 @@ def product_link_options(products, confirmed, product_id):
 def confirmed_pairs(conn):
     return set(tuple(row) for row in conn.execute(text(
         "SELECT left_product_id, right_product_id FROM article_synonym_links "
-        "WHERE TRIM(confirmed_by) <> ''"
+        "WHERE TRIM(confirmed_by) <> '' "
+        "AND NOT EXISTS (SELECT 1 FROM global_products gp "
+        "WHERE gp.id IN (article_synonym_links.left_product_id, "
+        "article_synonym_links.right_product_id) AND gp.status = 'deleted')"
     )))
 
 

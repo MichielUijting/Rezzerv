@@ -224,8 +224,9 @@ def independent_confirmed_synonym_groups(conn, articles):
     """Independently read verified product edges, then scope to owned articles.
 
     This audit never calls the production synonym resolver. Catalogus edges
-    without a nonblank confirmation, inactive products, duplicate private
+    without a nonblank confirmation, other inactive products, duplicate private
     representations and oversized components cannot establish a calendar.
+    Deleted products are tombstones; independently exclude their incident edges.
     Return (safe membership, unresolved private members, linked members).
     """
     rows = conn.execute(text("""
@@ -240,6 +241,8 @@ def independent_confirmed_synonym_groups(conn, articles):
     graph = defaultdict(set)
     invalid = set()
     for row in rows:
+        if row.get("left_status") == "deleted" or row.get("right_status") == "deleted":
+            continue  # never bridge active products through a deleted identity
         left, right = str(row["left_product_id"]), str(row["right_product_id"])
         graph[left].add(right)
         graph[right].add(left)

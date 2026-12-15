@@ -417,3 +417,16 @@ def test_unverified_purchase_day_cannot_exclude_opening_stock():
 def test_missing_default_date_retains_explicit_missing_reason():
     from app.maintenance.pr732_independent_stock_audit import _verified_purchase_day
     assert _verified_purchase_day(None, "import_default") == (None, "purchase_date_missing_from_source")
+
+
+def test_independent_audit_excludes_deleted_edges_without_new_transitive_links():
+    from app.maintenance.pr732_independent_stock_audit import independent_confirmed_synonym_groups
+    db = _SynonymAuditConnection([
+        _synonym_link("A", "B"),
+        _synonym_link("B", "C", right="deleted"),
+        _synonym_link("C", "D", left="deleted"),
+    ])
+    owned = {key.lower(): _synonym_article(key) for key in "ABCD"}
+    groups, unresolved, linked = independent_confirmed_synonym_groups(db, owned)
+    assert groups == {"a": ("a", "b"), "b": ("a", "b")}
+    assert not unresolved and linked == {"a", "b"}

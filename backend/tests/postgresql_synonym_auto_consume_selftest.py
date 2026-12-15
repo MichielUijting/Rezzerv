@@ -252,6 +252,22 @@ def main():
         assert stock(conn, "ha-c") == 4
         print("SYNONYM_POSTGRESQL_UNCONFIRMED_EDGE_EXCLUDED_GREEN")
 
+        # A soft-deleted third product must not poison the remaining confirmed pair.
+        # Its historical relationship is preserved but cannot be traversed.
+        seed(conn, quantity_a=2, quantity_b=3, quantity_c=4)
+        conn.execute(text("UPDATE global_products SET status='deleted' WHERE id='gp-c'"))
+        group = plan(conn, article="ha-a", quantity=2, mode="consume_all_existing_before_purchase")
+        assert group is not None and group["members"] == ("ha-a", "ha-b"), group
+        assert group["requested_deduction_quantity"] == 5
+        assert stock(conn, "ha-c") == 4
+        assert conn.execute(text("SELECT COUNT(*) FROM article_synonym_links")).scalar() == 2
+        # A deleted bridge must never fabricate a new A-C relation.
+        conn.execute(text("UPDATE global_products SET status='active' WHERE id='gp-c'"))
+        conn.execute(text("UPDATE global_products SET status='deleted' WHERE id='gp-b'"))
+        assert plan(conn, article="ha-a", quantity=2, mode="consume_all_existing_before_purchase") is None
+        assert stock(conn, "foreign-b", "pg-other") == 99
+        print("SYNONYM_POSTGRESQL_DELETED_EDGE_EXCLUDED_GREEN")
+
         # Disabled mode is a strict non-deduction even with confirmed pairs.
         seed(conn)
         assert plan(conn, article="ha-a", quantity=2, mode="none") is None
