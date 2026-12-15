@@ -663,6 +663,87 @@ def _prove_pr732_phase3_calendar(conn):
 
 
 
+def _prove_pr745_ah_campaign_source_repair(conn):
+    """Real stored source, wrong legacy role, guarded baseline expiration."""
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    from app.integrations.retailer_receipts import RetailerReceiptEnvelope
+    from app.services.historical_household_stock_writer import refresh_automatic_historical_stock
+
+    home = _seed_household(conn)
+    assert activate_cutover_for_new_onboarding(conn, household_id=home)
+    cutoff = read_household_cutover(conn, home)
+    provider, connection = _seed_provider_and_connection(conn, home)
+    rid, _ = _seed_receipt(conn, household_id=home, provider_id=provider,
+        connection_id=connection, store="Albert Heijn", purchase_date=cutoff-timedelta(days=1),
+        approved=False, with_line=True)
+    conn.execute(text("""
+        UPDATE receipt_sources rs SET source_path='ah'
+        FROM raw_receipts rr JOIN receipt_tables rt ON rt.raw_receipt_id=rr.id
+        WHERE rt.id=:rid AND rs.id=rr.source_id AND rr.household_id=:home AND rs.household_id=:home
+    """), {"rid":rid,"home":home})
+    conn.execute(text("""
+        UPDATE receipt_table_lines SET raw_label='DISNEY ZEGEL',normalized_label='disney zegel',
+            quantity=2,unit_price=0,line_total=0,external_article_code='0',
+            line_role='product',inventory_eligible=1
+        WHERE receipt_table_id=:rid
+    """), {"rid":rid})
+    conn.execute(text("""
+        INSERT INTO receipt_table_lines (id,receipt_table_id,line_index,raw_label,normalized_label,
+            quantity,unit,unit_price,line_total,article_match_status,logical_line_key,
+            external_article_code,line_role,inventory_eligible)
+        VALUES (:id,:rid,1,'CI milk','ci milk',1,'stuk',2,2,'unmatched',:key,'123','product',1)
+    """), {"id":_id(),"rid":rid,"key":_id()})
+    first = refresh_automatic_historical_stock(conn, household_id=home)
+    assert first["created"]==2,first
+    aid = conn.execute(text("SELECT matched_article_id FROM receipt_table_lines WHERE receipt_table_id=:rid AND raw_label='DISNEY ZEGEL'"),
+                       {"rid":rid}).scalar_one()
+    assert aid
+    with TemporaryDirectory() as tmp:
+        path=Path(tmp)/"source.json"
+        envelope=RetailerReceiptEnvelope(provider="ah",external_receipt_id="ci-campaign",
+            receipt={"totalAmount":"2.00","purchaseAt":str(cutoff-timedelta(days=1)),
+                     "items":[{"name":"DISNEY ZEGEL","articleNumber":0,"quantity":2,"lineTotal":"0.00"},
+                              {"name":"CI milk","articleNumber":123,"quantity":1,"unitPrice":"2.00","lineTotal":"2.00"}]})
+        raw=envelope.model_dump_json().encode()
+        path.write_bytes(raw)
+        digest=hashlib.sha256(raw).hexdigest()
+        conn.execute(text("""
+            UPDATE raw_receipts rr SET storage_path=:path,sha256_hash=:digest
+            FROM receipt_tables rt WHERE rt.id=:rid AND rt.raw_receipt_id=rr.id
+              AND rr.household_id=:home
+        """), {"path":str(path),"digest":digest,"rid":rid,"home":home})
+        with patch.dict(os.environ,{"RECEIPT_STORAGE_ROOT":tmp}):
+            # Tampering must not remove any stock.
+            path.write_bytes(raw+b" ")
+            denied=refresh_automatic_historical_stock(conn,household_id=home)
+            assert denied["repaired_ah_campaign_lines"]==0 and denied["expired"]==0,denied
+            path.write_bytes(raw)
+            # A user validation must block the automatic role repair.
+            conn.execute(text("UPDATE receipt_table_lines SET is_validated=TRUE WHERE receipt_table_id=:rid AND raw_label='DISNEY ZEGEL'"),{"rid":rid})
+            denied=refresh_automatic_historical_stock(conn,household_id=home)
+            assert denied["repaired_ah_campaign_lines"]==0 and denied["expired"]==0,denied
+            conn.execute(text("UPDATE receipt_table_lines SET is_validated=FALSE WHERE receipt_table_id=:rid AND raw_label='DISNEY ZEGEL'"),{"rid":rid})
+            repaired=refresh_automatic_historical_stock(conn,household_id=home)
+            assert repaired["repaired_ah_campaign_lines"]==1,repaired
+            assert repaired["expired"]==1,repaired
+            again=refresh_automatic_historical_stock(conn,household_id=home)
+            assert again["repaired_ah_campaign_lines"]==0 and again["expired"]==0,again
+        assert path.read_bytes()==raw
+    line=conn.execute(text("""
+        SELECT line_role,inventory_eligible,matched_article_id,line_total,external_article_code
+        FROM receipt_table_lines WHERE receipt_table_id=:rid AND raw_label='DISNEY ZEGEL'
+    """), {"rid":rid}).one()
+    assert tuple(line)==("metadata",0,None,0,"0"),line
+    assert conn.execute(text("SELECT COALESCE(SUM(aantal),0) FROM inventory WHERE household_id=:home"),
+                        {"home":home}).scalar_one()==1
+    assert conn.execute(text("SELECT COUNT(*) FROM inventory_events WHERE household_id=:home AND household_article_id=:aid"),
+                        {"home":home,"aid":aid}).scalar_one()==0
+    assert conn.execute(text("SELECT COUNT(*) FROM household_articles WHERE id=:aid AND household_id=:home"),
+                        {"aid":aid,"home":home}).scalar_one()==1
+    print("PR745_AH_CAMPAIGN_SOURCE_REPAIR_NO_STOCK_GREEN")
+
+
 def _prove_pr745_older_receipt_identity_calendar(conn):
     from app.services.historical_household_stock_writer import refresh_automatic_historical_stock
     from app.services.receipt_historical_import_policy import historical_history_start_date
@@ -2055,6 +2136,9 @@ def main() -> None:
                 with conn.begin_nested() as personal_lidl_savepoint:
                     _prove_pr745_personal_lidl_isolation(conn)
                     personal_lidl_savepoint.rollback()
+                with conn.begin_nested() as campaign_savepoint:
+                    _prove_pr745_ah_campaign_source_repair(conn)
+                    campaign_savepoint.rollback()
                 with conn.begin_nested() as archive_savepoint:
                     _prove_pr745_older_receipt_identity_calendar(conn)
                     archive_savepoint.rollback()
