@@ -68,6 +68,8 @@ test.describe('Artikeldetail frontend-regressie', () => {
     let locationTrackingLevel = 'global';
     let historyShouldFail = false;
     let inventoryShouldFail = false;
+    let releaseInitialInventory;
+    const initialInventoryGate = new Promise((resolve) => { releaseInitialInventory = resolve; });
 
     await page.route('**/api/onboarding', async (route) => {
       await route.fulfill({
@@ -97,6 +99,7 @@ test.describe('Artikeldetail frontend-regressie', () => {
     });
 
     await page.route('**/api/dev/inventory-preview', async (route) => {
+      await initialInventoryGate;
       if (inventoryShouldFail) {
         await route.fulfill({
           status: 503,
@@ -185,7 +188,16 @@ test.describe('Artikeldetail frontend-regressie', () => {
       });
     });
 
-    await page.goto(`/voorraad/${encodeURIComponent(articleId)}`);
+    try {
+      await page.goto(`/voorraad/${encodeURIComponent(articleId)}`, { waitUntil: 'domcontentloaded' });
+      const progress = page.getByRole('progressbar', { name: 'Artikeldetails laden' });
+      await expect(progress).toBeVisible();
+      expect(await progress.getAttribute('value')).toBeNull();
+      await expect(page.getByText('Als live data niet beschikbaar is, wordt beschikbare demo-informatie gebruikt.', { exact: false })).toHaveCount(0);
+    } finally {
+      releaseInitialInventory();
+    }
+    await expect(page.getByRole('progressbar', { name: 'Artikeldetails laden' })).toHaveCount(0);
 
     await expect(page).toHaveURL(new RegExp(`/voorraad/${articleId}$`));
     await expect(page.getByTestId('article-detail-page')).toBeVisible();
@@ -277,6 +289,8 @@ test.describe('Artikeldetail frontend-regressie', () => {
     let locationTrackingLevel = 'none';
     let inventoryQuantity = 2;
     const previewScopes = [];
+    let releaseInitialMobileInventory;
+    const initialMobileInventoryGate = new Promise((resolve) => { releaseInitialMobileInventory = resolve; });
 
     await page.route('**/api/session', async (route) => {
       await route.fulfill({
@@ -317,6 +331,7 @@ test.describe('Artikeldetail frontend-regressie', () => {
 
     await page.route('**/api/dev/inventory-preview?*', async (route) => {
       previewScopes.push(new URL(route.request().url()).searchParams.get('household_article_id'));
+      await initialMobileInventoryGate;
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -402,7 +417,15 @@ test.describe('Artikeldetail frontend-regressie', () => {
       });
     });
 
-    await page.goto(`/voorraad/${articleId}`);
+    try {
+      await page.goto(`/voorraad/${articleId}`, { waitUntil: 'domcontentloaded' });
+      const progress = page.getByRole('progressbar', { name: 'Artikeldetails laden' });
+      await expect(progress).toBeVisible();
+      expect(await progress.getAttribute('value')).toBeNull();
+    } finally {
+      releaseInitialMobileInventory();
+    }
+    await expect(page.getByRole('progressbar', { name: 'Artikeldetails laden' })).toHaveCount(0);
     await expect(page.getByTestId('mobile-article-detail-page')).toBeVisible();
     await expect(page.getByTestId('mobile-article-detail-page')).toHaveAttribute('data-location-tracking', 'disabled');
     // With Waar inhuis off the hero is the sole inventory control:

@@ -340,7 +340,9 @@ export default function MobileArticlePage() {
       <div className="rz-screen rz-mobile-article-screen" data-testid="mobile-article-detail-page">
         <MobileModuleHeader title="Artikel in Voorraad" testId="mobile-article-header" />
         <main className="rz-mobile-article-content">
-          <section className="rz-mobile-article-card rz-mobile-article-state">Artikeldetails laden…</section>
+          <section className="rz-mobile-article-card rz-mobile-article-state">
+            <progress aria-label="Artikeldetails laden" style={{ width: '100%', accentColor: 'var(--color-ui-primary)' }} />
+          </section>
         </main>
       </div>
     )
