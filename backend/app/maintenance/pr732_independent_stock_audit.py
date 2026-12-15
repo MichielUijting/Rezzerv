@@ -682,7 +682,7 @@ def audit(conn, *, source_roots=(Path("/app/data"),), household_id=None):
         # verified calendar day can establish an outside-window exclusion.
         if date_reason:
             reason = date_reason
-        elif day < history_start:
+        elif day < history_start and not digital:
             reason = "outside_initial_stock_reference_window"
         elif day >= str(cutoff)[:10]:
             reason = "current_receipt_not_initial_historical_stock"
@@ -705,6 +705,14 @@ def audit(conn, *, source_roots=(Path("/app/data"),), household_id=None):
             reason = "unverified_household_or_catalog_identity"
         elif qty is None:
             reason = dimension
+        elif day < history_start:
+            # Older digital sources contribute calendar evidence only, not
+            # opening-stock quantities. Require an actual owned receipt link.
+            if aid and proven_identity and resolved_aid == aid:
+                cadence_days[aid].add(day)
+                if aid in unresolved_synonym_articles:
+                    cadence_uncertainties[aid].add("confirmed_synonym_component_unverified")
+            reason = "outside_initial_stock_reference_window"
         elif _mode_for_article(article, household_mode) == "direct_consumption":
             reason = "explicit_direct_consumption"
 
@@ -735,7 +743,7 @@ def audit(conn, *, source_roots=(Path("/app/data"),), household_id=None):
                 and not r.get("deleted_receipt") and not r.get("deleted_raw")
                 and not r.get("duplicate_of_raw_receipt_id") and prior_receipt == rid):
             identity_counts[(str(r.get("retailer_code") or "unknown"), identity_reason)] += 1
-        if aid and _blocks_initial_baseline(reason):
+        if aid and _blocks_initial_baseline(reason) and not (day and day < history_start):
             uncertainties[aid].append(reason)
         outcomes.append({
             "receipt_id": rid, "line_id": line_id, "purchase_date": day or None,

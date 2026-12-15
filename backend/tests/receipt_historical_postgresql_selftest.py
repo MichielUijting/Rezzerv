@@ -663,6 +663,57 @@ def _prove_pr732_phase3_calendar(conn):
 
 
 
+def _prove_pr745_older_receipt_identity_calendar(conn):
+    from app.services.historical_household_stock_writer import refresh_automatic_historical_stock
+    from app.services.receipt_historical_import_policy import historical_history_start_date
+    from app.services.historical_household_purchase_cadence import read_historical_household_purchase_cadence
+
+    home = _seed_household(conn)
+    assert activate_cutover_for_new_onboarding(conn, household_id=home)
+    cutoff = read_household_cutover(conn, home)
+    start = historical_history_start_date(cutoff)
+    provider, connection = _seed_provider_and_connection(conn, home)
+    def receipt(day, qty):
+        rid, _ = _seed_receipt(conn, household_id=home, provider_id=provider,
+            connection_id=connection, store="Albert Heijn", purchase_date=day,
+            approved=False, with_line=True)
+        conn.execute(text("""
+            UPDATE receipt_sources rs SET source_path='ah'
+            FROM raw_receipts rr JOIN receipt_tables rt ON rt.raw_receipt_id=rr.id
+            WHERE rt.id=:rid AND rs.id=rr.source_id AND rr.household_id=:home AND rs.household_id=:home
+        """), {"rid": rid, "home": home})
+        conn.execute(text("""
+            UPDATE receipt_table_lines SET raw_label='CI archive calendar',
+                normalized_label='ci archive calendar', quantity=:qty,
+                external_article_code='ci-archive-calendar', line_role='product', inventory_eligible=1
+            WHERE receipt_table_id=:rid
+        """), {"qty": qty, "rid": rid})
+        return rid
+    old = receipt(start-timedelta(days=1), 99)
+    first = refresh_automatic_historical_stock(conn, household_id=home)
+    aid = conn.execute(text("SELECT matched_article_id FROM receipt_table_lines WHERE receipt_table_id=:rid"),
+                       {"rid": old}).scalar_one()
+    assert aid, first
+    assert first["older_history_article_coverage"]["linked_lines"] == 1
+    def stock():
+        return tuple(conn.execute(text("""
+            SELECT (SELECT COUNT(*) FROM household_articles WHERE household_id=:home),
+                   (SELECT COALESCE(SUM(aantal),0) FROM inventory WHERE household_id=:home),
+                   (SELECT COUNT(*) FROM inventory_events WHERE household_id=:home)
+        """), {"home": home}).one())
+    assert stock() == (1, 0, 0), first
+    recent = receipt(start, 2)
+    second = refresh_automatic_historical_stock(conn, household_id=home)
+    assert conn.execute(text("SELECT matched_article_id FROM receipt_table_lines WHERE receipt_table_id=:rid"),
+                        {"rid": recent}).scalar_one() == aid
+    assert stock() == (1, 2, 1), second
+    cadence = read_historical_household_purchase_cadence(conn, household_id=home, household_article_id=aid)
+    assert cadence["purchase_day_count"] == 2 and cadence["average_repurchase_interval_days"] == 1, cadence
+    again = refresh_automatic_historical_stock(conn, household_id=home)
+    assert stock() == (1, 2, 1) and again["cadences_written"] == 0, again
+    print("PR745_OLDER_DIGITAL_IDENTITY_CALENDAR_NO_STOCK_GREEN")
+
+
 def _prove_pr745_lidl_multipack_bootstrap(conn):
     """Prove the existing historical writer links, counts and reuses a bundle."""
     from app.services.historical_household_stock_writer import (
@@ -2004,6 +2055,9 @@ def main() -> None:
                 with conn.begin_nested() as personal_lidl_savepoint:
                     _prove_pr745_personal_lidl_isolation(conn)
                     personal_lidl_savepoint.rollback()
+                with conn.begin_nested() as archive_savepoint:
+                    _prove_pr745_older_receipt_identity_calendar(conn)
+                    archive_savepoint.rollback()
                 with conn.begin_nested() as multipack_savepoint:
                     _prove_pr745_lidl_multipack_bootstrap(conn)
                     multipack_savepoint.rollback()

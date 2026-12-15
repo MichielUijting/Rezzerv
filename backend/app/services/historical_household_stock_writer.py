@@ -333,6 +333,14 @@ def _project_historical_purchase_cadences(conn, *, owner: str, calculated: dict,
     has_direct_calendar = "direct_purchase_days_by_article" in calculated
     historical_days = (calculated.get("direct_purchase_days_by_article") if has_direct_calendar
                        else calculated.get("purchase_days_by_article")) or {}
+    older_days = calculated.get("older_history_purchase_days") or {}
+    older_proof = calculated.get("older_history_cadence_proof") or []
+    if older_days:
+        # Keep the baseline fingerprint and stock calculation unchanged.
+        historical_days = {
+            aid: sorted(set(historical_days.get(aid, ())) | set(older_days.get(aid, ())))
+            for aid in set(historical_days) | set(older_days)
+        }
     cutoff = str(calculated.get("first_current_purchase_date") or "")[:10]
     source_fingerprint = str(calculated.get("source_fingerprint") or "").strip()
     if len(source_fingerprint) != 64 or not cutoff:
@@ -386,8 +394,9 @@ def _project_historical_purchase_cadences(conn, *, owner: str, calculated: dict,
         sha256(json.dumps({
             "historical": source_fingerprint,
             "current_purchase_events": sorted(live_proof),
+            "older_receipt_proof": older_proof,
         }, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
-        if live_proof else source_fingerprint
+        if live_proof or older_proof else source_fingerprint
     )
     rows = {}
     # All members of a verified synonym component receive the same union of
@@ -579,7 +588,7 @@ def _prepare_historical_article_links(conn, owner, cutoff, *, progress_callback=
     from app import main as legacy
     from app.receipt_ingestion.receipt_line_semantics import derive_receipt_line_semantics
     from app.services.historical_household_stock_source import (
-        _HISTORICAL_AUTO_SOURCE_SQL, _is_digital_purchase, _stock_units,
+        _HISTORICAL_ARTICLE_SOURCE_SQL, _is_digital_purchase, _stock_units,
         MAX_HISTORICAL_PURCHASE_LINES,
     )
     from app.services.receipt_historical_import_policy import historical_history_start_date
@@ -588,7 +597,7 @@ def _prepare_historical_article_links(conn, owner, cutoff, *, progress_callback=
     )
     from app.integrations.retailer_receipts.normalizer import clean_lidl_transaction_label
 
-    rows = conn.execute(text(_HISTORICAL_AUTO_SOURCE_SQL), {
+    rows = conn.execute(text(_HISTORICAL_ARTICLE_SOURCE_SQL), {
         "household_id": owner,
         "earliest_date": historical_history_start_date(cutoff),
         "row_limit": MAX_HISTORICAL_PURCHASE_LINES + 1,
@@ -1040,6 +1049,7 @@ def refresh_automatic_historical_stock(conn, *, household_id: str, attempt_evide
         "excluded_rows": calculated.get("excluded_untrusted_rows", 0),
         "canonical_repair": recovered,
         "repair_evidence": calculated.get("repair_evidence", {}),
+        "older_history_article_coverage": calculated.get("older_history_article_coverage", {}),
         # "applied" describes this writer pass, not complete purchase coverage.
         "stock_completion": completion,
         **cadence,

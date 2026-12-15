@@ -66,6 +66,15 @@ _HISTORICAL_AUTO_SOURCE_SQL = _HISTORICAL_PRODUCT_LINES_SQL.replace(
     "AND COALESCE(rt.workflow_state, 'active') = 'active'",
 )
 
+# The opening-stock window is NOT an article-identity or purchase-calendar
+# window. Retain the same trusted source/household/cutover guards; include
+# older digital receipts for private identity and cadence only.
+_HISTORICAL_ARTICLE_SOURCE_SQL = _HISTORICAL_AUTO_SOURCE_SQL.replace(
+    "AND CAST(rt.purchase_at AS DATE) >= :earliest_date",
+    "AND (CAST(rt.purchase_at AS DATE) >= :earliest_date "
+    "OR (rs.type = 'retailer_api' AND rs.source_path IN ('ah', 'jumbo', 'lidl')))",
+)
+
 _CANONICAL_MODE = {
     AUTO_CONSUME_NONE, AUTO_CONSUME_PURCHASED_QUANTITY, AUTO_CONSUME_ALL_EXISTING,
 }
@@ -228,7 +237,7 @@ def _load_automatic_historical_stock(conn, *, household_id: str,
                 "writes_inventory": False, "quantities": {}, "source_line_count": 0}
 
     history_start = historical_history_start_date(cutoff)
-    source = conn.execute(text(_HISTORICAL_AUTO_SOURCE_SQL), {
+    source = conn.execute(text(_HISTORICAL_ARTICLE_SOURCE_SQL), {
         "household_id": owner,
         "earliest_date": history_start,
         "row_limit": MAX_HISTORICAL_PURCHASE_LINES + 1,
@@ -254,10 +263,15 @@ def _load_automatic_historical_stock(conn, *, household_id: str,
     coverage = dict(physical_lines=0, linked_lines=0, direct_consumption_lines=0,
                     unresolved_identity_lines=0, unproven_quantity_lines=0,
                     missing_source_lines=0)
+    older_coverage = dict(physical_lines=0, linked_lines=0,
+                          unresolved_identity_lines=0, unproven_quantity_lines=0,
+                          missing_source_lines=0)
+    older_days = defaultdict(set)
+    older_proof = []
     for raw in source:
         row = dict(raw)
         day = _date(row.get("purchase_at"))
-        if not day or day >= cutoff or day < history_start:
+        if not day or day >= cutoff or (day < history_start and not _is_digital_purchase(row)):
             excluded += 1
             continue
         if str(row.get("purchase_at_source") or "").strip().lower() == "import_default":
@@ -268,17 +282,19 @@ def _load_automatic_historical_stock(conn, *, household_id: str,
             excluded += 1
             continue
         digital = _is_digital_purchase(row)
+        older = day < history_start
+        line_coverage = older_coverage if older else coverage
         if digital:
-            coverage["physical_lines"] += 1
+            line_coverage["physical_lines"] += 1
         quantity = _stock_units(row.get("quantity"), row.get("unit"), digital_receipt=digital)
         if quantity is None:
             if digital:
-                coverage["unproven_quantity_lines"] += 1
+                line_coverage["unproven_quantity_lines"] += 1
             excluded += 1
             continue
         if not row.get("sha256_hash"):
             if digital:
-                coverage["missing_source_lines"] += 1
+                line_coverage["missing_source_lines"] += 1
             excluded += 1
             continue
         article_id = _resolve_article_from_line(row, articles, by_catalog)
@@ -286,13 +302,22 @@ def _load_automatic_historical_stock(conn, *, household_id: str,
         # that the purchase itself has been attached to the household article.
         if digital:
             if not article_id or str(row.get("matched_article_id") or "") != article_id:
-                coverage["unresolved_identity_lines"] += 1
+                line_coverage["unresolved_identity_lines"] += 1
             else:
-                coverage["linked_lines"] += 1
+                line_coverage["linked_lines"] += 1
         if article_id is None:
             excluded += 1
             continue
         article = articles[article_id]
+        if older:
+            # No stock quantity, baseline or stock-group input from before
+            # the opening-stock reference window. Require the exact persisted
+            # private link, not the read-only Catalogus fallback, for cadence.
+            if str(row.get("matched_article_id") or "") == article_id:
+                older_days[article_id].add(day.isoformat())
+                older_proof.append((day.isoformat(), article_id, str(row["receipt_table_id"]),
+                                    str(row["line_id"]), str(row["sha256_hash"])))
+            continue
         if str(article.get("default_inventory_handling") or "STOCK").upper() == "DIRECT_CONSUMPTION":
             if digital and str(row.get("matched_article_id") or "") == article_id:
                 coverage["direct_consumption_lines"] += 1
@@ -341,6 +366,9 @@ def _load_automatic_historical_stock(conn, *, household_id: str,
         **result,
         "repair_evidence": repair_evidence,
         "article_coverage": coverage,
+        "older_history_article_coverage": older_coverage,
+        "older_history_purchase_days": {aid: sorted(days) for aid, days in sorted(older_days.items())},
+        "older_history_cadence_proof": sorted(older_proof),
         # The replay fingerprint omits unresolved lines. For processing-status
         # evidence include ALL source rows, including those not yet linked,
         # plus the canonical replay. Never store or expose the source content.

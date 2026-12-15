@@ -260,3 +260,15 @@ def test_history_guard_checks_events_and_stock_in_one_fresh_scoped_statement():
     conn.result = True
     assert _block_existing_business_history(conn, "home1", ("ha-1", "ha-2"))
     assert len(conn.commands) == 2
+
+
+def test_pre_reference_window_purchase_dates_only_change_cadence():
+    conn = _CadenceOnlyConn()
+    projection = _projection(["2026-11-01"])
+    projection["older_history_purchase_days"] = {"ha-1": ["2024-11-01"]}
+    projection["older_history_cadence_proof"] = [("2024-11-01", "ha-1", "r", "l", "sha")]
+    result = _sync_historical_purchase_cadences(conn, owner="home1", calculated=projection)
+    assert result["cadences_written"] == 1
+    assert conn.upserts[0]["day_count"] == 2
+    assert conn.upserts[0]["interval"] == 730
+    assert conn.upserts[0]["fingerprint"] != projection["source_fingerprint"]

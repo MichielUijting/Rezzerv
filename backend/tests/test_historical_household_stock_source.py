@@ -415,3 +415,18 @@ def test_full_replacement_group_admission_needs_no_package_factor(monkeypatch):
     assert resolve(dict.fromkeys(group, partial)) == ({}, {})
     assert len(calls) == 1
     assert resolve({"ha-1": reset, "ha-2": "none"}) == ({}, {})
+
+
+def test_older_digital_receipts_supply_identity_calendar_but_no_opening_stock():
+    old = line("2024-12-31", "older", 99)
+    current_window = line("2026-11-19", "recent", 2)
+    for row in (old, current_window):
+        row.update(source_type="retailer_api", source_provider="ah")
+    result = source.load_automatic_historical_stock(Conn([old, current_window]), household_id="home")
+    without_old = source.load_automatic_historical_stock(Conn([current_window]), household_id="home")
+    assert result["quantities"] == without_old["quantities"] == {"ha-1": 2}
+    assert result["source_fingerprint"] == without_old["source_fingerprint"]
+    assert result["older_history_purchase_days"] == {"ha-1": ["2024-12-31"]}
+    assert result["older_history_article_coverage"]["linked_lines"] == 1
+    assert result["article_coverage"]["physical_lines"] == 1
+    assert "OR (rs.type = 'retailer_api'" in source._HISTORICAL_ARTICLE_SOURCE_SQL
