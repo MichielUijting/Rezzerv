@@ -727,6 +727,16 @@ def _prove_pr745_ah_campaign_source_repair(conn):
             denied=refresh_automatic_historical_stock(conn,household_id=home)
             assert denied["repaired_ah_campaign_lines"]==0 and denied["expired"]==0,denied
             conn.execute(text("UPDATE receipt_table_lines SET is_validated=FALSE WHERE receipt_table_id=:rid AND raw_label='DISNEY ZEGEL'"),{"rid":rid})
+            # Realistic legacy state: a private article has a Catalogus
+            # link, but the original campaign line has no confirmed product.
+            from app.services.global_product_service import get_or_create_global_product
+            product = get_or_create_global_product(
+                conn, gtin=None, name="CI campaign linked " + _id(), source="ci",
+            )
+            conn.execute(text("""
+                UPDATE household_articles SET global_product_id=:product
+                WHERE id=:aid AND household_id=:home
+            """), {"product":product,"aid":aid,"home":home})
             repaired=refresh_automatic_historical_stock(conn,household_id=home)
             assert repaired["repaired_ah_campaign_lines"]==1,repaired
             assert repaired["expired"]==1,repaired
@@ -744,6 +754,10 @@ def _prove_pr745_ah_campaign_source_repair(conn):
                         {"home":home,"aid":aid}).scalar_one()==0
     assert conn.execute(text("SELECT COUNT(*) FROM household_articles WHERE id=:aid AND household_id=:home"),
                         {"aid":aid,"home":home}).scalar_one()==1
+    assert conn.execute(text("""
+        SELECT global_product_id FROM household_articles
+        WHERE id=:aid AND household_id=:home
+    """), {"aid":aid,"home":home}).scalar_one()==product
     print("PR745_AH_CAMPAIGN_SOURCE_REPAIR_NO_STOCK_GREEN")
 
 

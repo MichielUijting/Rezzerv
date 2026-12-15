@@ -680,12 +680,12 @@ def _repair_verified_ah_free_campaign_lines(conn, owner, cutoff):
                 continue
             if _block_existing_business_history(conn, owner, article_ids):
                 continue
+            # A household Catalogus link cannot override the verified
+            # nonphysical role of this original receipt line. Keep that link
+            # and the article untouched; only the canonical replay may revise
+            # an owned baseline. Purchase import references still block repair.
             if conn.execute(text("""
                 SELECT EXISTS (
-                    SELECT 1 FROM household_articles
-                    WHERE household_id=:owner AND id=ANY(:ids)
-                      AND global_product_id IS NOT NULL
-                ) OR EXISTS (
                     SELECT 1 FROM purchase_import_lines pil
                     JOIN purchase_import_batches pib ON pib.id=pil.batch_id
                     WHERE pib.household_id=:owner AND (
