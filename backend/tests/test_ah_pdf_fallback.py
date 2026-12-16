@@ -258,6 +258,9 @@ def test_exclusive_stamp_redemption_is_saved_as_financial_only_review(monkeypatc
     legacy = canonical_to_receipt_parse_result(canonical)
     assert all(derive_receipt_line_semantics(line) == {"line_role": "financial", "inventory_eligible": False} for line in legacy.lines)
     assert determine_final_parse_status(legacy) == "review_needed"
+    # Verify both the adapter-created model and the serialized contract boundary.
+    from app.integrations.receipt_scanners.schemas.canonical_receipt_v1 import CanonicalReceiptV1
+    assert CanonicalReceiptV1.model_validate_json(canonical.model_dump_json()).receipt.lines == canonical.receipt.lines
     # Trust is not transferable to a browser-supplied envelope.
     untrusted, _ = _sanitize_envelope_and_snapshot(recovered)
     with pytest.raises(ValueError, match="geen artikelregels"):
@@ -294,3 +297,37 @@ def test_empty_redemption_pdf_conflicts_stay_rejected(monkeypatch, text):
     with pytest.raises(recovery.AHPdfVerificationFailure) as exc:
         recovery.prepare_authenticated_ah_pdf_fallback(source, summary)
     assert exc.value.evidence_code == "ah_pdf_fallback_no_physical_lines"
+
+
+@pytest.mark.parametrize("conflict", [
+    "provider", "mime", "approved", "amount", "nonzero_total", "no_warning",
+    "quantity", "identifier", "arbitrary_payment_label",
+])
+def test_payment_only_contract_rejects_nonqualifying_context(monkeypatch, conflict):
+    from app.integrations.receipt_scanners.schemas.canonical_receipt_v1 import CanonicalReceiptV1
+    source, summary = _empty_purchase_source(monkeypatch)
+    recovered = recovery.prepare_authenticated_ah_pdf_fallback(source, summary)
+    sanitized, _ = _sanitize_envelope_and_snapshot(recovered, trusted_ah_pdf_fallback=True)
+    canonical = normalize_retailer_receipt(sanitized, scan_id="test", document_sha256="b"*64)
+    payload = canonical.model_dump(mode="json")
+    if conflict == "provider":
+        payload["provider"]["code"] = "fake-test"
+    elif conflict == "mime":
+        payload["document"]["mime_type"] = "image/jpeg"
+    elif conflict == "approved":
+        payload["quality"]["requires_review"] = False
+    elif conflict == "amount":
+        payload["receipt"]["lines"][0]["line_total"] = "24"
+    elif conflict == "nonzero_total":
+        payload["receipt"]["totals"]["grand_total"] = "1"
+    elif conflict == "no_warning":
+        payload["receipt"]["warnings"] = []
+    elif conflict == "quantity":
+        payload["receipt"]["lines"][0]["quantity"] = "1"
+    elif conflict == "identifier":
+        payload["receipt"]["lines"][0]["identifiers"] = {"retailer_sku": "123"}
+    elif conflict == "arbitrary_payment_label":
+        payload["receipt"]["lines"][0]["raw_text"] = "Andere betaling"
+        payload["receipt"]["lines"][0]["description"] = "Andere betaling"
+    with pytest.raises(ValueError):
+        CanonicalReceiptV1.model_validate(payload)

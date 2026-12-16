@@ -745,6 +745,89 @@ def _prove_verified_ah_stamp_settlement(conn):
     print("PR745_AH_STAMP_SETTLEMENT_POSTGRESQL_GREEN")
 
 
+def _prove_pr745_exclusive_ah_redemption_import(conn):
+    """Use the production import/duplicate/PDF path in the rollback-only fixture."""
+    import base64
+    from contextlib import contextmanager
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    from types import SimpleNamespace
+    from app.integrations.retailer_receipts import RetailerReceiptEnvelope
+    from app.integrations.retailer_receipts.source_document_evidence import observe_original_pdf
+    from app.services import ah_pdf_fallback, retailer_receipt_import_service as importer
+    from app.services.loyalty_stamp_transaction_service import sync_loyalty_stamp_transactions_for_receipt_table
+
+    home = _seed_household(conn)
+    pdf = b"%PDF-1.4\nsynthetic zero purchase\n%%EOF"
+    pdf_text = ("AANTAL OMSCHRIJVING PRIJS BEDRAG\n0 SUBTOTAAL 0,00\nTOTAAL 0,00\n"
+                "BETAALD MET:\nKOOPZEGELS 25,00\nTERUG:\nRETOUR PIN 25,00\nPOI: TEST")
+    source = RetailerReceiptEnvelope(provider="ah", external_receipt_id="ci-exclusive-redemption",
+        receipt={"dateTime":"2026-01-03T11:00:00", "totalAmount":0, "total":{"amount":0},
+                 "products":[], "subtotalProducts":{"quantity":0,"amount":{"amount":0}},
+                 "returnPayment":{"method":"PIN","amount":{"amount":25}},
+                 "_sourcePdfDataUrl":"data:application/pdf;base64,"+base64.b64encode(pdf).decode()})
+    summary = SimpleNamespace(receipt_id=source.external_receipt_id, date_time="2026-01-03T11:00:00", total_amount=0)
+    parsed = SimpleNamespace(is_receipt=True, store_name="Albert Heijn",
+        purchase_at="2026-01-03T11:00:00", total_amount=0, parser_diagnostics={},
+        lines=[{"raw_label":"Totaal","line_type":"total","line_total":0}])
+    with patch.object(ah_pdf_fallback, "_extract_pdf_text", return_value=pdf_text), \
+         patch.object(ah_pdf_fallback, "parse_receipt_content", return_value=parsed):
+        envelope = ah_pdf_fallback.prepare_authenticated_ah_pdf_fallback(source, summary)
+
+    class RollbackEngine:
+        dialect = conn.dialect
+
+        @contextmanager
+        def begin(self):
+            with conn.begin_nested():
+                yield conn
+
+        @contextmanager
+        def connect(self):
+            yield conn
+
+    # The real advisory lock uses a distinct connection; the import writes
+    # stay on the fixture connection with its enclosing rollback transaction.
+    actual_lock = importer._ah_receipt_identity_lock
+    with TemporaryDirectory(prefix="ci-exclusive-redemption-") as directory, \
+         patch.object(importer, "_ah_receipt_identity_lock",
+                      side_effect=lambda _engine, owner, external_id: actual_lock(conn.engine, owner, external_id)), \
+         patch("app.services.article_recognition_background_worker.signal_receipt_committed"):
+        root = Path(directory)
+        first = importer.import_retailer_receipt(RollbackEngine(), root,
+            household_id=home, envelope=envelope, trusted_ah_pdf_fallback=True)
+        assert not first["duplicate"] and first["source_pdf_status"] == "stored", first
+        assert first["parse_status"] == "review_needed", first
+        receipt_id = first["receipt_table_id"]
+        repeat = importer.import_retailer_receipt(RollbackEngine(), root,
+            household_id=home, envelope=envelope, trusted_ah_pdf_fallback=True)
+        assert repeat["duplicate"] and repeat["duplicate_reason"] == "exact_ah_external_identity", repeat
+        assert repeat["receipt_table_id"] == receipt_id
+        rows = conn.execute(text("""
+            SELECT raw_label,line_role,inventory_eligible,line_total,matched_article_id
+            FROM receipt_table_lines WHERE receipt_table_id=:receipt ORDER BY line_index
+        """), {"receipt":receipt_id}).mappings().all()
+        assert [row["raw_label"] for row in rows] == ["Retourbetaling", "Koopzegels verzilverd"], rows
+        assert all(row["line_role"]=="financial" and row["inventory_eligible"]==0
+                   and row["line_total"]==25 and row["matched_article_id"] is None for row in rows), rows
+        stored = conn.execute(text("""
+            SELECT rr.storage_path,rr.sha256_hash,rt.total_amount,rt.parse_status
+            FROM receipt_tables rt JOIN raw_receipts rr ON rr.id=rt.raw_receipt_id
+            WHERE rt.id=:receipt AND rt.household_id=:home
+        """), {"receipt":receipt_id,"home":home}).mappings().one()
+        assert stored["total_amount"]==0 and stored["parse_status"]=="review_needed"
+        raw_path = Path(stored["storage_path"])
+        raw = raw_path.read_bytes()
+        assert hashlib.sha256(raw).hexdigest()==stored["sha256_hash"]
+        persisted = RetailerReceiptEnvelope.model_validate_json(raw)
+        assert observe_original_pdf(raw_path, root, persisted.receipt, stored["sha256_hash"]) == ("verified_sha256",pdf)
+        sync_loyalty_stamp_transactions_for_receipt_table(conn, receipt_id)
+        for table in ("receipt_tables","raw_receipts","household_articles","inventory_events","loyalty_stamp_transactions"):
+            expected = 1 if table in ("receipt_tables","raw_receipts") else 0
+            assert conn.execute(text(f"SELECT COUNT(*) FROM {table} WHERE household_id=:home"),{"home":home}).scalar_one()==expected, table
+    print("PR745_EXCLUSIVE_AH_REDEMPTION_POSTGRESQL_GREEN")
+
+
 def _prove_pr745_ah_campaign_source_repair(conn):
     """Real stored source, wrong legacy role, guarded baseline expiration."""
     from pathlib import Path
@@ -2238,6 +2321,7 @@ def main() -> None:
                 with conn.begin_nested() as campaign_savepoint:
                     _prove_pr745_ah_campaign_source_repair(conn)
                     _prove_verified_ah_stamp_settlement(conn)
+                    _prove_pr745_exclusive_ah_redemption_import(conn)
                     campaign_savepoint.rollback()
                 with conn.begin_nested() as archive_savepoint:
                     _prove_pr745_older_receipt_identity_calendar(conn)
