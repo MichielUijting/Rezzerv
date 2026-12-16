@@ -692,9 +692,50 @@ for (const width of [390, 500, 896]) {
 }
 
 
+// Only mock the outer native shell transport. The actual Inhuis adapter must
+// establish its own channel, nonce and authenticated user/household binding.
+// Browser CI on a non-loopback HTTP host may not expose crypto.randomUUID;
+// provide that test capability without changing the production adapter.
+async function installAutomaticOnboardingBridge(page) {
+  await page.addInitScript(() => {
+    window.__onboardingNativeCommands = []
+    window.__onboardingManualPopups = 0
+    window.open = () => { window.__onboardingManualPopups++; return null }
+    if (typeof window.crypto.randomUUID !== 'function') {
+      let counter = 0
+      Object.defineProperty(window.crypto, 'randomUUID', {
+        configurable: true,
+        value: () => '00000000-0000-4000-8000-' + String(++counter).padStart(12, '0'),
+      })
+    }
+    window.__inhuisNativeShell = {
+      version: 1, channel: '00000000-0000-4000-8000-000000000001',
+    }
+    window.mobileApp = {
+      postMessage: message => { window.__onboardingNativeCommands.push(message.detail) },
+    }
+  })
+}
+
+async function nativeOnboardingStarts(page) {
+  return page.evaluate(() => (window.__onboardingNativeCommands || [])
+    .filter(command => /-start$/.test(command.kind)))
+}
+
+async function expectAutomaticOnboardingStart(page, provider) {
+  await expect.poll(async () => (await nativeOnboardingStarts(page)).map(command => command.kind))
+    .toEqual(['inhuis-native-' + provider + '-start'])
+  const [command] = await nativeOnboardingStarts(page)
+  expect(command.binding).toEqual({ userId: 'progress-admin', householdId: 'progress-household' })
+  expect(command.channel).toBe('00000000-0000-4000-8000-000000000001')
+  expect(command.nonce).toMatch(/^[0-9a-f-]{36}$/i)
+  expect(await page.evaluate(() => window.__onboardingManualPopups)).toBe(0)
+}
+
 test('Android onboarding AH callback advances to Jumbo and ignores stale Lidl handshake', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await mockStorePage(page)
+  await installAutomaticOnboardingBridge(page)
   // A connected account alone is not evidence of imported history. The
   // server has already committed the personal full-history proof here.
   let proof = false
@@ -710,7 +751,15 @@ test('Android onboarding AH callback advances to Jumbo and ignores stale Lidl ha
       receipts_skipped_known: 0, receipts_failed: 0, errors: [] } })
   })
   // The real server canonicalizes selections to AH, Jumbo, Lidl.
-  let progress = { available: true, selected: ['ah', 'jumbo', 'lidl'], results: {} }
+  let progress = { available: true, personal: true, pending: true,
+    auto_import_enabled: true, selected: ['ah', 'jumbo', 'lidl'], results: {} }
+  await page.route('**/api/receipts/retailers/personal-history/progress?provider=*', route =>
+    route.fulfill({ json: { available: true, scan_complete: false } }))
+  let staleLidlWrites = 0
+  await page.route('**/api/receipts/retailers/lidl/history/begin', route => {
+    staleLidlWrites++
+    return route.fulfill({ status: 409, json: {} })
+  })
   await page.route('**/api/onboarding/stores', route => route.fulfill({ json: progress }))
   await page.route('**/api/onboarding/stores/result', route => {
     const payload = route.request().postDataJSON()
@@ -721,24 +770,23 @@ test('Android onboarding AH callback advances to Jumbo and ignores stale Lidl ha
   await page.goto('/onboarding/winkels?ah=connected')
   await expect(page.getByTestId('onboarding-store-row-ah')).toHaveAttribute('data-result', 'success')
   expect(scans).toBe(1)
-  await expect(page.getByTestId('jumbo-receipt-poc')).toBeVisible()
+  await expectAutomaticOnboardingStart(page, 'jumbo')
+  await expect(page.getByTestId('jumbo-poc-progress')).toContainText('Jumbo wordt geopend')
   await page.evaluate(() => window.dispatchEvent(new MessageEvent('message', {
     origin: 'https://www.lidl.nl', data: { type: 'inhuis:lidl-handshake' }, source: window,
   })))
+  // A stale ordinary browser message cannot select Lidl, initiate a new run,
+  // or replace the active, authenticated Jumbo transport.
+  await expect(page.getByTestId('lidl-onboarding-progress')).toHaveCount(0)
+  await expect(page.getByTestId('jumbo-poc-progress')).toBeVisible()
+  await expectAutomaticOnboardingStart(page, 'jumbo')
+  expect(staleLidlWrites).toBe(0)
+  expect(progress.results).toEqual({ ah: 'success' })
+  await expect(page.getByTestId('jumbo-receipt-poc')).toHaveCount(0)
   await expect(page.getByTestId('lidl-digital-receipts')).toHaveCount(0)
-  // Onboarding opens the next retailer's help automatically after AH succeeds.
-  const jumboHelp = page.getByTestId('jumbo-bookmarklet-dialog')
-  await expect(jumboHelp).toBeVisible()
+  await expect(page.getByTestId('jumbo-bookmarklet-dialog')).toHaveCount(0)
   await expect(page.getByTestId('lidl-bookmarklet-dialog')).toHaveCount(0)
   await expect(page.getByTestId('app-feedback-success-overlay')).toHaveCount(0)
-  await page.getByTestId('jumbo-help-ok').click()
-  await expect(jumboHelp).toHaveCount(0)
-  // Manual reopening remains available once the automatic dialog is closed.
-  await page.getByTestId('jumbo-help-open').click()
-  await expect(jumboHelp).toBeVisible()
-  await page.getByTestId('jumbo-help-ok').click()
-  await expect(jumboHelp).toHaveCount(0)
-  await expect(page.getByTestId('jumbo-receipt-poc')).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(391)
 })
 test('AH onboarding never confirms success without server history proof', async ({ page }) => {
@@ -766,34 +814,69 @@ test('AH onboarding never confirms success without server history proof', async 
 })
 
 
-test('Onboarding does not launch Lidl before selection acknowledgement', async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 })
-  await mockStorePage(page)
-  let progress = { available: true, selected: [], results: {} }
-  await page.route('**/api/onboarding/stores', route => route.fulfill({ json: progress }))
-  let release
-  const gate = new Promise(resolve => { release = resolve })
-  let writes = []
-  await page.route('**/api/onboarding/stores/selection', async route => {
-    writes.push(route.request().postDataJSON())
-    await gate
-    progress = { ...progress, selected: ['lidl'] }
-    await route.fulfill({ json: progress })
-  })
-  await page.goto('/onboarding/winkels')
-  await expect(page.getByTestId('store-onboarding-selection')).toBeVisible()
-  await page.getByTestId('onboarding-store-row-lidl').locator('label').click()
-  expect(writes).toEqual([])
-  try {
-    await page.getByTestId('onboarding-stores-start').click()
-    await expect.poll(() => writes.length).toBe(1)
-    expect(writes).toEqual([{ selected: ['lidl'] }])
+for (const automaticBridge of [true, false]) {
+  test('Onboarding does not launch Lidl before selection acknowledgement (' +
+    (automaticBridge ? 'automatic transport' : 'browser without transport') + ')', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await mockStorePage(page)
+    if (automaticBridge) await installAutomaticOnboardingBridge(page)
+    else await page.addInitScript(() => {
+      window.__onboardingManualPopups = 0
+      window.open = () => { window.__onboardingManualPopups++; return null }
+    })
+    let progress = { available: true, personal: true, pending: true,
+      auto_import_enabled: true, selected: [], results: {} }
+    await page.route('**/api/onboarding/stores', route => route.fulfill({ json: progress }))
+    await page.route('**/api/receipts/retailers/personal-history/progress?provider=*', route =>
+      route.fulfill({ json: { available: true, scan_complete: false } }))
+    const results = []
+    await page.route('**/api/onboarding/stores/result', route => {
+      results.push(route.request().postDataJSON())
+      return route.fulfill({ status: 409, json: {} })
+    })
+    let release
+    const gate = new Promise(resolve => { release = resolve })
+    const writes = []
+    await page.route('**/api/onboarding/stores/selection', async route => {
+      writes.push(route.request().postDataJSON())
+      await gate
+      progress = { ...progress, selected: ['lidl'] }
+      await route.fulfill({ json: progress })
+    })
+    await page.goto('/onboarding/winkels')
+    await expect(page.getByTestId('store-onboarding-selection')).toBeVisible()
+    await page.getByTestId('onboarding-store-row-lidl').locator('label').click()
+    expect(writes).toEqual([])
+    try {
+      await page.getByTestId('onboarding-stores-start').click()
+      await expect.poll(() => writes.length).toBe(1)
+      expect(writes).toEqual([{ selected: ['lidl'] }])
+      expect(await nativeOnboardingStarts(page)).toEqual([])
+      await expect(page.getByTestId('lidl-onboarding-progress')).toHaveCount(0)
+      await expect(page.getByTestId('lidl-digital-receipts')).toHaveCount(0)
+      expect(await page.evaluate(() => window.__onboardingManualPopups)).toBe(0)
+    } finally {
+      release()
+    }
+    if (automaticBridge) {
+      await expectAutomaticOnboardingStart(page, 'lidl')
+      await expect(page.getByTestId('lidl-onboarding-progress')).toContainText('Lidl wordt geopend')
+      await expect(page.getByTestId('onboarding-transport-unavailable')).toHaveCount(0)
+    } else {
+      await expect(page.getByTestId('onboarding-transport-unavailable')).toContainText('Lidl')
+      await expect(page.getByTestId('onboarding-stores-start')).toBeEnabled()
+      expect(await nativeOnboardingStarts(page)).toEqual([])
+      await expect(page.getByTestId('lidl-onboarding-progress')).toHaveCount(0)
+    }
     await expect(page.getByTestId('lidl-digital-receipts')).toHaveCount(0)
-  } finally {
-    release()
-  }
-  await expect(page.getByTestId('lidl-digital-receipts')).toBeVisible()
-})
+    await expect(page.getByTestId('lidl-bookmarklet-dialog')).toHaveCount(0)
+    expect(await page.evaluate(() => window.__onboardingManualPopups)).toBe(0)
+    expect(writes).toEqual([{ selected: ['lidl'] }])
+    expect(results).toEqual([])
+    expect(progress.pending).toBe(true)
+    expect(progress.results).toEqual({})
+  })
+}
 
 
 test('Personal onboarding waits for the final Lidl queue and confirms once before Dashboard', async ({ page }) => {

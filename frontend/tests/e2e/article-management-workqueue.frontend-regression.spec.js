@@ -33,6 +33,15 @@ function mountMockBackend(page, { frontteam = false, matchPermission = true, inv
         'gpc.update': !frontteam, 'platform.gpc.update': !frontteam },
     } })
     if (path === '/api/maintenance/status') return route.fulfill({ json: { state: 'normal' } })
+    if (path === '/api/catalog/receipt-exclusions') {
+      if (frontteam || !matchPermission) return route.fulfill({ status: 403, json: { detail: 'Geen bevoegdheid' } })
+      if (method !== 'GET') return route.fulfill({ status: 405, json: {} })
+      return route.fulfill({ json: { items: [{
+        rule_id: 'test-mini', version: 1, provider: 'ah', label: 'mini', article_code: '0',
+        amount: 0, reason: 'Gratis promotieartikel', active: true,
+        valid_from: null, valid_until: null, changed_by: 'test-actor',
+      }] } })
+    }
     if (path === '/api/cbs-classifications/identification-workqueue') return route.fulfill({ json: {
       source_items: sources, source_total: sources.length,
     } })
@@ -134,6 +143,8 @@ test('Bevoegd Frontteam ziet reguliere matchtaak zonder automatische schrijfacti
   await expect(page.getByTestId('article-workqueue-table')).toContainText('AH HV MELK')
   await expect(page.getByRole('button', { name: 'Matchen', exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Synoniemen: 2' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Uitsluitingen', exact: true })).toHaveCount(0)
+  expect(requests.some(req => req.path === '/api/catalog/receipt-exclusions')).toBe(false)
   expect(requests.filter((req) => req.method === 'POST')).toEqual([])
 })
 
@@ -142,6 +153,15 @@ test('Frontteam zonder link_existing-permissie ziet geen Matchen', async ({ page
   await page.goto('/externe-databases-2')
   await expect(page.getByTestId('classification-work-monitor')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Matchen', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Uitsluitingen', exact: true })).toHaveCount(0)
+})
+
+test('Superuser zonder vereiste actuele permissie ziet geen Uitsluitingen', async ({ page }) => {
+  const requests = await mountMockBackend(page, { matchPermission: false })
+  await page.goto('/externe-databases-2')
+  await expect(page.getByTestId('classification-work-monitor')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Uitsluitingen', exact: true })).toHaveCount(0)
+  expect(requests.some(req => req.path === '/api/catalog/receipt-exclusions')).toBe(false)
 })
 
 test('Fout of onvolledige classificatieprojectie levert geen fictieve nul taken op', async ({ page }) => {
@@ -162,7 +182,12 @@ for (const width of [390, 1280]) {
     const nav = page.getByTestId('classification-work-monitor')
     const editing = nav.locator('.rz-article-management-areas')
     const secondary = nav.locator('.rz-article-management-workqueue-action')
-    await expect(editing.getByRole('button')).toHaveCount(4)
+    await expect(editing.getByRole('button')).toHaveText([
+      'Identificeren', 'Matchen', 'Classificeren', 'Synoniemen', 'Uitsluitingen',
+    ])
+    const exclusions = editing.getByRole('button', { name: 'Uitsluitingen', exact: true })
+    await expect(exclusions).toBeVisible()
+    expect(requests.some(req => req.path === '/api/catalog/receipt-exclusions')).toBe(false)
     await expect(editing.getByRole('button', { name: 'Overzicht' })).toHaveCount(0)
     await expect(secondary.getByRole('button')).toHaveCount(2)
     const work = secondary.getByRole('button', { name: 'Werkvoorraad' })
@@ -176,6 +201,14 @@ for (const width of [390, 1280]) {
     expect(overviewBox.x).toBeGreaterThan(workBox.x)
     expect(Math.abs(overviewBox.y - workBox.y)).toBeLessThan(3)
     expect(workBox.y).toBeGreaterThan(editorsBox.y)
+    await exclusions.click()
+    await expect(page.getByTestId('receipt-exclusions')).toBeVisible()
+    await expect(page.getByTestId('receipt-exclusion-table')).toContainText('mini')
+    await expect(page.getByTestId('receipt-exclusion-table')).toContainText('€ 0,00')
+    await expect(exclusions).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.getByRole('button', { name: 'Toevoegen', exact: true })).toBeEnabled()
+    expect(requests.filter(req => req.path === '/api/catalog/receipt-exclusions').map(req => req.method))
+      .toEqual(['GET'])
     await overview.click()
     await expect(page.getByTestId('article-relationship-overview')).toBeVisible()
     await expect(overview).toHaveAttribute('aria-pressed', 'true')
