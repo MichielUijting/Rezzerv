@@ -430,3 +430,35 @@ def test_independent_audit_excludes_deleted_edges_without_new_transitive_links()
     groups, unresolved, linked = independent_confirmed_synonym_groups(db, owned)
     assert groups == {"a": ("a", "b"), "b": ("a", "b")}
     assert not unresolved and linked == {"a", "b"}
+
+
+def test_current_cadence_requires_exact_booked_source_and_deduplicates_days():
+    from app.maintenance.pr732_independent_stock_audit import (
+        _verified_current_cadence_day, _conditional_cadence,
+    )
+    event = dict(id="event", household_article_id="article", event_type="purchase",
+                 source="store_import", quantity=1, purchase_date="2026-02-01",
+                 source_reference="receipt:receipt", source_line_id="import", article_number="123")
+    link = dict(import_line_id="import", event_id="event", import_article_id="article",
+                import_sku="123", external_line_ref="receipt-line:line",
+                quantity_raw=1, unit_raw="stuk", batch_reference="receipt:receipt",
+                event_reference_count=1, source_line_count=1)
+    source = dict(article_id="article", day="2026-02-01", quantity=1, digital=True, sku="123")
+    sources = {("receipt:receipt", "receipt-line:line"): source}
+    day = _verified_current_cadence_day(event, [link], sources)
+    assert day == "2026-02-01"
+    stored = dict(purchase_day_count=2, first_purchase_date="2026-01-01",
+                  last_purchase_date="2026-02-01", average_repurchase_interval_days="31.000")
+    assert _conditional_cadence(["2026-01-01", day, day], stored) == (31.0, True)
+    assert _verified_current_cadence_day(event, [], sources) is None
+    assert _verified_current_cadence_day(event, [link, link], sources) is None
+    assert _verified_current_cadence_day(event, [link], {}) is None
+    for changes in (dict(source_line_id="line"), dict(source_reference="receipt:other"),
+                    dict(purchase_date="2026-02-02"), dict(quantity=2),
+                    dict(household_article_id="other"), dict(event_type="auto_repurchase"),
+                    dict(source="manual"), dict(article_number="456")):
+        assert _verified_current_cadence_day({**event, **changes}, [link], sources) is None
+    for changes in (dict(import_article_id="other"), dict(event_reference_count=2),
+                    dict(source_line_count=2), dict(quantity_raw=2), dict(import_sku="456"),
+                    dict(external_line_ref="receipt-line:other")):
+        assert _verified_current_cadence_day(event, [{**link, **changes}], sources) is None

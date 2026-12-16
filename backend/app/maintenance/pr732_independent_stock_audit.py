@@ -170,6 +170,44 @@ def _conditional_cadence(purchase_days, stored, *, blocked=False):
     return expected, matches
 
 
+def _verified_current_cadence_day(event, links, source_lines):
+    """Independently verify one booked purchase against its exact receipt source.
+
+    A receipt at/after cutover alone is not evidence that it was processed.
+    The event source_line_id is the import line ID, not the receipt line ID.
+    No name/date fallback and no production cadence calculation.
+    """
+    if len(links) != 1:
+        return None
+    link = links[0]
+    line = source_lines.get((link["batch_reference"], link["external_line_ref"]))
+    if not line:
+        return None
+    day, date_reason = _verified_purchase_day(event.get("purchase_date"), "receipt")
+    aid = event.get("household_article_id")
+    if (date_reason or day != line["day"]
+            or event.get("event_type") != "purchase" or event.get("source") != "store_import"
+            or event.get("source_reference") != link["batch_reference"]
+            or event.get("source_line_id") != link["import_line_id"]
+            or event.get("id") != link["event_id"]
+            or not aid or aid != line["article_id"] or aid != link["import_article_id"]
+            or link["event_reference_count"] != 1 or link["source_line_count"] != 1
+            or str(event.get("article_number") or "") != line["sku"]
+            or str(link.get("import_sku") or "") != line["sku"]):
+        return None
+    imported, _ = classify_package_count(
+        link["quantity_raw"], link["unit_raw"], digital=line["digital"],
+    )
+    try:
+        quantity = Decimal(str(event["quantity"]))
+        if (quantity.is_finite() and quantity > 0
+                and imported == line["quantity"] and quantity == line["quantity"]):
+            return day
+    except (InvalidOperation, ValueError, TypeError):
+        pass
+    return None
+
+
 def independent_baseline_replacement_forecast(
     purchases, *, cadence_verified, current_stock, minimum_stock,
     mode, horizon_days, today,
@@ -631,7 +669,7 @@ def audit(conn, *, source_roots=(Path("/app/data"),), household_id=None):
     event_rows = conn.execute(text("""
         SELECT id, household_article_id, event_type, source, quantity,
                old_quantity, new_quantity, purchase_date, effective_at,
-               source_reference, source_line_id, created_at
+               source_reference, source_line_id, created_at, article_number
         FROM inventory_events WHERE household_id=:owner
         ORDER BY household_article_id, effective_at, id
     """), {"owner": owner}).mappings().all()
@@ -658,6 +696,7 @@ def audit(conn, *, source_roots=(Path("/app/data"),), household_id=None):
     purchases = defaultdict(list)
     cadence_days = defaultdict(set)
     cadence_uncertainties = defaultdict(set)
+    current_cadence_sources = {}
     identity_counts = Counter()
     classification_counts = Counter()
     uncertainties = defaultdict(list)
@@ -687,6 +726,20 @@ def audit(conn, *, source_roots=(Path("/app/data"),), household_id=None):
         prior_receipt = seen_source_hash.setdefault(source_hash, rid) if source_hash else rid
         # Preserve the existing period/undated reporting contract. Only a
         # verified calendar day can establish an outside-window exclusion.
+        # Keep the baseline scope unchanged; separately admit current source
+        # facts for the purchase calendar, only when tied to a booked event.
+        if (day and not date_reason and day >= str(cutoff)[:10]
+                and aid and resolved_aid == aid and qty is not None
+                and not (r.get("deleted_receipt") or r.get("deleted_raw") or r.get("is_deleted"))
+                and not r.get("duplicate_of_raw_receipt_id") and source_hash and prior_receipt == rid
+                and str(r.get("workflow_state") or "active").lower() == "active"
+                and str(r.get("line_role") or "").lower() == "product"
+                and r.get("inventory_eligible") and files[rid] == "source_sha256_verified"
+                and str(r.get("parse_status") or "").lower() in {"parsed", "approved"}):
+            current_cadence_sources[("receipt:" + rid, "receipt-line:" + line_id)] = {
+                "article_id": aid, "day": day, "quantity": qty, "digital": digital,
+                "sku": str(r.get("external_article_code") or ""),
+            }
         if date_reason:
             reason = date_reason
         elif day < history_start and not digital:
@@ -776,6 +829,61 @@ def audit(conn, *, source_roots=(Path("/app/data"),), household_id=None):
             "expected_stock_effect": "excluded_or_unverified" if reason else "candidate_package_purchase",
             "reason": reason,
         })
+
+    # Current purchases contribute to cadence, never to the opening-stock
+    # quantity. Verify exact owned import/event/receipt links independently.
+    current_events = []
+    for event in event_rows:
+        if event["event_type"] not in {"purchase", "auto_repurchase"}:
+            continue
+        try:
+            qty = Decimal(str(event["quantity"]))
+            if not qty.is_finite() or qty <= 0:
+                continue
+        except (InvalidOperation, ValueError, TypeError):
+            continue
+        day, reason = _verified_purchase_day(event["purchase_date"], "receipt")
+        aid = str(event["household_article_id"] or "")
+        if not aid or aid not in articles:
+            continue
+        if reason:
+            cadence_uncertainties[aid].add("current_purchase_date_unverified")
+        elif day >= str(cutoff)[:10]:
+            current_events.append(dict(event))
+    if current_events:
+        import_links = defaultdict(list)
+        for link in conn.execute(text("""
+            SELECT pil.id AS import_line_id, pil.processed_event_id AS event_id,
+                   pil.matched_household_article_id AS import_article_id,
+                   pil.external_article_code AS import_sku,
+                   pil.external_line_ref, pil.quantity_raw, pil.unit_raw,
+                   b.source_reference AS batch_reference,
+                   (SELECT COUNT(*) FROM purchase_import_lines other
+                    WHERE other.processed_event_id=pil.processed_event_id) AS event_reference_count,
+                   (SELECT COUNT(*) FROM purchase_import_lines other
+                    JOIN purchase_import_batches ob ON ob.id=other.batch_id
+                    WHERE ob.household_id=b.household_id AND ob.source_type='receipt'
+                      AND ob.source_reference=b.source_reference
+                      AND other.external_line_ref=pil.external_line_ref) AS source_line_count
+            FROM purchase_import_lines pil
+            JOIN purchase_import_batches b ON b.id=pil.batch_id
+            JOIN inventory_events e ON e.id=pil.processed_event_id AND e.household_id=b.household_id
+            WHERE b.household_id=:owner AND b.source_type='receipt'
+              AND pil.processing_status='processed'
+              AND e.id = ANY(:event_ids)
+        """), {"owner": owner, "event_ids": [e["id"] for e in current_events]}).mappings():
+            import_links[str(link["event_id"])].append(dict(link))
+        for event in current_events:
+            aid = str(event["household_article_id"])
+            day = _verified_current_cadence_day(
+                event, import_links.get(str(event["id"]), ()), current_cadence_sources,
+            )
+            if day is None:
+                cadence_uncertainties[aid].add("current_purchase_source_unverified")
+            else:
+                cadence_days[aid].add(day)
+                if aid in unresolved_synonym_articles:
+                    cadence_uncertainties[aid].add("confirmed_synonym_component_unverified")
 
     # Independent calendar union: each confirmed, unambiguous product group
     # shares a purchase day, including purchases of its other members.
@@ -981,7 +1089,7 @@ def audit(conn, *, source_roots=(Path("/app/data"),), household_id=None):
         "prediction_window_days": settings.get("almost_out_prediction_days", ""),
         "limitations": [
             "A persisted match is not independent Catalogus/GTIN identity proof.",
-            "Cadence is conditional on eligible source observations and verified household links; missing or unresolved links may hide further purchase days. Stock classification alone is not a cadence blocker.",
+            "Cadence is conditional on eligible historical source observations and exact current receipt purchase bookings; missing or unresolved links may hide further purchase days. Current non-receipt or unverified purchases remain unproven. Stock classification alone is not a cadence blocker.",
             "Source-file mismatches, missing files, weighted units, synonyms, explicit overrides and historical cutoffs require further cross-check.",
             "Current stock uses independent source-derived baseline, followed by only proven signed purchases, consumptions, manual adjustments and transfers. Unknown events fail closed; stored old/new event balances are NOT reused as expected values.",
             "A stored source-to-household match is not independent identity proof. A conditional event ledger match is not full practice acceptance.",
