@@ -252,3 +252,37 @@ def test_catalog_repair_considers_exact_numberless_proof_not_numbered_fallback(m
     assert seen == [{"store": "lidl", "sku": "", "name": "Melk", "barcode": ""}]
     monkeypatch.setattr(review, "_confirmed_catalog_product_for_receipt", lambda *a, **k: None)
     assert repair._confirmed_catalog_candidates(Conn(), "home", "2026-12-10", originals) == []
+
+
+def test_split_requires_two_exact_purchase_sources_without_consumption():
+    import copy
+    import pytest
+    from app.maintenance.repair_mixed_receipt_article import validate_allocation
+    lines = [
+        {"retailer": "ah", "sku": sku, "barcode": None, "confirmed_catalog_id": None,
+         "event_id": "e"+sku, "line_id": "l"+sku, "source_reference": "receipt:test",
+         "quantity_raw": 1, "unit_raw": "", "receipt_quantity": 1, "receipt_unit": "",
+         "line_price_raw": price}
+        for sku, price in (("100", "0.55"), ("200", "0.49"))
+    ]
+    events = [
+        {"id": row["event_id"], "event_type": "purchase", "source": "store_import",
+         "article_number": row["sku"], "quantity": 1, "location_id": None,
+         "source_reference": row["source_reference"], "source_line_id": row["line_id"],
+         "price": row["line_price_raw"]}
+        for row in lines
+    ]
+    stock = [{"status": "active", "space_id": None, "sublocation_id": None, "aantal": 2}]
+    validate_allocation(lines, events, stock)
+    for key, value in (("event_type", "consume"), ("source_line_id", "other"), ("quantity", 2)):
+        broken = copy.deepcopy(events)
+        broken[0][key] = value
+        with pytest.raises(ValueError):
+            validate_allocation(lines, broken, stock)
+    for key, value in (("confirmed_catalog_id", "catalog"), ("sku", "200"), ("barcode", "123")):
+        broken = copy.deepcopy(lines)
+        broken[0][key] = value
+        with pytest.raises(ValueError):
+            validate_allocation(broken, events, stock)
+    with pytest.raises(ValueError):
+        validate_allocation(lines, events, [{**stock[0], "aantal": 1}])
