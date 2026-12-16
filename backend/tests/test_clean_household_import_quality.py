@@ -600,3 +600,47 @@ def test_existing_household_diagnosis_never_counts_as_clean_practice():
     for prior, current in ((evidence("A"), evidence("M1")), (evidence("M0"), evidence("A"))):
         with pytest.raises(ValueError, match="not a practice checkpoint"):
             compare(prior, current)
+
+
+def test_integrated_repair_quality_never_calls_empty_scan_full_proof():
+    from app.maintenance.clean_household_import_quality import summarize_repair_quality
+    args = dict(metadata=[], mixed=[], purchase_issues=[], orphan_events=[],
+                processed_count=0, independent_stock={"status": "NOT_PROVEN"})
+    result = summarize_repair_quality(**args)
+    assert result["status"] == "GEEN_AANKOPEN_GEMETEN"
+    assert result["full_repair_proven"] is False
+    result = summarize_repair_quality(**{**args, "processed_count": 2})
+    assert result["status"] == "GEEN_AFWIJKING_IN_GECONTROLEERDE_SCOPE"
+    assert result["full_repair_proven"] is False
+    result = summarize_repair_quality(**{**args,
+        "metadata": [{"repair_status": "proven"}],
+        "mixed": [{"repair_status": "common_catalog_proven"},
+                  {"repair_status": "allocation_review_required"}],
+        "purchase_issues": [{"issues": ["event_provenance_disagreement"]}],
+        "orphan_events": [{"event_id": "orphan"}],
+        "independent_stock": {"conditional_current_stock_mismatches": 1}})
+    assert result["status"] == "RESTPUNTEN"
+    assert result["blockers"]["mixed_identity_allocation_review"] == 1
+    assert result["blockers"]["conditional_current_stock_mismatches"] == 1
+    assert result["blockers"]["metadata_or_price_review"] == 1
+    assert result["blockers"]["orphan_receipt_purchase_events"] == 1
+    assert result["writes_database"] is False
+
+
+def test_purchase_chain_audit_reports_wrong_source_and_duplicate_reference():
+    from app.maintenance.clean_household_import_quality import _purchase_chain_issues
+    row = dict(receipt_id="r", receipt_line_id="rl", source_valid=True, physical_line=True,
+               event_id="e", event_type="purchase", event_source="store_import",
+               event_article="a", import_article="a", receipt_article="a", own_article_id="a",
+               event_reference="receipt:r", batch_reference="receipt:r",
+               event_line_id="l", line_id="l", event_reference_count=1,
+               event_sku="100", receipt_sku="100", import_sku="100",
+               event_price=1, import_price=1, event_quantity=1,
+               quantity_raw=1, unit_raw="", receipt_quantity=1, receipt_unit="",
+               source_line_count=1)
+    assert _purchase_chain_issues(row) == []
+    issues = _purchase_chain_issues({**row, "event_line_id": "other", "event_reference_count": 2,
+                                     "event_quantity": 2, "event_price": 3})
+    assert set(issues) == {"event_provenance_disagreement", "event_referenced_by_multiple_import_lines",
+                           "purchase_quantity_disagreement", "event_import_amount_disagreement"}
+    assert "missing_owned_purchase_event" in _purchase_chain_issues({**row, "event_id": None})

@@ -742,6 +742,169 @@ def database_context_evidence(conn):
             "alembic_revisions": revisions, "physical_database_identity_proven": False}
 
 
+
+def summarize_repair_quality(*, metadata, mixed, purchase_issues, orphan_events,
+                             processed_count, independent_stock):
+    """Report observed defects, not an acceptance claim for an empty scan."""
+    metadata_counts = Counter(row["repair_status"] for row in metadata)
+    mixed_counts = Counter(row["repair_status"] for row in mixed)
+    issues = Counter(issue for row in purchase_issues for issue in row["issues"])
+    unresolved = sum(count for key, count in mixed_counts.items()
+                     if key != "common_catalog_proven")
+    blockers = {
+        "metadata_or_price_review": len(metadata),
+        "mixed_identity_allocation_review": unresolved,
+        "purchase_chain_issue_rows": len(purchase_issues),
+        "orphan_receipt_purchase_events": len(orphan_events),
+    }
+    independent_mismatch_keys = (
+        "conditional_baseline_mismatches", "conditional_cadence_mismatches",
+        "conditional_current_stock_mismatches", "conditional_event_ledger_mismatches",
+        "conditional_minimum_threshold_mismatches",
+    )
+    for key in independent_mismatch_keys:
+        value = independent_stock.get(key)
+        if isinstance(value, int) and not isinstance(value, bool):
+            blockers[key] = value
+    return {
+        "status": ("RESTPUNTEN" if any(blockers.values()) else
+                   "GEEN_AANKOPEN_GEMETEN" if not processed_count else
+                   "GEEN_AFWIJKING_IN_GECONTROLEERDE_SCOPE"),
+        "processed_receipt_import_lines_examined": processed_count,
+        "metadata_status_counts": dict(metadata_counts),
+        "mixed_identity_status_counts": dict(mixed_counts),
+        "purchase_chain_issue_counts": dict(issues),
+        "blockers": blockers,
+        "independent_stock_status": independent_stock.get("status", "NOT_PROVEN"),
+        "full_repair_proven": False,
+        "writes_database": False,
+    }
+
+
+def _purchase_chain_issues(row):
+    """Check exact persisted associations, never a name or date fallback."""
+    issues = []
+    if not row["receipt_id"] or not row["receipt_line_id"] or not row["source_valid"]:
+        issues.append("missing_or_inactive_receipt_source")
+    if row["receipt_line_id"] and not row["physical_line"]:
+        issues.append("nonphysical_processed_line")
+    if not row["event_id"]:
+        issues.append("missing_owned_purchase_event")
+    else:
+        if row["event_type"] != "purchase" or row["event_source"] != "store_import":
+            issues.append("wrong_event_type_or_source")
+        if (row["event_article"] != row["import_article"] or
+                row["event_article"] != row["receipt_article"] or not row["own_article_id"]):
+            issues.append("household_identity_disagreement")
+        if row["event_reference"] != row["batch_reference"] or row["event_line_id"] != row["line_id"]:
+            issues.append("event_provenance_disagreement")
+        if row["event_reference_count"] != 1:
+            issues.append("event_referenced_by_multiple_import_lines")
+        if (str(row["event_sku"] or "") != str(row["receipt_sku"] or "") or
+                str(row["import_sku"] or "") != str(row["receipt_sku"] or "")):
+            issues.append("retailer_article_code_disagreement")
+        if row["event_price"] != row["import_price"]:
+            issues.append("event_import_amount_disagreement")
+        from app.services.receipt_stock_review_service import checked_stock_quantity
+        from decimal import Decimal
+        qty = checked_stock_quantity(row["quantity_raw"], row["unit_raw"])
+        receipt_qty = checked_stock_quantity(row["receipt_quantity"], row["receipt_unit"])
+        if qty <= 0 or qty != receipt_qty or Decimal(str(row["event_quantity"] or 0)) != qty:
+            issues.append("purchase_quantity_disagreement")
+    if row["source_line_count"] != 1:
+        issues.append("receipt_line_not_unique_in_import")
+    return issues
+
+
+def read_integrated_repair_quality(conn, *, household_id, independent_stock):
+    """Existing-household diagnosis in the enclosing READ ONLY snapshot."""
+    from app.services.canonical_inventory_identity_service import read_receipt_purchase_metadata_repair_candidates
+    from app.services.receipt_stock_review_service import read_mixed_receipt_article_repair_candidates
+    from app.maintenance.repair_mixed_receipt_article import classify_partial_catalog_sources
+    owner = str(household_id)
+    rows = _rows(conn, """
+        SELECT pil.id AS line_id, b.id AS batch_id, b.source_reference AS batch_reference,
+               rt.id AS receipt_id, rtl.id AS receipt_line_id,
+               (rt.deleted_at IS NULL AND rr.id IS NOT NULL AND rr.deleted_at IS NULL
+                AND rr.duplicate_of_raw_receipt_id IS NULL
+                AND COALESCE(rtl.is_deleted,FALSE)=FALSE) AS source_valid,
+               (rtl.line_role='product' AND CAST(rtl.inventory_eligible AS INTEGER)=1) AS physical_line,
+               rtl.matched_article_id AS receipt_article, pil.matched_household_article_id AS import_article,
+               ha.id AS own_article_id, e.id AS event_id, e.household_article_id AS event_article,
+               e.event_type, e.source AS event_source, e.source_reference AS event_reference,
+               e.source_line_id AS event_line_id, e.article_number AS event_sku,
+               rtl.external_article_code AS receipt_sku, pil.external_article_code AS import_sku,
+               e.price AS event_price, pil.line_price_raw AS import_price,
+               e.quantity AS event_quantity, pil.quantity_raw, pil.unit_raw,
+               COALESCE(rtl.corrected_quantity,rtl.quantity) AS receipt_quantity,
+               COALESCE(rtl.corrected_unit,rtl.unit) AS receipt_unit,
+               (SELECT COUNT(*) FROM purchase_import_lines other
+                 WHERE other.processed_event_id=e.id) AS event_reference_count,
+               (SELECT COUNT(*) FROM purchase_import_lines other
+                 JOIN purchase_import_batches ob ON ob.id=other.batch_id
+                 WHERE ob.household_id=:owner AND ob.source_type='receipt'
+                   AND ob.source_reference=b.source_reference
+                   AND other.external_line_ref=pil.external_line_ref) AS source_line_count
+        FROM purchase_import_lines pil
+        JOIN purchase_import_batches b ON b.id=pil.batch_id
+        LEFT JOIN receipt_tables rt ON b.source_reference='receipt:' || rt.id
+                                   AND rt.household_id=b.household_id
+        LEFT JOIN raw_receipts rr ON rr.id=rt.raw_receipt_id AND rr.household_id=b.household_id
+        LEFT JOIN receipt_table_lines rtl ON rtl.receipt_table_id=rt.id
+                                         AND pil.external_line_ref='receipt-line:' || rtl.id
+        LEFT JOIN inventory_events e ON e.id=pil.processed_event_id AND e.household_id=b.household_id
+        LEFT JOIN household_articles ha ON ha.id=e.household_article_id AND ha.household_id=b.household_id
+                                        AND COALESCE(ha.status,'active')='active'
+        WHERE b.household_id=:owner AND b.source_type='receipt' AND pil.processing_status='processed'
+        ORDER BY pil.id LIMIT :limit
+    """, owner, limit=MAX_LINES+1)
+    if len(rows) > MAX_LINES:
+        raise ValueError("purchase repair evidence limit exceeded")
+    purchase_issues = []
+    for row in rows:
+        issues = _purchase_chain_issues(row)
+        if issues:
+            purchase_issues.append({"line_id": row["line_id"], "event_id": row["event_id"],
+                                    "receipt_line_id": row["receipt_line_id"], "issues": issues})
+    orphans = [dict(row) for row in _rows(conn, """
+        SELECT e.id AS event_id, e.source_reference, e.source_line_id
+        FROM inventory_events e
+        WHERE e.household_id=:owner AND e.event_type='purchase' AND e.source='store_import'
+          AND e.source_reference LIKE 'receipt:%'
+          AND NOT EXISTS (
+              SELECT 1 FROM purchase_import_lines pil
+              JOIN purchase_import_batches b ON b.id=pil.batch_id
+              WHERE b.household_id=e.household_id AND b.source_type='receipt'
+                AND pil.processing_status='processed' AND pil.processed_event_id=e.id
+          )
+        ORDER BY e.id LIMIT :limit
+    """, owner, limit=MAX_LINES+1)]
+    if len(orphans) > MAX_LINES:
+        raise ValueError("orphan purchase evidence limit exceeded")
+    metadata = read_receipt_purchase_metadata_repair_candidates(conn, household_id=owner)
+    mixed = read_mixed_receipt_article_repair_candidates(conn, household_id=owner)
+    for item in mixed:
+        partial = classify_partial_catalog_sources(item["sources"])
+        item["partial_catalog_repair_possible"] = partial is not None
+        item["unsupported_catalog_source_count"] = (
+            sum(bool(row["persisted_catalog_id"]) for row in partial["unproven"]) if partial else None)
+        item["allocation_proven"] = item["repair_status"] == "common_catalog_proven"
+    return {
+        **summarize_repair_quality(metadata=metadata, mixed=mixed, purchase_issues=purchase_issues,
+                                   orphan_events=orphans, processed_count=len(rows),
+                                   independent_stock=independent_stock),
+        "metadata_candidates": metadata,
+        "mixed_identities": mixed,
+        "purchase_chain_issues": purchase_issues,
+        "orphan_events": orphans,
+        "limitations": [
+            "Current stored evidence; no claim that previous repairs were actually applied.",
+            "A cleared source Catalogus claim does not prove a mixed household allocation was resolved.",
+            "Full historical stock, missing provider receipts and physical database identity require separate proof.",
+        ],
+    }
+
+
 def snapshot(conn, *, household_id, stage, roots, previous=None):
     from app.maintenance.ah_duplicate_audit import _identity_evidence
     from app.maintenance.ah_pdf_comparison import _read_bounded
@@ -1005,6 +1168,9 @@ def snapshot(conn, *, household_id, stage, roots, previous=None):
               "writes_database":False,"writes_source_files":False}
     report["independent_stock"] = independent_stock_evidence(conn, household_id=owner, roots=roots)
     if existing_household:
+        report["integrated_repair_quality"] = read_integrated_repair_quality(
+            conn, household_id=owner, independent_stock=report["independent_stock"],
+        )
         from app.maintenance.ah_pdf_comparison import audit as audit_ah_pdf, parse_original_pdf
         from app.services.historical_household_stock_source import load_automatic_historical_stock
         report["ah_review_pdf_evidence"] = audit_ah_pdf(
