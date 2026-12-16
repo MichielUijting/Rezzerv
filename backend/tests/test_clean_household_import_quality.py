@@ -648,6 +648,7 @@ def test_purchase_chain_audit_reports_wrong_source_and_duplicate_reference():
 
 def test_verified_exclusive_redemption_distinguishes_financial_proof_from_review(monkeypatch):
     import hashlib
+    from decimal import Decimal
     from types import SimpleNamespace
     from app.integrations.retailer_receipts import RetailerReceiptEnvelope
     from app.maintenance import ah_pdf_comparison, clean_household_import_quality as quality
@@ -681,7 +682,10 @@ def test_verified_exclusive_redemption_distinguishes_financial_proof_from_review
                                       exclusive_redemption_dependencies=deps)
     result = measure()
     assert result["status"] == "conditional_match", result
-    assert result["financial_only_settlement"]["redeemed_amount"] == "25"
+    settlement = result["financial_only_settlement"]
+    assert Decimal(settlement["redeemed_amount"]) == Decimal("25.00")
+    assert Decimal(settlement["refund_amount"]) == Decimal("25.00")
+    assert Decimal(settlement["purchase_total"]) == Decimal("0.00")
     assert result["financial_only_settlement"]["review_status_retained"] is True
     assert result["current_parser_quality"]["parser_status"] == "review_needed"
     for altered in (
