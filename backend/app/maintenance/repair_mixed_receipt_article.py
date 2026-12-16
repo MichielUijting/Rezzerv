@@ -529,6 +529,200 @@ def allocate_exact_live_events(purchases, events, current_stock):
     return {"event_assignment": assignment, "balances": balances}
 
 
+
+def _baseline_and_stock(detail, *, household_id, article_id, cutoff):
+    """Only the existing historical writer's exact owned opening balance."""
+    require(len(detail["baselines"]) == 1, "Beginvoorraad niet uniek")
+    baseline = detail["baselines"][0]
+    by_id = {row["id"]: row for row in detail["events"]}
+    event = by_id.get(baseline["inventory_event_id"])
+    quantity = Decimal(str(baseline["quantity"]))
+    require(event is not None and event["event_type"] == "baseline"
+            and event["source"] == "historical_auto_stock"
+            and event["source_reference"] == "historical-auto:" + household_id + ":" + article_id
+            and str(event["effective_at"])[:10] == str(cutoff)[:10]
+            and str(baseline["first_current_purchase_date"])[:10] == str(cutoff)[:10]
+            and Decimal(str(event["quantity"])) == quantity
+            and Decimal(str(event["old_quantity"])) == 0
+            and Decimal(str(event["new_quantity"])) == quantity
+            and quantity >= 0 and quantity == quantity.to_integral_value(),
+            "Beginvoorraad niet aantoonbaar eigendom van historische voorraadwriter")
+    require(len(detail["stock"]) <= 1 and all(
+        row["space_id"] is None and row["sublocation_id"] is None
+        and row["status"] == "active" for row in detail["stock"]), "Niet-eenduidige voorraadlocatie")
+    if baseline["inventory_id"]:
+        require(len(detail["stock"]) == 1 and detail["stock"][0]["id"] == baseline["inventory_id"],
+                "Oorspronkelijke voorraadpositie niet aanwezig")
+    require(all(row["household_article_id"] == article_id and row["article_id"] == article_id
+                and row["location_id"] is None for row in detail["events"]),
+            "Niet-eenduidige gebeurtenisidentiteit")
+    total = sum((Decimal(str(row["aantal"])) for row in detail["stock"]), Decimal(0))
+    return event, quantity, total
+
+
+def prove_mistaken_automatic_deduction(purchase, diagnostic, deduction):
+    """Exact persisted booking diagnostic, not a date/name inference."""
+    require(isinstance(diagnostic, dict) and diagnostic.get("purchase_event_id") == purchase["id"]
+            and diagnostic.get("purchase_event_created") is True
+            and diagnostic.get("auto_consume_event_created") is True
+            and diagnostic.get("auto_consume_should_apply") is True
+            and diagnostic.get("auto_consume_event_id") == deduction["id"]
+            and diagnostic.get("resolved_article_id") == purchase["household_article_id"]
+            and diagnostic.get("auto_consume_effective_mode") == "consume_all_existing_before_purchase"
+            and deduction["event_type"] == "auto_repurchase" and deduction["source"] == "auto_repurchase"
+            and deduction["created_at"] == purchase["created_at"]
+            and str(deduction["purchase_date"])[:10] == str(purchase["purchase_date"])[:10]
+            and deduction.get("source_reference") in (None, "", purchase["source_reference"])
+            and deduction.get("source_line_id") in (None, "", purchase["source_line_id"]),
+            "Automatische afboeking niet exact aan de aankoop bewezen")
+    amount = -Decimal(str(deduction["quantity"]))
+    require(amount > 0 and amount == Decimal(str(diagnostic["auto_consume_applied_deduction_quantity"]))
+            and Decimal(str(deduction["old_quantity"])) - amount == Decimal(str(deduction["new_quantity"])),
+            "Afboeking en opgeslagen verwerkingsbewijs sluiten niet aan")
+    return amount
+
+
+def _plan_historical_anchor_split(conn, *, household_id, article_id, detail):
+    """One current unsupported purchase; historic receipts remain on proven anchor.
+
+    No correction of user consumption. An erroneous derived deduction may be
+    cancelled only with its exact saved booking ID, unchanged owned baseline,
+    and complete ledger/stock evidence for the affected identity.
+    """
+    from app.services.historical_household_stock_source import load_automatic_historical_stock
+    from app.services.receipt_historical_import_policy import read_household_cutover
+    from app.services.synonym_auto_consume_identity import confirmed_household_synonym_group
+    cutoff = read_household_cutover(conn, household_id)
+    require(cutoff is not None, "Historische datumgrens ontbreekt")
+    article = detail["article"]
+    anchor = article["global_product_id"]
+    # Preserve the anchor's existing classification (including caller_supplied);
+    # never copy it to the new independent article. User overrides and unknown
+    # references still block an automatic historical correction.
+    require(detail["manual_override_absent"] and detail["unknown_references_absent"],
+            "Handmatige verbruikskeuze of onbekende verwijzing")
+    require(not any(article.get(k) not in (None, "") for k in (
+        "custom_name", "article_group_id", "min_stock", "ideal_stock", "favorite_store",
+        "inventory_handling_updated_by_user_id", "notes", "short_description")),
+        "Handmatige artikelinstelling vereist beoordeling")
+    require(all(row["store_provider_code"] == "receipt" and row["preferred_location_id"] is None
+                for row in detail["memory"]), "Winkelgeheugen niet uitsluitend afgeleid")
+    sources = [{"household_catalog_id": anchor, "retailer": row["retailer"], "sku": row["sku"],
+                "label": row["corrected_raw_label"] or row["raw_label"], "barcode": row["barcode"],
+                "persisted_catalog_id": row["matched_global_product_id"],
+                "confirmed_catalog_id": row["confirmed_catalog_id"]} for row in detail["receipts"]]
+    decision = classify_partial_catalog_sources(sources)
+    require(decision is not None and len(decision["unproven"]) == 1, "Eén onbewezen actuele bron vereist")
+    current = []
+    for row in detail["receipts"]:
+        require(row["source_type"] == "retailer_api" and row["retailer"] in ("ah","jumbo","lidl")
+                and row["sku"] and row["sha256_hash"] and row["purchase_at"]
+                and row["purchase_at_source"] not in (None,"","import_default")
+                and row["workflow_state"] == "active" and row["receipt_deleted"] is None
+                and row["raw_deleted"] is None and row["duplicate_of_raw_receipt_id"] is None
+                and not row["is_deleted"] and row["line_role"] == "product"
+                and row["inventory_eligible"] and row["article_match_status"] in ("matched","product_matched"),
+                "Onbetrouwbare bonregel")
+        if str(row["purchase_at"])[:10] < str(cutoff)[:10]:
+            require(row["confirmed_catalog_id"] == anchor and row["approved_at"] is None,
+                    "Historische bron niet uitsluitend aan bevestigd anker gekoppeld")
+        else:
+            current.append(row)
+    require(len(current) == 1 and current[0]["confirmed_catalog_id"] is None
+            and current[0]["approved_at"] is not None, "Eén goedgekeurde onafhankelijke actuele aankoop vereist")
+    row = current[0]
+    require(len(detail["imports"]) == 1, "Niet alle importregels toerekenbaar")
+    imp = detail["imports"][0]
+    qty = Decimal(checked_stock_quantity(row["quantity"], row["unit"]))
+    require(qty > 0 and qty == checked_stock_quantity(imp["quantity_raw"], imp["unit_raw"])
+            and imp["external_line_ref"] == "receipt-line:" + row["receipt_line_id"]
+            and imp["source_reference"] == "receipt:" + row["receipt_id"]
+            and imp["source_type"] == "receipt" and imp["external_article_code"] == row["sku"]
+            and imp["matched_household_article_id"] == article_id
+            and imp["suggested_household_article_id"] in (None,"",article_id)
+            and imp["matched_global_product_id"] in (None,"",anchor)
+            and imp["article_override_mode"] in (None,"","auto")
+            and imp["processing_status"] == "processed" and imp["processed_event_id"],
+            "Actuele aankoop niet exact gekoppeld")
+    base_event, opening, current_total = _baseline_and_stock(
+        detail,household_id=household_id,article_id=article_id,cutoff=cutoff)
+    purchase = next((e for e in detail["events"] if e["id"] == imp["processed_event_id"]), None)
+    require(purchase is not None and purchase["event_type"] == "purchase"
+            and purchase["source"] == "store_import" and purchase["source_reference"] == imp["source_reference"]
+            and purchase["source_line_id"] == imp["id"] and purchase["article_number"] == row["sku"]
+            and Decimal(str(purchase["quantity"])) == qty and purchase["price"] is not None
+            and purchase["price"] == imp["line_price_raw"]
+            and Decimal(str(purchase["old_quantity"])) == opening
+            and Decimal(str(purchase["new_quantity"])) == opening + qty, "Actuele aankoopbeweging niet bewezen")
+    diagnostic = json.loads(imp["processing_diagnostics"] or "{}")
+    require(isinstance(diagnostic,dict) and diagnostic.get("line_id") == imp["id"]
+            and diagnostic.get("purchase_event_id") == purchase["id"]
+            and diagnostic.get("processing_status") == "processed", "Opgeslagen aankoopbewijs ontbreekt")
+    event_ids = {base_event["id"], purchase["id"]}
+    cancelled = None
+    other = None
+    other_balance = None
+    same_amount = Decimal(0)
+    if diagnostic.get("auto_consume_event_created"):
+        event_id = diagnostic.get("auto_consume_event_id")
+        require(event_id, "Automatische afboeking zonder opgeslagen ID")
+        found = _rows(conn, "SELECT * FROM inventory_events WHERE household_id=:owner AND id=:id",
+                      {"owner":household_id,"id":event_id})
+        require(len(found) == 1, "Automatische afboeking ontbreekt of is niet uniek")
+        cancelled = found[0]
+        amount = prove_mistaken_automatic_deduction(purchase,diagnostic,cancelled)
+        # Reject any second import claiming ownership of the same deduction.
+        refs = _rows(conn, """
+            SELECT pil.id,pil.processing_diagnostics FROM purchase_import_lines pil
+            JOIN purchase_import_batches b ON b.id=pil.batch_id
+            WHERE b.household_id=:owner AND pil.processing_diagnostics LIKE :pattern
+        """, {"owner":household_id,"pattern":"%" + event_id + "%"})
+        owners = [x["id"] for x in refs if json.loads(x["processing_diagnostics"] or "{}").get(
+            "auto_consume_event_id") == event_id]
+        require(owners == [imp["id"]], "Automatische afboeking heeft meerdere bronclaims")
+        target = cancelled["household_article_id"]
+        if target == article_id:
+            require(amount == opening and Decimal(str(cancelled["old_quantity"])) == opening + qty,
+                    "Afboeking niet uitsluitend van oude beginvoorraad")
+            same_amount = amount
+            event_ids.add(event_id)
+        else:
+            require(target in confirmed_household_synonym_group(conn,household_id,article_id),
+                    "Afboeking op ander artikel heeft geen bewezen oorspronkelijke synoniemrelatie")
+            other = read_mixed_allocation_detail(conn,household_id=household_id,article_id=target)
+            other_event, other_balance, other_total = _baseline_and_stock(
+                other,household_id=household_id,article_id=target,cutoff=cutoff)
+            require({e["id"] for e in other["events"]} == {other_event["id"],event_id}
+                    and amount == other_balance and other_total == other_balance-amount
+                    and Decimal(str(cancelled["old_quantity"])) == other_balance,
+                    "Ander artikel heeft aanvullende bewegingen of niet-sluitende voorraad")
+    else:
+        require(not diagnostic.get("auto_consume_event_id")
+                and not diagnostic.get("auto_consume_applied_deduction_quantity"),
+                "Tegenstrijdig afboekingsbewijs")
+    require({e["id"] for e in detail["events"]} == event_ids
+            and current_total == opening + qty - same_amount,
+            "Handmatige, latere of niet-sluitende voorraadbeweging")
+    calculated = load_automatic_historical_stock(conn,household_id=household_id)
+    require(calculated["status"] == "calculated"
+            and Decimal(str(calculated["quantities"].get(article_id,0))) == opening,
+            "Onafhankelijke historische replay bevestigt beginvoorraad niet")
+    if other is not None:
+        require(Decimal(str(calculated["quantities"].get(target,0))) == other_balance,
+                "Onafhankelijke historische replay bevestigt andere beginvoorraad niet")
+    body = {"household_id": household_id,"article_id": article_id,"detail":detail,
+            "decision":decision, "purchases":[{"receipt_line_id":row["receipt_line_id"],"line_id":imp["id"],
+                "batch_id":imp["batch_id"],"event_id":purchase["id"],"bucket":"move"}],
+            "event_assignment":{purchase["id"]:"move"},
+            "balances":{"keep":opening,"move":qty},
+            "cancelled_automatic_deduction":cancelled,"other_detail":other,"other_balance":other_balance,
+            "historical_quantities":calculated["quantities"],
+            "historical_input_revision":calculated["processing_input_revision"],
+            "historical_split":True}
+    return {**body,"preview_sha256":hashlib.sha256(
+        json.dumps(body,sort_keys=True,default=str).encode()).hexdigest()}
+
+
 def plan_proven_anchor_split(conn, *, household_id, article_id):
     """Plan a split of one unsupported retailer/SKU from a confirmed anchor."""
     detail = read_mixed_allocation_detail(conn, household_id=household_id, article_id=article_id)
@@ -536,9 +730,11 @@ def plan_proven_anchor_split(conn, *, household_id, article_id):
     anchor = article.get("global_product_id")
     require(anchor and article.get("status") == "active"
             and article.get("default_inventory_handling") == "STOCK", "Actief bevestigd voorraadartikel vereist")
+    if detail["baselines"]:
+        return _plan_historical_anchor_split(conn,household_id=household_id,
+                                            article_id=article_id,detail=detail)
     require(detail["manual_markers_absent"] and detail["manual_override_absent"]
             and detail["unknown_references_absent"], "Handmatige of onbekende artikelverwijzing")
-    require(not detail["baselines"], "Historische beginvoorraad: eerst onafhankelijke replay en toerekening bewijzen")
     require(not detail["memory"], "Bestaand winkelgeheugen vereist afzonderlijke beoordeling")
     sources = []
     for row in detail["receipts"]:
@@ -615,8 +811,12 @@ def apply_proven_anchor_split(conn, *, main_module, household_id, article_id, ex
     for batch_id in sorted({row["batch_id"] for row in proof["purchases"]}):
         require(acquire_purchase_import_processing_lock(conn, "POST",
             f"/api/purchase-import-batches/{batch_id}/process"), "Batchvergrendeling mislukt")
-    conn.execute(text("SELECT id FROM household_articles WHERE household_id=:owner AND id=:article FOR UPDATE"),
-                 {"owner": household_id, "article": article_id}).one()
+    locked_ids = {article_id}
+    if proof.get("other_detail"):
+        locked_ids.add(proof["other_detail"]["article"]["id"])
+    for locked_id in sorted(locked_ids):
+        conn.execute(text("SELECT id FROM household_articles WHERE household_id=:owner AND id=:article FOR UPDATE"),
+                     {"owner": household_id, "article": locked_id}).one()
     proof = plan_proven_anchor_split(conn, **keys)
     require(proof["preview_sha256"] == expected_sha, "Herstelbewijs gewijzigd")
     new_id = main_module.ensure_household_article(conn, household_id,
@@ -657,8 +857,27 @@ def apply_proven_anchor_split(conn, *, main_module, household_id, article_id, ex
                 WHERE id=:event AND household_id=:owner AND household_article_id=:article
                   AND article_id=:article
             """, {**p, "event": event_id})
-    for bucket, target in (("keep",article_id),("move",new_id)):
-        qty = proof["balances"][bucket]
+    affected = [(article_id,proof["balances"]["keep"]), (new_id,proof["balances"]["move"])]
+    if proof.get("historical_split"):
+        # The original event is preserved in original_proof. Remove only the
+        # exact erroneous machine-derived movement; never a user action.
+        cancelled = proof["cancelled_automatic_deduction"]
+        if cancelled is not None:
+            _one(conn, """
+                DELETE FROM inventory_events WHERE household_id=:owner AND id=:id
+                  AND household_article_id=:target AND source='auto_repurchase'
+                  AND event_type='auto_repurchase' AND quantity=:quantity
+            """, {"owner":household_id,"id":cancelled["id"],
+                  "target":cancelled["household_article_id"],"quantity":cancelled["quantity"]})
+        if proof["other_detail"] is not None:
+            affected.append((proof["other_detail"]["article"]["id"],proof["other_balance"]))
+        for memory in proof["detail"]["memory"]:
+            _one(conn, """
+                DELETE FROM store_import_memory WHERE id=:id AND household_id=:owner
+                  AND matched_household_article_id=:article AND store_provider_code='receipt'
+                  AND preferred_location_id IS NULL
+            """, {**p,"id":memory["id"]})
+    for target, qty in affected:
         if qty > 0 and not get_inventory_total_by_household_article(conn, household_id,target):
             existing = _rows(conn, "SELECT id FROM inventory WHERE household_id=:owner AND household_article_id=:target",
                              {"owner": household_id,"target":target})
@@ -673,8 +892,14 @@ def apply_proven_anchor_split(conn, *, main_module, household_id, article_id, ex
     if cutoff is not None:
         calculated = load_automatic_historical_stock(conn,household_id=household_id)
         require(calculated.get("status") == "calculated", "Koopritmebron niet volledig")
-        require(not any(calculated.get("quantities",{}).get(target,0) for target in (article_id,new_id)),
-                "Historische beginvoorraad vereist afzonderlijk herstel")
+        if proof.get("historical_split"):
+            require(calculated["processing_input_revision"] == proof["historical_input_revision"]
+                    and calculated["quantities"] == proof["historical_quantities"]
+                    and not calculated["quantities"].get(new_id,0),
+                    "Historische beginvoorraad of bronbewijs gewijzigd; transactie terugdraaien")
+        else:
+            require(not any(calculated.get("quantities",{}).get(target,0) for target in (article_id,new_id)),
+                    "Historische beginvoorraad vereist afzonderlijk herstel")
         _sync_historical_purchase_cadences(conn,owner=household_id,calculated=calculated)
     return {"old_article_id": article_id, "new_article_id": new_id,
             "balances": proof["balances"], "original_proof": proof}

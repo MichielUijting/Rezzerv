@@ -332,3 +332,25 @@ def test_exact_live_split_keeps_catalog_anchor_and_preserves_every_event():
         allocate_exact_live_events(purchases,events,3)
     with pytest.raises(ValueError):
         allocate_exact_live_events(purchases,[*events[:2],{**events[2],"quantity":-3,"new_quantity":0}],0)
+
+
+def test_mixed_historical_deduction_requires_exact_saved_booking():
+    from app.maintenance.repair_mixed_receipt_article import prove_mistaken_automatic_deduction
+    from decimal import Decimal
+    import pytest
+    purchase = dict(id="p",household_article_id="anchor",created_at="same-transaction",
+                    purchase_date="2026-01-02",source_reference="receipt:r",source_line_id="line")
+    deduction = dict(id="d",event_type="auto_repurchase",source="auto_repurchase",
+                     created_at="same-transaction",purchase_date="2026-01-02",
+                     source_reference=None,source_line_id=None,quantity=-1,old_quantity=2,new_quantity=1)
+    proof = dict(purchase_event_id="p",purchase_event_created=True,auto_consume_event_created=True,
+                 auto_consume_should_apply=True,auto_consume_event_id="d",resolved_article_id="anchor",
+                 auto_consume_effective_mode="consume_all_existing_before_purchase",
+                 auto_consume_applied_deduction_quantity=1)
+    assert prove_mistaken_automatic_deduction(purchase,proof,deduction) == Decimal(1)
+    for changed in ({"id":"other"},{"source":"manual"},{"created_at":"later"},{"quantity":-2},
+                    {"source_line_id":"other-line"}):
+        with pytest.raises(ValueError):
+            prove_mistaken_automatic_deduction(purchase,proof,{**deduction,**changed})
+    with pytest.raises(ValueError):
+        prove_mistaken_automatic_deduction(purchase,{**proof,"auto_consume_event_id":"other"},deduction)
