@@ -491,7 +491,6 @@ def read_mixed_receipt_article_repair_candidates(conn, *, household_id: str) -> 
               AND rr.duplicate_of_raw_receipt_id IS NULL
               AND COALESCE(rtl.is_deleted, FALSE) = FALSE
               AND rtl.line_role = 'product' AND CAST(rtl.inventory_eligible AS INTEGER) = 1
-              AND ha.global_product_id IS NULL
               AND COALESCE(ha.status, 'active') = 'active'
         )
         SELECT si.article_id, COUNT(*) AS distinct_store_sku_count,
@@ -507,4 +506,42 @@ def read_mixed_receipt_article_repair_candidates(conn, *, household_id: str) -> 
         HAVING COUNT(*) > 1
         ORDER BY si.article_id
     """), {"household_id": str(household_id)}).mappings().all()
-    return [{**dict(row), "repair_status": "allocation_review_required"} for row in rows]
+    candidates = []
+    for row in rows:
+        item = dict(row)
+        sources = conn.execute(text("""
+            SELECT DISTINCT rs.source_path AS retailer,
+                   rtl.external_article_code AS sku,
+                   COALESCE(NULLIF(rtl.corrected_raw_label, ''), rtl.raw_label) AS label,
+                   rtl.barcode, rtl.matched_global_product_id AS persisted_catalog_id,
+                   ha.global_product_id AS household_catalog_id
+            FROM receipt_table_lines rtl
+            JOIN receipt_tables rt ON rt.id = rtl.receipt_table_id
+            JOIN raw_receipts rr ON rr.id = rt.raw_receipt_id AND rr.household_id = rt.household_id
+            JOIN receipt_sources rs ON rs.id = rr.source_id AND rs.household_id = rt.household_id
+            JOIN household_articles ha ON ha.id = rtl.matched_article_id AND ha.household_id = rt.household_id
+            WHERE rt.household_id = :household_id AND rtl.matched_article_id = :article_id
+              AND rs.type = 'retailer_api' AND rs.source_path IN ('ah','jumbo','lidl')
+              AND rt.deleted_at IS NULL AND rr.deleted_at IS NULL
+              AND rr.duplicate_of_raw_receipt_id IS NULL
+              AND COALESCE(rtl.is_deleted, FALSE) = FALSE
+              AND rtl.line_role = 'product' AND CAST(rtl.inventory_eligible AS INTEGER) = 1
+            ORDER BY rs.source_path, rtl.external_article_code, label, rtl.barcode
+        """), {"household_id": str(household_id), "article_id": str(row["article_id"])}).mappings().all()
+        proof_cache = {}
+        evidence = []
+        for raw in sources:
+            source = dict(raw)
+            source["confirmed_catalog_id"] = _transaction_catalog_product(
+                conn, store=source["retailer"], sku=source["sku"],
+                name=source["label"], barcode=source["barcode"], proofs=proof_cache,
+            )
+            evidence.append(source)
+        item["sources"] = evidence
+        proven = {source["confirmed_catalog_id"] for source in evidence}
+        common = bool(evidence and None not in proven and len(proven) == 1
+                      and all(source["household_catalog_id"] == source["confirmed_catalog_id"]
+                              for source in evidence))
+        item["repair_status"] = ("common_catalog_proven" if common else "allocation_review_required")
+        candidates.append(item)
+    return candidates

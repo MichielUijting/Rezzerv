@@ -139,3 +139,16 @@ def test_both_purchase_writers_bind_exact_event_before_stock_replay():
     assert "_hydrate_latest_receipt_purchase_event" not in canonical
     assert "pil.id = :line_id" in canonical
     assert "ie.id = :event_id" in canonical
+
+
+def test_article_detail_and_cadence_scope_use_canonical_article_ids():
+    source = (Path(__file__).resolve().parents[1] / "app/main.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    names = {"get_household_product_inventory_rows", "get_household_product_event_rows",
+             "compute_household_product_prediction"}
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name in names:
+            sql = " ".join(n.value for n in ast.walk(node)
+                           if isinstance(n, ast.Constant) and isinstance(n.value, str))
+            assert "IN :article_ids" in sql
+            assert "IN :article_names" not in sql

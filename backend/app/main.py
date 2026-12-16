@@ -4232,13 +4232,13 @@ def get_household_product_inventory_rows(conn, household_id: str, household_arti
             household_article_ids.append(article_id)
         if article_name:
             article_names.append(article_name)
-    if not article_names:
+    if not household_article_ids:
         return []
     rows = conn.execute(
         text(
             """
             SELECT
-              i.id,
+              i.id, i.household_article_id,
               i.naam AS article_name,
               i.aantal AS quantity,
               i.household_id,
@@ -4251,23 +4251,23 @@ def get_household_product_inventory_rows(conn, household_id: str, household_arti
             LEFT JOIN spaces s ON s.id = i.space_id
             LEFT JOIN sublocations sl ON sl.id = i.sublocation_id
             WHERE i.household_id = :household_id
-              AND lower(trim(i.naam)) IN :article_names
+              AND i.household_article_id IN :article_ids
               AND COALESCE(i.status, 'active') = 'active'
               AND COALESCE(i.aantal, 0) > 0
             ORDER BY COALESCE(i.updated_at, i.created_at) DESC, i.id ASC
             """
-        ).bindparams(bindparam('article_names', expanding=True)),
+        ).bindparams(bindparam('article_ids', expanding=True)),
         {
             'household_id': str(household_id),
-            'article_names': [name.strip().lower() for name in article_names if name.strip()],
+            'article_ids': household_article_ids,
         },
     ).mappings().all()
     primary_article_id = household_article_ids[0] if household_article_ids else str(household_article_id or '').strip()
     return [
         {
             'id': row['id'],
-            'household_article_id': primary_article_id,
-            'article_id': primary_article_id,
+            'household_article_id': str(row['household_article_id']),
+            'article_id': str(row['household_article_id']),
             'product_scope_article_ids': household_article_ids,
             'article_name': row['article_name'],
             'quantity': float(row['quantity']) if row.get('quantity') is not None else 0,
@@ -4344,7 +4344,7 @@ def compute_household_product_prediction(conn, household_id: str, household_arti
     member_rows = get_household_product_member_article_rows(conn, household_id, household_article_id, global_product_id)
     article_ids = [str(row.get('id') or '').strip() for row in member_rows if str(row.get('id') or '').strip()]
     article_names = [str(row.get('naam') or '').strip() for row in member_rows if str(row.get('naam') or '').strip()]
-    if not article_ids and not article_names:
+    if not article_ids:
         return None
 
     purchase_rows = conn.execute(
@@ -4356,19 +4356,16 @@ def compute_household_product_prediction(conn, household_id: str, household_arti
               AND COALESCE(quantity, 0) > 0
               AND event_type IN ('purchase', 'auto_repurchase')
               AND (
-                    article_id IN :article_ids
-                    OR lower(trim(article_name)) IN :article_names
+                    COALESCE(NULLIF(household_article_id, ''), article_id) IN :article_ids
                   )
             ORDER BY COALESCE(CAST(purchase_date AS TIMESTAMPTZ), created_at) ASC, created_at ASC, id ASC
             """
         ).bindparams(
             bindparam('article_ids', expanding=True),
-            bindparam('article_names', expanding=True),
         ),
         {
             'household_id': str(household_id),
             'article_ids': article_ids or [''],
-            'article_names': [name.strip().lower() for name in article_names if name.strip()] or [''],
         },
     ).mappings().all()
 

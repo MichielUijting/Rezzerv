@@ -18,7 +18,6 @@ from sqlalchemy import inspect, text
 from sqlalchemy.exc import IntegrityError
 
 from app.services.temporal_inventory_service import (
-    ensure_temporal_inventory_schema,
     reconcile_inventory_total,
 )
 
@@ -178,6 +177,7 @@ def _temporal_ledger_available_for_article(conn, household_id: str, household_ar
 
 def bind_receipt_purchase_event(
     conn, *, household_id: str, batch_id: str, line_id: str, event_id: str,
+    repair_existing: bool = False,
 ) -> bool:
     """Bind the exact newly booked event to its exact receipt import row.
 
@@ -186,7 +186,8 @@ def bind_receipt_purchase_event(
     retain their existing contract. An ambiguous receipt source fails closed.
     """
     params = {"household_id": str(household_id), "batch_id": str(batch_id),
-              "line_id": str(line_id), "event_id": str(event_id)}
+              "line_id": str(line_id), "event_id": str(event_id),
+              "repair_existing": bool(repair_existing)}
     batch = conn.execute(text("""
         SELECT source_type FROM purchase_import_batches
         WHERE id = :batch_id AND household_id = :household_id
@@ -198,10 +199,13 @@ def bind_receipt_purchase_event(
 
     source = conn.execute(text("""
         SELECT b.source_reference, rt.purchase_at, rt.purchase_at_source,
-               rt.store_name, pil.external_article_code
+               rt.store_name, pil.external_article_code,
+               pil.quantity_raw, pil.unit_raw, ie.quantity AS event_quantity
         FROM purchase_import_batches b
         JOIN receipt_tables rt ON b.source_reference = 'receipt:' || rt.id
                               AND rt.household_id = b.household_id
+        JOIN raw_receipts rr ON rr.id = rt.raw_receipt_id
+                            AND rr.household_id = rt.household_id
         JOIN purchase_import_lines pil ON pil.batch_id = b.id
         JOIN receipt_table_lines rtl ON rtl.receipt_table_id = rt.id
                                     AND pil.external_line_ref = 'receipt-line:' || rtl.id
@@ -212,10 +216,19 @@ def bind_receipt_purchase_event(
                                 AND ie.source = 'store_import'
         WHERE b.id = :batch_id AND b.household_id = :household_id
           AND pil.id = :line_id AND rt.deleted_at IS NULL
+          AND rr.deleted_at IS NULL AND rr.duplicate_of_raw_receipt_id IS NULL
           AND COALESCE(rtl.is_deleted, FALSE) = FALSE
+          AND rtl.line_role = 'product' AND CAST(rtl.inventory_eligible AS INTEGER) = 1
+          AND COALESCE(rtl.external_article_code, '') = COALESCE(pil.external_article_code, '')
           AND COALESCE(ie.article_number, '') = COALESCE(pil.external_article_code, '')
-          AND (ie.source_reference IS NULL OR ie.source_reference = b.source_reference)
-          AND (ie.source_line_id IS NULL OR ie.source_line_id = pil.id)
+          AND (ie.source_reference IS NULL OR ie.source_reference = '' OR ie.source_reference = b.source_reference)
+          AND (
+               (NOT :repair_existing AND (ie.source_line_id IS NULL OR ie.source_line_id = '' OR ie.source_line_id = pil.id))
+               OR (:repair_existing AND pil.processing_status = 'processed'
+                   AND pil.processed_event_id = ie.id
+                   AND ie.price IS NOT DISTINCT FROM pil.line_price_raw
+                   AND ie.household_article_id = rtl.matched_article_id)
+          )
           AND NOT EXISTS (
               SELECT 1 FROM purchase_import_lines other
               WHERE other.processed_event_id = ie.id AND other.id <> pil.id
@@ -223,6 +236,12 @@ def bind_receipt_purchase_event(
     """), params).mappings().first()
     if not source or not source.get("purchase_at"):
         raise HTTPException(status_code=409, detail="Exacte bron van de aankoopboeking ontbreekt")
+    if repair_existing:
+        from app.services.receipt_stock_review_service import checked_stock_quantity
+        if Decimal(str(source.get("event_quantity") or 0)) != checked_stock_quantity(
+            source.get("quantity_raw"), source.get("unit_raw"),
+        ):
+            raise HTTPException(status_code=409, detail="Aankoophoeveelheid wijkt af van bronregel")
     purchase_at = str(source["purchase_at"]).strip()
     precision = "date" if source.get("purchase_at_source") == "import_default" else "datetime"
     if len(purchase_at) == 10:
@@ -432,3 +451,41 @@ def apply_inventory_purchase_by_identity(
         sublocation_id=normalized_sublocation_id,
     )
     return inventory_id
+
+def read_receipt_purchase_metadata_repair_candidates(conn, *, household_id: str) -> list[dict]:
+    """Only exact persisted event links are proposed, never date/name peers."""
+    return [dict(row) for row in conn.execute(text("""
+        SELECT b.id AS batch_id, pil.id AS line_id, ie.id AS event_id,
+               b.source_reference AS expected_reference, ie.source_reference AS current_reference,
+               ie.source_line_id AS current_line_id, rt.store_name AS expected_supplier,
+               ie.supplier_name AS current_supplier
+        FROM purchase_import_batches b
+        JOIN receipt_tables rt ON b.source_reference = 'receipt:' || rt.id
+                              AND rt.household_id = b.household_id
+        JOIN purchase_import_lines pil ON pil.batch_id = b.id
+        JOIN receipt_table_lines rtl ON pil.external_line_ref = 'receipt-line:' || rtl.id
+                                    AND rtl.receipt_table_id = rt.id
+        JOIN inventory_events ie ON ie.id = pil.processed_event_id
+                                AND ie.household_id = b.household_id
+        JOIN raw_receipts rr ON rr.id = rt.raw_receipt_id
+                            AND rr.household_id = b.household_id
+        WHERE b.household_id = :household_id AND b.source_type = 'receipt'
+          AND pil.processing_status = 'processed'
+          AND rt.deleted_at IS NULL AND rr.deleted_at IS NULL
+          AND rr.duplicate_of_raw_receipt_id IS NULL
+          AND COALESCE(rtl.is_deleted, FALSE) = FALSE
+          AND rtl.line_role = 'product' AND CAST(rtl.inventory_eligible AS INTEGER) = 1
+          AND ie.event_type = 'purchase' AND ie.source = 'store_import'
+          AND ie.household_article_id = pil.matched_household_article_id
+          AND ie.household_article_id = rtl.matched_article_id
+          AND ie.price IS NOT DISTINCT FROM pil.line_price_raw
+          AND COALESCE(ie.article_number, '') = COALESCE(rtl.external_article_code, '')
+          AND COALESCE(pil.external_article_code, '') = COALESCE(rtl.external_article_code, '')
+          AND (ie.source_reference IS NULL OR ie.source_reference = '' OR ie.source_reference = b.source_reference)
+          AND NOT EXISTS (SELECT 1 FROM purchase_import_lines other
+                          WHERE other.processed_event_id = ie.id AND other.id <> pil.id)
+          AND (ie.source_line_id IS DISTINCT FROM pil.id
+               OR ie.source_reference IS DISTINCT FROM b.source_reference
+               OR ie.supplier_name IS DISTINCT FROM rt.store_name)
+        ORDER BY b.id, pil.id
+    """), {"household_id": str(household_id)}).mappings().all()]
