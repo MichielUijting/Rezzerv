@@ -210,7 +210,7 @@ def _verified_current_cadence_day(event, links, source_lines):
 
 def independent_baseline_replacement_forecast(
     purchases, *, cadence_verified, current_stock, minimum_stock,
-    mode, horizon_days, today,
+    mode, horizon_days, today, verified_purchase_days=None,
 ):
     """Conditional Bijna op projection from independent original purchase days.
 
@@ -221,13 +221,21 @@ def independent_baseline_replacement_forecast(
     """
     if not cadence_verified or mode != "consume_all_existing_before_purchase":
         return None
-    days = sorted({str(day)[:10] for day, _ in purchases})
-    if len(days) < 2:
+    quantity_days = {str(day)[:10] for day, _ in purchases}
+    days = sorted(quantity_days if verified_purchase_days is None else
+                  {str(day)[:10] for day in verified_purchase_days})
+    # Older eligible calendar observations can extend cadence but cannot
+    # supply opening-stock volume. The last purchase day must have proven
+    # physical quantity in the independent opening-stock reconstruction.
+    if (len(days) < 2 or not quantity_days.issubset(days)
+            or days[-1] not in quantity_days):
         return None
     try:
         horizon = int(horizon_days)
         stock = Decimal(str(current_stock))
-        threshold = Decimal(str(minimum_stock))
+        # The runtime uses zero as a forecast boundary when no minimum is
+        # configured; this is not an explicit minimum-stock trigger.
+        threshold = Decimal(0) if minimum_stock is None else Decimal(str(minimum_stock))
         latest = date.fromisoformat(days[-1])
         first = date.fromisoformat(days[0])
         now = today if isinstance(today, date) else date.fromisoformat(str(today)[:10])
@@ -239,7 +247,8 @@ def independent_baseline_replacement_forecast(
         )
         if (horizon <= 0 or now < latest or interval <= 0
                 or not all(v.is_finite() for v in (stock, threshold, latest_quantity))
-                or stock < 0 or threshold < 0 or latest_quantity <= 0):
+                or stock <= 0 or threshold < 0 or latest_quantity <= 0
+                or stock != latest_quantity):
             return None
         elapsed = Decimal((now - latest).days)
         # Use the original calendar span and repeat count, independently of
@@ -256,6 +265,8 @@ def independent_baseline_replacement_forecast(
             "predicted_quantity_at_horizon": str(round(horizon_stock, 3)),
             "low_stock_at_horizon": horizon_scaled <= threshold * span,
             "source_purchase_days": len(days),
+            "forecast_threshold_basis": ("implicit_zero" if minimum_stock is None
+                                         else "configured_minimum"),
             "latest_source_purchase_date": days[-1],
         }
     except (ValueError, TypeError, ArithmeticError, InvalidOperation, OverflowError):
@@ -1012,6 +1023,7 @@ def audit(conn, *, source_roots=(Path("/app/data"),), household_id=None):
                 mode=mode,
                 horizon_days=settings.get("almost_out_prediction_days"),
                 today=date.today(),
+                verified_purchase_days=days,
             )
         comparisons.append({
             "household_article_id": aid,

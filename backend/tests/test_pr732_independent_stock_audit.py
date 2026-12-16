@@ -348,7 +348,24 @@ def test_independent_bijna_op_baseline_forecast_is_conditional_not_ui_proof():
         "low_stock_at_horizon"] is False
     assert forecast(purchase_days, **{**args, "cadence_verified": False}) is None
     assert forecast(purchase_days, **{**args, "mode": "none"}) is None
-    assert forecast(purchase_days, **{**args, "minimum_stock": None}) is None
+    # No explicit minimum: the existing runtime still forecasts to zero.
+    default_threshold = forecast(purchase_days, **{**args, "minimum_stock": None})
+    assert default_threshold["forecast_threshold_basis"] == "implicit_zero"
+    assert default_threshold["low_stock_at_horizon"] is False
+    assert forecast(purchase_days, **{**args, "minimum_stock": None, "horizon_days": 9})[
+        "low_stock_at_horizon"] is True
+    assert forecast(purchase_days, **{**args, "minimum_stock": "invalid"}) is None
+    assert forecast(purchase_days, **{**args, "current_stock": 2}) is None
+    assert forecast(purchase_days, **{**args, "current_stock": 0}) is None
+    # The complete verified calendar extends the interval; old purchases
+    # must not inflate latest physical volume or opening stock.
+    older_calendar = ["2025-12-02", "2026-01-01", "2026-01-11"]
+    older = forecast(purchase_days, **args, verified_purchase_days=older_calendar)
+    assert older["source_purchase_days"] == 3
+    assert older["predicted_quantity_at_horizon"] == "1.650"
+    assert older["low_stock_at_horizon"] is False
+    assert forecast(purchase_days, **args, verified_purchase_days=["2025-12-02", "2026-01-11"]) is None
+    assert forecast(purchase_days, **args, verified_purchase_days=older_calendar + ["2026-01-12"]) is None
     assert forecast(purchase_days, **{**args, "today": date(2025, 12, 31)}) is None
     assert forecast(purchase_days[:1], **args) is None
     # Even long-expired opening stock can generate only future unmet demand.
