@@ -659,7 +659,7 @@ def test_lidl_net_discount_is_not_applied_twice(total, header_discount, gross, l
     assert quality["original_document_independently_verified"] is False
 
 
-@pytest.mark.parametrize("label", ["BRABANTIAZGL", "DISNEY ZEGEL", "GLAZENZEGEL"])
+@pytest.mark.parametrize("label", ["BRABANTIAZGL", "DISNEY ZEGEL", "GLAZENZEGEL", "MINI", "  MiNi  "])
 def test_ah_zero_value_campaign_is_metadata_not_physical_stock(label):
     from app.receipt_ingestion.receipt_line_semantics import derive_receipt_line_semantics
     receipt = {"totalAmount": "2.50", "items": [
@@ -681,7 +681,7 @@ def test_ah_zero_code_is_no_product_identity_and_ambiguous_free_entry_requires_r
     envelope = RetailerReceiptEnvelope(provider="ah", external_receipt_id="ci-zero",
         receipt={"totalAmount": "2.50", "items": [
             {"name": "CI ordinary product", "articleNumber": "0", "quantity": 1, "unitPrice": "2.50", "lineTotal": "2.50"},
-            {"name": "MINI", "articleNumber": "0", "quantity": 1, "unitPrice": "0", "lineTotal": "0"},
+            {"name": "CI UNKNOWN FREE ITEM", "articleNumber": "0", "quantity": 1, "unitPrice": "0", "lineTotal": "0"},
         ]})
     canonical = normalize_retailer_receipt(envelope, scan_id="rscan_zero", document_sha256="b"*64)
     assert canonical.receipt.lines[0].line_type == "product"
@@ -785,3 +785,21 @@ def test_purchase_stamp_settlement_cannot_use_empty_purchase_document(monkeypatc
         pdf, expected_sha256=hashlib.sha256(pdf).hexdigest(),
         total=Decimal(0), refund=Decimal(25),
     ) is None
+
+
+@pytest.mark.parametrize("candidate", [
+    {"name": "AH MINI", "articleNumber": "0", "lineTotal": "0"},
+    {"name": "MINI", "articleNumber": "123", "lineTotal": "0"},
+    {"name": "MINI", "articleNumber": "0", "lineTotal": "0.49"},
+    {"name": "MINI", "articleNumber": "0", "lineTotal": "0", "barcode": "8712345678906"},
+    {"name": "MINI", "articleNumber": "0", "lineTotal": "0", "unitPrice": "0.49"},
+    {"name": "MINI", "articleNumber": "0", "lineTotal": "0", "discountAmount": "0.49"},
+])
+def test_mini_exclusion_requires_exact_nonconflicting_zero_value_source(candidate):
+    item = {"quantity": 1, "unitPrice": candidate["lineTotal"], **candidate}
+    envelope = RetailerReceiptEnvelope(provider="ah", external_receipt_id="ci-mini-guard",
+        receipt={"totalAmount": str(Decimal("2.50") + Decimal(item["lineTotal"])), "items": [
+            {"name": "CI ordinary product", "articleNumber": "321", "quantity": 1,
+             "unitPrice": "2.50", "lineTotal": "2.50"}, item]})
+    canonical = normalize_retailer_receipt(envelope, scan_id="rscan_mini_guard", document_sha256="b"*64)
+    assert canonical.receipt.lines[1].line_type != "footer"

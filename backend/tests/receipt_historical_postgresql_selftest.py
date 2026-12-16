@@ -828,7 +828,7 @@ def _prove_pr745_exclusive_ah_redemption_import(conn):
     print("PR745_EXCLUSIVE_AH_REDEMPTION_POSTGRESQL_GREEN")
 
 
-def _prove_pr745_ah_campaign_source_repair(conn):
+def _prove_pr745_ah_campaign_source_repair(conn, label='DISNEY ZEGEL'):
     """Real stored source, wrong legacy role, guarded baseline expiration."""
     from pathlib import Path
     from tempfile import TemporaryDirectory
@@ -848,11 +848,11 @@ def _prove_pr745_ah_campaign_source_repair(conn):
         WHERE rt.id=:rid AND rs.id=rr.source_id AND rr.household_id=:home AND rs.household_id=:home
     """), {"rid":rid,"home":home})
     conn.execute(text("""
-        UPDATE receipt_table_lines SET raw_label='DISNEY ZEGEL',normalized_label='disney zegel',
+        UPDATE receipt_table_lines SET raw_label=:label,normalized_label=:normalized,
             quantity=2,unit_price=0,line_total=0,external_article_code='0',
             line_role='product',inventory_eligible=1
         WHERE receipt_table_id=:rid
-    """), {"rid":rid})
+    """), {"rid":rid,"label":label,"normalized":label.lower()})
     conn.execute(text("""
         INSERT INTO receipt_table_lines (id,receipt_table_id,line_index,raw_label,normalized_label,
             quantity,unit,unit_price,line_total,article_match_status,logical_line_key,
@@ -861,14 +861,14 @@ def _prove_pr745_ah_campaign_source_repair(conn):
     """), {"id":_id(),"rid":rid,"key":_id()})
     first = refresh_automatic_historical_stock(conn, household_id=home)
     assert first["created"]==2,first
-    aid = conn.execute(text("SELECT matched_article_id FROM receipt_table_lines WHERE receipt_table_id=:rid AND raw_label='DISNEY ZEGEL'"),
-                       {"rid":rid}).scalar_one()
+    aid = conn.execute(text("SELECT matched_article_id FROM receipt_table_lines WHERE receipt_table_id=:rid AND raw_label=:label"),
+                       {"rid":rid,"label":label}).scalar_one()
     assert aid
     with TemporaryDirectory() as tmp:
         path=Path(tmp)/"source.json"
         envelope=RetailerReceiptEnvelope(provider="ah",external_receipt_id="ci-campaign",
             receipt={"totalAmount":"2.00","purchaseAt":str(cutoff-timedelta(days=1)),
-                     "items":[{"name":"DISNEY ZEGEL","articleNumber":0,"quantity":2,"lineTotal":"0.00"},
+                     "items":[{"name":label,"articleNumber":0,"quantity":2,"lineTotal":"0.00"},
                               {"name":"CI milk","articleNumber":123,"quantity":1,"unitPrice":"2.00","lineTotal":"2.00"}]})
         raw=envelope.model_dump_json().encode()
         path.write_bytes(raw)
@@ -888,10 +888,10 @@ def _prove_pr745_ah_campaign_source_repair(conn):
             assert denied["repaired_ah_campaign_lines"]==0 and denied["expired"]==0,denied
             path.write_bytes(raw)
             # A user validation must block the automatic role repair.
-            conn.execute(text("UPDATE receipt_table_lines SET is_validated=TRUE WHERE receipt_table_id=:rid AND raw_label='DISNEY ZEGEL'"),{"rid":rid})
+            conn.execute(text("UPDATE receipt_table_lines SET is_validated=TRUE WHERE receipt_table_id=:rid AND raw_label=:label"),{"rid":rid,"label":label})
             denied=refresh_automatic_historical_stock(conn,household_id=home)
             assert denied["repaired_ah_campaign_lines"]==0 and denied["expired"]==0,denied
-            conn.execute(text("UPDATE receipt_table_lines SET is_validated=FALSE WHERE receipt_table_id=:rid AND raw_label='DISNEY ZEGEL'"),{"rid":rid})
+            conn.execute(text("UPDATE receipt_table_lines SET is_validated=FALSE WHERE receipt_table_id=:rid AND raw_label=:label"),{"rid":rid,"label":label})
             # Realistic legacy state: a private article has a Catalogus
             # link, but the original campaign line has no confirmed product.
             from app.services.global_product_service import get_or_create_global_product
@@ -910,8 +910,8 @@ def _prove_pr745_ah_campaign_source_repair(conn):
         assert path.read_bytes()==raw
     line=conn.execute(text("""
         SELECT line_role,inventory_eligible,matched_article_id,line_total,external_article_code
-        FROM receipt_table_lines WHERE receipt_table_id=:rid AND raw_label='DISNEY ZEGEL'
-    """), {"rid":rid}).one()
+        FROM receipt_table_lines WHERE receipt_table_id=:rid AND raw_label=:label
+    """), {"rid":rid,"label":label}).one()
     assert tuple(line)==("metadata",0,None,0,"0"),line
     assert conn.execute(text("SELECT COALESCE(SUM(aantal),0) FROM inventory WHERE household_id=:home"),
                         {"home":home}).scalar_one()==1
@@ -2320,6 +2320,7 @@ def main() -> None:
                     personal_lidl_savepoint.rollback()
                 with conn.begin_nested() as campaign_savepoint:
                     _prove_pr745_ah_campaign_source_repair(conn)
+                    _prove_pr745_ah_campaign_source_repair(conn, label='MINI')
                     _prove_verified_ah_stamp_settlement(conn)
                     _prove_pr745_exclusive_ah_redemption_import(conn)
                     campaign_savepoint.rollback()

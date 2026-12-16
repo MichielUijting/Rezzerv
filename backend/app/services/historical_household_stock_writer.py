@@ -583,7 +583,7 @@ def _repair_verified_ah_free_campaign_lines(conn, owner, cutoff):
 
     The ordinary historical replay alone may expire its untouched baseline.
     Preserve source files, money, original code and household article records.
-    No guess for MINI, no user edits, no current purchase or catalog changes.
+    Only registered exact campaign vocabulary; no user edits, current purchase or catalog changes.
     """
     from collections import Counter, defaultdict
     from decimal import Decimal

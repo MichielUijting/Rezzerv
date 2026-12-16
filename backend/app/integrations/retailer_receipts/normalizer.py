@@ -313,7 +313,7 @@ def _ah_missing_code_line_type(item, label, amount):
     if _decimal(amount) != 0:
         return None
     # Only an exact recognized campaign label with no monetary component
-    # can become metadata. An ambiguous free entry (e.g. MINI) is review,
+    # can become metadata. An unregistered ambiguous free entry is review,
     # never silently a campaign or a physical stock purchase.
     observations = (
         _first(item, "unit_price", "unitPrice", "currentUnitPrice", "pricePerUnit"),
