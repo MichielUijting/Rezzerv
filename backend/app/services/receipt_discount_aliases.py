@@ -50,7 +50,7 @@ def record_discount_evidence(conn, *, household_id, provider, receipt_id, source
             INSERT INTO receipt_discount_alias_evidence
                 (household_id,provider,kind,offer_label,source_receipt_id,source_digest,
                  external_receipt_id,article_code,article_label)
-            SELECT rt.household_id,:provider,:kind,:offer,rt.id,:digest,:external,:code,:label
+            SELECT rt.household_id,rs.source_path,:kind,:offer,rt.id,rr.sha256_hash,:external,:code,:label
             FROM receipt_tables rt
             JOIN raw_receipts rr ON rr.id=rt.raw_receipt_id AND rr.household_id=rt.household_id
             JOIN receipt_sources rs ON rs.id=rr.source_id AND rs.household_id=rt.household_id
