@@ -699,3 +699,51 @@ def test_verified_exclusive_redemption_distinguishes_financial_proof_from_review
     ):
         assert altered["status"] != "conditional_match", altered
         assert "financial_only_settlement" not in altered
+
+
+def test_baseline_event_review_reports_actual_blockers_without_changing_verdict():
+    from app.maintenance.pr732_independent_stock_audit import baseline_event_review_reasons
+    from app.maintenance.clean_household_import_quality import baseline_event_review_summary
+    args = dict(stored=None, consistent=False, events=[], stock_rows=[], days=["2026-01-01"],
+                history_start="2026-09-01", purchases=[], group_expected=False,
+                synonym=True, non_older_source=False, cadence_blocked=False)
+    reasons = baseline_event_review_reasons(**args)
+    assert reasons == ["opening_baseline_absent", "synonym_component_present"]
+    other = baseline_event_review_reasons(**dict(args, synonym=False, days=[],
+                                                 stock_rows=[{}], events=[{}]))
+    assert set(other) == {"opening_baseline_absent", "no_verified_purchase_calendar",
+                          "stored_stock_rows_present", "stored_stock_events_present"}
+    invalid = baseline_event_review_reasons(**dict(args, stored={"inventory_event_id": "private",
+                                        "baseline_quantity": 1}, consistent=True))
+    assert invalid == ["baseline_event_reference_not_unique_in_ledger"]
+    rows = [{"current_stock_reconciliation": "NOT_PROVEN_BASELINE_EVENT",
+             "baseline_event_review_reasons": r, "household_article_id": "private"}
+            for r in (reasons, reasons, other, invalid)]
+    report = baseline_event_review_summary(rows)
+    assert sum(row["count"] for row in report) == 4
+    assert "private" not in repr(report)
+
+
+def test_ah_review_resolution_separates_current_financial_proof_from_old_warning():
+    from app.maintenance.clean_household_import_quality import summarize_ah_review_resolution
+    settlement = {"kind": "exclusive_ah_stamp_redemption", "review_status_retained": True,
+                  "original_payment_block_verified": True, "downstream_transactions_absent": True}
+    source = {"status": "conditional_match", "financial_only_settlement": settlement}
+    base = {"provider": "ah", "stored_parser_status": "review_needed",
+            "financial_source_reconciliation": source}
+    old = {"provider": "ah", "stored_parser_status": "approved",
+           "original_import_quality": {"financial_check": "not_proven"},
+           "financial_source_reconciliation": {"status": "conditional_match",
+               "current_parser_quality": {"parser_status": "approved",
+                                           "financial_check": "canonical_ah_reconciled"}}}
+    report = summarize_ah_review_resolution([
+        base, dict(base, financial_source_reconciliation=dict(source,
+            financial_only_settlement=dict(settlement, downstream_transactions_absent=False))),
+        dict(base, provider="lidl"), old,
+        dict(old, financial_source_reconciliation={"status": "not_proven"}),
+    ])
+    assert report["counts"] == {"verified_financial_only_review_retained": 1,
+                                 "other_stored_review_requires_assessment": 1,
+                                 "historical_warning_current_replay_reconciled": 1,
+                                 "historical_warning_current_replay_unresolved": 1}
+    assert not report["writes_receipts"] and not report["writes_inventory"]

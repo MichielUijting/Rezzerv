@@ -445,6 +445,49 @@ def _finite_physical_count(value):
     return number
 
 
+def baseline_event_review_reasons(*, stored, consistent, events, stock_rows, days,
+                                  history_start, purchases, group_expected,
+                                  synonym, non_older_source, cadence_blocked):
+    """Explain a failed baseline-event proof without inferring opening stock."""
+    reasons = []
+    if stored is None:
+        reasons.append("opening_baseline_absent")
+        if not days:
+            reasons.append("no_verified_purchase_calendar")
+        elif any(day >= history_start for day in days):
+            reasons.append("verified_purchase_day_not_before_window")
+        if purchases:
+            reasons.append("in_window_purchase_evidence_present")
+        if group_expected:
+            reasons.append("synonym_group_projection_present")
+        if synonym:
+            reasons.append("synonym_component_present")
+        if non_older_source:
+            reasons.append("in_window_current_or_undated_source_present")
+        if cadence_blocked:
+            reasons.append("purchase_calendar_unverified")
+        if stock_rows:
+            reasons.append("stored_stock_rows_present")
+        if events:
+            reasons.append("stored_stock_events_present")
+    else:
+        if not consistent:
+            reasons.append("baseline_record_event_inconsistent")
+        identifier = str(stored.get("inventory_event_id") or "")
+        if not identifier:
+            reasons.append("baseline_event_reference_absent")
+        else:
+            matches = [event for event in events if str(event.get("id") or "") == identifier]
+            if len(matches) != 1:
+                reasons.append("baseline_event_reference_not_unique_in_ledger")
+            elif (str(matches[0].get("event_type") or "").lower() != "baseline"
+                  or str(matches[0].get("source") or "").lower() != "historical_auto_stock"
+                  or _finite_physical_count(matches[0].get("quantity"))
+                     != _finite_physical_count(stored.get("baseline_quantity"))):
+                reasons.append("baseline_event_ledger_facts_inconsistent")
+    return sorted(set(reasons)) or ["other_baseline_event_evidence_missing"]
+
+
 def replay_independent_signed_stock_events(
     *, expected_baseline, stored_baseline, baseline_event_consistent,
     baseline_event_id, events, current_snapshot, no_opening_stock_expected=False,
@@ -1039,6 +1082,14 @@ def audit(conn, *, source_roots=(Path("/app/data"),), household_id=None):
                 for item in evidence_events
             ],
             "current_stock_reconciliation": stock_verdict,
+            "baseline_event_review_reasons": baseline_event_review_reasons(
+                stored=stored, consistent=baseline_event_consistent, events=evidence_events,
+                stock_rows=stock_rows, days=days, history_start=history_start,
+                purchases=purchases.get(aid), group_expected=aid in group_expected,
+                synonym=aid in synonym_articles or aid in unresolved_synonym_articles,
+                non_older_source=aid in non_older_source_articles,
+                cadence_blocked=bool(cadence_uncertainties.get(aid)),
+            ) if stock_verdict == "NOT_PROVEN_BASELINE_EVENT" else [],
             "conditional_expected_current_stock": str(independently_expected_stock) if independently_expected_stock is not None else None,
             "minimum_threshold_evidence": minimum_evidence,
             "predictive_bijna_op_evidence": (

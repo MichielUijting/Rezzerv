@@ -236,5 +236,14 @@ def test_description_conflict_proof_reuses_exact_authorities_without_merging(mon
     }
     assert result["household_article_identities_changed"] is False
     assert "ONE" not in str(result) and "p1" not in str(result)
+    groups = result["sku_description_conflict_review_groups"]["ah"]
+    assert sum(group["count"] for group in groups) == 5
+    assert any(group["proof_status"] == "separate_identities_pending_review"
+               and group["reasons"] == ["stored_catalog_claim_without_exact_confirmation"]
+               for group in groups)
+    assert any(group["proof_status"] == "shared_identity_pending_review"
+               and group["reasons"] == ["private_exact_identity_not_confirmed"]
+               for group in groups)
+    assert "ONE" not in str(groups) and "p1" not in str(groups)
     ordinary = summarize_historical_repair_evidence(rows, articles)
     assert "sku_description_conflict_identity_proof" not in ordinary

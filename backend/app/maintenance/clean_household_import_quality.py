@@ -577,6 +577,28 @@ def unproven_stock_evidence(comparisons):
     ]
 
 
+def baseline_event_review_summary(comparisons):
+    """One anonymous case per unresolved baseline; reason counts may overlap."""
+    allowed = {
+        "opening_baseline_absent", "no_verified_purchase_calendar",
+        "verified_purchase_day_not_before_window", "in_window_purchase_evidence_present",
+        "synonym_group_projection_present", "synonym_component_present",
+        "in_window_current_or_undated_source_present", "purchase_calendar_unverified",
+        "stored_stock_rows_present", "stored_stock_events_present",
+        "baseline_record_event_inconsistent", "baseline_event_reference_absent",
+        "baseline_event_reference_not_unique_in_ledger",
+        "baseline_event_ledger_facts_inconsistent", "other_baseline_event_evidence_missing",
+    }
+    groups = Counter()
+    for entry in comparisons:
+        if entry.get("current_stock_reconciliation") != "NOT_PROVEN_BASELINE_EVENT":
+            continue
+        reasons = tuple(sorted({reason if reason in allowed else "other_baseline_event_evidence_missing"
+                                for reason in entry.get("baseline_event_review_reasons", ())}))
+        groups[reasons or ("other_baseline_event_evidence_missing",)] += 1
+    return [{"reasons": list(reasons), "count": count} for reasons, count in sorted(groups.items())]
+
+
 def independent_stock_evidence(conn, *, household_id, roots):
     """Reuse the independent audit on the exact measured household, without raw data."""
     from app.services.receipt_historical_import_policy import read_household_cutover
@@ -607,6 +629,7 @@ def independent_stock_evidence(conn, *, household_id, roots):
         **{key: result[key] for key in fields},
         "unlinked_physical_evidence": unlinked_physical_evidence(result["lines"]),
         "unproven_stock_evidence": unproven_stock_evidence(result["comparisons"]),
+        "baseline_event_review_groups": baseline_event_review_summary(result["comparisons"]),
     }
 
 
@@ -1012,6 +1035,43 @@ def read_integrated_repair_quality(conn, *, household_id, independent_stock):
     }
 
 
+def summarize_ah_review_resolution(observations):
+    """Separate proven payment-only cases from historical warning snapshots.
+
+    This summary consumes evidence from the same household read transaction;
+    never changes parser status or authorizes approval, import or inventory.
+    """
+    counts = Counter()
+    for entry in observations:
+        if entry.get("provider") != "ah":
+            continue
+        source = entry.get("financial_source_reconciliation") or {}
+        current = source.get("current_parser_quality") or {}
+        original = entry.get("original_import_quality") or {}
+        settlement = source.get("financial_only_settlement") or {}
+        if entry.get("stored_parser_status") == "review_needed":
+            if (source.get("status") == "conditional_match"
+                    and settlement.get("kind") == "exclusive_ah_stamp_redemption"
+                    and settlement.get("review_status_retained") is True
+                    and settlement.get("original_payment_block_verified") is True
+                    and settlement.get("downstream_transactions_absent") is True):
+                counts["verified_financial_only_review_retained"] += 1
+            else:
+                counts["other_stored_review_requires_assessment"] += 1
+        elif (entry.get("stored_parser_status") in {"parsed", "approved"}
+              and original.get("financial_check") == "not_proven"):
+            if (source.get("status") == "conditional_match"
+                    and current.get("parser_status") == "approved"
+                    and current.get("financial_check") == "canonical_ah_reconciled"):
+                counts["historical_warning_current_replay_reconciled"] += 1
+            else:
+                counts["historical_warning_current_replay_unresolved"] += 1
+    return {"counts": dict(sorted(counts.items())), "writes_receipts": False,
+            "writes_inventory": False,
+            "limitations": ["Original import quality and PDF comparison remain unchanged.",
+                            "Financial-only proof is not authorization to approve or create purchase or loyalty transactions."]}
+
+
 def snapshot(conn, *, household_id, stage, roots, previous=None):
     from app.maintenance.ah_duplicate_audit import _identity_evidence
     from app.maintenance.ah_pdf_comparison import _read_bounded
@@ -1210,6 +1270,7 @@ def snapshot(conn, *, household_id, stage, roots, previous=None):
         fingerprints.append(fingerprint)
         observations.append({"receipt_key":digest([owner,rid,str(row["raw_id"])]),
                              "provider":provider,"issues":sorted(set(issues)),
+                             "stored_parser_status":row["parse_status"],
                              **({"original_pdf_integrity": pdf_state or "source_unverified"}
                                 if provider == "ah" else {}),
                              "original_import_quality":original_quality,
@@ -1310,6 +1371,7 @@ def snapshot(conn, *, household_id, stage, roots, previous=None):
         report["ah_review_pdf_evidence"] = audit_ah_pdf(
             conn, household_id=owner, roots=roots, parse_pdf=parse_original_pdf, review_only=True,
         )
+        report["ah_review_resolution"] = summarize_ah_review_resolution(observations)
         # Existing canonical diagnostic projection only; not independent stock proof.
         projection = load_automatic_historical_stock(
             conn, household_id=owner, include_identity_proof=True,

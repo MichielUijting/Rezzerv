@@ -15,13 +15,15 @@ from app.services.product_taxonomy_store import infer_food_consumable_from_seed
 from app.services.receipt_weight_party import stock_units_for_receipt
 
 
-def _description_conflict_proof(conn, owner, store, sku, claims, articles, cache):
+def _description_conflict_proof(conn, owner, store, sku, claims, articles, cache, *, blockers=None):
     """Reuse exact central and private authorities; no name-based decision."""
     from app.services.receipt_stock_review_service import (
         _transaction_catalog_product, find_proven_store_sku_household_article_id,
     )
+    reasons = blockers if blockers is not None else set()
     if any(not aid or aid not in articles or not source_ok or not matched
            for aid, _, _, _, source_ok, matched in claims):
+        reasons.add("missing_or_unverified_source_link")
         return "missing_or_unverified_source_link"
     catalog_ids = set()
     private_ids = set()
@@ -35,9 +37,11 @@ def _description_conflict_proof(conn, owner, store, sku, claims, articles, cache
         if confirmed:
             if (confirmed != household_catalog or (persisted and persisted != confirmed)
                     or str(article.get("global_product_status") or "").lower() != "active"):
+                reasons.add("confirmed_catalog_claim_disagrees_with_stored_link")
                 return "catalog_claim_disagreement"
             catalog_ids.add(confirmed)
         elif household_catalog or persisted:
+            reasons.add("stored_catalog_claim_without_exact_confirmation")
             incomplete = True
         else:
             target = find_proven_store_sku_household_article_id(
@@ -47,6 +51,8 @@ def _description_conflict_proof(conn, owner, store, sku, claims, articles, cache
             if target == aid:
                 private_ids.add(aid)
             else:
+                reasons.add("private_exact_identity_not_confirmed" if not target
+                            else "private_exact_identity_points_to_other_article")
                 incomplete = True
     targets = {claim[0] for claim in claims}
     if not incomplete and not private_ids and len(catalog_ids) == 1:
@@ -57,6 +63,10 @@ def _description_conflict_proof(conn, owner, store, sku, claims, articles, cache
     if not incomplete and not catalog_ids and private_ids == targets:
         return ("private_variant_reuse_proven" if len(targets) == 1
                 else "separate_private_identities_proven")
+    if catalog_ids and private_ids:
+        reasons.add("mixed_catalog_and_private_identity_requires_review")
+    if not reasons:
+        reasons.add("identity_relationship_not_proven")
     return ("separate_identities_pending_review" if len(targets) > 1
             else "shared_identity_pending_review")
 
@@ -195,6 +205,7 @@ def summarize_historical_repair_evidence(rows, articles: dict, *,
                        for store in ("ah", "jumbo", "lidl")}
     proof_counts = {store: defaultdict(int) for store in ("ah", "jumbo", "lidl")}
     proof_cache = {}
+    pending_groups = {store: defaultdict(int) for store in proof_counts}
     for key, labels in labels_by_code.items():
         if len(labels) < 2:
             continue
@@ -203,14 +214,21 @@ def summarize_historical_repair_evidence(rows, articles: dict, *,
                     "single_stored_household_identity")
         conflict_counts[key[0]][category] += 1
         if identity_proof_conn is not None:
+            blockers = set()
             proof = _description_conflict_proof(
                 identity_proof_conn, str(household_id), *key,
-                conflict_claims[key], articles, proof_cache,
+                conflict_claims[key], articles, proof_cache, blockers=blockers,
             )
             proof_counts[key[0]][proof] += 1
+            if proof.endswith("_review") or proof in {"catalog_claim_disagreement", "missing_or_unverified_source_link"}:
+                pending_groups[key[0]][(proof, tuple(sorted(blockers or {"confirmed_catalog_split_requires_review"})))] += 1
     return {
         **({"sku_description_conflict_identity_proof": {
             store: dict(sorted(counts.items())) for store, counts in proof_counts.items()
+        }, "sku_description_conflict_review_groups": {
+            store: [{"proof_status": status, "reasons": list(reasons), "count": count}
+                    for (status, reasons), count in sorted(groups.items())]
+            for store, groups in pending_groups.items()
         }} if identity_proof_conn is not None else {}),
         "status": "read_only_review_evidence",
         "sku_description_conflicts_by_provider_and_link_observation": conflict_counts,
