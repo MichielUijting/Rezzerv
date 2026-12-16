@@ -15,13 +15,63 @@ from app.services.product_taxonomy_store import infer_food_consumable_from_seed
 from app.services.receipt_weight_party import stock_units_for_receipt
 
 
-def summarize_historical_repair_evidence(rows, articles: dict) -> dict:
+def _description_conflict_proof(conn, owner, store, sku, claims, articles, cache):
+    """Reuse exact central and private authorities; no name-based decision."""
+    from app.services.receipt_stock_review_service import (
+        _transaction_catalog_product, find_proven_store_sku_household_article_id,
+    )
+    if any(not aid or aid not in articles or not source_ok or not matched
+           for aid, _, _, _, source_ok, matched in claims):
+        return "missing_or_unverified_source_link"
+    catalog_ids = set()
+    private_ids = set()
+    incomplete = False
+    for aid, name, barcode, persisted, _, _ in sorted(claims):
+        article = articles[aid]
+        household_catalog = str(article.get("global_product_id") or "")
+        confirmed = _transaction_catalog_product(
+            conn, store=store, sku=sku, name=name, barcode=barcode or None, proofs=cache,
+        )
+        if confirmed:
+            if (confirmed != household_catalog or (persisted and persisted != confirmed)
+                    or str(article.get("global_product_status") or "").lower() != "active"):
+                return "catalog_claim_disagreement"
+            catalog_ids.add(confirmed)
+        elif household_catalog or persisted:
+            incomplete = True
+        else:
+            target = find_proven_store_sku_household_article_id(
+                conn, household_id=owner, store_provider_code=store, retailer_sku=sku,
+                article_name=name, barcode=barcode or None,
+            )
+            if target == aid:
+                private_ids.add(aid)
+            else:
+                incomplete = True
+    targets = {claim[0] for claim in claims}
+    if not incomplete and not private_ids and len(catalog_ids) == 1:
+        return ("common_catalog_proven" if len(targets) == 1
+                else "common_catalog_split_review")
+    if not incomplete and not private_ids and len(catalog_ids) > 1:
+        return "distinct_catalog_products_proven"
+    if not incomplete and not catalog_ids and private_ids == targets:
+        return ("private_variant_reuse_proven" if len(targets) == 1
+                else "separate_private_identities_proven")
+    return ("separate_identities_pending_review" if len(targets) > 1
+            else "shared_identity_pending_review")
+
+
+def summarize_historical_repair_evidence(rows, articles: dict, *,
+                                         identity_proof_conn=None, household_id=None) -> dict:
     """Summarize trusted digital rows; all article IDs belong to the caller's household.
 
     Retailer code plus normalized description is only a *review candidate*.
     Confirmation by the canonical identity authorities remains mandatory.
     """
+    if identity_proof_conn is not None and (not household_id or str(household_id) == "0"):
+        raise ValueError("Regulier huishouden vereist voor identiteitsbewijs")
     grouped = defaultdict(lambda: {"days": set(), "ids": set()})
+    conflict_claims = defaultdict(set)
     labels_by_code = defaultdict(set)
     linked_by_code = defaultdict(set)
     unlinked_codes = set()
@@ -109,6 +159,13 @@ def summarize_historical_repair_evidence(rows, articles: dict) -> dict:
             continue
         key = (store, sku, label_key)
         labels_by_code[(store, sku)].add(label_key)
+        if identity_proof_conn is not None:
+            conflict_claims[(store, sku)].add((
+                article_id, name, str(row.get("barcode") or ""),
+                str(row.get("matched_global_product_id") or ""),
+                bool(row.get("sha256_hash")),
+                str(row.get("article_match_status") or "").lower() in {"matched", "product_matched"},
+            ))
         if linked:
             linked_by_code[(store, sku)].add(article_id)
         else:
@@ -136,6 +193,8 @@ def summarize_historical_repair_evidence(rows, articles: dict) -> dict:
                                "multiple_stored_household_identities": 0,
                                "unlinked_or_invalid_reference_present": 0}
                        for store in ("ah", "jumbo", "lidl")}
+    proof_counts = {store: defaultdict(int) for store in ("ah", "jumbo", "lidl")}
+    proof_cache = {}
     for key, labels in labels_by_code.items():
         if len(labels) < 2:
             continue
@@ -143,7 +202,16 @@ def summarize_historical_repair_evidence(rows, articles: dict) -> dict:
                     "multiple_stored_household_identities" if len(linked_by_code[key]) > 1 else
                     "single_stored_household_identity")
         conflict_counts[key[0]][category] += 1
+        if identity_proof_conn is not None:
+            proof = _description_conflict_proof(
+                identity_proof_conn, str(household_id), *key,
+                conflict_claims[key], articles, proof_cache,
+            )
+            proof_counts[key[0]][proof] += 1
     return {
+        **({"sku_description_conflict_identity_proof": {
+            store: dict(sorted(counts.items())) for store, counts in proof_counts.items()
+        }} if identity_proof_conn is not None else {}),
         "status": "read_only_review_evidence",
         "sku_description_conflicts_by_provider_and_link_observation": conflict_counts,
         "repeated_sku_description_groups": sum(

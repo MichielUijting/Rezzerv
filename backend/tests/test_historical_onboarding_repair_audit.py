@@ -178,3 +178,63 @@ def test_conflict_breakdown_is_observation_not_identity_authority():
     assert counts["lidl"]["unlinked_or_invalid_reference_present"] == 1
     assert result["requires_canonical_proof_before_merge"] is True
     assert "private-" not in str(result) and "PRIVATE LABEL" not in str(result)
+
+
+def test_description_conflict_proof_reuses_exact_authorities_without_merging(monkeypatch):
+    from app.services import receipt_stock_review_service as authority
+
+    articles = {
+        "a": {"global_product_id": "p1", "global_product_status": "active"},
+        "b": {"global_product_id": "p2", "global_product_status": "active"},
+        "c": {}, "d": {},
+        "e": {"global_product_id": "p1", "global_product_status": "active"},
+    }
+    rows = []
+    def add(sku, names, targets):
+        for name, aid in zip(names, targets):
+            rows.append({
+                **_row(day="2026-10-01", store="ah", sku=sku, name=name, article=aid),
+                "sha256_hash": "synthetic", "article_match_status": "matched",
+                "matched_global_product_id": articles.get(aid, {}).get("global_product_id"),
+            })
+    add("common", ["ONE", "TWO"], ["a", "a"])
+    add("distinct", ["ONE", "TWO"], ["a", "b"])
+    add("split", ["ONE", "TWO"], ["a", "e"])
+    add("private", ["ONE", "TWO"], ["c", "d"])
+    add("shared", ["ONE", "TWO"], ["c", "c"])
+    add("pending", ["ONE", "TWO"], ["a", "b"])
+    add("wrong", ["ONE", "TWO"], ["a", "a"])
+    add("unlinked", ["ONE", "TWO"], ["a", None])
+    def central(conn, *, store, sku, name, barcode, proofs):
+        if sku in {"common", "split"}:
+            return "p1"
+        if sku == "distinct":
+            return "p1" if name == "ONE" else "p2"
+        if sku == "wrong":
+            return "p2"
+        return None
+    def private(conn, *, household_id, store_provider_code, retailer_sku, article_name, barcode):
+        assert household_id == "home"
+        if retailer_sku == "private":
+            return "c" if article_name == "ONE" else "d"
+        return None
+    monkeypatch.setattr(authority, "_transaction_catalog_product", central)
+    monkeypatch.setattr(authority, "find_proven_store_sku_household_article_id", private)
+    result = summarize_historical_repair_evidence(
+        rows, articles, identity_proof_conn=object(), household_id="home",
+    )
+    assert result["retailer_sku_description_conflicts"] == 8
+    assert result["sku_description_conflict_identity_proof"]["ah"] == {
+        "common_catalog_proven": 1,
+        "distinct_catalog_products_proven": 1,
+        "common_catalog_split_review": 1,
+        "separate_private_identities_proven": 1,
+        "shared_identity_pending_review": 1,
+        "separate_identities_pending_review": 1,
+        "catalog_claim_disagreement": 1,
+        "missing_or_unverified_source_link": 1,
+    }
+    assert result["household_article_identities_changed"] is False
+    assert "ONE" not in str(result) and "p1" not in str(result)
+    ordinary = summarize_historical_repair_evidence(rows, articles)
+    assert "sku_description_conflict_identity_proof" not in ordinary

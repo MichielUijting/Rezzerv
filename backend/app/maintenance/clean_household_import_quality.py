@@ -1307,7 +1307,9 @@ def snapshot(conn, *, household_id, stage, roots, previous=None):
             conn, household_id=owner, roots=roots, parse_pdf=parse_original_pdf, review_only=True,
         )
         # Existing canonical diagnostic projection only; not independent stock proof.
-        projection = load_automatic_historical_stock(conn, household_id=owner)
+        projection = load_automatic_historical_stock(
+            conn, household_id=owner, include_identity_proof=True,
+        )
         report["historical_identity_review"] = projection.get("repair_evidence", {})
         report["historical_identity_review_limitations"] = [
             "Current stored identity observations, not proof of variant equivalence.",
