@@ -1298,6 +1298,10 @@ def snapshot(conn, *, household_id, stage, roots, previous=None):
               "writes_database":False,"writes_source_files":False}
     report["independent_stock"] = independent_stock_evidence(conn, household_id=owner, roots=roots)
     if existing_household:
+        from app.services.household_consumable_review import read_consumable_quality_evidence
+        report["consumable_classification_evidence"] = read_consumable_quality_evidence(
+            conn, household_id=owner,
+        )
         report["integrated_repair_quality"] = read_integrated_repair_quality(
             conn, household_id=owner, independent_stock=report["independent_stock"],
         )

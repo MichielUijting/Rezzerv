@@ -8,6 +8,7 @@ All writes belong to the caller's single database transaction.
 """
 from __future__ import annotations
 
+from collections import Counter
 from datetime import datetime, timezone
 import json
 from uuid import uuid4
@@ -306,6 +307,124 @@ def persist_unknown_consumable(conn, *, household_id: str, article_id: str,
     return True
 
 
+def _taxonomy_consumable_decision(row):
+    """Same conservative name authority for the writer and its read-only audit."""
+    if row.get("global_product_id") and not row.get("active_product_id"):
+        return None
+    name = (
+        row.get("product_name") if row.get("global_product_id")
+        else row.get("article_name") or row.get("product_name")
+    )
+    return infer_consumable_classification(name)
+
+
+def _consumable_quality_outcome(row, origin):
+    """Classify evidence, never turn a taxonomy hint into an override."""
+    current = row.get("consumable")
+    has_origin = bool(row.get("origin_present"))
+    has_history = bool(row.get("history_present"))
+    if has_origin and not isinstance(origin, dict):
+        return "invalid_origin_review"
+    if row.get("global_product_id") and not row.get("active_product_id"):
+        return "inactive_or_missing_catalog_review"
+    if row.get("catalog_version") is not None:
+        decision = row.get("catalog_consumable")
+        if (decision not in (0, 1) or not row.get("catalog_confirmed_by")
+                or not row.get("catalog_confirmed_at")):
+            return "invalid_catalog_decision_review"
+        if current is None or bool(current) != bool(decision):
+            return "confirmed_catalog_value_sync_needed"
+        if (not origin or origin.get("kind") != CATALOG_CONFIRMED
+                or str(origin.get("global_product_id") or "") != str(row["active_product_id"])
+                or origin.get("catalog_version") != row["catalog_version"]
+                or str(origin.get("catalog_confirmed_at") or "") != str(row["catalog_confirmed_at"])):
+            return "confirmed_catalog_provenance_sync_needed"
+        return "confirmed_catalog_value_and_origin_match"
+    if current is None:
+        if has_origin or has_history:
+            return "unknown_protected_history_review"
+        decision = _taxonomy_consumable_decision(row)
+        if decision is None:
+            return "unknown_insufficient_taxonomy_evidence"
+        return "unknown_safe_automatic_yes" if decision else "unknown_safe_automatic_no"
+    kind = (origin or {}).get("kind")
+    if kind == CATALOG_CONFIRMED:
+        return "previous_catalog_origin_without_current_decision_review"
+    if kind in {"automatic_positive", "automatic_negative"}:
+        if bool(current) != (kind == "automatic_positive"):
+            return "automatic_origin_value_disagreement_review"
+        return "known_automatic_value_retained"
+    if kind in {EXPLICIT, "caller_supplied"}:
+        return "known_explicit_or_supplied_value_retained"
+    if has_origin:
+        return "unrecognized_origin_review"
+    return "known_legacy_origin_unproven"
+
+
+def read_consumable_quality_evidence(conn, *, household_id: str) -> dict:
+    """Bounded, household-scoped classification evidence; no names or IDs exported.
+
+    The latest explicit Catalogus decision has precedence (13B). Automatic
+    classification uses the same tri-state taxonomy and protection as the
+    existing writer. A candidate is not evidence that a repair has run.
+    """
+    owner = _require_household_and_actor(household_id)
+    limit = 100000
+    rows = conn.execute(text("""
+        SELECT ha.consumable, ha.naam AS article_name, ha.global_product_id,
+               gp.id AS active_product_id, gp.name AS product_name,
+               d.version AS catalog_version, d.consumable AS catalog_consumable,
+               d.confirmed_by AS catalog_confirmed_by, d.confirmed_at AS catalog_confirmed_at,
+               (o.id IS NOT NULL) AS origin_present, o.setting_value AS origin_value,
+               (h.id IS NOT NULL) AS history_present
+        FROM household_articles ha
+        LEFT JOIN global_products gp ON gp.id = ha.global_product_id
+          AND LOWER(COALESCE(gp.status, 'active')) = 'active'
+        LEFT JOIN global_product_consumable_decisions d ON d.global_product_id = gp.id
+          AND d.version = (SELECT MAX(v.version) FROM global_product_consumable_decisions v
+                           WHERE v.global_product_id = gp.id)
+        LEFT JOIN household_article_settings o ON o.household_article_id = ha.id
+          AND o.setting_key = :origin_key
+        LEFT JOIN household_article_settings h ON h.household_article_id = ha.id
+          AND h.setting_key = :history_key
+        WHERE ha.household_id = :household_id
+          AND COALESCE(ha.status, 'active') = 'active'
+        ORDER BY ha.id LIMIT :limit
+    """), {"household_id": owner, "origin_key": ORIGIN_KEY,
+           "history_key": HISTORY_KEY, "limit": limit + 1}).mappings().all()
+    if len(rows) > limit:
+        raise ValueError("Classificatiebewijs overschrijdt de veilige meetgrens")
+    states = Counter()
+    outcomes = Counter()
+    by_link = {"with_catalog": Counter(), "without_catalog": Counter()}
+    for row in rows:
+        try:
+            origin = json.loads(row["origin_value"]) if row.get("origin_present") else None
+        except (ValueError, TypeError):
+            origin = None
+        state = ("unknown" if row["consumable"] is None
+                 else "yes" if bool(row["consumable"]) else "no")
+        link = "with_catalog" if row.get("global_product_id") else "without_catalog"
+        states[state] += 1
+        by_link[link][state] += 1
+        outcomes[_consumable_quality_outcome(row, origin)] += 1
+    return {
+        "status": "read_only_classification_evidence",
+        "active_articles_examined": len(rows),
+        "classification_counts": dict(sorted(states.items())),
+        "classification_counts_by_catalog_link": {
+            key: dict(sorted(counts.items())) for key, counts in by_link.items()
+        },
+        "evidence_outcome_counts": dict(sorted(outcomes.items())),
+        "writes_database": False,
+        "limitations": [
+            "Taxonomy candidates use the existing automatic classifier, not independent product identity or ground-truth classification.",
+            "Known values and review history are not automatically overwritten by taxonomy. Only the existing confirmed Catalogus writer may apply 13B.",
+            "Counts are evidence observations, not proof of completed repair or correct stock and Bijna op.",
+        ],
+    }
+
+
 def fill_unknown_catalog_consumables(conn, *, household_id: str) -> int:
     """Classify only unknown owned articles using one tri-state taxonomy authority.
 
@@ -338,14 +457,7 @@ def fill_unknown_catalog_consumables(conn, *, household_id: str) -> int:
     """), {"household_id": owner}).mappings().all()
     count = 0
     for row in rows:
-        if row.get("global_product_id") and not row.get("active_product_id"):
-            # Neither inactive nor dangling product links may be reinterpreted.
-            continue
-        name = (
-            row.get("product_name") if row.get("global_product_id")
-            else row.get("article_name") or row.get("product_name")
-        )
-        decision = infer_consumable_classification(name)
+        decision = _taxonomy_consumable_decision(row)
         if decision is None:
             continue
         if persist_unknown_consumable(conn, household_id=owner,

@@ -391,3 +391,62 @@ def test_automatic_negative_writer_is_guarded_and_idempotent(monkeypatch):
     assert not review.persist_unknown_consumable(conn, household_id="home-1", article_id="a", decision=False)
     assert conn.params[0]["consumable"] == 0
     assert recorded == [{"household_id": "home-1", "article_id": "a", "kind": "automatic_negative"}]
+
+
+def test_integral_consumable_quality_separates_safe_candidates_from_review(monkeypatch):
+    from app.services import household_consumable_review as review
+
+    base = {"consumable": None, "article_name": "UNKNOWN", "global_product_id": None,
+            "active_product_id": None, "product_name": None, "catalog_version": None,
+            "origin_present": False, "history_present": False}
+    catalog = {"global_product_id": "private-product", "active_product_id": "private-product",
+               "catalog_version": 2, "catalog_consumable": 1,
+               "catalog_confirmed_by": "private-actor", "catalog_confirmed_at": "date"}
+    matching_origin = {"kind": "confirmed_catalog", "global_product_id": "private-product",
+                       "catalog_version": 2, "catalog_confirmed_at": "date"}
+    rows = [
+        dict(base, article_name="SOAP"),
+        dict(base, article_name="TOOL"),
+        dict(base),
+        dict(base, article_name="SOAP", history_present=True),
+        dict(base, article_name="SOAP", global_product_id="inactive"),
+        dict(base, **catalog),
+        dict(base, **catalog, consumable=0),
+        dict(base, **catalog, consumable=1),
+        dict(base, **catalog, consumable=1, origin_present=True, origin_value=json.dumps(matching_origin)),
+        dict(base, consumable=0, origin_present=True, origin_value='{"kind":"explicit_user"}'),
+        dict(base, consumable=1, origin_present=True, origin_value='{"kind":"automatic_positive"}'),
+        dict(base, consumable=0, origin_present=True, origin_value='{"kind":"automatic_positive"}'),
+        dict(base, consumable=1),
+        dict(base, origin_present=True, origin_value="invalid"),
+    ]
+
+    class Conn:
+        def execute(self, query, params):
+            sql = str(query).strip()
+            assert sql.startswith("SELECT")
+            assert "ha.household_id = :household_id" in sql
+            assert "MAX(v.version)" in sql
+            assert "FOR UPDATE" not in sql
+            assert params["household_id"] == "home"
+            return _Rows(many=rows)
+
+    monkeypatch.setattr(review, "infer_consumable_classification",
+                        lambda name: {"SOAP": True, "TOOL": False}.get(name))
+    result = review.read_consumable_quality_evidence(Conn(), household_id="home")
+    assert result["active_articles_examined"] == len(rows)
+    assert sum(result["evidence_outcome_counts"].values()) == len(rows)
+    assert result["classification_counts"] == {"unknown": 7, "yes": 4, "no": 3}
+    assert result["evidence_outcome_counts"] == {
+        "unknown_safe_automatic_yes": 1, "unknown_safe_automatic_no": 1,
+        "unknown_insufficient_taxonomy_evidence": 1, "unknown_protected_history_review": 1,
+        "inactive_or_missing_catalog_review": 1, "confirmed_catalog_value_sync_needed": 2,
+        "confirmed_catalog_provenance_sync_needed": 1,
+        "confirmed_catalog_value_and_origin_match": 1,
+        "known_explicit_or_supplied_value_retained": 1, "known_automatic_value_retained": 1,
+        "automatic_origin_value_disagreement_review": 1, "known_legacy_origin_unproven": 1,
+        "invalid_origin_review": 1,
+    }
+    assert not result["writes_database"]
+    assert "private-product" not in str(result) and "private-actor" not in str(result)
+    assert "SOAP" not in str(result)
