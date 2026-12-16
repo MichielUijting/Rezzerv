@@ -805,13 +805,18 @@ def repair_verified_ah_item_discounts(conn, root, *, household_id, receipt_id):
         rules = read_receipt_exclusions(conn)
         options = dict(scan_id="ah-item-discount-repair", document_sha256=digest, exclusion_rules=rules)
         before = canonical_to_receipt_parse_result(normalize_retailer_receipt(envelope, **options))
-        after = canonical_to_receipt_parse_result(normalize_retailer_receipt(envelope, original_ah_pdf=pdf, **options))
+        from app.services.receipt_discount_aliases import read_discount_aliases, record_discount_evidence
+        aliases = read_discount_aliases(conn, household_id=household_id, provider="ah",
+                                        exclude_receipt_id=receipt_id)
+        evidence = []
+        after = canonical_to_receipt_parse_result(normalize_retailer_receipt(
+            envelope, original_ah_pdf=pdf, discount_aliases=aliases,
+            discount_evidence=evidence, **options))
         if (determine_final_parse_status(before) != "approved"
                 or determine_final_parse_status(after) != "approved"
                 or not (after.parser_diagnostics or {}).get("ah_item_discounts_allocated")
                 or len(before.lines) != len(after.lines)
                 or number(row["total_amount"]) != number(before.total_amount)
-                or number(row["discount_total"]) != number(before.discount_total)
                 or not before.purchase_at or not row["purchase_at"]
                 or str(row["purchase_at"])[:10] != str(before.purchase_at)[:10]):
             return 0
@@ -852,18 +857,28 @@ def repair_verified_ah_item_discounts(conn, root, *, household_id, receipt_id):
                     role["line_role"], bool(role["inventory_eligible"]))
 
         changes = []
+        prior_discount = Decimal(0)
         for current, original, proposed in zip(stored, before.lines, after.lines):
             if (facts(current, persisted=True) != facts(original)
-                    or facts(original) != facts(proposed)
-                    or number(current["discount_amount"]) != number(original.get("discount_amount"))):
+                    or facts(original) != facts(proposed)):
                 return 0
+            existing = number(current["discount_amount"])
+            base = number(original.get("discount_amount"))
             discount = number(proposed.get("discount_amount"))
-            if discount != number(original.get("discount_amount")):
+            if existing != base:
+                # A partially repaired receipt can advance, never revise a
+                # prior allocation based on newer or conflicting observations.
+                if existing != discount or existing is None or existing >= 0 or base not in (None, Decimal(0)):
+                    return 0
+                prior_discount += existing
+                continue
+            if discount != base:
                 if discount is None or discount >= 0 or current["line_role"] != "product":
                     return 0
                 changes.append((current["id"], discount))
-        if not changes or (number(before.discount_total) !=
-                           number(after.discount_total) + sum((d for _, d in changes), Decimal(0))):
+        if (not changes or number(row["discount_total"]) != number(before.discount_total) - prior_discount
+                or number(row["discount_total"]) !=
+                   number(after.discount_total) + sum((d for _, d in changes), Decimal(0))):
             return 0
     except (ValueError, TypeError, KeyError, OSError, ArithmeticError, AttributeError):
         return 0
@@ -882,10 +897,13 @@ def repair_verified_ah_item_discounts(conn, root, *, household_id, receipt_id):
         WHERE id=:receipt AND household_id=:owner AND discount_total=:previous
           AND approved_at IS NULL AND reviewed_at IS NULL
           AND NOT COALESCE(totals_overridden,FALSE)
-    """), {"remainder": number(after.discount_total), "previous": number(before.discount_total),
+    """), {"remainder": number(after.discount_total), "previous": number(row["discount_total"]),
            "receipt": receipt_id, "owner": household_id})
     if changed.rowcount != 1:
         raise ValueError("AH-bon gewijzigd tijdens veilig kortingsherstel")
+    record_discount_evidence(conn, household_id=household_id, provider="ah",
+                             receipt_id=receipt_id, source_digest=digest,
+                             external_id=envelope.external_receipt_id, observations=evidence)
     return len(changes)
 
 
@@ -906,7 +924,7 @@ def repair_verified_ah_item_discounts_for_household(conn, root, *, household_id)
                             AND b.source_reference='receipt:' || rt.id)
           AND NOT EXISTS (SELECT 1 FROM receipt_table_lines l
                           WHERE l.receipt_table_id=rt.id AND
-                            (COALESCE(l.discount_amount,0)<>0 OR COALESCE(l.is_validated,FALSE)
+                            (COALESCE(l.discount_amount,0)>0 OR COALESCE(l.is_validated,FALSE)
                              OR COALESCE(l.is_deleted,FALSE) OR l.corrected_raw_label IS NOT NULL
                              OR l.corrected_quantity IS NOT NULL OR l.corrected_unit IS NOT NULL
                              OR l.corrected_unit_price IS NOT NULL OR l.corrected_line_total IS NOT NULL))

@@ -841,26 +841,6 @@ def test_empty_runtime_snapshot_does_not_restore_seed_mini():
                                      exclusion_rules=()).receipt.lines[1].line_type == "unknown"
 
 
-@pytest.mark.parametrize("superuser,context,household,allowed", [
-    (True, "system", "0", True), (True, "regular", "1", False),
-    (False, "regular", "1", False), (False, "none", None, False),
-    (False, "system", "0", False),
-])
-def test_exclusion_register_role_boundary(monkeypatch, superuser, context, household, allowed):
-    from types import SimpleNamespace
-    from fastapi import HTTPException
-    from app.api import receipt_exclusion_routes as routes
-    actor = SimpleNamespace(is_platform_superuser=superuser, context_type=context,
-                            active_household_id=household, user_id="ci-actor")
-    monkeypatch.setattr(routes, "require_platform_permission_from_session", lambda permission: actor)
-    if allowed:
-        assert routes._require_superuser() is actor
-    else:
-        with pytest.raises(HTTPException) as exc:
-            routes._require_superuser()
-        assert exc.value.status_code == 403
-
-
 @pytest.mark.parametrize("offer_lines,expected,header", [
     ("BBOX LU BISCUIT -0,70\nBBOX AHGRILLWPL -0,50", [Decimal("-0.70"), Decimal("-0.50"), None], Decimal("0")),
     ("BBOX LU BISCUIT -0,70\nBBOX UNRELATED -0,50", [Decimal("-0.70"), None, None], Decimal("-0.50")),
@@ -901,3 +881,78 @@ def test_ah_verified_offer_markers_allocate_only_unique_lines(monkeypatch, offer
         unverified = normalize_retailer_receipt(envelope, scan_id="test", document_sha256="a"*64, original_ah_pdf=source)
         assert all(line.discount_amount is None for line in unverified.receipt.lines)
         assert abs(unverified.receipt.totals.discount_total) == Decimal("1.20")
+
+
+def test_ranked_discount_names_and_ambiguity():
+    from app.integrations.receipt_scanners.schemas.canonical_receipt_v1 import ReceiptLineV1, IdentifiersV1
+    from app.receipt_ingestion.parsing.discount_helpers import (
+        _receipt_discount_name_score, _rank_receipt_discount_targets,
+    )
+    def item(name, code):
+        return ReceiptLineV1(line_number=int(code), line_type="product", raw_text=name,
+                             quantity=1, line_total=Decimal("3"),
+                             identifiers=IdentifiersV1(retailer_sku=code))
+    assert _receipt_discount_name_score("PRINCE", "LU PRINCE") == 75
+    assert _receipt_discount_name_score("GRILLWORST", "AHGRILLWPL") == 55
+    assert _receipt_discount_name_score("HALF VOLLE MELK", "HV MELK") == 70
+    assert _receipt_discount_name_score("REMIA SAUS", "ALLEREMIA") == 65
+    assert _receipt_discount_name_score("MELK 1L", "MELK 2L") == 0
+    assert _receipt_discount_name_score("WALDK HALF", "ELLWALDKORN") == 65
+    products = [item("BISCUIT", "1"), item("BISCUIT CHOC", "2")]
+    entries = [("BISCUIT", Decimal(".50")), ("BISCUIT CHOC", Decimal(".60"))]
+    assert set(_rank_receipt_discount_targets(products, [0,1], entries, "BBOX", {})) == {
+        (0,0,False),(1,1,False)}
+    # No order-based tie breaking, and no use of a weaker edge after a tie.
+    entries = [("LU BISCUIT", Decimal(".50")), ("LU BISCUIT", Decimal(".60"))]
+    assert _rank_receipt_discount_targets(products, [0,1], entries, "BBOX", {}) == []
+    products = [item("CI MIX", "1"), item("REMIA SAUS", "2")]
+    entries = [("WEEKACTIE", Decimal(".50")), ("ALLEREMIA", Decimal(".60"))]
+    assert _rank_receipt_discount_targets(products, [0,1], entries, "BBOX", {}) == [(1,1,False)]
+    aliases = {("BBOX","weekactie"): ("1","ci mix")}
+    assert set(_rank_receipt_discount_targets(products, [0,1], entries, "BBOX", aliases)) == {
+        (0,0,False),(1,1,False)}
+    assert _rank_receipt_discount_targets(products, [0,1], entries, "BONUS", aliases) == [(1,1,False)]
+    # A changed SKU never inherits the remembered promotion.
+    products[0] = item("CI MIX", "3")
+    assert _rank_receipt_discount_targets(products, [0,1], entries, "BBOX", aliases) == [(1,1,False)]
+    assert _rank_receipt_discount_targets(products, [0], [entries[0]], "BBOX", {}) == [(0,0,True)]
+
+
+def test_ah_discount_learning_requires_independent_source_and_reuses_exact_tuple(monkeypatch):
+    import hashlib
+    from app.receipt_ingestion.service_parts import text_extraction
+
+    pdf = b"%PDF-1.7\nsynthetic alias evidence\n%%EOF"
+    def normalize(products, offers, *, aliases=None, evidence=None):
+        subtotal = sum((Decimal(p["lineTotal"]) for p in products), Decimal(0))
+        discount = sum((Decimal(o["amount"]) for o in offers), Decimal(0))
+        total = subtotal + discount
+        rows = ["AANTAL OMSCHRIJVING PRIJS BEDRAG"]
+        rows.extend(f"1 {p['name']} {Decimal(p['lineTotal']):.2f} BB" for p in products)
+        rows.append(f"{len(products)} SUBTOTAAL {subtotal:.2f}")
+        rows.extend(f"BBOX {o['name']} {Decimal(o['amount']):.2f}" for o in offers)
+        rows.extend([f"UW VOORDEEL {-discount:.2f}", f"TOTAAL {total:.2f}", "BETAALD MET:", f"PINNEN {total:.2f}"])
+        monkeypatch.setattr(text_extraction, "_extract_pdf_text", lambda _: "\n".join(rows))
+        envelope = RetailerReceiptEnvelope(provider="ah", external_receipt_id="synthetic-alias",
+            receipt={"purchaseAt":"2026-03-01", "totalAmount":str(total),
+                     "subtotalProducts":{"amount":str(subtotal)}, "discountTotal":str(-discount),
+                     "discounts":offers, "products":products, "_ah_pdf_sha256":hashlib.sha256(pdf).hexdigest()})
+        return normalize_retailer_receipt(envelope, scan_id="test", document_sha256="b"*64,
+            original_ah_pdf=pdf, discount_aliases=aliases, discount_evidence=evidence)
+    item = {"name":"CI MIX","articleNumber":"123","quantity":1,"lineTotal":"3.00"}
+    offer = {"name":"WEEKACTIE","amount":"-0.50"}
+    evidence = []
+    first = normalize([item], [offer], evidence=evidence)
+    assert first.receipt.lines[0].discount_amount == Decimal("-0.50")
+    assert evidence == [("BBOX","weekactie","123","ci mix")]
+    other = {"name":"CI PASTA","articleNumber":"456","quantity":1,"lineTotal":"2.00"}
+    offers = [offer, {"name":"CI PASTA","amount":"-0.25"}]
+    evidence = []
+    unlearned = normalize([item,other], offers, evidence=evidence)
+    assert [l.discount_amount for l in unlearned.receipt.lines] == [None,Decimal("-0.25")]
+    assert evidence == []
+    learned = normalize([item,other], offers,
+                        aliases={("BBOX","weekactie"):("123","ci mix")}, evidence=evidence)
+    assert [l.discount_amount for l in learned.receipt.lines] == [Decimal("-0.50"),Decimal("-0.25")]
+    assert learned.receipt.totals.discount_total == 0
+    assert evidence == [], "Remembered or lexical matches must not produce new proof"

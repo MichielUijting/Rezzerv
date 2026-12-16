@@ -2241,6 +2241,11 @@ def reparse_receipt(engine, receipt_storage_root: Path, receipt_table_id: str) -
             state, pdf = observe_original_pdf(file_path, source_root, envelope.receipt, record["sha256_hash"])
             if state == "verified_sha256":
                 scan_options["original_ah_pdf"] = pdf
+                from app.services.receipt_discount_aliases import read_discount_aliases
+                with engine.connect() as conn:
+                    scan_options["discount_aliases"] = read_discount_aliases(
+                        conn, household_id=record["household_id"], provider="ah",
+                        exclude_receipt_id=receipt_table_id)
             else:
                 # A previously proven allocation must not be silently erased
                 # by reprocessing without its original evidence.

@@ -569,6 +569,8 @@ def normalize_retailer_receipt(
     document_sha256: str,
     original_ah_pdf: bytes | None = None,
     exclusion_rules=None,
+    discount_aliases=None,
+    discount_evidence=None,
 ) -> CanonicalReceiptV1:
     payload = envelope.receipt
     exclusion_rules = seed_receipt_exclusions() if exclusion_rules is None else tuple(exclusion_rules)
@@ -874,7 +876,8 @@ def normalize_retailer_receipt(
             allocated = allocate_verified_ah_item_discounts(
                 lines, detail_rows, decimal_value=_decimal, original_pdf=original_ah_pdf,
                 expected_sha256=payload.get("_ah_pdf_sha256"), grand_total=grand_total,
-                total_discount=applied_discount)
+                total_discount=applied_discount, aliases=discount_aliases,
+                independent_evidence=discount_evidence)
             if allocated:
                 lines = [line.model_copy(update={"discount_amount": allocated[i]})
                          if i in allocated else line for i, line in enumerate(lines)]

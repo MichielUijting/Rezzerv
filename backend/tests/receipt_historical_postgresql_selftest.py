@@ -746,6 +746,67 @@ def _prove_verified_ah_stamp_settlement(conn):
 
 
 
+
+def _prove_receipt_exclusion_role_boundary():
+    from types import SimpleNamespace
+    from app.api import receipt_exclusion_routes as routes
+    for superuser, context, household, allowed in (
+        (True, "system", "0", True), (True, "regular", "1", False),
+        (False, "regular", "1", False), (False, "none", None, False),
+        (False, "system", "0", False),
+    ):
+        actor = SimpleNamespace(is_platform_superuser=superuser, context_type=context,
+                                active_household_id=household, user_id="ci-actor")
+        with patch.object(routes, "require_platform_permission_from_session", return_value=actor):
+            try:
+                assert routes._require_superuser() is actor and allowed
+            except HTTPException as exc:
+                assert not allowed and exc.status_code == 403
+    print("PR745_EXCLUSION_ROLE_BOUNDARY_GREEN")
+
+
+def _prove_discount_alias_evidence(conn):
+    """Two independent structurally proven sources, scope, conflict, idempotency."""
+    from app.services.receipt_discount_aliases import read_discount_aliases, record_discount_evidence
+    home = _seed_household(conn)
+    other = _seed_household(conn)
+    provider, connection = _seed_provider_and_connection(conn, home)
+    alias = ("BBOX", "ci promotion", "123", "ci product")
+    def add(day, external, observation=alias):
+        rid, _ = _seed_receipt(conn, household_id=home, provider_id=provider,
+            connection_id=connection, store="Albert Heijn", purchase_date=day,
+            approved=False, with_line=True)
+        conn.execute(text("""
+            UPDATE receipt_sources rs SET source_path='ah'
+            FROM raw_receipts rr JOIN receipt_tables rt ON rt.raw_receipt_id=rr.id
+            WHERE rt.id=:rid AND rs.id=rr.source_id
+        """), {"rid":rid})
+        digest = conn.execute(text("""
+            SELECT rr.sha256_hash FROM raw_receipts rr JOIN receipt_tables rt ON rt.raw_receipt_id=rr.id
+            WHERE rt.id=:rid
+        """), {"rid":rid}).scalar_one()
+        args = dict(provider="ah", receipt_id=rid, source_digest=digest,
+                    external_id=external, observations=[observation])
+        record_discount_evidence(conn, household_id=other, **args)
+        record_discount_evidence(conn, household_id=home, **args)
+        record_discount_evidence(conn, household_id=home, **args)
+        return rid
+    def read(owner=home, **options):
+        return read_discount_aliases(conn, household_id=owner, provider="ah", **options)
+    first = add(date(2026,1,1), "ci-offer-1")
+    assert read() == {}
+    second = add(date(2026,1,2), "ci-offer-2")
+    assert read() == {("BBOX","ci promotion"):("123","ci product")}
+    assert read(other) == {}
+    assert read(exclude_receipt_id=first) == {}
+    assert read(exclude_receipt_id=second) == {}
+    assert conn.execute(text("SELECT COUNT(*) FROM receipt_discount_alias_evidence WHERE household_id=:h"),
+                        {"h":home}).scalar_one() == 2
+    add(date(2026,1,3), "ci-offer-3", ("BBOX","ci promotion","456","ci other product"))
+    assert read() == {}, "Contradictory independent evidence must block reuse"
+    print("PR745_DISCOUNT_ALIAS_EVIDENCE_GREEN")
+
+
 def _prove_verified_ah_item_discounts(conn):
     """Prove scoped, financial-only allocation on real PostgreSQL rows."""
     from decimal import Decimal
@@ -2420,6 +2481,8 @@ def main() -> None:
                     _prove_pr745_ah_campaign_source_repair(conn, label='MINI')
                     _prove_verified_ah_stamp_settlement(conn)
                     _prove_verified_ah_item_discounts(conn)
+                    _prove_discount_alias_evidence(conn)
+                    _prove_receipt_exclusion_role_boundary()
                     _prove_pr745_exclusive_ah_redemption_import(conn)
                     campaign_savepoint.rollback()
                 with conn.begin_nested() as archive_savepoint:

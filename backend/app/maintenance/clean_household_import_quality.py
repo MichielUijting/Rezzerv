@@ -330,7 +330,7 @@ def _purchase_day(value):
         return None
 
 
-def compare_source(raw, row, stored_lines, provider, *, original_ah_pdf=None):
+def compare_source(raw, row, stored_lines, provider, *, original_ah_pdf=None, discount_aliases=None):
     """Compare persisted facts to canonical replay of the retained source.
     This is not an independent proof of the retailer's complete history.
     """
@@ -346,7 +346,8 @@ def compare_source(raw, row, stored_lines, provider, *, original_ah_pdf=None):
         if envelope.provider!=provider:
             raise ValueError("provider mismatch")
         canonical=normalize_retailer_receipt(envelope,scan_id="quality-audit",
-                                            document_sha256=hashlib.sha256(raw).hexdigest(), original_ah_pdf=original_ah_pdf)
+                                            document_sha256=hashlib.sha256(raw).hexdigest(), original_ah_pdf=original_ah_pdf,
+                                            discount_aliases=discount_aliases)
         parsed=canonical_to_receipt_parse_result(canonical)
         active=[line for line in stored_lines if not line.get("is_deleted")]
         expected_products,expected_financial,expected_incomplete=_line_facts(parsed.lines, include_line_discount=True)
@@ -875,7 +876,14 @@ def snapshot(conn, *, household_id, stage, roots, previous=None):
                     state, observed = observe_original_pdf(path, root, json.loads(raw)["receipt"], str(row["sha256_hash"]))
                     if state == "verified_sha256":
                         pdf = observed
-                source_comparison = compare_source(raw,row,receipt_lines,provider,original_ah_pdf=pdf)
+                if provider == "ah" and pdf is not None:
+                    from app.services.receipt_discount_aliases import read_discount_aliases
+                    aliases = read_discount_aliases(conn, household_id=owner, provider="ah",
+                                                    exclude_receipt_id=rid)
+                else:
+                    aliases = None
+                source_comparison = compare_source(raw,row,receipt_lines,provider,original_ah_pdf=pdf,
+                                                   discount_aliases=aliases)
                 bucket["source_comparison_"+source_comparison["status"]] += 1
                 if source_comparison["status"] != "conditional_match":
                     issues.append("source_comparison_requires_review")

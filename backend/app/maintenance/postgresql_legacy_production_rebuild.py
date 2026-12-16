@@ -25,7 +25,7 @@ from app.alembic_head_authority import repository_head_revision
 
 HEAD_REVISION = repository_head_revision()
 BASELINE_REVISION = "20260827_01"
-EXPECTED_APPLICATION_TABLES = 121  # Includes migration-owned Catalogus consumable decisions.
+EXPECTED_APPLICATION_TABLES = 123  # Includes exclusion decisions and discount alias evidence.
 REQUIRED_HISTORY_TABLES = frozenset({
     "household_jumbo_import_runs",
     "personal_retailer_account_credentials",
@@ -35,6 +35,8 @@ REQUIRED_HISTORY_TABLES = frozenset({
     "household_receipt_history_cutovers",
     "household_historical_auto_stock_baselines",
     "household_historical_purchase_cadences",
+    "receipt_exclusion_rule_versions",
+    "receipt_discount_alias_evidence",
 })
 REQUIRED_CBS_TABLES = frozenset({
     "cbs_ecoicop_categories",

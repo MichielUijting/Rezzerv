@@ -392,3 +392,25 @@ bron, regel-ID, matches, voorraad en oorspronkelijke importobservatie blijven
 behouden. De bestaande Uitpakken-projectie neemt bewezen netto bedragen over.
 Onzeker bewijs en andere aanbieders blijven buiten deze herstelroute. De
 praktijkmeting van deze kandidaat en de bredere kortingsaudit blijven vereist.
+
+
+### Stap 5L — geprioriteerde kortingsnaamherkenning en bewijsregister
+
+TEST_LEVEL_PROVISIONAL: L. De binnen één originele AH-bon bewezen B/BB-kandidaten
+worden eerst op exacte genormaliseerde naam, dan op bewezen kortingsnaamvariant,
+daarna op deelnaam, aaneengesloten initialen met behouden woord, volledige
+betekenisdragende token en ten slotte aaneengesloten tekst beoordeeld.
+Wederzijds unieke hoogste relaties worden eerst toegekend; gelijke sterke
+kandidaten worden niet via volgorde of restverdeling beslist. Conflicterende
+numerieke varianten krijgen geen fuzzy match. Het nieuwe huishoud- en
+winkelgebonden bewijsregister leert uitsluitend van één gemarkeerde fysieke
+regel tegenover één kortingsregel van dezelfde categorie, met de bestaande
+volledige bron- en geldcontrole. Twee afzonderlijke externe bon-ID's en
+brondigests met dezelfde exacte winkelcode en bronnaam zijn vereist; elk
+conflict verhindert hergebruik. Geen zelflering uit fuzzy of onthouden matches.
+Geen nieuwe huishoud- of Catalogus-identiteit, geen cross-household inzage.
+De vorige rode minimale scannercheck wordt hersteld door de volledige
+autorisatieproef in de bestaande PostgreSQL-proef onder te brengen, zonder
+verzwakking van de test. De migratiecheck valideert beide nieuwe registers als
+uitbreiding, niet als wijziging aan de onveranderlijke baseline. Nog niet
+gevalideerd in praktijk; geen automatische merge of release.

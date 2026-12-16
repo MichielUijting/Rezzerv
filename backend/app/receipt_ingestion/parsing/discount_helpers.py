@@ -188,16 +188,100 @@ def _receipt_discount_name_key(value) -> str:
     return re.sub(r"[^a-z0-9]", "", _strip_accents(str(value or "")).lower())
 
 
-def _receipt_discount_names_related(product, discount) -> bool:
-    # Do not use the legacy nearest-line fallback for separated offer blocks.
+def receipt_discount_alias_label(value) -> str:
+    """Preserve meaningful punctuation and digits in durable evidence keys."""
+    return " ".join(str(value or "").casefold().split())
+
+
+def _receipt_discount_product_key(line):
+    sku = str(line.identifiers.retailer_sku or "").strip() if line.identifiers else ""
+    label = receipt_discount_alias_label(line.raw_text)
+    if not sku or len(sku) > 80 or not label or len(label) > 240:
+        return None
+    return sku, label
+
+
+def _receipt_discount_name_score(product, discount) -> int:
+    """Conservative receipt-local tiers; never a Catalogus identity decision."""
     a, b = _receipt_discount_name_key(product), _receipt_discount_name_key(discount)
+    if not a or not b:
+        return 0
+    if a == b:
+        return 100
+    # Incompatible numeric variants must not be made equal by a fuzzy score.
+    na, nb = re.findall(r"\d+", a), re.findall(r"\d+", b)
+    if na and nb and na != nb:
+        return 0
     if min(len(a), len(b)) >= 4 and (a in b or b in a):
-        return True
-    # Retailer offer descriptions can be compacted and truncated at both ends.
-    # Require six contiguous characters, plus the independent B/BB evidence
-    # and unique one-to-one assignment in the caller.
-    return SequenceMatcher(None, a, b, autojunk=False).find_longest_match(
-        0, len(a), 0, len(b)).size >= 6
+        return 75
+    # Common compact descriptions: e.g. HALF VOLLE MELK -> HV MELK.
+    tokens_a = re.findall(r"[a-z0-9]+", _strip_accents(product).lower())
+    tokens_b = re.findall(r"[a-z0-9]+", _strip_accents(discount).lower())
+    def initial_forms(tokens):
+        # Only consecutive words, retaining all other tokens and at least one
+        # substantial unabridged word. Do not equate arbitrary subsequences.
+        for start in range(len(tokens)):
+            for end in range(start + 2, min(len(tokens), start + 4) + 1):
+                rest = tokens[:start] + tokens[end:]
+                if (any(len(t) >= 4 and t.isalpha() for t in rest)
+                        and all(t.isalpha() for t in tokens[start:end])):
+                    yield "".join(tokens[:start] + ["".join(t[0] for t in tokens[start:end])] + tokens[end:])
+    if a in initial_forms(tokens_b) or b in initial_forms(tokens_a):
+        return 70
+    # Exact meaningful word contained in a compact promotion description.
+    # A shared brand alone is never sufficient when several products compete.
+    if (any(len(t) >= 5 and t.isalpha() and t in b for t in tokens_a)
+            or any(len(t) >= 5 and t.isalpha() and t in a for t in tokens_b)):
+        return 65
+    if SequenceMatcher(None, a, b, autojunk=False).find_longest_match(
+            0, len(a), 0, len(b)).size >= 6:
+        return 55
+    return 0
+
+
+def _rank_receipt_discount_targets(lines, targets, entries, kind, aliases):
+    """Mutual unique best; resolve stronger edges before weaker edges.
+
+    Equal scores never get an ordering-based tie break. An unmatched offer is
+    retained in the receipt remainder. No inference solely from leftover rows.
+    """
+    from collections import Counter
+    if len(targets) == 1 and len(entries) == 1:
+        return [(targets[0], 0, True)]
+    scores = {}
+    for offer_index, (label, amount) in enumerate(entries):
+        remembered = aliases.get((kind, receipt_discount_alias_label(label)))
+        for index in targets:
+            line = lines[index]
+            if line.line_total is None or amount > line.line_total:
+                continue
+            score = _receipt_discount_name_score(line.raw_text, label)
+            if remembered and _receipt_discount_product_key(line) == remembered:
+                score = max(score, 90)
+            if score:
+                scores[(index, offer_index)] = score
+    chosen = []
+    remaining_targets, remaining_offers = set(targets), set(range(len(entries)))
+    # Exact names dominate learned mappings, then compact containment,
+    # abbreviation, token and contiguous-text evidence. We require mutual
+    # uniqueness against all still-available competing edges at that tier.
+    for tier in (100, 90, 75, 70, 65, 55):
+        edges = [(i, j) for (i, j), score in scores.items()
+                 if score == tier and i in remaining_targets and j in remaining_offers]
+        by_target = Counter(i for i, _ in edges)
+        by_offer = Counter(j for _, j in edges)
+        # A tie at a stronger level is unresolved, not license to make a
+        # weaker assignment to either participant.
+        blocked_targets = {i for i, j in edges if by_target[i] > 1 or by_offer[j] > 1}
+        blocked_offers = {j for i, j in edges if by_target[i] > 1 or by_offer[j] > 1}
+        for i, j in edges:
+            if i not in blocked_targets and j not in blocked_offers:
+                chosen.append((i, j, False))
+                remaining_targets.remove(i)
+                remaining_offers.remove(j)
+        remaining_targets.difference_update(blocked_targets)
+        remaining_offers.difference_update(blocked_offers)
+    return chosen
 
 
 def _ah_discount_pdf_evidence(text, lines, *, grand_total, total_discount):
@@ -272,7 +356,8 @@ def _ah_discount_pdf_evidence(text, lines, *, grand_total, total_discount):
 
 
 def allocate_verified_ah_item_discounts(lines, detail_rows, *, decimal_value, original_pdf,
-                                       expected_sha256, grand_total, total_discount):
+                                       expected_sha256, grand_total, total_discount,
+                                       aliases=None, independent_evidence=None):
     """Allocate only individually proven discounts; retain unresolved remainder.
 
     The canonical AH source has already reconciled gross charges. PDF B/BB
@@ -320,22 +405,18 @@ def allocate_verified_ah_item_discounts(lines, detail_rows, *, decimal_value, or
         if (not entries or len(entries) != len(targets) or None in targets
                 or len(set(targets)) != len(targets)):
             continue
-        # A sole marked product and sole offer of that type provide independent
-        # structural evidence even for dissimilar abbreviated descriptions.
-        if len(targets) == 1:
-            candidates = [targets]
-        else:
-            candidates = [[i for i in targets
-                           if _receipt_discount_names_related(lines[i].raw_text, label)]
-                          for label, _ in entries]
-        claimed = Counter(i for group in candidates for i in group)
-        for group, (_, value) in zip(candidates, entries):
-            if len(group) != 1:
-                continue
-            index = group[0]
+        for index, offer_index, independent in _rank_receipt_discount_targets(
+                lines, targets, entries, kind, aliases or {}):
+            label, value = entries[offer_index]
             line = lines[index]
-            if (claimed[index] != 1 or index in allocated or line.line_total is None
+            if (index in allocated or line.line_total is None
                     or line.quantity is None or line.quantity <= 0 or value > line.line_total):
                 continue
             allocated[index] = -value
+            # Only one marked item + one offer is independent of name scoring.
+            # Never learn from a fuzzy or previously remembered association.
+            identity = _receipt_discount_product_key(line)
+            offer_key = receipt_discount_alias_label(label)
+            if independent and identity and independent_evidence is not None and len(offer_key) <= 240:
+                independent_evidence.append((kind, offer_key, *identity))
     return allocated

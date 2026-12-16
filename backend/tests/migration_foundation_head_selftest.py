@@ -45,6 +45,8 @@ _SQLITE_HEAD_EXTENSION_TABLES = {
     FRONTTEAM_MEMBERSHIP_TABLE,
     RETAILER_ACCOUNT_CREDENTIALS_TABLE,
     "retailer_ah_import_outcomes",  # Current migration-owned AH outcome schema.
+    "receipt_exclusion_rule_versions",
+    "receipt_discount_alias_evidence",
     HOUSEHOLD_PROFILE_TABLE,
     HOUSEHOLD_RESIDENT_TABLE,
     "household_lidl_import_windows",
@@ -1178,6 +1180,49 @@ def _assert_ah_import_outcome_schema(connection) -> None:
     print("AH_IMPORT_OUTCOME_SCHEMA_AUTHORITY_GREEN")
 
 
+
+def _assert_receipt_discount_register_schema(connection) -> None:
+    inspector = inspect(connection)
+    contracts = {
+        "receipt_exclusion_rule_versions": (
+            {"rule_id","version","provider","label","article_code","amount","reason",
+             "valid_from","valid_until","active","changed_by","changed_at"},
+            ("rule_id","version"),
+            {"ck_receipt_exclusion_version","ck_receipt_exclusion_provider",
+             "ck_receipt_exclusion_zero_amount","ck_receipt_exclusion_identity",
+             "ck_receipt_exclusion_audit","ck_receipt_exclusion_dates"}),
+        "receipt_discount_alias_evidence": (
+            {"household_id","provider","kind","offer_label","source_receipt_id",
+             "source_digest","external_receipt_id","article_code","article_label","observed_at"},
+            ("household_id","provider","kind","offer_label","source_receipt_id"),
+            {"ck_discount_evidence_regular_household","ck_discount_evidence_source",
+             "ck_discount_evidence_provenance","ck_discount_evidence_identity"}),
+    }
+    for table, (names, pk, checks) in contracts.items():
+        columns = {col["name"]:col for col in inspector.get_columns(table)}
+        assert set(columns) == names, table
+        assert tuple(inspector.get_pk_constraint(table)["constrained_columns"]) == pk, table
+        assert checks <= {row["name"] for row in inspector.get_check_constraints(table)}, table
+        nullable = {"valid_from","valid_until"} if table == "receipt_exclusion_rule_versions" else set()
+        assert {name for name, col in columns.items() if col["nullable"]} == nullable, table
+        if connection.dialect.name == "postgresql":
+            guard = connection.execute(text("""
+                SELECT pg_get_triggerdef(t.oid)
+                FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
+                JOIN pg_namespace n ON n.oid=c.relnamespace
+                WHERE n.nspname=current_schema() AND c.relname=:table
+                  AND t.tgname='inhuis_maintenance_write_gate' AND NOT t.tgisinternal
+            """), {"table":table}).scalar_one_or_none()
+            assert guard and all(word in guard.upper() for word in (
+                "BEFORE","INSERT","UPDATE","DELETE","TRUNCATE","FOR EACH STATEMENT",
+                "INHUIS_MAINTENANCE_WRITE_BARRIER")), table
+    fks = {(tuple(row["constrained_columns"]), row["referred_table"], tuple(row["referred_columns"]))
+           for row in inspector.get_foreign_keys("receipt_discount_alias_evidence")}
+    assert fks == {(("household_id",),"household_registry",("id",)),
+                   (("source_receipt_id",),"receipt_tables",("id",))}
+    print("RECEIPT_DISCOUNT_REGISTER_SCHEMA_AUTHORITY_GREEN")
+
+
 def main() -> None:
     foundation_test.HEAD_REVISION = HEAD_REVISION
     foundation_test.EXPECTED_POSTGRESQL_APPLICATION_TABLES = EXPECTED_POSTGRESQL_APPLICATION_TABLES
@@ -1211,6 +1256,7 @@ def main() -> None:
             _assert_catalog_consumable_decision_schema(connection)
             _assert_maintenance_schema(connection)
             _assert_ah_import_outcome_schema(connection)
+            _assert_receipt_discount_register_schema(connection)
     finally:
         engine.dispose()
 
