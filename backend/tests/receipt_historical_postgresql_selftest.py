@@ -745,6 +745,103 @@ def _prove_verified_ah_stamp_settlement(conn):
     print("PR745_AH_STAMP_SETTLEMENT_POSTGRESQL_GREEN")
 
 
+
+def _prove_verified_ah_item_discounts(conn):
+    """Prove scoped, financial-only allocation on real PostgreSQL rows."""
+    from decimal import Decimal
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    from app.integrations.retailer_receipts import RetailerReceiptEnvelope
+    from app.integrations.retailer_receipts.source_document_evidence import original_pdf_path
+    from app.receipt_ingestion.service_parts import text_extraction
+    from app.services.retailer_receipt_import_service import repair_verified_ah_item_discounts
+
+    home = _seed_household(conn)
+    provider, connection = _seed_provider_and_connection(conn, home)
+    day = date(2026, 1, 3)
+    rid, batch = _seed_receipt(conn, household_id=home, provider_id=provider,
+        connection_id=connection, store="Albert Heijn", purchase_date=day,
+        approved=False, with_line=True)
+    conn.execute(text("""
+        UPDATE receipt_sources rs SET source_path='ah'
+        FROM raw_receipts rr JOIN receipt_tables rt ON rt.raw_receipt_id=rr.id
+        WHERE rt.id=:rid AND rs.id=rr.source_id
+    """), {"rid":rid})
+    conn.execute(text("""
+        UPDATE receipt_tables SET total_amount=3.80,discount_total=-1.20,
+            parse_status='approved',line_count=2 WHERE id=:rid
+    """), {"rid":rid})
+    first = conn.execute(text("""
+        UPDATE receipt_table_lines SET raw_label='BISCUIT',normalized_label='BISCUIT',
+            quantity=1,unit=NULL,unit_price=3,line_total=3,external_article_code='100',
+            discount_amount=NULL,line_role='product',inventory_eligible=1
+        WHERE receipt_table_id=:rid RETURNING id
+    """), {"rid":rid}).scalar_one()
+    second = _id()
+    conn.execute(text("""
+        INSERT INTO receipt_table_lines (id,receipt_table_id,line_index,raw_label,normalized_label,
+            quantity,unit_price,line_total,external_article_code,article_match_status,
+            logical_line_key,line_role,inventory_eligible)
+        VALUES (:id,:rid,1,'GRILLWORST','GRILLWORST',1,2,2,'101','unmatched',:key,'product',1)
+    """), {"id":second,"rid":rid,"key":_id()})
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        path = root / "synthetic.json"
+        pdf = b"%PDF-1.4\nsynthetic item discount\n%%EOF"
+        envelope = RetailerReceiptEnvelope(provider="ah",external_receipt_id="ci-item-discount",
+            receipt={"totalAmount":"3.80","purchaseAt":str(day),"discountTotal":"1.20",
+                     "subtotalProducts":{"amount":"5.00"},
+                     "discounts":[{"name":"LU BISCUIT","amount":{"amount":"-0.70"}},
+                                  {"name":"AHGRILLWPL","amount":{"amount":"-0.50"}}],
+                     "_ah_pdf_sha256":hashlib.sha256(pdf).hexdigest(),
+                     "items":[{"name":"BISCUIT","articleNumber":"100","quantity":1,
+                               "unitPrice":"3.00","lineTotal":"3.00"},
+                              {"name":"GRILLWORST","articleNumber":"101","quantity":1,
+                               "unitPrice":"2.00","lineTotal":"2.00"}]})
+        raw = envelope.stable_json_bytes()
+        path.write_bytes(raw)
+        conn.execute(text("""
+            UPDATE raw_receipts SET storage_path=:path,sha256_hash=:digest
+            WHERE id=(SELECT raw_receipt_id FROM receipt_tables WHERE id=:rid)
+        """), {"path":str(path),"digest":hashlib.sha256(raw).hexdigest(),"rid":rid})
+        def repair(owner=home):
+            return repair_verified_ah_item_discounts(conn,root,household_id=owner,receipt_id=rid)
+        assert not repair(), "Missing original PDF must not allocate"
+        original_pdf_path(path).write_bytes(pdf)
+        pdf_text = ("AANTAL OMSCHRIJVING PRIJS BEDRAG\n"
+                    "1 BISCUIT 3,00 BB\n1 GRILLWORST 2,00 BB\n"
+                    "2 SUBTOTAAL 5,00\nBBOX LU BISCUIT -0,70\nBBOX AHGRILLWPL -0,50\n"
+                    "UW VOORDEEL 1,20\nSUBTOTAAL 3,80\nTOTAAL 3,80\nBETAALD MET:\nPINNEN 3,80")
+        with patch.object(text_extraction,"_extract_pdf_text",return_value=pdf_text):
+            assert not repair(), "Existing downstream batch must block repair"
+            # Remove only the synthetic unprocessed fixture batch.
+            conn.execute(text("DELETE FROM purchase_import_batches WHERE id=:id AND household_id=:home"),
+                         {"id":batch,"home":home})
+            assert not repair(_seed_household(conn))
+            conn.execute(text("UPDATE receipt_table_lines SET corrected_quantity=1 WHERE id=:id"),{"id":first})
+            assert not repair()
+            conn.execute(text("UPDATE receipt_table_lines SET corrected_quantity=NULL WHERE id=:id"),{"id":first})
+            conn.execute(text("UPDATE receipt_table_lines SET line_total=4 WHERE id=:id"),{"id":first})
+            assert not repair()
+            conn.execute(text("UPDATE receipt_table_lines SET line_total=3 WHERE id=:id"),{"id":first})
+            assert repair() == 2
+            assert not repair(), "Repair must be idempotent"
+        rows = conn.execute(text("""
+            SELECT id,line_total,discount_amount,inventory_eligible
+            FROM receipt_table_lines WHERE receipt_table_id=:rid ORDER BY line_index
+        """),{"rid":rid}).mappings().all()
+        assert [row["id"] for row in rows] == [first,second]
+        assert [row["line_total"] for row in rows] == [Decimal("3"),Decimal("2")]
+        assert [row["discount_amount"] for row in rows] == [Decimal("-0.70"),Decimal("-0.50")]
+        assert all(row["inventory_eligible"]==1 for row in rows)
+        header = conn.execute(text("SELECT total_amount,discount_total FROM receipt_tables WHERE id=:rid"),
+                              {"rid":rid}).mappings().one()
+        assert header["total_amount"]==Decimal("3.80") and header["discount_total"]==0
+        assert path.read_bytes()==raw and original_pdf_path(path).read_bytes()==pdf
+        assert conn.execute(text("SELECT COUNT(*) FROM inventory_events WHERE household_id=:home"),{"home":home}).scalar_one()==0
+    print("PR745_AH_ITEM_DISCOUNT_POSTGRESQL_GREEN")
+
+
 def _prove_pr745_exclusive_ah_redemption_import(conn):
     """Use the production import/duplicate/PDF path in the rollback-only fixture."""
     import base64
@@ -2322,6 +2419,7 @@ def main() -> None:
                     _prove_pr745_ah_campaign_source_repair(conn)
                     _prove_pr745_ah_campaign_source_repair(conn, label='MINI')
                     _prove_verified_ah_stamp_settlement(conn)
+                    _prove_verified_ah_item_discounts(conn)
                     _prove_pr745_exclusive_ah_redemption_import(conn)
                     campaign_savepoint.rollback()
                 with conn.begin_nested() as archive_savepoint:

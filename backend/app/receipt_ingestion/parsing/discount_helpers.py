@@ -181,3 +181,161 @@ def _is_validated_savings_action_line(line: dict[str, Any]) -> bool:
         producer_trace.get('function_name') == '_extract_savings_action_lines'
         and producer_trace.get('append_branch') == 'savings_action_line'
     )
+
+
+def _receipt_discount_name_key(value) -> str:
+    """A receipt-local comparison, never an article or Catalogus identity."""
+    return re.sub(r"[^a-z0-9]", "", _strip_accents(str(value or "")).lower())
+
+
+def _receipt_discount_names_related(product, discount) -> bool:
+    # Do not use the legacy nearest-line fallback for separated offer blocks.
+    a, b = _receipt_discount_name_key(product), _receipt_discount_name_key(discount)
+    if min(len(a), len(b)) >= 4 and (a in b or b in a):
+        return True
+    # Retailer offer descriptions can be compacted and truncated at both ends.
+    # Require six contiguous characters, plus the independent B/BB evidence
+    # and unique one-to-one assignment in the caller.
+    return SequenceMatcher(None, a, b, autojunk=False).find_longest_match(
+        0, len(a), 0, len(b)).size >= 6
+
+
+def _ah_discount_pdf_evidence(text, lines, *, grand_total, total_discount):
+    """Read only the explicit product-marker and offer sections of an AH PDF.
+
+    Return candidate sets per offer type. Unknown layout or conflicting
+    observations return no evidence; never infer a product from price alone.
+    """
+    from collections import Counter
+
+    rows = [" ".join(row.upper().split()) for row in text.splitlines() if row.strip()]
+    headers = [i for i, row in enumerate(rows) if row == "AANTAL OMSCHRIJVING PRIJS BEDRAG"]
+    if len(headers) != 1:
+        return None
+    start = headers[0] + 1
+    money = r"\d{1,6}[,.]\d{2}"
+    subtotal = re.compile(r"(?:\d+\s+)?SUBTOTAAL\s+" + money)
+    boundaries = [i for i in range(start, len(rows)) if subtotal.fullmatch(rows[i])]
+    if not boundaries:
+        return None
+    end = boundaries[0]
+    savings = [i for i in range(end + 1, len(rows))
+               if re.fullmatch(r"(?:UW|JOUW) VOORDEEL\s+" + money, rows[i])]
+    if not savings:
+        return None
+    savings_index = savings[0]
+    total_matches = [re.fullmatch(r"TOTAAL\s+(" + money + r")", row)
+                     for row in rows[savings_index+1:]]
+    totals = [m for m in total_matches if m]
+    def amount(value):
+        return Decimal(value.replace(",", "."))
+    if len(totals) != 1 or amount(totals[0].group(1)) != grand_total:
+        return None
+    if amount(rows[savings_index].split()[-1]) != total_discount:
+        return None
+    marker_rows = {"BONUS": [], "BBOX": []}
+    marked = re.compile(r"(?P<count>\d{1,4})\s+(?P<label>.+?)\s+"
+                        r"(?:(?P<unit>" + money + r")\s+)?(?P<gross>" + money + r")\s+(?P<marker>BB|B)")
+    for row in rows[start:end]:
+        if not re.search(r"\s(?:B|BB)$", row):
+            continue
+        match = marked.fullmatch(row)
+        if not match:
+            return None
+        count, gross = Decimal(match["count"]), amount(match["gross"])
+        if count <= 0 or gross <= 0 or (match["unit"] and amount(match["unit"]) * count != gross):
+            return None
+        key = _receipt_discount_name_key(match["label"])
+        candidates = [i for i, line in enumerate(lines) if line.line_type == "product"
+                      and _receipt_discount_name_key(line.raw_text) == key
+                      and line.quantity == count and line.line_total == gross]
+        kind = "BBOX" if match["marker"] == "BB" else "BONUS"
+        marker_rows[kind].append(candidates[0] if len(candidates) == 1 else None)
+
+    offers = {"BONUS": [], "BBOX": []}
+    all_offers = Counter()
+    offer_re = re.compile(r"(?P<kind>BBOX|BONUS|KRAS)\s+(?P<label>.+?)\s+-(?P<amount>" + money + r")")
+    for row in rows[end+1:savings_index]:
+        match = offer_re.fullmatch(row)
+        if not match:
+            # Unknown offer layout is not evidence for a one-to-one mapping.
+            return None
+        label, value = match["label"], amount(match["amount"])
+        if not _receipt_discount_name_key(label) or value <= 0:
+            return None
+        all_offers[(_receipt_discount_name_key(label), value)] += 1
+        if match["kind"] in offers:
+            offers[match["kind"]].append((label, value))
+    if sum((value * count for (_, value), count in all_offers.items()), Decimal(0)) != total_discount:
+        return None
+    return marker_rows, offers, all_offers
+
+
+def allocate_verified_ah_item_discounts(lines, detail_rows, *, decimal_value, original_pdf,
+                                       expected_sha256, grand_total, total_discount):
+    """Allocate only individually proven discounts; retain unresolved remainder.
+
+    The canonical AH source has already reconciled gross charges. PDF B/BB
+    markers are used only when the original document is bound to the source
+    digest, the offer multiset agrees with the structured API and the visible
+    receipt and savings totals agree. No product identities or prices are
+    fabricated. The result uses signed discounts against gross line totals.
+    """
+    import hashlib
+    from collections import Counter
+    from app.integrations.retailer_receipts.source_document_evidence import MAX_SOURCE_DOCUMENT_BYTES
+    from app.receipt_ingestion.service_parts.text_extraction import _extract_pdf_text
+
+    if (not isinstance(detail_rows, list) or not detail_rows or len(detail_rows) > 2000
+            or not original_pdf or len(original_pdf) > MAX_SOURCE_DOCUMENT_BYTES
+            or not original_pdf.startswith(b"%PDF-") or not original_pdf.rstrip().endswith(b"%%EOF")
+            or hashlib.sha256(original_pdf).hexdigest() != expected_sha256
+            or any(line.discount_amount not in (None, Decimal(0)) for line in lines)
+            or any(line.line_type == "discount" for line in lines)):
+        return {}
+    detail = Counter()
+    for row in detail_rows:
+        if not isinstance(row, dict):
+            return {}
+        label = _receipt_discount_name_key(row.get("name"))
+        value = decimal_value(row.get("amount"))
+        if not label or value is None or value >= 0:
+            return {}
+        detail[(label, -value)] += 1
+    if sum((value * count for (_, value), count in detail.items()), Decimal(0)) != total_discount:
+        return {}
+    try:
+        evidence = _ah_discount_pdf_evidence(_extract_pdf_text(original_pdf), lines,
+                                            grand_total=grand_total, total_discount=total_discount)
+    except (ValueError, TypeError, ArithmeticError, OSError):
+        return {}
+    if evidence is None:
+        return {}
+    markers, offers, pdf_detail = evidence
+    if pdf_detail != detail:
+        return {}
+    allocated = {}
+    for kind in ("BBOX", "BONUS"):
+        targets, entries = markers[kind], offers[kind]
+        if (not entries or len(entries) != len(targets) or None in targets
+                or len(set(targets)) != len(targets)):
+            continue
+        # A sole marked product and sole offer of that type provide independent
+        # structural evidence even for dissimilar abbreviated descriptions.
+        if len(targets) == 1:
+            candidates = [targets]
+        else:
+            candidates = [[i for i in targets
+                           if _receipt_discount_names_related(lines[i].raw_text, label)]
+                          for label, _ in entries]
+        claimed = Counter(i for group in candidates for i in group)
+        for group, (_, value) in zip(candidates, entries):
+            if len(group) != 1:
+                continue
+            index = group[0]
+            line = lines[index]
+            if (claimed[index] != 1 or index in allocated or line.line_total is None
+                    or line.quantity is None or line.quantity <= 0 or value > line.line_total):
+                continue
+            allocated[index] = -value
+    return allocated

@@ -1058,7 +1058,12 @@ def refresh_automatic_historical_stock(conn, *, household_id: str, attempt_evide
     # Limit candidates to the existing nonphysical AH return-payment row.
     from pathlib import Path
     import os
-    from app.services.retailer_receipt_import_service import repair_verified_ah_stamp_settlement
+    from app.services.retailer_receipt_import_service import (
+        repair_verified_ah_stamp_settlement, repair_verified_ah_item_discounts_for_household,
+    )
+    root = Path(os.getenv("RETAILER_RECEIPT_STORAGE_ROOT", "/app/data/retailer-receipts/raw"))
+    repaired_item_discounts = repair_verified_ah_item_discounts_for_household(
+        conn, root, household_id=owner)
     settlement_candidates = conn.execute(text("""
         SELECT DISTINCT rt.id FROM receipt_tables rt
         JOIN receipt_table_lines rtl ON rtl.receipt_table_id=rt.id
@@ -1069,7 +1074,6 @@ def refresh_automatic_historical_stock(conn, *, household_id: str, attempt_evide
     """), {"owner": owner}).scalars().all()
     repaired_settlements = 0
     if len(settlement_candidates) <= 100:
-        root = Path(os.getenv("RETAILER_RECEIPT_STORAGE_ROOT", "/app/data/retailer-receipts/raw"))
         for receipt_id in settlement_candidates:
             repaired_settlements += int(repair_verified_ah_stamp_settlement(
                 conn, root, household_id=owner, receipt_id=receipt_id))
@@ -1209,6 +1213,7 @@ def refresh_automatic_historical_stock(conn, *, household_id: str, attempt_evide
         "canonical_repair": recovered,
         "repaired_ah_campaign_lines": repaired_campaign_lines,
         "repaired_ah_stamp_settlements": repaired_settlements,
+        "repaired_ah_item_discounts": repaired_item_discounts,
         "repair_evidence": calculated.get("repair_evidence", {}),
         "older_history_article_coverage": calculated.get("older_history_article_coverage", {}),
         # "applied" describes this writer pass, not complete purchase coverage.

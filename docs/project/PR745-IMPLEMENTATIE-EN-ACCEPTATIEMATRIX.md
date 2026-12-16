@@ -375,3 +375,20 @@ TEST_LEVEL_PROVISIONAL: L. De praktijkdiagnose toont vier verschillende labels b
 ### Stap 2 — bronbevestigd historisch campagneherstel
 
 TEST_LEVEL_PROVISIONAL: L. Zes bonregels voor bekende gratis campagnenamen hebben alleen automatische beginvoorraad. MINI blijft onbewezen. Bestaande historische writer herclassificeert uitsluitend hash-gecontroleerde oorspronkelijke nulcode-campagneregels met overeenkomende volledige campagne-naam/hoeveelheid-multiset. Gebruikerscorrecties, goedkeuring, Catalogusclaim, actuele voorraadmutaties of Uitpakken-referenties blokkeren deze route. Dezelfde replay trekt alleen de eigen intacte baseline in. Bronbestand, geldbedrag, oorspronkelijke code en huishoudartikelrecord blijven bewaard; afzonderlijke veilige archivering nog niet geïmplementeerd. PostgreSQL-proef controleert bronbehoud, afgeleide rol, baseline, behoud normale voorraad, ongewijzigd gedrag bij hashconflict/gebruikersvalidatie en herhaling. Geen lokale gebruikersdata of identifiers in Git.
+
+
+### Stap 5L — artikelkorting met onafhankelijk bonbewijs
+
+TEST_LEVEL_PROVISIONAL: L. Voor gescheiden AH-kortingsblokken mogen uitsluitend
+hash-gebonden oorspronkelijke PDF-observaties (B/BB-markering, exact productbedrag
+en aantal, unieke regelkandidaat, overeenstemmende kortingsdetails en totaal) een
+brutoregelkorting opleveren. Een afzonderlijke boncorrectie bevat alleen het
+niet-toegewezen restant. Afgekorte namen dienen uitsluitend voor koppeling binnen
+dezelfde bon, nooit als product- of huishoudartikelidentiteit. Geen nabijheids-
+fallback, dubbel aftrekken of prijsverdeling bij ambigue bundels. De bestaande
+normalizer en historische replay worden hergebruikt. Historisch herstel wijzigt
+uitsluitend bewezen kortingsvelden van ongecontroleerde, niet verwerkte bonnen;
+bron, regel-ID, matches, voorraad en oorspronkelijke importobservatie blijven
+behouden. De bestaande Uitpakken-projectie neemt bewezen netto bedragen over.
+Onzeker bewijs en andere aanbieders blijven buiten deze herstelroute. De
+praktijkmeting van deze kandidaat en de bredere kortingsaudit blijven vereist.

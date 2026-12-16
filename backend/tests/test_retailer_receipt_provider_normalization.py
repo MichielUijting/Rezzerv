@@ -859,3 +859,45 @@ def test_exclusion_register_role_boundary(monkeypatch, superuser, context, house
         with pytest.raises(HTTPException) as exc:
             routes._require_superuser()
         assert exc.value.status_code == 403
+
+
+@pytest.mark.parametrize("offer_lines,expected,header", [
+    ("BBOX LU BISCUIT -0,70\nBBOX AHGRILLWPL -0,50", [Decimal("-0.70"), Decimal("-0.50"), None], Decimal("0")),
+    ("BBOX LU BISCUIT -0,70\nBBOX UNRELATED -0,50", [Decimal("-0.70"), None, None], Decimal("-0.50")),
+])
+def test_ah_verified_offer_markers_allocate_only_unique_lines(monkeypatch, offer_lines, expected, header):
+    import hashlib
+    from app.receipt_ingestion.service_parts import text_extraction
+    from app.receipt_ingestion.service_parts.receipt_result_helpers import _receipt_result_total_diff
+
+    pdf = b"%PDF-1.7\nsynthetic evidence\n%%EOF"
+    monkeypatch.setattr(text_extraction, "_extract_pdf_text", lambda _: (
+        "AANTAL OMSCHRIJVING PRIJS BEDRAG\n"
+        "1 BISCUIT 3,00 BB\n1 GRILLWORST 2,00 BB\n1 PASTA 1,00\n"
+        "3 SUBTOTAAL 6,00\n" + offer_lines + "\n"
+        "UW VOORDEEL 1,20\nWaarvan\nBONUS BOX PREMIUM 1,20\n"
+        "SUBTOTAAL 4,80\nTOTAAL 4,80\nBETAALD MET:\nPINNEN 4,80\n"
+    ))
+    detail = [{"name": row.split(" ", 1)[1].rsplit(" ", 1)[0],
+               "amount": {"amount": row.rsplit(" ", 1)[1].replace(",", ".")}}
+              for row in offer_lines.splitlines()]
+    envelope = RetailerReceiptEnvelope(provider="ah", external_receipt_id="synthetic-bbox",
+        receipt={"dateTime": "2026-03-01T10:00:00", "totalAmount": "4.80",
+                 "subtotalProducts": {"amount": "6.00"}, "discountTotal": "1.20",
+                 "discounts": detail, "_ah_pdf_sha256": hashlib.sha256(pdf).hexdigest(),
+                 "products": [{"name": name, "quantity": 1, "lineTotal": gross,
+                               "articleNumber": str(i+100)} for i,(name,gross) in
+                              enumerate([("BISCUIT","3.00"),("GRILLWORST","2.00"),("PASTA","1.00")])]})
+    result = normalize_retailer_receipt(envelope, scan_id="test", document_sha256="a"*64, original_ah_pdf=pdf)
+    assert not result.quality.requires_review
+    assert [line.discount_amount for line in result.receipt.lines] == expected
+    assert result.receipt.totals.discount_total == header
+    parsed = canonical_to_receipt_parse_result(result)
+    assert _receipt_result_total_diff(parsed) == 0
+    assert parsed.discount_total == header
+    assert [line.line_total for line in result.receipt.lines] == [Decimal("3"), Decimal("2"), Decimal("1")]
+    # Without the original bytes, or on digest mismatch, retain the boncorrectie.
+    for source in (None, pdf + b" "):
+        unverified = normalize_retailer_receipt(envelope, scan_id="test", document_sha256="a"*64, original_ah_pdf=source)
+        assert all(line.discount_amount is None for line in unverified.receipt.lines)
+        assert abs(unverified.receipt.totals.discount_total) == Decimal("1.20")

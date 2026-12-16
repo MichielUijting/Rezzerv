@@ -797,6 +797,21 @@ def snapshot(conn, *, household_id, stage, roots, previous=None):
                 issues.append("stored_line_count_difference")
             active = [line for line in receipt_lines if not line["is_deleted"]]
             bucket["active_lines"] += len(active)
+            # Observations, not a second financial or article authority.
+            # A positive Lidl summary can duplicate already-net line metadata.
+            # Negative separate financial rows are not necessarily discounts.
+            from decimal import Decimal
+            header_discount = Decimal(str(row["discount_total"] or 0))
+            item_discounts = [Decimal(str(line["discount_amount"] or 0))
+                              for line in active if line["line_role"] == "product"]
+            has_item_discount = any(item_discounts)
+            bucket["receipts_with_header_discount"] += int(bool(header_discount))
+            bucket["receipts_with_item_discount"] += int(has_item_discount)
+            bucket["receipts_with_header_without_item_discount"] += int(bool(header_discount) and not has_item_discount)
+            bucket["product_lines_with_item_discount"] += sum(bool(value) for value in item_discounts)
+            bucket["negative_separate_financial_lines"] += sum(
+                line["line_role"] == "financial" and Decimal(str(line["line_total"] or 0)) < 0
+                for line in active)
             for line in active:
                 if line["line_role"] == "product" and line["inventory_eligible"]:
                     bucket["physical_lines"] += 1

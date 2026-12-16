@@ -130,6 +130,8 @@ def _receipt_result_net_sum(parse_result: ReceiptParseResult) -> Decimal:
                        if isinstance(line, dict) and line.get("line_type") in AH_TOTAL_COMPONENT_LINE_TYPES),
                       Decimal("0.00"))
         gross_net = charges - abs(_result_decimal(parse_result.discount_total))
+        if (parse_result.parser_diagnostics or {}).get("ah_item_discounts_allocated") is True:
+            gross_net += _receipt_result_line_discount_sum(parse_result.lines)
         # Already-net amounts are an alternative ONLY if the canonical source
         # validation admitted them. Do not repair a disputed total by inference.
         if ((parse_result.parser_diagnostics or {}).get("ah_financial_review") is False

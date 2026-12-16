@@ -747,6 +747,177 @@ def repair_verified_ah_stamp_settlement(conn, root, *, household_id, receipt_id)
     return True
 
 
+
+def repair_verified_ah_item_discounts(conn, root, *, household_id, receipt_id):
+    """Update financial observations only, never reparse or replace line IDs.
+
+    Source bytes, line order/identity/amounts, user corrections and downstream
+    processing must all be checked in the caller's existing transaction.
+    """
+    from decimal import Decimal
+    from app.integrations.retailer_receipts import normalize_retailer_receipt
+    from app.integrations.receipt_scanners.normalizer import canonical_to_receipt_parse_result
+    from app.receipt_ingestion.receipt_line_semantics import derive_receipt_line_semantics
+    from app.receipt_ingestion.service_parts.receipt_result_helpers import determine_final_parse_status
+    from app.services.receipt_exclusion_register import read_receipt_exclusions
+
+    if not household_id or str(household_id) == "0":
+        return 0
+    row = conn.execute(text("""
+        SELECT rt.id,rt.total_amount,rt.discount_total,rt.purchase_at,rt.line_count,
+               rr.storage_path,rr.sha256_hash
+        FROM receipt_tables rt
+        JOIN raw_receipts rr ON rr.id=rt.raw_receipt_id AND rr.household_id=rt.household_id
+        JOIN receipt_sources rs ON rs.id=rr.source_id AND rs.household_id=rt.household_id
+        WHERE rt.id=:receipt AND rt.household_id=:owner
+          AND rs.type='retailer_api' AND rs.source_path='ah'
+          AND rt.deleted_at IS NULL AND rr.deleted_at IS NULL
+          AND rr.duplicate_of_raw_receipt_id IS NULL
+          AND COALESCE(rt.workflow_state,'active')='active'
+          AND rt.parse_status='approved' AND rt.approved_at IS NULL
+          AND rt.reviewed_at IS NULL AND NOT COALESCE(rt.totals_overridden,FALSE)
+          AND rt.discount_total<0
+          AND NOT EXISTS (
+              SELECT 1 FROM purchase_import_batches b
+              WHERE b.household_id=:owner AND b.source_type='receipt'
+                AND b.source_reference=:source_reference)
+        FOR UPDATE OF rt,rr
+    """), {"receipt": receipt_id, "owner": household_id,
+           "source_reference": f"receipt:{receipt_id}"}).mappings().first()
+    if not row:
+        return 0
+
+    def number(value):
+        return None if value is None else Decimal(str(value))
+
+    try:
+        path = Path(str(row["storage_path"]))
+        raw = read_bounded(path, root)
+        digest = hashlib.sha256(raw).hexdigest()
+        if digest != row["sha256_hash"]:
+            return 0
+        envelope = RetailerReceiptEnvelope.model_validate_json(raw)
+        if envelope.provider != "ah" or not envelope.receipt.get("discounts"):
+            return 0
+        state, pdf = observe_original_pdf(path, root, envelope.receipt, digest)
+        if state != "verified_sha256":
+            return 0
+        rules = read_receipt_exclusions(conn)
+        options = dict(scan_id="ah-item-discount-repair", document_sha256=digest, exclusion_rules=rules)
+        before = canonical_to_receipt_parse_result(normalize_retailer_receipt(envelope, **options))
+        after = canonical_to_receipt_parse_result(normalize_retailer_receipt(envelope, original_ah_pdf=pdf, **options))
+        if (determine_final_parse_status(before) != "approved"
+                or determine_final_parse_status(after) != "approved"
+                or not (after.parser_diagnostics or {}).get("ah_item_discounts_allocated")
+                or len(before.lines) != len(after.lines)
+                or number(row["total_amount"]) != number(before.total_amount)
+                or number(row["discount_total"]) != number(before.discount_total)
+                or not before.purchase_at or not row["purchase_at"]
+                or str(row["purchase_at"])[:10] != str(before.purchase_at)[:10]):
+            return 0
+
+        stored = conn.execute(text("""
+            SELECT rtl.id,rtl.line_index,rtl.raw_label,rtl.normalized_label,
+                   rtl.quantity,rtl.unit,rtl.unit_price,rtl.line_total,rtl.discount_amount,
+                   rtl.barcode,rtl.external_article_code,rtl.line_role,rtl.inventory_eligible,
+                   rtl.is_deleted,rtl.is_validated,rtl.corrected_raw_label,
+                   rtl.corrected_quantity,rtl.corrected_unit,rtl.corrected_unit_price,
+                   rtl.corrected_line_total,
+                   EXISTS (SELECT 1 FROM inventory_events e
+                           WHERE e.household_id=:owner AND
+                             (e.source_line_id=rtl.id OR e.source_reference=:source_reference)) AS has_event
+            FROM receipt_table_lines rtl WHERE rtl.receipt_table_id=:receipt
+            ORDER BY rtl.line_index,rtl.id LIMIT 2001 FOR UPDATE OF rtl
+        """), {"receipt": receipt_id, "owner": household_id,
+               "source_reference": f"receipt:{receipt_id}"}).mappings().all()
+        if (not stored or len(stored) > 2000 or len(stored) != row["line_count"]
+                or len(stored) != len(before.lines)
+                or len({line["line_index"] for line in stored}) != len(stored)
+                or any(line["is_deleted"] or line["is_validated"] or line["has_event"] or any(
+                    line[field] is not None for field in ("corrected_raw_label","corrected_quantity",
+                    "corrected_unit","corrected_unit_price","corrected_line_total")) for line in stored)):
+            return 0
+
+        def facts(line, *, persisted=False):
+            line = dict(line)
+            role = derive_receipt_line_semantics(line)
+            sku = line.get("external_article_code" if persisted else "retailer_sku")
+            # Already repaired nonphysical zero-code campaign rows retain
+            # their historical original code; it is not an article identity.
+            if role["line_role"] == "metadata" and str(sku or "").strip().strip("0") == "":
+                sku = None
+            return (line["raw_label"], line.get("normalized_label"),
+                    *(number(line.get(key)) for key in ("quantity","unit_price","line_total")),
+                    line.get("unit"), line.get("barcode"), sku,
+                    role["line_role"], bool(role["inventory_eligible"]))
+
+        changes = []
+        for current, original, proposed in zip(stored, before.lines, after.lines):
+            if (facts(current, persisted=True) != facts(original)
+                    or facts(original) != facts(proposed)
+                    or number(current["discount_amount"]) != number(original.get("discount_amount"))):
+                return 0
+            discount = number(proposed.get("discount_amount"))
+            if discount != number(original.get("discount_amount")):
+                if discount is None or discount >= 0 or current["line_role"] != "product":
+                    return 0
+                changes.append((current["id"], discount))
+        if not changes or (number(before.discount_total) !=
+                           number(after.discount_total) + sum((d for _, d in changes), Decimal(0))):
+            return 0
+    except (ValueError, TypeError, KeyError, OSError, ArithmeticError, AttributeError):
+        return 0
+
+    for line_id, discount in changes:
+        changed = conn.execute(text("""
+            UPDATE receipt_table_lines SET discount_amount=:discount, updated_at=CURRENT_TIMESTAMP
+            WHERE id=:line AND receipt_table_id=:receipt
+              AND COALESCE(discount_amount,0)=0
+              AND NOT COALESCE(is_validated,FALSE) AND NOT COALESCE(is_deleted,FALSE)
+        """), {"line": line_id, "receipt": receipt_id, "discount": discount})
+        if changed.rowcount != 1:
+            raise ValueError("AH-kortingsregel gewijzigd tijdens veilig herstel")
+    changed = conn.execute(text("""
+        UPDATE receipt_tables SET discount_total=:remainder,updated_at=CURRENT_TIMESTAMP
+        WHERE id=:receipt AND household_id=:owner AND discount_total=:previous
+          AND approved_at IS NULL AND reviewed_at IS NULL
+          AND NOT COALESCE(totals_overridden,FALSE)
+    """), {"remainder": number(after.discount_total), "previous": number(before.discount_total),
+           "receipt": receipt_id, "owner": household_id})
+    if changed.rowcount != 1:
+        raise ValueError("AH-bon gewijzigd tijdens veilig kortingsherstel")
+    return len(changes)
+
+
+def repair_verified_ah_item_discounts_for_household(conn, root, *, household_id):
+    """Bounded household replay, using exactly the same per-receipt repair."""
+    rows = conn.execute(text("""
+        SELECT rt.id FROM receipt_tables rt
+        JOIN raw_receipts rr ON rr.id=rt.raw_receipt_id AND rr.household_id=rt.household_id
+        JOIN receipt_sources rs ON rs.id=rr.source_id AND rs.household_id=rt.household_id
+        WHERE rt.household_id=:owner AND rs.type='retailer_api' AND rs.source_path='ah'
+          AND rt.discount_total<0 AND rt.parse_status='approved'
+          AND rt.approved_at IS NULL AND rt.reviewed_at IS NULL
+          AND rt.deleted_at IS NULL AND rr.deleted_at IS NULL
+          AND COALESCE(rt.workflow_state,'active')='active'
+          AND NOT COALESCE(rt.totals_overridden,FALSE)
+          AND NOT EXISTS (SELECT 1 FROM purchase_import_batches b
+                          WHERE b.household_id=:owner AND b.source_type='receipt'
+                            AND b.source_reference='receipt:' || rt.id)
+          AND NOT EXISTS (SELECT 1 FROM receipt_table_lines l
+                          WHERE l.receipt_table_id=rt.id AND
+                            (COALESCE(l.discount_amount,0)<>0 OR COALESCE(l.is_validated,FALSE)
+                             OR COALESCE(l.is_deleted,FALSE) OR l.corrected_raw_label IS NOT NULL
+                             OR l.corrected_quantity IS NOT NULL OR l.corrected_unit IS NOT NULL
+                             OR l.corrected_unit_price IS NOT NULL OR l.corrected_line_total IS NOT NULL))
+        ORDER BY rt.id LIMIT 5001
+    """), {"owner": household_id}).scalars().all()
+    if len(rows) > 5000:
+        return 0
+    return sum(repair_verified_ah_item_discounts(conn, root, household_id=household_id,
+                                                  receipt_id=receipt_id) for receipt_id in rows)
+
+
 def _import_retailer_receipt_locked(engine, receipt_storage_root, *, household_id,
                                     sanitized_envelope, snapshot_bytes):
     is_ah = sanitized_envelope.provider == "ah"
@@ -816,6 +987,13 @@ def _import_retailer_receipt_locked(engine, receipt_storage_root, *, household_i
                 household_id=household_id, receipt_id=result["receipt_table_id"])
         if repaired:
             result = {**result, "parse_status": "approved", "ah_stamp_settlement_verified": True}
+    if (is_ah and pdf_status == "stored" and result.get("receipt_table_id")
+            and result.get("parse_status") == "approved" and sanitized_envelope.receipt.get("discounts")):
+        with engine.begin() as conn:
+            allocated = repair_verified_ah_item_discounts(conn, receipt_storage_root,
+                household_id=household_id, receipt_id=result["receipt_table_id"])
+        if allocated:
+            result = {**result, "ah_item_discounts_allocated": allocated}
     return {
         **result,
         "provider": sanitized_envelope.provider,

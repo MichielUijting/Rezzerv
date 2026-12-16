@@ -74,3 +74,36 @@ def _discount_or_free_total_zero_case(
         parse_decimal=parse_decimal,
     )
     return bool(lines) and gross_sum >= Decimal('0.00') and abs(net_sum) <= Decimal('0.05')
+
+
+def receipt_paid_line_amounts(lines, *, total_amount, receipt_discount):
+    """Existing gross + signed discount contract, not an identity decision.
+
+    Return only proven net physical amounts for the purchase projection.
+    Positive discount metadata (e.g. already-net Lidl) is never subtracted.
+    If the receipt does not close exactly, retain the original line amounts.
+    """
+    def number(value):
+        if value is None:
+            return None
+        parsed = Decimal(str(value))
+        if not parsed.is_finite():
+            raise ValueError("Nonfinite amount")
+        return parsed
+    try:
+        total = number(total_amount)
+        if total is None:
+            return {}
+        rows = [dict(line) for line in lines]
+        gross = [number(line.get("line_total")) for line in rows]
+        discounts = [number(line.get("discount_amount")) or Decimal(0) for line in rows]
+        if (any(v is None for v in gross) or any(v > 0 for v in discounts)
+                or sum(gross, Decimal(0)) + sum(discounts, Decimal(0))
+                   + (number(receipt_discount) or Decimal(0)) != total):
+            return {}
+        return {str(line["id"]): amount + discount
+                for line, amount, discount in zip(rows, gross, discounts)
+                if line.get("line_role") == "product" and line.get("inventory_eligible")
+                and discount < 0 and amount + discount >= 0}
+    except (ValueError, TypeError, ArithmeticError, KeyError):
+        return {}

@@ -9467,6 +9467,11 @@ def sync_unpack_batch_lines_for_receipt(conn, batch_id: str, receipt, *, refresh
         {'receipt_table_id': receipt_table_id},
     ).mappings().all()
 
+    from app.receipt_ingestion.parsing.financial_helpers import receipt_paid_line_amounts
+    paid_line_amounts = receipt_paid_line_amounts(
+        line_rows, total_amount=(receipt or {}).get('total_amount'),
+        receipt_discount=(receipt or {}).get('discount_total'))
+
     source_refs = {
         f"receipt-line:{line.get('id')}"
         for line in line_rows
@@ -9551,7 +9556,10 @@ def sync_unpack_batch_lines_for_receipt(conn, batch_id: str, receipt, *, refresh
         if not math.isfinite(quantity_value):
             quantity_value = 0
         try:
-            line_price_value = float(line.get('line_total')) if line.get('line_total') is not None else None
+            # Use net paid amounts only when the complete signed receipt
+            # representation reconciles. Already-net Lidl amounts are unchanged.
+            paid = paid_line_amounts.get(str(line.get('id')))
+            line_price_value = float(paid if paid is not None else line.get('line_total')) if line.get('line_total') is not None else None
         except Exception:
             line_price_value = None
 

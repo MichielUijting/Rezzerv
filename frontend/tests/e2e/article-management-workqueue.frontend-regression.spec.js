@@ -207,8 +207,11 @@ for (const width of [390, 1280]) {
     await expect(page.getByTestId('receipt-exclusion-table')).toContainText('€ 0,00')
     await expect(exclusions).toHaveAttribute('aria-pressed', 'true')
     await expect(page.getByRole('button', { name: 'Toevoegen', exact: true })).toBeEnabled()
-    expect(requests.filter(req => req.path === '/api/catalog/receipt-exclusions').map(req => req.method))
-      .toEqual(['GET'])
+    const exclusionReads = requests.filter(req => req.path === '/api/catalog/receipt-exclusions')
+    // React development remount may repeat an idempotent GET. Assert the
+    // permission and read-only contract, not the incidental number of reads.
+    expect(exclusionReads.length).toBeGreaterThan(0)
+    expect(exclusionReads.every(req => req.method === 'GET')).toBe(true)
     await overview.click()
     await expect(page.getByTestId('article-relationship-overview')).toBeVisible()
     await expect(overview).toHaveAttribute('aria-pressed', 'true')

@@ -863,6 +863,25 @@ def normalize_retailer_receipt(
                 "message": "Artikelregels, kortingen en AH-bontotaal sluiten niet op elkaar aan.",
             })
 
+        # Allocate against gross charges only. Existing net-price and payment
+        # conventions are intentionally not reinterpreted here. The original
+        # API detail list and verified PDF are independent evidence.
+        if (not warnings and not pdf_fallback and gross_matches and applied_discount > 0
+                and product_total - applied_discount == grand_total
+                and all(line.line_type in AH_TOTAL_COMPONENT_LINE_TYPES
+                        or line.line_total in (None, Decimal(0)) for line in lines)):
+            from app.receipt_ingestion.parsing.discount_helpers import allocate_verified_ah_item_discounts
+            allocated = allocate_verified_ah_item_discounts(
+                lines, detail_rows, decimal_value=_decimal, original_pdf=original_ah_pdf,
+                expected_sha256=payload.get("_ah_pdf_sha256"), grand_total=grand_total,
+                total_discount=applied_discount)
+            if allocated:
+                lines = [line.model_copy(update={"discount_amount": allocated[i]})
+                         if i in allocated else line for i, line in enumerate(lines)]
+                # Persist only the unallocated remainder at receipt level.
+                # Zero is explicit, never None (which would restore an old header).
+                discount_total = -applied_discount - sum(allocated.values(), Decimal(0))
+
     # The settlement is a payment, never an additional purchase or stamp
     # acquisition. Do not admit it when any other source warning survives.
     if stamp_redemption is not None and not warnings:

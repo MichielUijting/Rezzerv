@@ -90,6 +90,18 @@ def canonical_to_receipt_parse_result(value: CanonicalReceiptV1) -> ReceiptParse
     if value.provider is not None and value.provider.code == "retailer-ah":
         parser_diagnostics = dict(parser_diagnostics or summarize_lines_parser_diagnostics(lines))
         parser_diagnostics["ah_financial_source"] = True
+        from app.receipt_ingestion.receipt_line_semantics import AH_TOTAL_COMPONENT_LINE_TYPES
+        charges = sum((line.line_total or Decimal(0) for line in receipt.lines
+                       if line.line_type in AH_TOTAL_COMPONENT_LINE_TYPES), Decimal(0))
+        item_discounts = [line.discount_amount for line in receipt.lines
+                          if line.discount_amount not in (None, Decimal(0))]
+        # The canonical source owns the signed remainder. Recognize it only
+        # when this representation actually closes, not on sign alone.
+        parser_diagnostics["ah_item_discounts_allocated"] = bool(
+            item_discounts and all(d < 0 for d in item_discounts)
+            and charges + sum(item_discounts, Decimal(0))
+                - abs(receipt.totals.discount_total or Decimal(0)) == receipt.totals.grand_total
+            and not any(line.line_type == "discount" for line in receipt.lines))
         parser_diagnostics["ah_pdf_fallback_review"] = any(
             isinstance(item, dict) and item.get("code") == "AH_PDF_FALLBACK_REVIEW_REQUIRED"
             for item in receipt.warnings

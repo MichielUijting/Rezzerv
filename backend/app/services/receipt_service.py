@@ -2228,9 +2228,32 @@ def reparse_receipt(engine, receipt_storage_root: Path, receipt_table_id: str) -
 
     _assert_safe_original_ah_pdf_reparse(engine, receipt_storage_root, dict(record), file_bytes)
     parse_bytes, parse_filename, parse_mime_type = _resolve_reparse_source_payload(dict(record), file_bytes)
+    scan_options = _receipt_exclusion_scan_options(engine, parse_mime_type)
+    from app.integrations.retailer_receipts import RetailerReceiptEnvelope, RETAILER_RECEIPT_MIME
+    if parse_mime_type == RETAILER_RECEIPT_MIME:
+        envelope = RetailerReceiptEnvelope.model_validate_json(parse_bytes)
+        if envelope.provider == "ah":
+            import os
+            from app.integrations.retailer_receipts.source_document_evidence import observe_original_pdf
+            if hashlib.sha256(file_bytes).hexdigest() != record["sha256_hash"]:
+                raise ValueError("Originele AH-bron is gewijzigd; herverwerking gestopt")
+            source_root = Path(os.getenv("RETAILER_RECEIPT_STORAGE_ROOT", "/app/data/retailer-receipts/raw"))
+            state, pdf = observe_original_pdf(file_path, source_root, envelope.receipt, record["sha256_hash"])
+            if state == "verified_sha256":
+                scan_options["original_ah_pdf"] = pdf
+            else:
+                # A previously proven allocation must not be silently erased
+                # by reprocessing without its original evidence.
+                with engine.connect() as conn:
+                    allocated = conn.execute(text("""
+                        SELECT EXISTS (SELECT 1 FROM receipt_table_lines
+                            WHERE receipt_table_id=:id AND discount_amount<0)
+                    """), {"id": receipt_table_id}).scalar()
+                if allocated:
+                    raise ValueError("Origineel AH-kortingsbewijs ontbreekt; herverwerking gestopt")
     parse_result = scan_receipt_content_via_gateway(
         parse_bytes, parse_filename, parse_mime_type,
-        **_receipt_exclusion_scan_options(engine, parse_mime_type),
+        **scan_options,
     )
     existing_header = dict(record)
     preserved_store_name = parse_result.store_name or existing_header.get('existing_store_name')

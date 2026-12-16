@@ -8,6 +8,7 @@ import { fetchJson, normalizeErrorMessage } from '../stores/storeImportShared'
 import LiveReceiptCornerGuide from './components/LiveReceiptCornerGuide.jsx'
 import { openReceiptCamera, rememberPreferredReceiptCamera, stopReceiptCameraStream } from './receiptCamera.js'
 import { mobileReceiptStatusClass } from '../receipts/mobileReceiptStatus.js'
+import { signedReceiptLinePrice } from '../receipts/receiptPaidLinePrice.js'
 import '../receipts/mobileReceipts.css'
 import './mobileKassa.css'
 
@@ -651,7 +652,13 @@ export default function MobileKassa({ scannerProvider = 'inhuis' }) {
                     <Button type="button" disabled={busy} onClick={addReceiptLine}>Artikel opslaan</Button>
                   </div>
                 ) : null}
-                {linePagination.pageItems.map((line, index) => (
+                {linePagination.pageItems.map((line, index) => {
+                  const paid = signedReceiptLinePrice(line, {
+                    gross: line.display_line_total ?? line.line_total,
+                    quantity: line.display_quantity ?? line.quantity,
+                    reconciled: totalsMatch,
+                  })
+                  return (
                   <div key={String(line.id || line.receipt_line_id || index)} className="rz-mobile-kassa-edit-line" data-testid={`mobile-kassa-line-${String(line.id || line.receipt_line_id || index)}`}>
                     <label className="rz-mobile-kassa-select"><input type="checkbox" checked={selectedLineIds.includes(String(line.id || line.receipt_line_id))} onChange={(event) => setSelectedLineIds((current) => event.target.checked ? [...current, String(line.id || line.receipt_line_id)] : current.filter((id) => id !== String(line.id || line.receipt_line_id)))} /> Regel {index + 1}</label>
                     {[
@@ -663,8 +670,12 @@ export default function MobileKassa({ scannerProvider = 'inhuis' }) {
                     ].map(([label, field, value]) => (
                       <label key={field}>{label}<input key={`${line.id}-${field}-${value}`} type={['quantity', 'unit_price', 'line_total'].includes(field) ? 'number' : 'text'} step="any" defaultValue={value} onBlur={(event) => { if (String(event.target.value) !== String(value)) updateLine(line, field, event.target.value).catch((error) => feedbackError(error, 'Bonregel kon niet worden opgeslagen.')) }} /></label>
                     ))}
+                    {paid && <div data-testid="receipt-line-net-price">
+                      Korting: {money(line.discount_amount, receipt.currency)} · Netto: {money(paid.amount, receipt.currency)} · {money(paid.unitPrice, receipt.currency)} per eenheid
+                    </div>}
                   </div>
-                ))}
+                  )
+                })}
                 <MobilePaginationControls {...linePagination} ariaLabel="Paginering Bonregels" />
                 <div className="rz-mobile-kassa-bulk-actions rz-mobile-table-bulk-actions" data-testid="mobile-kassa-line-bulk-actions">
                   <Button type="button" variant="secondary" disabled={!selectedLineIds.length || busy} onClick={exportLines}>Exporteren</Button>

@@ -15,6 +15,7 @@ import ReceiptStatusBadge from '../kassa/components/ReceiptStatusBadge.jsx'
 import { useAppFeedback } from '../../ui/AppFeedbackProvider.jsx'
 import DetailInfoRow from '../kassa/components/DetailInfoRow.jsx'
 import LiveReceiptCornerGuide from '../kassa/components/LiveReceiptCornerGuide.jsx'
+import { signedReceiptLinePrice } from './receiptPaidLinePrice.js'
 
 function formatDateTime(value) {
   if (!value) return '-'
@@ -1522,6 +1523,11 @@ async function saveLine(lineId, overrides = null) {
                   renderRow={(line) => {
                     const selected = selectedLineIds.includes(line.id)
                     const draft = lineDrafts[line.id] || {}
+                    const paid = signedReceiptLinePrice(line, {
+                      gross: draft.line_total ?? line.display_line_total ?? line.line_total,
+                      quantity: draft.quantity ?? line.display_quantity ?? line.quantity,
+                      reconciled: detailAmountsMatch,
+                    })
                     return (
                       <tr key={line.id} data-testid={`receipt-line-row-${line.id}`} className={selected ? 'rz-row-selected' : ''}>
                         <td><input type="checkbox" data-testid={`receipt-line-select-${line.id}`} checked={selected} onChange={() => toggleLine(line.id)} aria-label={`Selecteer regel ${draft.article_name || line.normalized_label || line.display_label || line.id}`} /></td>
@@ -1530,7 +1536,9 @@ async function saveLine(lineId, overrides = null) {
                         <td>{canEdit ? <input className="rz-input" value={draft.unit ?? ''} onFocus={(event) => rememberLineFieldValue(line.id, 'unit', event.target.value)} onChange={(event) => updateLineDraft(line.id, 'unit', event.target.value)} onBlur={(event) => saveLineFieldOnBlur(line.id, 'unit', event.target.value)} /> : (draft.unit || line.display_unit || '-')}</td>
                         <td className="rz-num">{canEdit ? <input className="rz-input" type="number" step="0.01" value={draft.unit_price ?? ''} onFocus={(event) => rememberLineFieldValue(line.id, 'unit_price', event.target.value)} onChange={(event) => updateLineDraft(line.id, 'unit_price', event.target.value)} onBlur={(event) => saveLineFieldOnBlur(line.id, 'unit_price', event.target.value)} /> : formatMoney(draft.unit_price ?? line.display_unit_price ?? line.unit_price, receipt?.currency)}</td>
                         <td className="rz-num">{canEdit ? <input className="rz-input" type="number" step="0.01" value={draft.line_total ?? ''} onFocus={(event) => rememberLineFieldValue(line.id, 'line_total', event.target.value)} onChange={(event) => updateLineDraft(line.id, 'line_total', event.target.value)} onBlur={(event) => saveLineFieldOnBlur(line.id, 'line_total', event.target.value)} /> : formatMoney(draft.line_total ?? line.display_line_total ?? line.line_total, receipt?.currency)}</td>
-                        <td className="rz-num">{formatMoney(line.discount_amount, receipt?.currency)}</td>
+                        <td className="rz-num">{formatMoney(line.discount_amount, receipt?.currency)}
+                          {paid && <div data-testid="receipt-line-net-price"><small>Netto: {formatMoney(paid.amount, receipt?.currency)} · {formatMoney(paid.unitPrice, receipt?.currency)} per eenheid</small></div>}
+                        </td>
                       </tr>
                     )
                   }}

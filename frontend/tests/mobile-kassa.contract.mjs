@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { cameraPixelCapacity } from '../src/features/kassa/receiptCamera.js'
+import '../src/features/receipts/receiptPaidLinePrice.contract.test.js'
 const wrapper=readFileSync(new URL('../src/features/kassa/KassaPage.jsx',import.meta.url),'utf8')
 const mobile=readFileSync(new URL('../src/features/kassa/MobileKassa.jsx',import.meta.url),'utf8')
 const camera=readFileSync(new URL('../src/features/kassa/receiptCamera.js',import.meta.url),'utf8')
