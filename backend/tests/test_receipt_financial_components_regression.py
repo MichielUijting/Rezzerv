@@ -236,3 +236,21 @@ def test_signed_discounts_approval_and_projection_share_exact_reconciliation():
     }
     assert not receipt_signed_totals_match(rows, total_amount="6.00", receipt_discount="-1.10")
     assert not receipt_paid_line_amounts(rows, total_amount="6.00", receipt_discount="-1.10")
+
+
+def test_existing_purchase_price_repair_respects_proven_net_and_source():
+    from app.services.canonical_inventory_identity_service import _receipt_repair_price
+    from fastapi import HTTPException
+    import pytest
+    source = {"event_price": Decimal("4.00"), "import_price": Decimal("4.00"),
+              "source_reference": "receipt:original", "current_reference": "receipt:wrong"}
+    assert _receipt_repair_price(source, gross="4.00", paid="3.20", reconciled=True) == Decimal("3.20")
+    with pytest.raises(HTTPException):
+        _receipt_repair_price(source, gross="4.00", paid="3.20", reconciled=False)
+    source["current_reference"] = "receipt:original"
+    assert _receipt_repair_price(source, gross="4.00", paid="3.20", reconciled=False) == Decimal("4.00")
+    source["event_price"] = Decimal("3.20")
+    assert _receipt_repair_price(source, gross="4.00", paid="3.20", reconciled=True) == Decimal("3.20")
+    source["import_price"] = Decimal("9.00")
+    with pytest.raises(HTTPException):
+        _receipt_repair_price(source, gross="4.00", paid="3.20", reconciled=True)
