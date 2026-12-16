@@ -173,7 +173,12 @@ def apply_plan(conn, *, main_module, household_id, article_id, keep_sku, expecte
     # The existing purchase lock and serializable transaction prevent a
     # concurrent approval from changing the allocation under this repair.
     from app.services.unpacking_household_object_guard import acquire_purchase_import_processing_lock
-    acquire_purchase_import_processing_lock(conn, "POST", "/api/purchase-import-batches/repair/process")
+    proof = plan(conn, household_id=household_id, article_id=article_id, keep_sku=keep_sku)
+    require(proof["preview_sha256"] == expected_sha, "Herstelbewijs gewijzigd")
+    for batch_id in sorted({row["batch_id"] for row in proof["lines"]}):
+        require(acquire_purchase_import_processing_lock(
+            conn, "POST", f"/api/purchase-import-batches/{batch_id}/process"),
+            "Aankoopbatch kon niet worden vergrendeld")
     proof = plan(conn, household_id=household_id, article_id=article_id, keep_sku=keep_sku)
     require(proof["preview_sha256"] == expected_sha, "Herstelbewijs gewijzigd")
     owner = proof["household_id"]
