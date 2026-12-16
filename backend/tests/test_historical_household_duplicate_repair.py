@@ -286,3 +286,20 @@ def test_split_requires_two_exact_purchase_sources_without_consumption():
             validate_allocation(broken, events, stock)
     with pytest.raises(ValueError):
         validate_allocation(lines, events, [{**stock[0], "aantal": 1}])
+
+
+def test_partial_catalog_repair_preserves_confirmed_anchor_and_rejects_conflict():
+    from app.maintenance.repair_mixed_receipt_article import classify_partial_catalog_sources
+    base = {"retailer": "ah", "household_catalog_id": "catalog",
+            "persisted_catalog_id": "catalog", "barcode": None, "label": "PRODUCT"}
+    proven = {**base, "sku": "100", "confirmed_catalog_id": "catalog"}
+    unproven = {**base, "sku": "200", "confirmed_catalog_id": None}
+    result = classify_partial_catalog_sources([proven, unproven])
+    assert result == {"anchor": "catalog", "proven": [proven], "unproven": [unproven]}
+    assert classify_partial_catalog_sources([proven]) is None
+    assert classify_partial_catalog_sources([unproven]) is None
+    assert classify_partial_catalog_sources([proven, {**unproven, "sku": "100"}]) is None
+    assert classify_partial_catalog_sources([proven, {**unproven, "barcode": "123"}]) is None
+    assert classify_partial_catalog_sources([proven, {**unproven, "confirmed_catalog_id": "other"}]) is None
+    assert classify_partial_catalog_sources([proven, {**unproven, "persisted_catalog_id": "other"}]) is None
+    assert classify_partial_catalog_sources([proven, {**unproven, "persisted_catalog_id": None}]) is not None

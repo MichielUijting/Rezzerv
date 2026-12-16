@@ -250,25 +250,188 @@ def apply_plan(conn, *, main_module, household_id, article_id, keep_sku, expecte
             "average_prices": totals, "stock_total": 2, "original_proof": proof}
 
 
+
+def classify_partial_catalog_sources(sources):
+    """Keep the proven household anchor; absence of proof is not equivalence."""
+    anchors = {row["household_catalog_id"] for row in sources}
+    if len(anchors) != 1 or None in anchors or "" in anchors:
+        return None
+    anchor = next(iter(anchors))
+    proven = [row for row in sources if row["confirmed_catalog_id"] == anchor]
+    if not proven or any(row["confirmed_catalog_id"] not in (None, anchor) for row in sources):
+        return None
+    unproven = [row for row in sources if row["confirmed_catalog_id"] is None]
+    if not unproven:
+        return None
+    proven_keys = {(row["retailer"], row["sku"]) for row in proven}
+    unproven_keys = {(row["retailer"], row["sku"]) for row in unproven}
+    if (proven_keys & unproven_keys or any(not sku for _, sku in unproven_keys)
+            or any(row.get("barcode") for row in unproven)):
+        return None
+    if any(row["persisted_catalog_id"] not in (None, "", anchor) for row in sources):
+        return None
+    return {"anchor": anchor, "proven": proven, "unproven": unproven}
+
+
+def plan_partial_catalog_repair(conn, *, household_id, article_id):
+    """Correct unsupported receipt claims, never allocate mixed ledger history.
+
+    The canonical household anchor stays put. Even if the source claim is
+    removed, the existing household association is retained as historical
+    booking evidence, NOT as confirmation that both products are identical.
+    """
+    from app.services.receipt_stock_review_service import read_mixed_receipt_article_repair_candidates
+    owner = str(household_id or "").strip()
+    require(owner and owner != "0", "Gewoon huishouden verplicht")
+    mixed = [item for item in read_mixed_receipt_article_repair_candidates(
+        conn, household_id=owner) if str(item["article_id"]) == str(article_id)]
+    require(len(mixed) == 1, "Gemengd huishoudartikel ontbreekt")
+    item = mixed[0]
+    decision = classify_partial_catalog_sources(item["sources"])
+    require(decision is not None, "Geen afzonderlijk bewezen Catalogusanker met onbewezen bron")
+    p = {"owner": owner, "article": article_id, "anchor": decision["anchor"]}
+    rows = _rows(conn, """
+        SELECT rtl.id AS receipt_line_id, rt.id AS receipt_id, rs.source_path AS retailer,
+               rtl.external_article_code AS sku,
+               COALESCE(NULLIF(rtl.corrected_raw_label,''),rtl.raw_label) AS label,
+               rtl.barcode, rtl.matched_global_product_id AS persisted_catalog_id,
+               rtl.article_match_status, rt.purchase_at, rr.sha256_hash,
+               pil.id AS line_id, pil.batch_id, pil.matched_global_product_id AS import_catalog,
+               pil.matched_household_article_id AS import_article,
+               pil.article_override_mode, pil.processing_status, pil.processed_event_id,
+               b.source_reference
+        FROM receipt_table_lines rtl
+        JOIN receipt_tables rt ON rt.id=rtl.receipt_table_id
+        JOIN raw_receipts rr ON rr.id=rt.raw_receipt_id AND rr.household_id=rt.household_id
+        JOIN receipt_sources rs ON rs.id=rr.source_id AND rs.household_id=rt.household_id
+        JOIN household_articles ha ON ha.id=rtl.matched_article_id
+            AND ha.household_id=rt.household_id AND ha.global_product_id=:anchor
+        LEFT JOIN purchase_import_batches b ON b.household_id=rt.household_id
+             AND b.source_type='receipt' AND b.source_reference='receipt:' || rt.id
+        LEFT JOIN purchase_import_lines pil ON pil.batch_id=b.id
+             AND pil.external_line_ref='receipt-line:' || rtl.id
+        WHERE rt.household_id=:owner AND rtl.matched_article_id=:article
+          AND rs.type='retailer_api' AND rs.source_path IN ('ah','jumbo','lidl')
+          AND rt.deleted_at IS NULL AND rr.deleted_at IS NULL AND rr.duplicate_of_raw_receipt_id IS NULL
+          AND COALESCE(rtl.is_deleted,FALSE)=FALSE AND rtl.line_role='product'
+          AND CAST(rtl.inventory_eligible AS INTEGER)=1
+        ORDER BY rtl.id, pil.id
+    """, p)
+    by_receipt = {}
+    repair, blocked = [], []
+    expected = {(row["retailer"], row["sku"], row["label"]): row for row in decision["unproven"]}
+    for row in rows:
+        key = (row["retailer"], row["sku"], row["label"])
+        if key not in expected:
+            continue
+        by_receipt.setdefault(row["receipt_line_id"], []).append(row)
+    for group in by_receipt.values():
+        row = group[0]
+        if (len(group) != 1 or not row["sha256_hash"] or not row["purchase_at"]
+                or row["barcode"] or row["article_match_status"] not in ("matched", "product_matched")
+                or row["persisted_catalog_id"] not in (None, "", p["anchor"])
+                or row["import_catalog"] not in (None, "", p["anchor"])
+                or (row["line_id"] and (row["import_article"] != article_id
+                    or row["article_override_mode"] not in (None, "", "auto")))):
+            blocked.append({**row, "reason": "Bron of expliciete artikelkeuze niet eenduidig"})
+            continue
+        if _confirmed_catalog_product_for_receipt(
+                conn, store=row["retailer"], sku=row["sku"], name=row["label"], barcode=row["barcode"]):
+            blocked.append({**row, "reason": "Catalogusbewijs gewijzigd"})
+            continue
+        if row["persisted_catalog_id"] or row["import_catalog"]:
+            repair.append(row)
+    # The ledger, historical baseline, cadence, settings and household link
+    # are not writable by this partial repair. Capture them for the evidence
+    # digest and report the remaining allocation problem explicitly.
+    events = _rows(conn, """
+        SELECT id, event_type, quantity, article_number, source_reference, source_line_id
+        FROM inventory_events WHERE household_id=:owner
+          AND (household_article_id=:article OR article_id=:article) ORDER BY id
+    """, p)
+    stock = _rows(conn, """
+        SELECT id,aantal,space_id,sublocation_id,status FROM inventory
+        WHERE household_id=:owner AND household_article_id=:article ORDER BY id
+    """, p)
+    body = {"household_id": owner, "article_id": article_id, "decision": decision,
+            "repair": repair, "blocked": blocked, "events": events, "stock": stock,
+            "allocation_status": "allocation_review_required",
+            "household_identity_split": False}
+    return {**body, "preview_sha256": hashlib.sha256(
+        json.dumps(body, sort_keys=True, default=str).encode()).hexdigest()}
+
+
+def apply_partial_catalog_repair(conn, *, household_id, article_id, expected_sha):
+    from app.services.unpacking_household_object_guard import acquire_purchase_import_processing_lock
+    keys = {"household_id": household_id, "article_id": article_id}
+    proof = plan_partial_catalog_repair(conn, **keys)
+    require(proof["preview_sha256"] == expected_sha, "Herstelbewijs gewijzigd")
+    for batch_id in sorted({row["batch_id"] for row in proof["repair"] if row["batch_id"]}):
+        require(acquire_purchase_import_processing_lock(
+            conn, "POST", f"/api/purchase-import-batches/{batch_id}/process"),
+            "Aankoopbatch kon niet worden vergrendeld")
+    proof = plan_partial_catalog_repair(conn, **keys)
+    require(proof["preview_sha256"] == expected_sha, "Herstelbewijs gewijzigd")
+    for row in proof["repair"]:
+        p = {"owner": proof["household_id"], "article": article_id,
+             "anchor": proof["decision"]["anchor"], "receipt_line": row["receipt_line_id"],
+             "receipt": row["receipt_id"], "line": row["line_id"], "batch": row["batch_id"]}
+        if row["persisted_catalog_id"]:
+            _one(conn, """
+                UPDATE receipt_table_lines rtl SET matched_global_product_id=NULL,
+                    article_match_status='matched'
+                FROM receipt_tables rt
+                WHERE rtl.id=:receipt_line AND rtl.receipt_table_id=rt.id AND rt.id=:receipt
+                  AND rt.household_id=:owner AND rtl.matched_article_id=:article
+                  AND rtl.matched_global_product_id=:anchor
+            """, p)
+        if row["line_id"] and row["import_catalog"]:
+            _one(conn, """
+                UPDATE purchase_import_lines pil SET matched_global_product_id=NULL,
+                    match_status='unmatched'
+                FROM purchase_import_batches b
+                WHERE pil.id=:line AND pil.batch_id=b.id AND b.id=:batch
+                  AND b.household_id=:owner AND pil.matched_household_article_id=:article
+                  AND pil.matched_global_product_id=:anchor
+                  AND COALESCE(NULLIF(pil.article_override_mode,''),'auto')='auto'
+            """, p)
+    remaining = plan_partial_catalog_repair(conn, **keys)
+    require(not remaining["repair"] and remaining["events"] == proof["events"]
+            and remaining["stock"] == proof["stock"], "Herstel niet idempotent of voorraad gewijzigd")
+    return {"repaired_source_lines": len(proof["repair"]),
+            "blocked": remaining["blocked"], "allocation_status": "allocation_review_required",
+            "household_identity_split": False, "original_proof": proof}
+
+
 def main():
     from app.db import DATASTORE_KIND, engine, get_runtime_datastore_info
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--household-id", required=True)
     parser.add_argument("--article-id", required=True)
-    parser.add_argument("--keep-sku", required=True)
+    parser.add_argument("--keep-sku")
+    parser.add_argument("--partial-catalog", action="store_true",
+                        help="Alleen onbewezen bronkoppelingen corrigeren; geen splitsing")
     parser.add_argument("--apply-preview-sha256")
     args = parser.parse_args()
     require(DATASTORE_KIND == "postgresql" and get_runtime_datastore_info().get("policy") == "postgresql-only",
             "PostgreSQL vereist")
-    keys = {"household_id": args.household_id, "article_id": args.article_id, "keep_sku": args.keep_sku}
+    require(bool(args.keep_sku) != bool(args.partial_catalog),
+            "Kies precies een te behouden winkelcode of gedeeltelijk Catalogusherstel")
+    keys = {"household_id": args.household_id, "article_id": args.article_id}
+    if not args.partial_catalog:
+        keys["keep_sku"] = args.keep_sku
     # Import the canonical article writer before opening the transaction.
-    if args.apply_preview_sha256:
+    if args.apply_preview_sha256 and not args.partial_catalog:
         from app import main as main_module
     with engine.begin() as conn:
         conn.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE" +
                              ("" if args.apply_preview_sha256 else " READ ONLY"))
-        result = (apply_plan(conn, main_module=main_module, expected_sha=args.apply_preview_sha256, **keys)
-                  if args.apply_preview_sha256 else plan(conn, **keys))
+        if args.partial_catalog:
+            result = (apply_partial_catalog_repair(conn, expected_sha=args.apply_preview_sha256, **keys)
+                      if args.apply_preview_sha256 else plan_partial_catalog_repair(conn, **keys))
+        else:
+            result = (apply_plan(conn, main_module=main_module, expected_sha=args.apply_preview_sha256, **keys)
+                      if args.apply_preview_sha256 else plan(conn, **keys))
     print(json.dumps({**result, "writes_database": bool(args.apply_preview_sha256)},
                      default=str, ensure_ascii=True, indent=2))
 
