@@ -62,8 +62,9 @@ SELECT rt.id AS receipt_id, rtl.id, rtl.line_role, rtl.inventory_eligible,
        rtl.matched_article_id, ha.id AS own_article_id,
        rtl.matched_global_product_id, ha.global_product_id AS own_catalog_product_id,
        rtl.external_article_code, rtl.barcode,
-       rtl.is_deleted, rtl.corrected_line_total, rtl.corrected_quantity,
-       rtl.corrected_raw_label, rtl.corrected_unit,
+       rtl.is_deleted, rtl.is_validated, rtl.line_index,
+       rtl.corrected_line_total, rtl.corrected_quantity,
+       rtl.corrected_raw_label, rtl.corrected_unit, rtl.corrected_unit_price,
        (SELECT COUNT(*) FROM inventory_events e
         WHERE e.household_id=:owner AND e.source_line_id=rtl.id) AS event_count
 FROM receipt_tables rt
@@ -330,7 +331,87 @@ def _purchase_day(value):
         return None
 
 
-def compare_source(raw, row, stored_lines, provider, *, original_ah_pdf=None, discount_aliases=None):
+def _verified_exclusive_ah_redemption(envelope, row, stored, canonical, parsed, pdf, dependencies):
+    """Audit the existing authenticated zero-purchase tender authority.
+
+    Financial proof is distinct from approval or a loyalty balance. No
+    transaction is created and neither receipt status nor source is changed.
+    """
+    from decimal import Decimal
+    from app.integrations.retailer_receipts.source_document_evidence import MAX_SOURCE_DOCUMENT_BYTES
+    from app.services.ah_pdf_fallback import _zero_purchase_stamp_payment_lines, _amount
+    from app.receipt_ingestion.service_parts.text_extraction import _extract_pdf_text
+    from app.maintenance.ah_pdf_comparison import parse_original_pdf
+
+    payload = envelope.receipt
+    if (envelope.provider != "ah"
+            or payload.get("_ah_pdf_fallback_source") != "authenticated_original_pdf_v1"
+            or not pdf or len(pdf) > MAX_SOURCE_DOCUMENT_BYTES
+            or not pdf.startswith(b"%PDF-") or not pdf.rstrip().endswith(b"%%EOF")
+            or hashlib.sha256(pdf).hexdigest() != payload.get("_ah_pdf_sha256")
+            or dependencies != {"import_batches": 0, "direct_events": 0, "loyalty_transactions": 0}
+            or row.get("workflow_state") != "active" or row.get("parse_status") != "review_needed"
+            or row.get("purchase_at_source") == "import_default"
+            or row.get("line_count") != 2 or len(stored) != 2
+            or len({line.get("line_index") for line in stored}) != 2
+            or _amount(row.get("total_amount")) != 0
+            or _amount(row.get("discount_total")) not in (None, Decimal(0))
+            or _amount(parsed.total_amount) != 0
+            or _amount(parsed.discount_total) not in (None, Decimal(0))):
+        return None
+    if (canonical.quality is None or not canonical.quality.requires_review
+            or {w.get("code") for w in canonical.receipt.warnings}
+               not in ({"AH_PDF_FALLBACK_REVIEW_REQUIRED"},
+                       {"AH_PDF_FALLBACK_REVIEW_REQUIRED", "AH_RETURN_PAYMENT_REVIEW_REQUIRED"})):
+        return None
+    expected = _zero_purchase_stamp_payment_lines(
+        payload, _extract_pdf_text(pdf), expected_total=_amount(row["total_amount"]),
+        api_total=_amount(payload.get("totalAmount")), detail_total=_amount(payload.get("total")),
+    )
+    if not expected:
+        return None
+
+    def facts(lines, persisted=False):
+        result = Counter()
+        for line in lines:
+            if persisted:
+                if (line.get("line_role") != "financial" or line.get("inventory_eligible") != 0
+                        or line.get("is_deleted") or line.get("is_validated")
+                        or line.get("event_count") != 0
+                        or any(line.get(k) is not None for k in (
+                            "matched_article_id", "matched_global_product_id", "external_article_code",
+                            "corrected_raw_label", "corrected_quantity", "corrected_unit",
+                            "corrected_unit_price", "corrected_line_total"))):
+                    return None
+            elif line.get("line_type") != "payment":
+                return None
+            label = line.get("raw_label")
+            value = _amount(line.get("line_total"))
+            if (value is None or value <= 0 or line.get("normalized_label") != label
+                    or any(line.get(k) is not None for k in (
+                        "quantity", "unit_price", "unit", "barcode", "retailer_sku", "discount_amount"))):
+                return None
+            result[(label, value)] += 1
+        return result
+
+    expected_facts = Counter((line["name"], _amount(line["lineTotal"])) for line in expected)
+    if facts(stored, persisted=True) != expected_facts or facts(parsed.lines) != expected_facts:
+        return None
+    header = parse_original_pdf(pdf)
+    day = _purchase_day(row.get("purchase_at"))
+    if (day is None or day != _purchase_day(parsed.purchase_at)
+            or day != _purchase_day(header.purchase_at)
+            or not header.is_receipt or "albert heijn" not in str(header.store_name or "").casefold()):
+        return None
+    # The two observations represent one settlement, not two cash flows.
+    return {"kind": "exclusive_ah_stamp_redemption", "redeemed_amount": str(_amount(expected[0]["lineTotal"])),
+            "refund_amount": str(_amount(expected[1]["lineTotal"])),
+            "purchase_total": "0", "review_status_retained": True,
+            "original_payment_block_verified": True, "downstream_transactions_absent": True}
+
+
+def compare_source(raw, row, stored_lines, provider, *, original_ah_pdf=None, discount_aliases=None,
+                   exclusive_redemption_dependencies=None):
     """Compare persisted facts to canonical replay of the retained source.
     This is not an independent proof of the retailer's complete history.
     """
@@ -388,6 +469,19 @@ def compare_source(raw, row, stored_lines, provider, *, original_ah_pdf=None, di
         corrections = correction_field_evidence(active, provider, source_lines=parsed.lines)
         if corrections["correction_values_not_proven"]:
             missing.append("correction_fields_present_origin_unverified")
+        settlement = None
+        if provider == "ah" and not differences and exclusive_redemption_dependencies is not None:
+            settlement = _verified_exclusive_ah_redemption(
+                envelope, row, stored_lines, canonical, parsed, original_ah_pdf,
+                exclusive_redemption_dependencies,
+            )
+            if settlement is not None:
+                # The exact payment-only contract supplies the otherwise
+                # missing product coverage and explains the retained review.
+                missing = [reason for reason in missing if reason not in
+                           {"incomplete_line_evidence", "canonical_source_review"}]
+                if missing:
+                    settlement = None
         # A source-equivalent label-only correction cannot change the
         # financial reconciliation. Keep authorship separately unproven,
         # even if every corrected value matches the retained source.
@@ -400,8 +494,9 @@ def compare_source(raw, row, stored_lines, provider, *, original_ah_pdf=None, di
                 "current_parser_quality":current_quality,
                 "canonical_component_counts":dict(sorted(component_counts.items())),
                 "canonical_component_amounts":component_amounts,
-                "independent_original_document_proven":False}
-    except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):
+                "independent_original_document_proven":False,
+                **({"financial_only_settlement": settlement} if settlement is not None else {})}
+    except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,OSError):
         return {"status":"not_proven","reasons":["source_replay_unavailable"]}
 
 
@@ -1056,9 +1151,32 @@ def snapshot(conn, *, household_id, stage, roots, previous=None):
                                                     exclude_receipt_id=rid)
                 else:
                     aliases = None
+                dependencies = None
+                if provider == "ah" and pdf is not None:
+                    payload = json.loads(raw)["receipt"]
+                    if (payload.get("_ah_pdf_fallback_source") == "authenticated_original_pdf_v1"
+                            and payload.get("products") == [] and len(receipt_lines) == 2):
+                        dependencies = dict(conn.execute(text("""
+                            SELECT
+                              (SELECT COUNT(*) FROM purchase_import_batches b
+                               WHERE b.household_id=:owner AND b.source_type='receipt'
+                                 AND b.source_reference=:ref) AS import_batches,
+                              (SELECT COUNT(*) FROM inventory_events e
+                               WHERE e.household_id=:owner AND
+                                 (e.source_reference=:ref OR e.source_line_id IN
+                                   (SELECT l.id FROM receipt_table_lines l WHERE l.receipt_table_id=:rid)
+                                  OR e.id IN (SELECT pil.processed_event_id FROM purchase_import_lines pil
+                                     JOIN purchase_import_batches b ON b.id=pil.batch_id
+                                     WHERE b.household_id=:owner AND b.source_reference=:ref))) AS direct_events,
+                              (SELECT COUNT(*) FROM loyalty_stamp_transactions t
+                               WHERE t.household_id=:owner AND t.receipt_table_id=:rid) AS loyalty_transactions
+                        """), {"owner": owner, "rid": rid, "ref": "receipt:" + rid}).mappings().one())
                 source_comparison = compare_source(raw,row,receipt_lines,provider,original_ah_pdf=pdf,
-                                                   discount_aliases=aliases)
+                                                   discount_aliases=aliases,
+                                                   exclusive_redemption_dependencies=dependencies)
                 bucket["source_comparison_"+source_comparison["status"]] += 1
+                if source_comparison.get("financial_only_settlement"):
+                    bucket["source_comparison_verified_financial_only"] += 1
                 if source_comparison["status"] != "conditional_match":
                     issues.append("source_comparison_requires_review")
         except (ValueError,TypeError,KeyError,OSError,StopIteration,AttributeError):

@@ -644,3 +644,54 @@ def test_purchase_chain_audit_reports_wrong_source_and_duplicate_reference():
     assert set(issues) == {"event_provenance_disagreement", "event_referenced_by_multiple_import_lines",
                            "purchase_quantity_disagreement", "event_import_amount_disagreement"}
     assert "missing_owned_purchase_event" in _purchase_chain_issues({**row, "event_id": None})
+
+
+def test_verified_exclusive_redemption_distinguishes_financial_proof_from_review(monkeypatch):
+    import hashlib
+    from types import SimpleNamespace
+    from app.integrations.retailer_receipts import RetailerReceiptEnvelope
+    from app.maintenance import ah_pdf_comparison, clean_household_import_quality as quality
+    from app.receipt_ingestion.service_parts import text_extraction
+
+    pdf = b"%PDF-1.4\nsynthetic zero purchase\n%%EOF"
+    pdf_text = ("AANTAL OMSCHRIJVING PRIJS BEDRAG\n0 SUBTOTAAL 0,00\nTOTAAL 0,00\n"
+                "BETAALD MET:\nKOOPZEGELS 25,00\nTERUG:\nRETOUR PIN 25,00\nPOI: TEST")
+    monkeypatch.setattr(text_extraction, "_extract_pdf_text", lambda _: pdf_text)
+    monkeypatch.setattr(ah_pdf_comparison, "parse_original_pdf", lambda _: SimpleNamespace(
+        is_receipt=True, store_name="Albert Heijn", purchase_at="2026-01-03T11:00:00"))
+    payload = {"dateTime": "2026-01-03T11:00:00", "totalAmount": 0, "total": {"amount": 0},
+               "products": [], "subtotalProducts": {"quantity": 0, "amount": {"amount": 0}},
+               "returnPayment": {"method": "PIN", "amount": {"amount": 25}},
+               "_ah_pdf_sha256": hashlib.sha256(pdf).hexdigest(),
+               "_ah_pdf_fallback_source": "authenticated_original_pdf_v1",
+               "_ah_pdf_fallback_lines": [
+                   {"name": label, "rawText": label, "lineType": "payment", "lineTotal": "25"}
+                   for label in ("Retourbetaling", "Koopzegels verzilverd")]}
+    raw = RetailerReceiptEnvelope(provider="ah", external_receipt_id="synthetic-settlement",
+                                  receipt=payload).stable_json_bytes()
+    row = dict(sha256_hash=hashlib.sha256(raw).hexdigest(), purchase_at="2026-01-03",
+               purchase_at_source="detected", total_amount=0, discount_total=None,
+               workflow_state="active", parse_status="review_needed", line_count=2)
+    stored = [dict(raw_label=label, normalized_label=label, line_index=index,
+                   line_role="financial", inventory_eligible=0, line_total=25, event_count=0)
+              for index, label in enumerate(("Retourbetaling", "Koopzegels verzilverd"))]
+    dependencies = dict(import_batches=0, direct_events=0, loyalty_transactions=0)
+    def measure(lines=stored, header=row, document=pdf, deps=dependencies):
+        return quality.compare_source(raw, header, lines, "ah", original_ah_pdf=document,
+                                      exclusive_redemption_dependencies=deps)
+    result = measure()
+    assert result["status"] == "conditional_match", result
+    assert result["financial_only_settlement"]["redeemed_amount"] == "25"
+    assert result["financial_only_settlement"]["review_status_retained"] is True
+    assert result["current_parser_quality"]["parser_status"] == "review_needed"
+    for altered in (
+        measure(deps=None), measure(deps={**dependencies, "direct_events": 1}),
+        measure(deps={**dependencies, "loyalty_transactions": 1}),
+        measure(document=pdf+b" "), measure(header={**row, "purchase_at": "2026-01-04"}),
+        measure([{**stored[0], "line_total": 24}, stored[1]]),
+        measure([{**stored[0], "corrected_unit_price": 0}, stored[1]]),
+        measure([{**stored[0], "inventory_eligible": 1}, stored[1]]),
+        measure([{**stored[0], "is_deleted": True}, stored[1]]),
+    ):
+        assert altered["status"] != "conditional_match", altered
+        assert "financial_only_settlement" not in altered
