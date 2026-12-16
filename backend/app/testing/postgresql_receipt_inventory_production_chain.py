@@ -8,6 +8,7 @@ PostgreSQL-runtimegrens.
 """
 from __future__ import annotations
 
+import hashlib
 import importlib
 import os
 import sys
@@ -86,7 +87,39 @@ def _insert_row(conn, table_name: str, values: dict) -> None:
 
 
 def _seed_batch(main, *, batch_id: str, line_id: str, receipt_ref: str, quantity: int, ids: dict[str, str]) -> None:
+    receipt_id = receipt_ref.removeprefix("receipt:")
+    raw_id = f"{receipt_id}-raw"
+    source_line_id = f"{receipt_id}-product"
+    # This is a real synthetic receipt lineage, not an orphan batch. The
+    # production writer must be able to prove the exact source line.
     with main.engine.begin() as conn:
+        _insert_row(conn, "raw_receipts", {
+            "id": raw_id, "household_id": HOUSEHOLD_ID,
+            "original_filename": f"{receipt_id}.pdf", "mime_type": "application/pdf",
+            "storage_path": f"synthetic/{receipt_id}.pdf",
+            "sha256_hash": hashlib.sha256(receipt_id.encode()).hexdigest(),
+            "raw_status": "parsed",
+        })
+        _insert_row(conn, "receipt_tables", {
+            "id": receipt_id, "raw_receipt_id": raw_id, "household_id": HOUSEHOLD_ID,
+            "store_name": "Albert Heijn", "purchase_at": "2026-01-01T12:00:00+00:00",
+            "purchase_at_source": "receipt", "total_amount": quantity,
+            "discount_total": 0, "currency": "EUR", "parse_status": "review_needed",
+            "confidence_score": 1.0, "line_count": 1,
+            "logical_receipt_key": receipt_id, "workflow_state": "active",
+        })
+        _insert_row(conn, "receipt_table_lines", {
+            "id": source_line_id, "receipt_table_id": receipt_id, "line_index": 1,
+            "raw_label": "AH BANANEN", "normalized_label": "ah bananen",
+            "external_article_code": "12345", "barcode": "8718265184886",
+            "quantity": quantity, "unit": "stuk", "unit_price": 1,
+            "line_total": quantity, "discount_amount": 0, "line_role": "product",
+            "inventory_eligible": 1, "article_match_status": "matched",
+            "matched_article_id": ids["household_article_id"],
+            "matched_global_product_id": ids["global_product_id"],
+            "confidence_score": 1.0, "logical_line_key": source_line_id,
+            "is_validated": True, "is_deleted": False,
+        })
         _insert_row(
             conn,
             "purchase_import_batches",
@@ -107,8 +140,9 @@ def _seed_batch(main, *, batch_id: str, line_id: str, receipt_ref: str, quantity
             {
                 "id": line_id,
                 "batch_id": batch_id,
-                "external_line_ref": f"{receipt_ref}:1",
-                "external_article_code": "8718265184886",
+                "external_line_ref": f"receipt-line:{source_line_id}",
+                "external_article_code": "12345",
+                "barcode": "8718265184886",
                 "article_name_raw": "AH BANANEN",
                 "brand_raw": "Albert Heijn",
                 "quantity_raw": quantity,
@@ -221,6 +255,9 @@ def run_production_chain() -> dict:
         "sublocations",
         "purchase_import_batches",
         "purchase_import_lines",
+        "raw_receipts",
+        "receipt_tables",
+        "receipt_table_lines",
         "inventory",
         "inventory_events",
     }
@@ -500,6 +537,33 @@ def run_production_chain() -> dict:
             "price": "0.20",
         }
     )
+
+    # Fail at the first incorrect purchase, rather than reporting a later
+    # missing stock row during consumption.
+    assert first["processed_count"] == 1, first
+    assert quantity_after_first == 2, first
+    assert second["processed_count"] == 1, second
+    assert quantity_after_second == 5, second
+    with main.engine.connect() as conn:
+        evidence = conn.execute(text("""
+            SELECT pil.id AS line_id, b.source_reference AS expected_reference,
+                   ie.source_line_id, ie.source_reference, ie.supplier_name,
+                   ie.household_article_id, ie.price
+            FROM purchase_import_lines pil
+            JOIN purchase_import_batches b ON b.id = pil.batch_id
+            JOIN inventory_events ie ON ie.id = pil.processed_event_id
+                                     AND ie.household_id = b.household_id
+            WHERE b.household_id = :household_id
+              AND b.id IN ('chain-batch-1', 'chain-batch-2')
+            ORDER BY pil.id
+        """), {"household_id": HOUSEHOLD_ID}).mappings().all()
+        assert len(evidence) == 2, evidence
+        for row, expected_price in zip(evidence, (2, 3)):
+            assert row["source_line_id"] == row["line_id"], row
+            assert row["source_reference"] == row["expected_reference"], row
+            assert row["supplier_name"] == "Albert Heijn", row
+            assert row["household_article_id"] == ids["household_article_id"], row
+            assert float(row["price"]) == expected_price, row
 
     almost_out_after_purchase = _almost_out_state(
         main, ids["household_article_id"]
