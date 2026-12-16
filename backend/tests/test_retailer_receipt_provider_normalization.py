@@ -803,3 +803,59 @@ def test_mini_exclusion_requires_exact_nonconflicting_zero_value_source(candidat
              "unitPrice": "2.50", "lineTotal": "2.50"}, item]})
     canonical = normalize_retailer_receipt(envelope, scan_id="rscan_mini_guard", document_sha256="b"*64)
     assert canonical.receipt.lines[1].line_type != "footer"
+
+
+@pytest.mark.parametrize("provider", ["ah", "jumbo", "lidl", "picnic"])
+def test_explicit_exclusion_register_snapshot_is_provider_and_date_specific(provider):
+    from datetime import date
+    from app.receipt_ingestion.receipt_exclusion_rules import ReceiptExclusionRule
+    rule = ReceiptExclusionRule(provider, "ci free gift", "0", valid_from=date(2026, 12, 1),
+                                valid_until=date(2026, 12, 31))
+    def classify(day, item, rules):
+        envelope = RetailerReceiptEnvelope(provider=provider, external_receipt_id="ci-exclusion",
+            receipt={"purchaseAt": day, "totalAmount": "2.50", "items": [
+                {"name": "CI ordinary product", "articleNumber": "123", "quantity": 1,
+                 "unitPrice": "2.50", "lineTotal": "2.50"}, item]})
+        return normalize_retailer_receipt(envelope, scan_id="ci-exclusion", document_sha256="b"*64,
+                                          exclusion_rules=rules).receipt.lines[1].line_type
+    item = {"name": " CI FREE GIFT ", "articleNumber": "0", "quantity": 1, "lineTotal": "0"}
+    assert classify("2026-12-01", item, [rule]) == "footer"
+    assert classify("2026-12-31", item, [rule]) == "footer"
+    assert classify("2027-01-01", item, [rule]) != "footer"
+    assert classify("2026-11-30", item, [rule]) != "footer"
+    assert classify("2026-12-01", item, []) != "footer"
+    for other in [{**item, "articleNumber": "1"}, {**item, "name": "CI FREE GIFTS"},
+                  {**item, "barcode": "8712345678906"}, {**item, "unitPrice": "0.49"},
+                  {**item, "unitPrice": "0", "currentUnitPrice": "0.49"}]:
+        assert classify("2026-12-01", other, [rule]) != "footer"
+
+
+def test_empty_runtime_snapshot_does_not_restore_seed_mini():
+    envelope = RetailerReceiptEnvelope(provider="ah", external_receipt_id="ci-deactivation",
+        receipt={"totalAmount": "2.50", "items": [
+            {"name": "CI ordinary product", "articleNumber": "123", "quantity": 1,
+             "unitPrice": "2.50", "lineTotal": "2.50"},
+            {"name": "MINI", "articleNumber": "0", "quantity": 1, "lineTotal": "0"}]})
+    assert normalize_retailer_receipt(envelope, scan_id="ci-seed", document_sha256="b"*64).receipt.lines[1].line_type == "footer"
+    assert normalize_retailer_receipt(envelope, scan_id="ci-empty", document_sha256="b"*64,
+                                     exclusion_rules=()).receipt.lines[1].line_type == "unknown"
+
+
+@pytest.mark.parametrize("superuser,context,household,allowed", [
+    (True, "system", "0", True), (True, "regular", "1", False),
+    (False, "regular", "1", False), (False, "none", None, False),
+    (False, "system", "0", False),
+])
+def test_exclusion_register_role_boundary(monkeypatch, superuser, context, household, allowed):
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from app.api import receipt_exclusion_routes as routes
+    actor = SimpleNamespace(is_platform_superuser=superuser, context_type=context,
+                            active_household_id=household, user_id="ci-actor")
+    monkeypatch.setattr(routes, "require_platform_permission_from_session", lambda permission: actor)
+    if allowed:
+        assert routes._require_superuser() is actor
+    else:
+        with pytest.raises(HTTPException) as exc:
+            routes._require_superuser()
+        assert exc.value.status_code == 403

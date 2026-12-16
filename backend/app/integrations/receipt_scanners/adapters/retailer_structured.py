@@ -33,8 +33,9 @@ class StructuredRetailerReceiptScannerAdapter:
 
     provider_code = "retailer-digital-receipt"
 
-    def __init__(self, *, max_file_bytes: int = 2_000_000) -> None:
+    def __init__(self, *, max_file_bytes: int = 2_000_000, exclusion_rules=None) -> None:
         self.max_file_bytes = int(max_file_bytes)
+        self.exclusion_rules = exclusion_rules
         self._results: dict[str, ScanResultV1] = {}
 
     def capabilities(self) -> ScannerCapabilities:
@@ -53,6 +54,7 @@ class StructuredRetailerReceiptScannerAdapter:
             envelope,
             scan_id=request.scan_id,
             document_sha256=request.document.sha256,
+            exclusion_rules=self.exclusion_rules,
         )
         job_id = f"retailer-{uuid.uuid4().hex}"
         self._results[job_id] = result

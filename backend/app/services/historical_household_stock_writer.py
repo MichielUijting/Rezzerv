@@ -593,13 +593,14 @@ def _repair_verified_ah_free_campaign_lines(conn, owner, cutoff):
         RetailerReceiptEnvelope, normalize_retailer_receipt,
     )
     from app.integrations.retailer_receipts.source_document_evidence import read_bounded
-    from app.receipt_ingestion.spaarzegels_terms import (
-        is_ah_zero_value_campaign_label, load_spaarzegels_terms,
-    )
+    from app.receipt_ingestion.receipt_exclusion_rules import normalize_exclusion_label
+    from app.services.receipt_exclusion_register import read_receipt_exclusions
 
     # Use the same configured source boundary as the digital retailer importer.
     root = Path(os.getenv("RETAILER_RECEIPT_STORAGE_ROOT", "/app/data/retailer-receipts/raw"))
-    labels = list(load_spaarzegels_terms()["ah_zero_value_campaign_labels"])
+    rules = read_receipt_exclusions(conn)
+    ah_rules = tuple(rule for rule in rules if rule.provider == "ah" and rule.article_code == "0")
+    labels = sorted({rule.label for rule in ah_rules})
     if not labels:
         return 0
     rows = conn.execute(text("""
@@ -654,12 +655,13 @@ def _repair_verified_ah_free_campaign_lines(conn, owner, cutoff):
                 continue
             canonical = normalize_retailer_receipt(
                 envelope, scan_id="historical-campaign-repair",
-                document_sha256=str(first["sha256_hash"]),
+                document_sha256=str(first["sha256_hash"]), exclusion_rules=rules,
             )
+            applicable = {rule.label for rule in ah_rules if rule.applies_on(canonical.receipt.transaction.purchase_date)}
             expected = Counter()
             conflicting = False
             for line in canonical.receipt.lines:
-                if not is_ah_zero_value_campaign_label(line.raw_text):
+                if normalize_exclusion_label(line.raw_text) not in applicable:
                     continue
                 if (line.line_type != "footer" or line.line_total != 0
                         or line.quantity is None or line.quantity <= 0

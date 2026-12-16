@@ -1851,6 +1851,16 @@ def _store_raw_file(storage_root: Path, household_id: str, raw_receipt_id: str, 
     return str(target_path)
 
 
+def _receipt_exclusion_scan_options(engine, mime_type):
+    from app.integrations.retailer_receipts import RETAILER_RECEIPT_MIME
+    if mime_type != RETAILER_RECEIPT_MIME:
+        return {}
+    from app.services.receipt_exclusion_register import read_receipt_exclusions
+    # Use the caller's datastore, never a fallback to stale seed rules.
+    with engine.begin() as conn:
+        return {"exclusion_rules": read_receipt_exclusions(conn)}
+
+
 def ingest_receipt(engine, receipt_storage_root: Path, household_id: str, filename: str, file_bytes: bytes, source_id: str | None = None, mime_type: str | None = None, reject_non_receipt: bool = False, create_failed_receipt_table: bool = False, failed_store_name: str | None = None, failed_purchase_at: str | None = None, include_debug: bool = False, scanner_provider: str | None = None) -> dict[str, Any]:
     detected_mime = detect_mime_type(filename, file_bytes, mime_type)
     digest = sha256_hex(file_bytes)
@@ -1862,6 +1872,7 @@ def ingest_receipt(engine, receipt_storage_root: Path, household_id: str, filena
         filename,
         detected_mime,
         provider_code=scanner_provider,
+        **_receipt_exclusion_scan_options(engine, detected_mime),
     )
 
     candidate = StructuredReceiptDuplicateCandidate(
@@ -2217,7 +2228,10 @@ def reparse_receipt(engine, receipt_storage_root: Path, receipt_table_id: str) -
 
     _assert_safe_original_ah_pdf_reparse(engine, receipt_storage_root, dict(record), file_bytes)
     parse_bytes, parse_filename, parse_mime_type = _resolve_reparse_source_payload(dict(record), file_bytes)
-    parse_result = scan_receipt_content_via_gateway(parse_bytes, parse_filename, parse_mime_type)
+    parse_result = scan_receipt_content_via_gateway(
+        parse_bytes, parse_filename, parse_mime_type,
+        **_receipt_exclusion_scan_options(engine, parse_mime_type),
+    )
     existing_header = dict(record)
     preserved_store_name = parse_result.store_name or existing_header.get('existing_store_name')
     preserved_store_branch = parse_result.store_branch if parse_result.store_branch not in (None, '') else existing_header.get('existing_store_branch')

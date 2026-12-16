@@ -676,11 +676,13 @@ def repair_verified_ah_stamp_settlement(conn, root, *, household_id, receipt_id)
         state, pdf = observe_original_pdf(path, root, envelope.receipt, digest)
         if state != "verified_sha256":
             return False
-        previous = normalize_retailer_receipt(envelope, scan_id="stamp-repair", document_sha256=digest)
+        from app.services.receipt_exclusion_register import read_receipt_exclusions
+        rules = read_receipt_exclusions(conn)
+        previous = normalize_retailer_receipt(envelope, scan_id="stamp-repair", document_sha256=digest, exclusion_rules=rules)
         if {w["code"] for w in previous.receipt.warnings} != {"AH_RETURN_PAYMENT_REVIEW_REQUIRED"}:
             return False
         verified = normalize_retailer_receipt(envelope, scan_id="stamp-repair",
-                                              document_sha256=digest, original_ah_pdf=pdf)
+                                              document_sha256=digest, original_ah_pdf=pdf, exclusion_rules=rules)
         parsed = canonical_to_receipt_parse_result(verified)
         if determine_final_parse_status(parsed) != "approved" or len(verified.receipt.lines) != len(previous.receipt.lines) + 1:
             return False

@@ -105,8 +105,8 @@ def reset_receipt_scanner_runtime_cache() -> None:
     get_receipt_scanner_gateway.cache_clear()
 
 
-def _structured_retailer_gateway() -> ReceiptScannerGateway:
-    provider = StructuredRetailerReceiptScannerAdapter(max_file_bytes=2_000_000)
+def _structured_retailer_gateway(exclusion_rules=None) -> ReceiptScannerGateway:
+    provider = StructuredRetailerReceiptScannerAdapter(max_file_bytes=2_000_000, exclusion_rules=exclusion_rules)
     registry = ProviderRegistry([provider], active_provider_code=provider.provider_code)
     return ReceiptScannerGateway(registry, timeout_seconds=_configured_timeout_seconds())
 
@@ -135,7 +135,7 @@ def detect_receipt_corners_via_provider(
     return {"active": True, **result}
 
 
-def scan_receipt_content_via_gateway(file_bytes: bytes, filename: str, mime_type: str, provider_code: str | None = None) -> ReceiptParseResult:
+def scan_receipt_content_via_gateway(file_bytes: bytes, filename: str, mime_type: str, provider_code: str | None = None, *, exclusion_rules=None) -> ReceiptParseResult:
     scan_id = f"rscan_{uuid.uuid4().hex}"
     request = ScanRequestV1.from_bytes(
         scan_id=scan_id,
@@ -143,6 +143,6 @@ def scan_receipt_content_via_gateway(file_bytes: bytes, filename: str, mime_type
         filename=filename,
         mime_type=mime_type,
     )
-    gateway = _structured_retailer_gateway() if mime_type == RETAILER_RECEIPT_MIME else _gateway_for_provider(provider_code)
+    gateway = _structured_retailer_gateway(exclusion_rules) if mime_type == RETAILER_RECEIPT_MIME else _gateway_for_provider(provider_code)
     canonical = gateway.scan(request)
     return canonical_to_receipt_parse_result(canonical)

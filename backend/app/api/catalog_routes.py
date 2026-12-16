@@ -13,6 +13,7 @@ from sqlalchemy import bindparam, inspect, text
 
 from app.api.catalog_gpc_routes import router as catalog_gpc_router
 from app.api.catalog_shopify_review_routes import router as shopify_review_router
+from app.api.receipt_exclusion_routes import router as receipt_exclusion_router
 from app.db import engine
 from app.services.barcode_identity_service import validate_barcode
 from app.services.ed2_confirmed_barcode_service import materialize_saved_ed2_barcode
@@ -60,6 +61,7 @@ from app.services.session_request_context import (
 router = APIRouter(prefix="/api/catalog", tags=["catalog"])
 router.include_router(catalog_gpc_router)
 router.include_router(shopify_review_router)
+router.include_router(receipt_exclusion_router)
 
 CATALOG_IMAGE_UPDATE_PERMISSION = "platform.catalog.update"
 CATALOG_IMAGE_MAX_BYTES = 350_000
