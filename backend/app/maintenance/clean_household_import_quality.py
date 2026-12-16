@@ -597,6 +597,7 @@ def independent_stock_evidence(conn, *, household_id, roots):
         "conditional_baselines_unverified", "conditional_cadence_mismatches",
         "conditional_cadence_matches", "stored_cadences_unverified",
         "conditional_current_stock_matches", "conditional_current_stock_mismatches",
+        "conditional_no_opening_stock_matches",
         "conditional_event_ledger_matches", "conditional_event_ledger_mismatches",
         "current_stock_not_independently_proven", "conditional_minimum_threshold_matches",
         "conditional_minimum_threshold_mismatches", "conditional_source_forecasts_not_ui_verified",

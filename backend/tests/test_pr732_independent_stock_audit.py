@@ -154,6 +154,33 @@ def test_signed_inventory_ledger_rejects_unproven_nonphysical_or_invalid_history
     assert _signed_ledger_case([], events=[])[1] == "NOT_PROVEN_BASELINE_EVENT"
 
 
+def test_calendar_only_stock_without_opening_booking_requires_explicit_scope():
+    options = dict(
+        expected_baseline=0, stored_baseline=None,
+        baseline_event_consistent=False, baseline_event_id=None,
+        events=[], current_snapshot=0,
+    )
+    assert replay_independent_signed_stock_events(**options) == (
+        None, "NOT_PROVEN_BASELINE_EVENT",
+    )
+    options["no_opening_stock_expected"] = True
+    assert replay_independent_signed_stock_events(**options) == (
+        0, "CONDITIONAL_MATCH_NO_OPENING_STOCK",
+    )
+    for change in (
+        {"expected_baseline": 1}, {"current_snapshot": 1},
+        {"baseline_event_id": "missing"}, {"baseline_event_consistent": True},
+        {"stored_baseline": 0},
+        {"events": [{"id": "p", "event_type": "purchase", "quantity": 1}]},
+    ):
+        assert replay_independent_signed_stock_events(**{**options, **change}) == (
+            None, "NOT_PROVEN_BASELINE_EVENT",
+        )
+    assert replay_independent_signed_stock_events(
+        **{**options, "expected_baseline": None}
+    ) == (None, "NOT_PROVEN_SOURCE_IDENTITY_OR_MODE")
+
+
 def test_independent_bijna_op_minimum_threshold_is_narrow_and_proof_sensitive():
     options = {
         "source_stock": 1, "stored_stock": 2, "minimum_stock": 1,

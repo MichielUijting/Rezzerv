@@ -436,7 +436,7 @@ def _finite_physical_count(value):
 
 def replay_independent_signed_stock_events(
     *, expected_baseline, stored_baseline, baseline_event_consistent,
-    baseline_event_id, events, current_snapshot,
+    baseline_event_id, events, current_snapshot, no_opening_stock_expected=False,
 ):
     """Reconstruct expected current packages/parties from independent sources.
 
@@ -448,6 +448,14 @@ def replay_independent_signed_stock_events(
         return None, "NOT_PROVEN_SOURCE_IDENTITY_OR_MODE"
     opening = _finite_physical_count(expected_baseline)
     recorded = _finite_physical_count(stored_baseline)
+    # Older digital purchases may supply cadence evidence only. In that
+    # explicitly proven scope the writer never creates an opening baseline.
+    # An absent baseline for an in-window purchase is still unproven, even
+    # when its calculated quantity happens to be zero.
+    if (no_opening_stock_expected and opening == 0 and stored_baseline is None
+            and not baseline_event_consistent and not baseline_event_id and not events
+            and _finite_physical_count(current_snapshot) == 0):
+        return Decimal(0), "CONDITIONAL_MATCH_NO_OPENING_STOCK"
     if opening is None or recorded is None or not baseline_event_consistent:
         return None, "NOT_PROVEN_BASELINE_EVENT"
     if opening != recorded:
@@ -916,6 +924,13 @@ def audit(conn, *, source_roots=(Path("/app/data"),), household_id=None):
             continue
         group_expected.update(_replacement_group_projection(group, purchases))
 
+    # Do not let a calendar-only match hide an unbooked in-window, current
+    # or undated physical source line for the same household article.
+    non_older_source_articles = {
+        row["household_article_id"] for row in outcomes
+        if row["physical_stock_eligible"]
+        and (not row["purchase_date"] or row["purchase_date"] >= history_start)
+    }
     comparisons = []
     for aid in sorted(set(purchases) | set(baseline_by_article) | set(current_by_article)
                       | set(events_by_article) | set(cadence_by_article) | set(cadence_days)
@@ -966,6 +981,15 @@ def audit(conn, *, source_roots=(Path("/app/data"),), household_id=None):
             baseline_event_id=stored.get("inventory_event_id") if stored else None,
             current_snapshot=active_stock,
             events=evidence_events,
+            no_opening_stock_expected=(
+                bool(days) and all(day < history_start for day in days)
+                and article is not None and mode in _MODES
+                and str(article.get("status") or "active").lower() == "active"
+                and not purchases.get(aid) and aid not in group_expected
+                and aid not in synonym_articles and aid not in unresolved_synonym_articles
+                and not cadence_uncertainties.get(aid)
+                and aid not in non_older_source_articles and not stock_rows
+            ),
         )
         minimum_evidence = independent_minimum_stock_evidence(
             source_stock=independently_expected_stock,
@@ -1075,6 +1099,7 @@ def audit(conn, *, source_roots=(Path("/app/data"),), household_id=None):
         "classification_uncertainty_line_counts": dict(sorted(classification_counts.items())),
         "conditional_baselines_unverified": sum(x["comparison_status"] == "NOT_INDEPENDENTLY_PROVEN" for x in comparisons),
         "conditional_current_stock_matches": sum(x["current_stock_reconciliation"] == "CONDITIONAL_MATCH_BASELINE_ONLY" for x in comparisons),
+        "conditional_no_opening_stock_matches": sum(x["current_stock_reconciliation"] == "CONDITIONAL_MATCH_NO_OPENING_STOCK" for x in comparisons),
         "conditional_current_stock_mismatches": sum(x["current_stock_reconciliation"] == "CONDITIONAL_MISMATCH_BASELINE_ONLY" for x in comparisons),
         "conditional_event_ledger_matches": sum(x["current_stock_reconciliation"] == "CONDITIONAL_MATCH_EVENT_LEDGER" for x in comparisons),
         "conditional_event_ledger_mismatches": sum(x["current_stock_reconciliation"].startswith("CONDITIONAL_MISMATCH_EVENT_LEDGER") for x in comparisons),
@@ -1092,6 +1117,7 @@ def audit(conn, *, source_roots=(Path("/app/data"),), household_id=None):
             "Cadence is conditional on eligible historical source observations and exact current receipt purchase bookings; missing or unresolved links may hide further purchase days. Current non-receipt or unverified purchases remain unproven. Stock classification alone is not a cadence blocker.",
             "Source-file mismatches, missing files, weighted units, synonyms, explicit overrides and historical cutoffs require further cross-check.",
             "Current stock uses independent source-derived baseline, followed by only proven signed purchases, consumptions, manual adjustments and transfers. Unknown events fail closed; stored old/new event balances are NOT reused as expected values.",
+            "Older verified calendar-only articles without in-window or current physical sources, baseline, events or stock rows may conditionally match zero without an opening-stock booking.",
             "A stored source-to-household match is not independent identity proof. A conditional event ledger match is not full practice acceptance.",
             "The individual minimum-stock threshold is independently compared when safe. Product-type synonyms and predictive Bijna op remain explicitly unverified without separate source proof.",
             "No inventory, receipt, article, setting or product was modified.",
