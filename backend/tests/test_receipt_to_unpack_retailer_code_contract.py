@@ -126,3 +126,16 @@ def test_direct_approval_prepares_identity_before_committing():
                        and "_prepare_receipt_batch_for_direct_inventory" in ast.unparse(node))
     assert "main_module._approve_receipt_table_in_transaction" in ast.unparse(transaction)
     assert "main_module.process_purchase_import_batch" not in ast.unparse(transaction)
+
+
+def test_both_purchase_writers_bind_exact_event_before_stock_replay():
+    root = Path(__file__).resolve().parents[1] / "app"
+    for path in [root / "main.py", root / "services/purchase_import_location_policy_patch.py"]:
+        source = path.read_text(encoding="utf-8")
+        assert "event_id=direct_purchase_event_id" in source
+        assert "batch_id=batch_id, line_id=str(line_id), event_id=event_id" in source
+    canonical = (root / "services/canonical_inventory_identity_service.py").read_text(encoding="utf-8")
+    assert "def bind_receipt_purchase_event(" in canonical
+    assert "_hydrate_latest_receipt_purchase_event" not in canonical
+    assert "pil.id = :line_id" in canonical
+    assert "ie.id = :event_id" in canonical

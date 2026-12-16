@@ -120,10 +120,10 @@ def _find_proven_store_receipt_article(
         "COALESCE(TRIM(rtl.external_article_code), '') = '' AND (" +
         label_sql + " = :label_key OR (:store = 'lidl' AND LEFT(" +
         label_sql + ", LENGTH(:label_key)) = :label_key))")
-    # For numberless candidates, check legacy mixed ownership in the same
-    # statement/snapshot as the persisted identity evidence. Numbered SKU
-    # candidates keep their existing separate-variant policy.
-    mixed_sql = "FALSE" if sku else """
+    # For both numbered and numberless candidates, reject legacy mixed
+    # ownership. Only the strict Catalogus resolver above may establish a
+    # cross-SKU or cross-store product identity.
+    mixed_sql = """
         EXISTS (
             SELECT 1 FROM receipt_table_lines other_line
             JOIN receipt_tables other_receipt ON other_receipt.id=other_line.receipt_table_id
@@ -134,7 +134,8 @@ def _find_proven_store_receipt_article(
             WHERE other_receipt.household_id=:household_id
               AND other_line.matched_article_id=rtl.matched_article_id
               AND other_source.type='retailer_api'
-              AND (other_source.source_path<>:store OR COALESCE(TRIM(other_line.external_article_code),'')<>'')
+              AND (other_source.source_path<>:store
+                   OR COALESCE(TRIM(other_line.external_article_code),'')<>:retailer_sku)
               AND LOWER(TRIM(COALESCE(other_line.article_match_status,''))) IN ('matched','product_matched')
               AND other_receipt.deleted_at IS NULL AND other_raw.deleted_at IS NULL
               AND other_raw.duplicate_of_raw_receipt_id IS NULL
@@ -224,7 +225,7 @@ def _find_proven_store_receipt_article(
     if len(observed_gtins) > 1:
         return None
     target = next(iter(targets))
-    if not sku and any(row.get("mixed_identity") is not False for row in matching):
+    if any(row.get("mixed_identity") is not False for row in matching):
         # A mixed or unproven legacy identity cannot establish numberless
         # identity. Keep this fail-closed, including absent evidence.
         return None
@@ -461,3 +462,49 @@ def resolve_stock_household_article(
         # otherwise an unproved collision remains for review.
         return None
     return main_module.ensure_household_article(conn, household_id, name)
+
+
+def read_mixed_receipt_article_repair_candidates(conn, *, household_id: str) -> list[dict]:
+    """Read-only repair evidence, scoped to the caller's authorized household.
+
+    Mixed identities require an explicit allocation of purchase/consumption
+    history. Never split or relink a household article merely from its name.
+    """
+    if not household_id or str(household_id) == "0":
+        raise ValueError("Huishouden ontbreekt")
+    rows = conn.execute(text("""
+        WITH source_identities AS (
+            SELECT DISTINCT rtl.matched_article_id AS article_id,
+                   rs.source_path AS retailer,
+                   TRIM(COALESCE(rtl.external_article_code, '')) AS sku
+            FROM receipt_table_lines rtl
+            JOIN receipt_tables rt ON rt.id = rtl.receipt_table_id
+            JOIN raw_receipts rr ON rr.id = rt.raw_receipt_id
+                                AND rr.household_id = rt.household_id
+            JOIN receipt_sources rs ON rs.id = rr.source_id
+                                    AND rs.household_id = rt.household_id
+            JOIN household_articles ha ON ha.id = rtl.matched_article_id
+                                      AND ha.household_id = rt.household_id
+            WHERE rt.household_id = :household_id
+              AND rs.type = 'retailer_api' AND rs.source_path IN ('ah','jumbo','lidl')
+              AND rt.deleted_at IS NULL AND rr.deleted_at IS NULL
+              AND rr.duplicate_of_raw_receipt_id IS NULL
+              AND COALESCE(rtl.is_deleted, FALSE) = FALSE
+              AND rtl.line_role = 'product' AND CAST(rtl.inventory_eligible AS INTEGER) = 1
+              AND ha.global_product_id IS NULL
+              AND COALESCE(ha.status, 'active') = 'active'
+        )
+        SELECT si.article_id, COUNT(*) AS distinct_store_sku_count,
+               (SELECT COUNT(*) FROM inventory_events ie
+                WHERE ie.household_id = :household_id
+                  AND ie.household_article_id = si.article_id) AS event_count,
+               (SELECT COUNT(*) FROM inventory_events ie
+                WHERE ie.household_id = :household_id
+                  AND ie.household_article_id = si.article_id
+                  AND ie.event_type <> 'purchase') AS other_event_count
+        FROM source_identities si
+        GROUP BY si.article_id
+        HAVING COUNT(*) > 1
+        ORDER BY si.article_id
+    """), {"household_id": str(household_id)}).mappings().all()
+    return [{**dict(row), "repair_status": "allocation_review_required"} for row in rows]

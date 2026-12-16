@@ -12,6 +12,7 @@ from app.services.household_product_configuration_service import (
     resolve_household_product_configuration,
 )
 from app.services.unpacking_household_object_guard import acquire_purchase_import_processing_lock
+from app.services.canonical_inventory_identity_service import bind_receipt_purchase_event
 from app.services.inventory_location_policy_service import (
     LOCATION_NONE,
     resolve_inventory_target_location,
@@ -665,6 +666,10 @@ def _process_locationless_ready_only_batch(
                         article_number=line.get("external_article_code"),
                         barcode=line.get("barcode") or None,
                     )
+                    bind_receipt_purchase_event(
+                        conn, household_id=str(batch["household_id"]),
+                        batch_id=batch_id, line_id=str(line_id), event_id=direct_purchase_event_id,
+                    )
                     direct_actor_context = m.require_household_context(
                         authorization,
                         str(batch["household_id"]),
@@ -834,6 +839,10 @@ def _process_locationless_ready_only_batch(
                         purchase_date=purchase_date,
                         article_number=line.get("external_article_code"),
                         barcode=line.get("barcode") or None,
+                    )
+                    bind_receipt_purchase_event(
+                        conn, household_id=str(batch["household_id"]),
+                        batch_id=batch_id, line_id=str(line_id), event_id=event_id,
                     )
                     purchase_inventory_id = m.apply_inventory_purchase_by_identity(
                         conn,

@@ -65,6 +65,7 @@ from app.services.day_article_batch_processing_service import (
     resolve_effective_line_inventory_handling,
 )
 from app.services.canonical_inventory_identity_service import (
+    bind_receipt_purchase_event,
     apply_inventory_purchase_by_identity,
     get_inventory_total_by_household_article,
 )
@@ -4319,23 +4320,20 @@ def get_household_product_event_rows(conn, household_id: str, household_article_
               price,
               currency,
               article_number,
-              barcode
+              barcode, source_reference, source_line_id
             FROM inventory_events
             WHERE household_id = :household_id
               AND (
-                article_id IN :article_ids
-                OR lower(trim(article_name)) IN :article_names
+                COALESCE(NULLIF(household_article_id, ''), article_id) IN :article_ids
               )
             ORDER BY created_at DESC NULLS LAST, id DESC
             """
         ).bindparams(
             bindparam('article_ids', expanding=True),
-            bindparam('article_names', expanding=True),
         ),
         {
             'household_id': str(household_id),
             'article_ids': household_article_ids or [''],
-            'article_names': [name.strip().lower() for name in article_names if name.strip()] or [''],
         },
     ).mappings().all()
     return [dict(row) for row in rows]
@@ -6402,7 +6400,16 @@ def get_household_article_price_history(conn, household_id: str, household_artic
         history.append({
             "event_id": str(row.get("id") or "").strip(),
             "event_type": event_type,
+            # price remains the booked amount; comparisons use a separate
+            # price per purchased stock unit for exact receipt purchase events.
             "price": float(price_value) if price_value is not None else None,
+            "unit_price": (
+                float(price_value) / quantity_value
+                if price_value is not None and quantity_value > 0
+                and str(row.get("source_reference") or "").startswith("receipt:")
+                and row.get("source_line_id") and row.get("source") == "store_import"
+                else float(price_value) if price_value is not None else None
+            ),
             "currency": normalize_optional_text_field(row.get("currency")) or "EUR",
             "store_name": normalize_optional_text_field(row.get("supplier_name")),
             "purchase_date": normalize_datetime(recorded_at),
@@ -6417,16 +6424,16 @@ def get_household_article_price_history(conn, household_id: str, household_artic
 
 def build_household_article_price_summary(conn, household_id: str, household_article_id: str, global_product_id: str | None = None) -> dict[str, Any]:
     price_history = get_household_article_price_history(conn, household_id, household_article_id, global_product_id)
-    priced_entries = [entry for entry in price_history if entry.get("price") is not None]
+    priced_entries = [entry for entry in price_history if entry.get("unit_price") is not None]
     latest_entry = priced_entries[-1] if priced_entries else (price_history[-1] if price_history else None)
     average_price = None
     if priced_entries:
-        average_price = round(sum(float(entry["price"]) for entry in priced_entries) / len(priced_entries), 4)
+        average_price = round(sum(float(entry["unit_price"]) for entry in priced_entries) / len(priced_entries), 4)
     return {
         "history_count": len(price_history),
         "priced_history_count": len(priced_entries),
         "average_price": average_price,
-        "latest_price": float(latest_entry["price"]) if latest_entry and latest_entry.get("price") is not None else None,
+        "latest_price": float(latest_entry["unit_price"]) if latest_entry and latest_entry.get("unit_price") is not None else None,
         "latest_store": latest_entry.get("store_name") if latest_entry else None,
         "latest_purchase_date": latest_entry.get("purchase_date") if latest_entry else None,
         "currency": latest_entry.get("currency") if latest_entry else ("EUR" if priced_entries else None),
@@ -19196,6 +19203,10 @@ def process_purchase_import_batch(batch_id: str, payload: ProcessBatchRequest, a
                         article_number=line.get("external_article_code"),
                         barcode=line.get("barcode") or None,
                     )
+                    bind_receipt_purchase_event(
+                        conn, household_id=str(batch["household_id"]),
+                        batch_id=batch_id, line_id=str(line_id), event_id=direct_purchase_event_id,
+                    )
                     direct_actor_context = require_household_context(
                         authorization,
                         str(batch["household_id"]),
@@ -19343,6 +19354,10 @@ def process_purchase_import_batch(batch_id: str, payload: ProcessBatchRequest, a
                         purchase_date=purchase_date,
                         article_number=line.get("external_article_code"),
                         barcode=line.get("barcode") or None,
+                    )
+                    bind_receipt_purchase_event(
+                        conn, household_id=str(batch["household_id"]),
+                        batch_id=batch_id, line_id=str(line_id), event_id=event_id,
                     )
                     purchase_inventory_id = apply_inventory_purchase_by_identity(
                     conn,

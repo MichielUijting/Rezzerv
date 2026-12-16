@@ -136,8 +136,11 @@ def _prepare_receipt_batch_for_direct_inventory(
             # authoritative. Re-evaluate automatic prefill through the SSOT.
             override = str(line.get("article_override_mode") or "auto")
             if override == "auto":
-                line["matched_household_article_id"] = line.get("receipt_article_id")
-                line["matched_global_product_id"] = line.get("receipt_global_product_id")
+                # Persisted automatic links are observations, not proof of
+                # a distinct retailer tuple or confirmed Catalogus identity.
+                # Reuse only through the central exact source resolver.
+                line["matched_household_article_id"] = None
+                line["matched_global_product_id"] = None
             elif override == "cleared":
                 raise HTTPException(
                     status_code=409,

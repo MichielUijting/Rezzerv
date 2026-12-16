@@ -816,3 +816,27 @@ def test_direct_receipt_resume_refuses_unproven_existing_event(monkeypatch):
         )
     assert exc.value.status_code == 409
     resolver.assert_not_called()
+
+
+def test_numbered_mixed_legacy_source_is_not_private_identity_proof():
+    conn = FakeConn(mixed=True, receipt_lines=[
+        {"matched_article_id": "shared", "raw_label": "Product",
+         "barcode": None, "global_product_id": None},
+    ])
+    assert find_proven_store_sku_household_article_id(
+        conn, household_id="house-1", store_provider_code="ah",
+        retailer_sku="code-a", article_name="Product",
+    ) is None
+    assert "other_line.external_article_code" in conn.queries[0][0]
+
+
+def test_mixed_identity_repair_is_read_only():
+    from app.services.receipt_stock_review_service import read_mixed_receipt_article_repair_candidates
+    class Conn:
+        def execute(self, statement, params):
+            assert params == {"household_id": "house-1"}
+            assert str(statement).lstrip().startswith("WITH source_identities")
+            return Rows([{"article_id": "shared", "distinct_store_sku_count": 2,
+                          "event_count": 3, "other_event_count": 1}])
+    result = read_mixed_receipt_article_repair_candidates(Conn(), household_id="house-1")
+    assert result[0]["repair_status"] == "allocation_review_required"

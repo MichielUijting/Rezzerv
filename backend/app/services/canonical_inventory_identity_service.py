@@ -176,135 +176,71 @@ def _temporal_ledger_available_for_article(conn, household_id: str, household_ar
     return bool(event_exists)
 
 
-def _hydrate_latest_receipt_purchase_event(
-    conn,
-    *,
-    household_id: str,
-    household_article_id: str,
-    quantity: int,
-    space_id: str | None,
-    sublocation_id: str | None,
-) -> None:
-    """Attach the exact receipt purchase timestamp to the event just created by Uitpakken.
+def bind_receipt_purchase_event(
+    conn, *, household_id: str, batch_id: str, line_id: str, event_id: str,
+) -> bool:
+    """Bind the exact newly booked event to its exact receipt import row.
 
-    The legacy batch payload deliberately stores a date label. The authoritative
-    receipt row still contains ``purchase_at`` (including time when detected). The
-    stock event is therefore linked back to that receipt before chronological replay.
-    No match means this was not a receipt-driven purchase and nothing is changed.
+    No name, quantity, ordering or newest-event heuristic is an identity.
+    The caller runs in the existing purchase transaction. Non-receipt batches
+    retain their existing contract. An ambiguous receipt source fails closed.
     """
-    required_tables = {
-        "inventory_events",
-        "purchase_import_batches",
-        "purchase_import_lines",
-        "receipt_tables",
-    }
-    if not all(_table_exists(conn, table_name) for table_name in required_tables):
-        return
+    params = {"household_id": str(household_id), "batch_id": str(batch_id),
+              "line_id": str(line_id), "event_id": str(event_id)}
+    batch = conn.execute(text("""
+        SELECT source_type FROM purchase_import_batches
+        WHERE id = :batch_id AND household_id = :household_id
+    """), params).mappings().first()
+    if not batch:
+        raise HTTPException(status_code=409, detail="Aankoopbatch ontbreekt")
+    if batch.get("source_type") != "receipt":
+        return False
 
-    ensure_temporal_inventory_schema(conn)
-    location_id = _normalize(sublocation_id) or _normalize(space_id) or None
-
-    event = conn.execute(text(
-        """
-        SELECT id, location_id, quantity, source_reference
-        FROM inventory_events
-        WHERE household_id = :household_id
-          AND household_article_id = :household_article_id
-          AND lower(COALESCE(event_type, '')) = 'purchase'
-          AND lower(COALESCE(source, '')) = 'store_import'
-          AND COALESCE(trim(source_reference), '') = ''
-          AND ABS(COALESCE(quantity, 0) - :quantity) < 0.000001
-          AND (CAST(:location_id AS TEXT) IS NULL OR COALESCE(location_id, '') = COALESCE(CAST(:location_id AS TEXT), ''))
-        ORDER BY created_at DESC, id DESC
-        LIMIT 1
-        """
-    ), {
-        "household_id": str(household_id),
-        "household_article_id": str(household_article_id),
-        "quantity": int(quantity),
-        "location_id": location_id,
-    }).mappings().first()
-    if not event:
-        return
-
-    line = conn.execute(text(
-        """
-        SELECT pil.id AS line_id,
-               pib.source_reference,
-               pil.target_location_id,
-               pil.quantity_raw,
-               COALESCE(pil.processing_status, 'pending') AS processing_status,
-               pib.created_at AS batch_created_at
-        FROM purchase_import_lines pil
-        JOIN purchase_import_batches pib ON pib.id = pil.batch_id
-        WHERE pib.household_id = :household_id
-          AND pib.source_type = 'receipt'
-          AND pil.matched_household_article_id = :household_article_id
-          AND COALESCE(pil.processing_status, 'pending') <> 'processed'
-          AND ABS(COALESCE(pil.quantity_raw, 0) - :quantity) < 0.000001
-          AND (CAST(:location_id AS TEXT) IS NULL OR COALESCE(pil.target_location_id, '') = COALESCE(CAST(:location_id AS TEXT), ''))
-          AND pib.source_reference LIKE 'receipt:%'
-        ORDER BY COALESCE(pil.updated_at, pil.created_at) DESC,
-                 pib.created_at DESC,
-                 COALESCE(pil.ui_sort_order, 0) DESC,
-                 pil.id DESC
-        LIMIT 1
-        """
-    ), {
-        "household_id": str(household_id),
-        "household_article_id": str(household_article_id),
-        "quantity": int(quantity),
-        "location_id": location_id,
-    }).mappings().first()
-    if not line:
-        return
-
-    source_reference = str(line.get("source_reference") or "").strip()
-    if not source_reference.startswith("receipt:"):
-        return
-    receipt_table_id = source_reference.split(":", 1)[1].strip()
-    if not receipt_table_id:
-        return
-
-    receipt = conn.execute(text(
-        """
-        SELECT purchase_at, purchase_at_source
-        FROM receipt_tables
-        WHERE id = :receipt_table_id
-          AND household_id = :household_id
-        LIMIT 1
-        """
-    ), {
-        "receipt_table_id": receipt_table_id,
-        "household_id": str(household_id),
-    }).mappings().first()
-    if not receipt or not str(receipt.get("purchase_at") or "").strip():
-        return
-
-    purchase_at = str(receipt.get("purchase_at") or "").strip()
-    purchase_at_source = str(receipt.get("purchase_at_source") or "").strip().lower()
-    precision = "date" if purchase_at_source == "import_default" else "datetime"
+    source = conn.execute(text("""
+        SELECT b.source_reference, rt.purchase_at, rt.purchase_at_source,
+               rt.store_name, pil.external_article_code
+        FROM purchase_import_batches b
+        JOIN receipt_tables rt ON b.source_reference = 'receipt:' || rt.id
+                              AND rt.household_id = b.household_id
+        JOIN purchase_import_lines pil ON pil.batch_id = b.id
+        JOIN receipt_table_lines rtl ON rtl.receipt_table_id = rt.id
+                                    AND pil.external_line_ref = 'receipt-line:' || rtl.id
+        JOIN inventory_events ie ON ie.id = :event_id
+                                AND ie.household_id = b.household_id
+                                AND ie.household_article_id = pil.matched_household_article_id
+                                AND ie.event_type = 'purchase'
+                                AND ie.source = 'store_import'
+        WHERE b.id = :batch_id AND b.household_id = :household_id
+          AND pil.id = :line_id AND rt.deleted_at IS NULL
+          AND COALESCE(rtl.is_deleted, FALSE) = FALSE
+          AND COALESCE(ie.article_number, '') = COALESCE(pil.external_article_code, '')
+          AND (ie.source_reference IS NULL OR ie.source_reference = b.source_reference)
+          AND (ie.source_line_id IS NULL OR ie.source_line_id = pil.id)
+          AND NOT EXISTS (
+              SELECT 1 FROM purchase_import_lines other
+              WHERE other.processed_event_id = ie.id AND other.id <> pil.id
+          )
+    """), params).mappings().first()
+    if not source or not source.get("purchase_at"):
+        raise HTTPException(status_code=409, detail="Exacte bron van de aankoopboeking ontbreekt")
+    purchase_at = str(source["purchase_at"]).strip()
+    precision = "date" if source.get("purchase_at_source") == "import_default" else "datetime"
     if len(purchase_at) == 10:
-        purchase_at = f"{purchase_at}T00:00:00+00:00"
+        purchase_at += "T00:00:00+00:00"
         precision = "date"
-
-    conn.execute(text(
-        """
+    updated = conn.execute(text("""
         UPDATE inventory_events
-        SET effective_at = :effective_at,
-            effective_at_precision = :precision,
-            event_priority = 10,
-            source_reference = :source_reference,
-            source_line_id = :source_line_id
-        WHERE id = :event_id
-        """
-    ), {
-        "effective_at": purchase_at,
-        "precision": precision,
-        "source_reference": source_reference,
-        "source_line_id": str(line.get("line_id") or ""),
-        "event_id": str(event.get("id")),
-    })
+        SET effective_at = :effective_at, effective_at_precision = :precision,
+            event_priority = 10, source_reference = :source_reference,
+            source_line_id = :line_id,
+            supplier_name = COALESCE(NULLIF(TRIM(:store_name), ''), supplier_name)
+        WHERE id = :event_id AND household_id = :household_id
+    """), {**params, "effective_at": purchase_at, "precision": precision,
+           "source_reference": source["source_reference"],
+           "store_name": source.get("store_name") or ""})
+    if updated.rowcount != 1:
+        raise HTTPException(status_code=409, detail="Aankoopboeking is intussen gewijzigd")
+    return True
 
 
 def _reconcile_if_temporal_event_exists(
@@ -319,14 +255,8 @@ def _reconcile_if_temporal_event_exists(
 ) -> None:
     if not _temporal_ledger_available_for_article(conn, household_id, household_article_id):
         return
-    _hydrate_latest_receipt_purchase_event(
-        conn,
-        household_id=str(household_id),
-        household_article_id=str(household_article_id),
-        quantity=int(quantity),
-        space_id=space_id,
-        sublocation_id=sublocation_id,
-    )
+    # Receipt provenance was bound by the exact purchase writer before
+    # replay; never infer it from another pending line or untagged event.
     reconcile_inventory_total(
         conn,
         household_id=str(household_id),
