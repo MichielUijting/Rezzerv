@@ -218,7 +218,10 @@ def _process_locationless_ready_only_batch(
             if not batch:
                 raise HTTPException(status_code=404, detail="Onbekende purchase import batch")
 
-            context = m.require_household_context(authorization, str(batch["household_id"]))
+            from app.services.receipt_direct_inventory_approval_patch import require_receipt_batch_processing_context
+            context = require_receipt_batch_processing_context(
+                m, conn, authorization, batch_id, str(batch["household_id"]),
+            )
             if str(context.get("display_role") or "").strip().lower() == "viewer":
                 raise HTTPException(
                     status_code=403,
@@ -670,10 +673,7 @@ def _process_locationless_ready_only_batch(
                         conn, household_id=str(batch["household_id"]),
                         batch_id=batch_id, line_id=str(line_id), event_id=direct_purchase_event_id,
                     )
-                    direct_actor_context = m.require_household_context(
-                        authorization,
-                        str(batch["household_id"]),
-                    )
+                    direct_actor_context = context
                     direct_result = m.process_direct_purchase_import_line(
                         conn,
                         household_id=str(batch["household_id"]),

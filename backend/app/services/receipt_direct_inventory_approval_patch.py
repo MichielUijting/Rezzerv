@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from contextvars import ContextVar
+
 from fastapi import HTTPException
 from sqlalchemy import text
 
@@ -19,6 +21,86 @@ from app.services.temporary_consumable_automation_policy import (
 
 _APPROVE_PATH = "/api/receipts/{receipt_table_id}/approve"
 _CREATE_LINE_PATH = "/api/receipts/{receipt_table_id}/lines"
+
+
+
+_AUTO_ACTOR = "inhuis-auto-approval"
+# A private in-process capability, never derived from HTTP headers or payloads.
+# The receipt and exact batch must be re-proven before each processor invocation.
+_auto_receipt_batch: ContextVar[tuple[str, str, str] | None] = ContextVar(
+    "auto_receipt_batch", default=None,
+)
+
+
+def automatic_receipt_eligibility(row):
+    if not row:
+        return "receipt_not_available"
+    if row.get("approved_at") is not None:
+        if row.get("approved_by_user_email") != _AUTO_ACTOR or row.get("parse_status") != "approved":
+            return "already_approved_manually"
+        if row.get("totals_overridden"):
+            return "totals_require_review"
+    elif row.get("parse_status") != "parsed":
+        return "parser_requires_review"
+    if str(row.get("store_name_source") or "").strip().lower() == "user_required":
+        return "store_requires_review"
+    if str(row.get("purchase_at_source") or "").strip().lower() == "import_default":
+        return "purchase_date_requires_review"
+    return None
+
+
+def _automatic_receipt_context(main_module, conn, receipt_id, owner):
+    if not owner or owner == "0" or not main_module.get_household_receipt_auto_approve(conn, owner):
+        raise HTTPException(status_code=409, detail="disabled")
+    row = conn.execute(text("""
+        SELECT rt.approved_at, rt.approved_by_user_email, rt.parse_status,
+               rt.totals_overridden, rt.store_name_source, rt.purchase_at_source
+        FROM receipt_tables rt
+        JOIN raw_receipts rr ON rr.id=rt.raw_receipt_id AND rr.household_id=rt.household_id
+        WHERE rt.id=:receipt AND rt.household_id=:owner
+          AND rt.deleted_at IS NULL AND rr.deleted_at IS NULL
+          AND rr.duplicate_of_raw_receipt_id IS NULL
+          AND COALESCE(rt.workflow_state,'active')='active'
+        FOR UPDATE OF rt
+    """), {"receipt": receipt_id, "owner": owner}).mappings().first()
+    reason = automatic_receipt_eligibility(row)
+    if reason:
+        raise HTTPException(status_code=409, detail=reason)
+    from .receipt_historical_import_policy import classify_receipt_for_household
+    if classify_receipt_for_household(conn, household_id=owner, receipt_table_id=receipt_id) not in {"legacy", "current"}:
+        raise HTTPException(status_code=409, detail="historical_or_unverified_date")
+    try:
+        configuration = resolve_household_product_configuration(conn, owner)
+    except LookupError as exc:
+        raise HTTPException(status_code=409, detail="configuration_unavailable") from exc
+    if not configuration.receipt_processing_enabled:
+        raise HTTPException(status_code=409, detail="receipt_processing_disabled")
+    return {"email": _AUTO_ACTOR, "display_role": "system"}
+
+
+def require_receipt_batch_processing_context(main_module, conn, authorization, batch_id, household_id):
+    """Only automatic approval may supply this exact server-owned capability."""
+    capability = _auto_receipt_batch.get()
+    if capability is None:
+        return main_module.require_household_context(authorization, household_id)
+    owner, receipt_id, expected_batch = capability
+    if authorization is not None or owner != household_id or expected_batch != batch_id:
+        raise HTTPException(status_code=403, detail="Automatische bonverwerking buiten de toegestane batch")
+    context = _automatic_receipt_context(main_module, conn, receipt_id, owner)
+    if not should_process_approved_receipt_directly_to_inventory(
+            resolve_household_product_configuration(conn, owner)):
+        raise HTTPException(status_code=409, detail="Directe voorraadverwerking niet actief")
+    if not conn.execute(text("""
+        SELECT 1 FROM purchase_import_batches b
+        JOIN receipt_tables rt ON rt.household_id=b.household_id
+             AND b.source_reference='receipt:' || rt.id
+        WHERE b.id=:batch AND b.household_id=:owner AND b.source_type='receipt'
+          AND rt.id=:receipt AND rt.approved_at IS NOT NULL
+          AND rt.approved_by_user_email=:actor AND rt.parse_status='approved'
+          AND COALESCE(rt.totals_overridden,FALSE)=FALSE
+    """), {"batch": batch_id, "owner": owner, "receipt": receipt_id, "actor": _AUTO_ACTOR}).first():
+        raise HTTPException(status_code=403, detail="Automatische bonbatch niet bevestigd")
+    return context
 
 
 def should_process_approved_receipt_directly_to_inventory(configuration) -> bool:
@@ -426,10 +508,27 @@ def install_receipt_direct_inventory_approval_patch(main_module) -> None:
             create_result=result,
         )
 
-    def approve_receipt_table_with_direct_inventory(
+    def approve_receipt_with_destination(
         receipt_table_id: str,
-        authorization: str | None = None,
+        authorization: str | None,
+        *,
+        auto_household_id: str | None = None,
+        allow_totals_override: bool = True,
     ):
+        automatic = auto_household_id is not None
+        def authorize(conn):
+            if automatic:
+                if authorization is not None or allow_totals_override:
+                    raise HTTPException(status_code=403, detail="Ongeldige automatische goedkeuring")
+                return _automatic_receipt_context(main_module, conn, receipt_table_id, auto_household_id)
+            return main_module.require_receipt_write_context(conn, receipt_table_id, authorization)
+
+        def response(destination, **extra):
+            if automatic:
+                return {"receipt_table_id": receipt_table_id, "approval_destination": destination, **extra}
+            refreshed = main_module.get_receipt_detail(receipt_table_id, authorization)
+            refreshed.update({"approval_destination": destination, **extra})
+            return refreshed
         # A fully processed direct-inventory receipt is already approved. Re-running
         # the legacy receipt-to-batch synchronization is both unnecessary and can
         # disturb the canonical household-article identity established by the first
@@ -448,11 +547,7 @@ def install_receipt_direct_inventory_approval_patch(main_module) -> None:
                 {"receipt_table_id": receipt_table_id},
             ).mappings().first()
             if receipt_state and receipt_state.get("approved_at") is not None:
-                main_module.require_receipt_write_context(
-                    conn,
-                    receipt_table_id,
-                    authorization,
-                )
+                authorize(conn)
                 household_id = str(receipt_state.get("household_id") or "").strip()
                 try:
                     configuration = resolve_household_product_configuration(
@@ -512,16 +607,13 @@ def install_receipt_direct_inventory_approval_patch(main_module) -> None:
                             }
 
         if already_processed_batch is not None:
-            refreshed = main_module.get_receipt_detail(receipt_table_id, authorization)
-            refreshed["approval_destination"] = "inventory"
-            refreshed["inventory_processing"] = {
+            return response("inventory", inventory_processing={
                 "batch_id": already_processed_batch["batch_id"],
                 "status": already_processed_batch["status"],
                 "processed_count": 0,
                 "failed_count": 0,
                 "skipped_count": 0,
-            }
-            return refreshed
+            })
 
         # A historic receipt is a source of purchase history, not a stock
         # addition. Approval retains the receipt while bypassing the direct
@@ -529,9 +621,7 @@ def install_receipt_direct_inventory_approval_patch(main_module) -> None:
         from .receipt_historical_import_policy import classify_receipt_for_household
         history_disposition = "legacy"
         with main_module.engine.begin() as conn:
-            main_module.require_receipt_write_context(
-                conn, receipt_table_id, authorization,
-            )
+            authorize(conn)
             owner = conn.execute(text(
                 "SELECT household_id FROM receipt_tables WHERE id = :id LIMIT 1"
             ), {"id": receipt_table_id}).scalar_one_or_none()
@@ -556,9 +646,7 @@ def install_receipt_direct_inventory_approval_patch(main_module) -> None:
         direct_batch_id = None
         direct_actor = "ui"
         with main_module.engine.begin() as conn:
-            context = main_module.require_receipt_write_context(
-                conn, receipt_table_id, authorization,
-            )
+            context = authorize(conn)
             receipt = conn.execute(text("""
                 SELECT id AS receipt_table_id, household_id, approved_at, approved_by_user_email,
                        store_name, store_branch, purchase_at, created_at, currency
@@ -620,7 +708,7 @@ def install_receipt_direct_inventory_approval_patch(main_module) -> None:
                 if not (receipt.get("approved_at") and batch and batch.get("has_booked_events")):
                     main_module._approve_receipt_table_in_transaction(
                         conn, receipt_table_id, user_email=direct_actor,
-                        allow_totals_override=True,
+                        allow_totals_override=allow_totals_override,
                     )
                     batch = conn.execute(batch_sql, params).mappings().first()
                 else:
@@ -642,24 +730,45 @@ def install_receipt_direct_inventory_approval_patch(main_module) -> None:
                     store_provider_code=str(batch.get("store_provider_code") or ""),
                 )
                 if prepared_count < 1:
+                    if automatic and not conn.execute(text("""
+                        SELECT 1 FROM receipt_table_lines
+                        WHERE receipt_table_id=:receipt AND COALESCE(is_deleted,FALSE)=FALSE
+                          AND line_role='product' AND CAST(inventory_eligible AS INTEGER)=1
+                    """), {"receipt": receipt_table_id}).first():
+                        return response("financial")
                     raise HTTPException(
                         status_code=400,
                         detail="De goedgekeurde bon bevat geen voorraadregels om te verwerken",
                     )
+            elif automatic:
+                # The normal approval authority retains the configured
+                # Uitpakken destination; no direct stock write.
+                if not receipt.get("approved_at"):
+                    main_module._approve_receipt_table_in_transaction(
+                        conn, receipt_table_id, user_email=_AUTO_ACTOR,
+                        allow_totals_override=False,
+                    )
+                return response("unpacking")
 
         if direct_batch_id is None:
             result = original_approve(receipt_table_id, authorization)
             result["approval_destination"] = "unpacking"
             return result
 
-        inventory_processing = main_module.process_purchase_import_batch(
-            direct_batch_id,
-            main_module.ProcessBatchRequest(
-                processed_by=direct_actor,
-                mode="selected_only",
-            ),
-            authorization,
-        )
+        token = (_auto_receipt_batch.set((household_id, receipt_table_id, direct_batch_id))
+                 if automatic else None)
+        try:
+            inventory_processing = main_module.process_purchase_import_batch(
+                direct_batch_id,
+                main_module.ProcessBatchRequest(
+                    processed_by=direct_actor,
+                    mode="selected_only",
+                ),
+                authorization,
+            )
+        finally:
+            if token is not None:
+                _auto_receipt_batch.reset(token)
         failed_count = int((inventory_processing or {}).get("failed_count") or 0)
         skipped_count = int((inventory_processing or {}).get("skipped_count") or 0)
         with main_module.engine.connect() as conn:
@@ -679,17 +788,21 @@ def install_receipt_direct_inventory_approval_patch(main_module) -> None:
         _remember_successful_direct_receipt_choices(
             main_module, household_id=household_id, batch_id=direct_batch_id,
         )
-        refreshed = main_module.get_receipt_detail(receipt_table_id, authorization)
-        refreshed["approval_destination"] = "inventory"
-        refreshed["inventory_processing"] = {
+        return response("inventory", inventory_processing={
             "batch_id": inventory_processing.get("batch_id"),
             "status": inventory_processing.get("status"),
             "processed_count": int(inventory_processing.get("processed_count") or 0),
             "failed_count": failed_count,
             "skipped_count": skipped_count,
-        }
-        return refreshed
+        })
 
+    def approve_receipt_table_with_direct_inventory(
+        receipt_table_id: str,
+        authorization: str | None = None,
+    ):
+        return approve_receipt_with_destination(receipt_table_id, authorization)
+
+    main_module._approve_receipt_with_direct_inventory = approve_receipt_with_destination
     main_module.create_receipt_line = create_receipt_line_with_product_semantics
     main_module.approve_receipt_table = approve_receipt_table_with_direct_inventory
 

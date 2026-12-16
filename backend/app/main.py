@@ -13296,45 +13296,27 @@ def _approve_receipt_table_in_transaction(
 
 
 def auto_approve_receipt_if_enabled(receipt_table_id: str | None, household_id: str) -> dict[str, Any]:
+    """Server-owned automatic approval; the manual destination writer is shared."""
     normalized_receipt_id = str(receipt_table_id or '').strip()
     normalized_household_id = str(household_id or '').strip()
-    if not normalized_receipt_id or not normalized_household_id:
+    if not normalized_receipt_id or not normalized_household_id or normalized_household_id == "0":
         return {'enabled': False, 'approved': False, 'reason': 'missing_receipt_or_household'}
-
     with engine.begin() as conn:
         if not get_household_receipt_auto_approve(conn, normalized_household_id):
             return {'enabled': False, 'approved': False, 'reason': 'disabled'}
-
-        row = conn.execute(
-            text("""
-            SELECT household_id, approved_at, store_name_source, purchase_at_source
-            FROM receipt_tables
-            WHERE id = :id AND deleted_at IS NULL
-            LIMIT 1
-            """),
-            {'id': normalized_receipt_id},
-        ).mappings().first()
-        if not row or str(row.get('household_id') or '') != normalized_household_id:
-            return {'enabled': True, 'approved': False, 'reason': 'receipt_not_available'}
-        if row.get('approved_at') is not None:
-            return {'enabled': True, 'approved': True, 'reason': 'already_approved'}
-        if str(row.get('store_name_source') or '').strip().lower() == 'user_required':
-            return {'enabled': True, 'approved': False, 'reason': 'store_requires_review'}
-        if str(row.get('purchase_at_source') or '').strip().lower() == 'import_default':
-            return {'enabled': True, 'approved': False, 'reason': 'purchase_date_requires_review'}
-
-        try:
-            result = _approve_receipt_table_in_transaction(
-                conn,
-                normalized_receipt_id,
-                user_email='inhuis-auto-approval',
-                allow_totals_override=False,
-            )
-        except HTTPException as exc:
-            if exc.status_code in {400, 409}:
-                return {'enabled': True, 'approved': False, 'reason': str(exc.detail or 'review_required')}
-            raise
-        return {'enabled': True, 'approved': True, 'reason': 'approved', **result}
+    try:
+        # The installed private entry point is not an HTTP endpoint. It
+        # revalidates the persisted household setting under the receipt lock.
+        result = _approve_receipt_with_direct_inventory(
+            normalized_receipt_id, None, auto_household_id=normalized_household_id,
+            allow_totals_override=False,
+        )
+    except HTTPException as exc:
+        if exc.status_code >= 500:
+            logger.exception("Automatische kassabonverwerking niet voltooid voor %s", normalized_receipt_id)
+            return {'enabled': True, 'approved': False, 'reason': 'inventory_processing_not_completed'}
+        return {'enabled': True, 'approved': False, 'reason': str(exc.detail or 'review_required')}
+    return {'enabled': True, 'approved': True, 'reason': 'approved', **result}
 
 
 def _auto_approve_pending_receipts_for_household(household_id: str) -> None:
@@ -13347,13 +13329,16 @@ def _auto_approve_pending_receipts_for_household(household_id: str) -> None:
         receipt_ids = [
             str(row[0])
             for row in conn.execute(
-                text("""
-                SELECT id
-                FROM receipt_tables
-                WHERE household_id = :household_id
-                  AND approved_at IS NULL
-                  AND deleted_at IS NULL
-                ORDER BY COALESCE(purchase_at, created_at) ASC, created_at ASC, id ASC
+                text(f"""
+                SELECT rt.id
+                FROM receipt_tables rt
+                WHERE rt.household_id = :household_id
+                  AND rt.deleted_at IS NULL
+                  AND COALESCE(rt.workflow_state, 'active') = 'active'
+                  AND ((rt.approved_at IS NULL AND rt.parse_status = 'parsed')
+                       OR (rt.approved_by_user_email = 'inhuis-auto-approval'
+                           AND {DIRECT_RECEIPT_INVENTORY_PENDING_SQL}))
+                ORDER BY COALESCE(rt.purchase_at, rt.created_at) ASC, rt.created_at ASC, rt.id ASC
                 """),
                 {'household_id': normalized_household_id},
             ).fetchall()
@@ -18928,7 +18913,10 @@ def process_purchase_import_batch(batch_id: str, payload: ProcessBatchRequest, a
             ).mappings().first()
             if not batch:
                 raise HTTPException(status_code=404, detail="Onbekende purchase import batch")
-            context = require_household_context(authorization, str(batch["household_id"]))
+            from app.services.receipt_direct_inventory_approval_patch import require_receipt_batch_processing_context
+            context = require_receipt_batch_processing_context(
+                sys.modules[__name__], conn, authorization, batch_id, str(batch["household_id"]),
+            )
             if str(context.get("display_role") or "").strip().lower() == "viewer":
                 raise HTTPException(status_code=403, detail="Kijkers mogen kassabonnen wel opvoeren, maar niet naar voorraad verwerken")
 
@@ -19204,10 +19192,7 @@ def process_purchase_import_batch(batch_id: str, payload: ProcessBatchRequest, a
                         conn, household_id=str(batch["household_id"]),
                         batch_id=batch_id, line_id=str(line_id), event_id=direct_purchase_event_id,
                     )
-                    direct_actor_context = require_household_context(
-                        authorization,
-                        str(batch["household_id"]),
-                    )
+                    direct_actor_context = context
                     direct_result = process_direct_purchase_import_line(
                         conn,
                         household_id=str(batch["household_id"]),
