@@ -303,3 +303,32 @@ def test_partial_catalog_repair_preserves_confirmed_anchor_and_rejects_conflict(
     assert classify_partial_catalog_sources([proven, {**unproven, "confirmed_catalog_id": "other"}]) is None
     assert classify_partial_catalog_sources([proven, {**unproven, "persisted_catalog_id": "other"}]) is None
     assert classify_partial_catalog_sources([proven, {**unproven, "persisted_catalog_id": None}]) is not None
+
+
+def test_exact_live_split_keeps_catalog_anchor_and_preserves_every_event():
+    from app.maintenance.repair_mixed_receipt_article import allocate_exact_live_events
+    from decimal import Decimal
+    import pytest
+    purchases = [
+        dict(event_id="a", source_reference="receipt:1", line_id="l1", quantity=2, bucket="keep"),
+        dict(event_id="b", source_reference="receipt:2", line_id="l2", quantity=1, bucket="move"),
+    ]
+    events = [
+        dict(id="a", event_type="purchase", source="store_import", quantity=2, old_quantity=0,
+             new_quantity=2, effective_at="1", location_id=None, source_reference="receipt:1",source_line_id="l1"),
+        dict(id="b", event_type="purchase", source="store_import", quantity=1, old_quantity=2,
+             new_quantity=3, effective_at="2", location_id=None, source_reference="receipt:2",source_line_id="l2"),
+        dict(id="c", event_type="auto_repurchase", source="auto_repurchase",quantity=-1,old_quantity=3,
+             new_quantity=2,effective_at="3",location_id=None,source_reference="receipt:1",source_line_id="l1"),
+    ]
+    result = allocate_exact_live_events(purchases,events,2)
+    assert result["balances"] == {"keep": Decimal(1), "move": Decimal(1)}
+    assert result["event_assignment"] == {"a":"keep","b":"move","c":"keep"}
+    with pytest.raises(ValueError):
+        allocate_exact_live_events(purchases,[*events[:2],{**events[2],"source_line_id":None}],2)
+    with pytest.raises(ValueError):
+        allocate_exact_live_events(purchases,[*events[:2],{**events[2],"event_type":"consume"}],2)
+    with pytest.raises(ValueError):
+        allocate_exact_live_events(purchases,events,3)
+    with pytest.raises(ValueError):
+        allocate_exact_live_events(purchases,[*events[:2],{**events[2],"quantity":-3,"new_quantity":0}],0)

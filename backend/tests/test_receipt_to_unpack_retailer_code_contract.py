@@ -121,7 +121,7 @@ def test_direct_approval_prepares_identity_before_committing():
     root = Path(__file__).resolve().parents[1] / "app"
     tree = ast.parse((root / "services/receipt_direct_inventory_approval_patch.py").read_text(encoding="utf-8"))
     fn = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)
-              and node.name == "approve_receipt_table_with_direct_inventory")
+              and node.name == "approve_receipt_with_destination")
     transaction = next(node for node in fn.body if isinstance(node, ast.With)
                        and "_prepare_receipt_batch_for_direct_inventory" in ast.unparse(node))
     assert "main_module._approve_receipt_table_in_transaction" in ast.unparse(transaction)

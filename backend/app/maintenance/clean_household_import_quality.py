@@ -820,7 +820,9 @@ def read_integrated_repair_quality(conn, *, household_id, independent_stock):
     """Existing-household diagnosis in the enclosing READ ONLY snapshot."""
     from app.services.canonical_inventory_identity_service import read_receipt_purchase_metadata_repair_candidates
     from app.services.receipt_stock_review_service import read_mixed_receipt_article_repair_candidates
-    from app.maintenance.repair_mixed_receipt_article import classify_partial_catalog_sources
+    from app.maintenance.repair_mixed_receipt_article import (
+        classify_partial_catalog_sources, read_mixed_allocation_detail, plan_proven_anchor_split,
+    )
     owner = str(household_id)
     rows = _rows(conn, """
         SELECT pil.id AS line_id, b.id AS batch_id, b.source_reference AS batch_reference,
@@ -889,6 +891,15 @@ def read_integrated_repair_quality(conn, *, household_id, independent_stock):
         item["unsupported_catalog_source_count"] = (
             sum(bool(row["persisted_catalog_id"]) for row in partial["unproven"]) if partial else None)
         item["allocation_proven"] = item["repair_status"] == "common_catalog_proven"
+        if not item["allocation_proven"]:
+            item["allocation_detail"] = read_mixed_allocation_detail(
+                conn, household_id=owner, article_id=item["article_id"])
+            if partial:
+                try:
+                    item["split_preview"] = plan_proven_anchor_split(
+                        conn, household_id=owner, article_id=item["article_id"])
+                except ValueError as exc:
+                    item["split_blocker"] = str(exc)
     return {
         **summarize_repair_quality(metadata=metadata, mixed=mixed, purchase_issues=purchase_issues,
                                    orphan_events=orphans, processed_count=len(rows),
