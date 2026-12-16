@@ -622,6 +622,7 @@ export default function MobileKassa({ scannerProvider = 'inhuis' }) {
             <strong>{totalsMatch || alreadyControlled ? 'Bonbedragen sluiten aan' : 'Totaalbedrag wijkt af van de bonregels'}</strong>
             <div>Bonregels: {money(lineSum, receipt.currency)} · Regelkortingen: {money(lineDiscount, receipt.currency)} · Boncorrectie: {money(receiptDiscount, receipt.currency)}</div>
             <div>Netto bonregels: {money(netTotal, receipt.currency)} · Bonkop: {money(headerTotal, receipt.currency)}</div>
+            {receipt?.direct_inventory_pending ? <div role="status">Voorraadverwerking nog niet voltooid. Klik op Goedkeuren om verder te gaan.</div> : null}
             {!totalsMatch && !alreadyControlled ? <div>Controleer de bedragen. Je kunt de afwijking bij Goedkeuren overrulen.</div> : null}
           </div>
           <Tabs tabs={['Bonregels', 'Bonkop']} defaultTab="Bonregels" ariaLabel="Kassabondetails" rootTestId="mobile-kassa-detail-tabs">

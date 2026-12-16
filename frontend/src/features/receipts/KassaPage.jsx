@@ -1431,6 +1431,7 @@ async function saveLine(lineId, overrides = null) {
           <div>
             <div style={{ fontWeight: 700, fontSize: '24px' }} data-testid="receipt-detail-title">{receipt?.store_name || 'Kassabon'}</div>
             <div style={{ color: detailAmountsAccepted ? '#027A48' : '#B54708', fontWeight: 600 }}>{detailAmountsAccepted ? 'Bonbedragen sluiten aan' : 'Totaalbedrag wijkt af van de bonregels'}</div>
+            {receipt?.direct_inventory_pending ? <div role="status">Voorraadverwerking nog niet voltooid. Klik op Goedkeuren om verder te gaan.</div> : null}
             {totalsMismatchWarningVisible ? <div style={{ color: '#B54708', fontSize: 13 }}>Je kunt deze afwijking overrulen via 'Goedkeuren'. De bon gaat dan naar Gecontroleerd.</div> : null}
           </div>
           {canEdit ? (
@@ -2481,7 +2482,7 @@ export default function KassaPage({ scannerProvider = 'inhuis' }) {
     const existingReceipt = existingReceiptId
       ? await fetchJson(`/api/receipts/${encodeURIComponent(existingReceiptId)}`)
       : null
-    const outsideKassa = Boolean(existingReceipt?.approved_at)
+    const outsideKassa = Boolean(existingReceipt?.approved_at) && !existingReceipt?.direct_inventory_pending
     // Handle uploads directly, using the same inbox/detail path as shared receipts.
     // Navigating through a temporary share_status URL can leave its parameters
     // unconsumed when the Kassa component remains mounted across the route change.
@@ -2645,7 +2646,7 @@ export default function KassaPage({ scannerProvider = 'inhuis' }) {
     if (!updated) return
 
     const updatedId = String(updated?.receipt_table_id || updated?.id || '')
-    const isApprovedForUnpacking = Boolean(updated?.approved_at)
+    const isApprovedForUnpacking = Boolean(updated?.approved_at) && !updated?.direct_inventory_pending
 
     if (isApprovedForUnpacking && updatedId) {
       setReceipts((current) => current.filter((item) => {

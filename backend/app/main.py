@@ -85,6 +85,7 @@ from app.services.synonym_auto_consume_service import (
 from app.testing.almost_out_self_test import run_almost_out_backend_self_test
 from app.services.receipt_service import dedupe_receipts_for_household, ensure_default_receipt_sources, ensure_share_receipt_source, ingest_receipt, parse_receipt_content, repair_receipts_for_household, reparse_receipt, scan_receipt_source, serialize_receipt_row
 from app.services.receipt_inventory_lifecycle_service import (
+    DIRECT_RECEIPT_INVENTORY_PENDING_SQL,
     remove_receipt_inventory_events,
     retime_receipt_inventory_events,
 )
@@ -9520,6 +9521,9 @@ def sync_unpack_batch_lines_for_receipt(conn, batch_id: str, receipt, *, refresh
                 )
         external_line_ref = f"receipt-line:{line.get('id') or offset}"
         existing_line = existing_refs.get(external_line_ref)
+        if existing_line and existing_line.get('processed_event_id'):
+            # Preserve the already booked purchase even when a receipt is resumed.
+            continue
         semantics = derive_receipt_line_semantics(
             dict(line),
             store_name=str((receipt or {}).get('store_name') or '').strip() or None,
@@ -12464,7 +12468,7 @@ def list_receipts(householdId: str = Query(...), authorization: Optional[str] = 
     with engine.begin() as conn:
         rows = conn.execute(
             text(
-                """
+                f"""
                 SELECT
                     rt.id AS receipt_table_id,
                     rt.raw_receipt_id,
@@ -12478,6 +12482,7 @@ def list_receipts(householdId: str = Query(...), authorization: Optional[str] = 
                     rt.reference,
                     rt.notes,
                     rt.approved_at,
+                    {DIRECT_RECEIPT_INVENTORY_PENDING_SQL} AS direct_inventory_pending,
                     rt.approved_by_user_email,
                     rt.currency,
                     rt.parse_status,
@@ -12521,7 +12526,7 @@ def list_receipts(householdId: str = Query(...), authorization: Optional[str] = 
                 LEFT JOIN household_receipt_history_cutovers hrc
                   ON hrc.household_id = rt.household_id
                 WHERE rt.household_id = :household_id
-                  AND rt.approved_at IS NULL
+                  AND (rt.approved_at IS NULL OR {DIRECT_RECEIPT_INVENTORY_PENDING_SQL})
                   AND rt.deleted_at IS NULL
                   AND rr.deleted_at IS NULL
                   -- Historical receipts remain in canonical storage, but are
@@ -12589,7 +12594,7 @@ def get_receipt_detail(receipt_table_id: str, authorization: Optional[str] = Hea
         require_entity_household_access(conn, "receipt_tables", receipt_table_id, authorization, admin_only=False)
         header = conn.execute(
             text(
-                """
+                f"""
                 SELECT
                     rt.id,
                     rt.raw_receipt_id,
@@ -12601,6 +12606,7 @@ def get_receipt_detail(receipt_table_id: str, authorization: Optional[str] = Hea
                     rt.reference,
                     rt.notes,
                     rt.approved_at,
+                    {DIRECT_RECEIPT_INVENTORY_PENDING_SQL} AS direct_inventory_pending,
                     (
                         SELECT pib.import_status
                         FROM purchase_import_batches pib

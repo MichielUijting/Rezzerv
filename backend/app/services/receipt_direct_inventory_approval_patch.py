@@ -7,6 +7,8 @@ from app.services.household_product_configuration_service import (
     resolve_household_product_configuration,
 )
 from app.services.purchase_import_store_identity import read_receipt_batch_retailer
+from app.services.receipt_inventory_lifecycle_service import direct_receipt_inventory_pending
+from app.services.unpacking_household_object_guard import acquire_purchase_import_processing_lock
 from app.services.receipt_stock_review_service import (
     checked_stock_quantity,
     resolve_stock_household_article,
@@ -77,13 +79,16 @@ def _prepare_receipt_batch_for_direct_inventory(
             SELECT pil.id, pil.article_name_raw, pil.matched_household_article_id,
                    pil.matched_global_product_id, pil.external_article_code, pil.brand_raw,
                    pil.quantity_raw, pil.unit_raw, pil.processing_status, pil.processed_event_id,
-                   pil.article_override_mode,
+                   pil.article_override_mode, booked.id AS booked_event_id,
                    rtl.id AS receipt_line_id, rtl.matched_article_id AS receipt_article_id,
                    rtl.matched_global_product_id AS receipt_global_product_id,
                    rtl.external_article_code AS receipt_sku, rtl.barcode AS receipt_barcode,
                    rtl.line_role AS receipt_line_role, rtl.inventory_eligible AS receipt_inventory_eligible
             FROM purchase_import_lines pil
             JOIN purchase_import_batches b ON b.id = pil.batch_id
+            LEFT JOIN inventory_events booked ON booked.id = pil.processed_event_id
+                                             AND booked.household_id = b.household_id
+                                             AND booked.event_type = 'purchase'
             LEFT JOIN receipt_tables rt ON b.source_reference = 'receipt:' || rt.id
                                        AND rt.household_id = b.household_id
                                        AND rt.deleted_at IS NULL
@@ -105,7 +110,13 @@ def _prepare_receipt_batch_for_direct_inventory(
             continue
 
         # A retry must never replace a previously booked identity or event.
-        if line.get("processing_status") == "processed" and line.get("processed_event_id"):
+        if line.get("processing_status") == "processed" or line.get("processed_event_id"):
+            if not (line.get("processing_status") == "processed"
+                    and line.get("processed_event_id") and line.get("booked_event_id")):
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Eerdere aankoopboeking voor '{line.get('article_name_raw') or ''}' is niet eenduidig. Deze poging boekt niets dubbel.",
+                )
             prepared_count += 1
             continue
 
@@ -473,19 +484,25 @@ def install_receipt_direct_inventory_approval_patch(main_module) -> None:
                                 SELECT COUNT(*) AS total_count,
                                        SUM(
                                            CASE
-                                               WHEN processing_status = 'processed' AND processed_event_id IS NOT NULL THEN 1
+                                               WHEN pil.processing_status = 'processed' AND booked.id IS NOT NULL THEN 1
                                                ELSE 0
                                            END
                                        ) AS processed_count
-                                FROM purchase_import_lines
-                                WHERE batch_id = :batch_id
+                                FROM purchase_import_lines pil
+                                LEFT JOIN inventory_events booked ON booked.id = pil.processed_event_id
+                                                                 AND booked.household_id = :household_id
+                                                                 AND booked.event_type = 'purchase'
+                                WHERE pil.batch_id = :batch_id
                                 """
                             ),
-                            {"batch_id": str(batch["id"])},
+                            {"batch_id": str(batch["id"]), "household_id": household_id},
                         ).mappings().one()
                         total_count = int(line_counts.get("total_count") or 0)
                         processed_count = int(line_counts.get("processed_count") or 0)
-                        if total_count > 0 and processed_count == total_count:
+                        if (total_count > 0 and processed_count == total_count
+                                and not direct_receipt_inventory_pending(
+                                    conn, household_id=household_id, receipt_table_id=receipt_table_id,
+                                )):
                             already_processed_batch = {
                                 "batch_id": str(batch["id"]),
                                 "status": str(batch.get("import_status") or "processed"),
@@ -540,7 +557,8 @@ def install_receipt_direct_inventory_approval_patch(main_module) -> None:
                 conn, receipt_table_id, authorization,
             )
             receipt = conn.execute(text("""
-                SELECT household_id, approved_at, approved_by_user_email
+                SELECT id AS receipt_table_id, household_id, approved_at, approved_by_user_email,
+                       store_name, store_branch, purchase_at, created_at, currency
                 FROM receipt_tables
                 WHERE id = :receipt_table_id
                 LIMIT 1
@@ -574,6 +592,24 @@ def install_receipt_direct_inventory_approval_patch(main_module) -> None:
                     LIMIT 1
                 """)
                 batch = conn.execute(batch_sql, params).mappings().first()
+                if batch:
+                    acquire_purchase_import_processing_lock(
+                        conn, "POST", f"/api/purchase-import-batches/{batch['id']}/process",
+                    )
+                    # Re-read after the same transaction lock used by both processors.
+                    batch = conn.execute(batch_sql, params).mappings().first()
+                    inconsistent = conn.execute(text("""
+                        SELECT 1 FROM purchase_import_lines pil
+                        LEFT JOIN inventory_events booked ON booked.id = pil.processed_event_id
+                                                         AND booked.household_id = :household_id
+                                                         AND booked.event_type = 'purchase'
+                        WHERE pil.batch_id = :batch_id
+                          AND (pil.processing_status = 'processed' OR pil.processed_event_id IS NOT NULL)
+                          AND (COALESCE(pil.processing_status, '') <> 'processed' OR booked.id IS NULL)
+                        LIMIT 1
+                    """), {"batch_id": str(batch["id"]), "household_id": household_id}).first()
+                    if inconsistent:
+                        raise HTTPException(status_code=409, detail="Eerdere aankoopboekingen zijn niet eenduidig. Er wordt niets opnieuw geboekt.")
                 direct_actor = str(context.get("email") or receipt.get("approved_by_user_email") or "ui").strip()
                 # For a partial existing approval, keep already booked rows
                 # untouched. With no events, refresh via the canonical approval
@@ -584,8 +620,17 @@ def install_receipt_direct_inventory_approval_patch(main_module) -> None:
                         allow_totals_override=True,
                     )
                     batch = conn.execute(batch_sql, params).mappings().first()
+                else:
+                    # Rebuild only outstanding projections from the canonical
+                    # receipt header/lines. Previously booked rows stay immutable.
+                    main_module.sync_unpack_batch_lines_for_receipt(
+                        conn, str(batch["id"]), dict(receipt), refresh_prefill=False,
+                    )
                 if not batch:
                     raise HTTPException(status_code=500, detail="Goedgekeurde bon heeft geen voorraadbatch gekregen")
+                acquire_purchase_import_processing_lock(
+                    conn, "POST", f"/api/purchase-import-batches/{batch['id']}/process",
+                )
 
                 direct_batch_id = str(batch["id"])
                 prepared_count = _prepare_receipt_batch_for_direct_inventory(
@@ -614,7 +659,11 @@ def install_receipt_direct_inventory_approval_patch(main_module) -> None:
         )
         failed_count = int((inventory_processing or {}).get("failed_count") or 0)
         skipped_count = int((inventory_processing or {}).get("skipped_count") or 0)
-        if failed_count or skipped_count:
+        with main_module.engine.connect() as conn:
+            outstanding = direct_receipt_inventory_pending(
+                conn, household_id=household_id, receipt_table_id=receipt_table_id,
+            )
+        if failed_count or skipped_count or outstanding:
             raise HTTPException(
                 status_code=500,
                 detail=(

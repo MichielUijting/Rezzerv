@@ -782,7 +782,7 @@ def test_direct_receipt_resume_never_resolves_or_rewrites_booked_event(monkeypat
             if "SELECT rs.type" in sql:
                 return Rows([{"source_type": "retailer_api", "source_path": "ah"}])
             if "SELECT pil.id" in sql:
-                return Rows([{"id": "line", "processing_status": "processed", "processed_event_id": "event"}])
+                return Rows([{"id": "line", "processing_status": "processed", "processed_event_id": "event", "booked_event_id": "event"}])
             raise AssertionError("Previously booked line was changed")
     resolver = Mock(side_effect=AssertionError("Already booked line was resolved again"))
     monkeypatch.setattr(direct, "resolve_stock_household_article", resolver)
@@ -791,4 +791,28 @@ def test_direct_receipt_resume_never_resolves_or_rewrites_booked_event(monkeypat
         household_id="house-1", configuration=SimpleNamespace(location_tracking_level="none"),
         store_provider_code="receipt",
     ) == 1
+    resolver.assert_not_called()
+
+
+def test_direct_receipt_resume_refuses_unproven_existing_event(monkeypatch):
+    from app.services import receipt_direct_inventory_approval_patch as direct
+    class Conn:
+        def execute(self, statement, params):
+            sql = str(statement)
+            if "SELECT rs.type" in sql:
+                return Rows([{"source_type": "retailer_api", "source_path": "ah"}])
+            if "SELECT pil.id" in sql:
+                return Rows([{"id": "line", "article_name_raw": "Product",
+                              "processing_status": "processed",
+                              "processed_event_id": "missing", "booked_event_id": None}])
+            raise AssertionError("An inconsistent event must not be changed")
+    resolver = Mock(side_effect=AssertionError("Must not rebook an inconsistent event"))
+    monkeypatch.setattr(direct, "resolve_stock_household_article", resolver)
+    with pytest.raises(HTTPException) as exc:
+        direct._prepare_receipt_batch_for_direct_inventory(
+            SimpleNamespace(update_batch_status=Mock()), Conn(), batch_id="batch",
+            household_id="house-1", configuration=SimpleNamespace(location_tracking_level="none"),
+            store_provider_code="receipt",
+        )
+    assert exc.value.status_code == 409
     resolver.assert_not_called()

@@ -11,6 +11,7 @@ from sqlalchemy import text
 from app.services.household_product_configuration_service import (
     resolve_household_product_configuration,
 )
+from app.services.unpacking_household_object_guard import acquire_purchase_import_processing_lock
 from app.services.inventory_location_policy_service import (
     LOCATION_NONE,
     resolve_inventory_target_location,
@@ -192,6 +193,9 @@ def _process_locationless_ready_only_batch(
 
     try:
         with m.engine.begin() as conn:
+            acquire_purchase_import_processing_lock(
+                conn, "POST", f"/api/purchase-import-batches/{batch_id}/process",
+            )
             batch = conn.execute(
                 text(
                     """

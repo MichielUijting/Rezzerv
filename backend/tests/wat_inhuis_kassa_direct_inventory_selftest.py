@@ -89,6 +89,33 @@ def run() -> int:
             active_duplicate = reimport_identical()
             assert active_duplicate['approved_at'] is None
             assert active_duplicate['import_status'] is None
+            # Simulate the former two-transaction failure: the approval and
+            # batch exist, but no purchases have been booked. No production data.
+            from app.api.kassa_pagination_routes import _KASSA_SUMMARIES_SQL
+            from app.services.receipt_inventory_lifecycle_service import direct_receipt_inventory_pending
+            with engine.begin() as conn:
+                main_module._approve_receipt_table_in_transaction(
+                    conn, receipt["receipt_table_id"], user_email=TARGET_ADMIN_EMAIL,
+                    allow_totals_override=True,
+                )
+                assert direct_receipt_inventory_pending(
+                    conn, household_id=TARGET_HOUSEHOLD, receipt_table_id=receipt["receipt_table_id"],
+                )
+                visible = conn.execute(text(_KASSA_SUMMARIES_SQL),
+                                       {"household_id": TARGET_HOUSEHOLD}).mappings().all()
+                assert any(row["receipt_table_id"] == receipt["receipt_table_id"]
+                           and row["direct_inventory_pending"] for row in visible)
+                assert int(conn.execute(text(
+                    "SELECT COUNT(*) FROM inventory_events WHERE household_id = :household_id"
+                ), {"household_id": TARGET_HOUSEHOLD}).scalar_one()) == before_events
+            legacy_inbox = client.get("/api/receipts", params={"householdId": TARGET_HOUSEHOLD}, headers=headers)
+            assert legacy_inbox.status_code == 200, legacy_inbox.text
+            assert any(row["receipt_table_id"] == receipt["receipt_table_id"]
+                       and row["direct_inventory_pending"] for row in legacy_inbox.json()["items"])
+            pending_detail = client.get(f"/api/receipts/{receipt['receipt_table_id']}", headers=headers)
+            assert pending_detail.status_code == 200, pending_detail.text
+            assert pending_detail.json()["direct_inventory_pending"] is True
+
             first = client.post(
                 f"/api/receipts/{receipt['receipt_table_id']}/approve",
                 headers=headers,
@@ -96,6 +123,14 @@ def run() -> int:
             assert first.status_code == 200, first.text
             first_payload = first.json()
             assert first_payload["approval_destination"] == "inventory", first_payload
+            assert first_payload["direct_inventory_pending"] is False
+            with engine.connect() as conn:
+                assert not direct_receipt_inventory_pending(
+                    conn, household_id=TARGET_HOUSEHOLD, receipt_table_id=receipt["receipt_table_id"],
+                )
+                visible = conn.execute(text(_KASSA_SUMMARIES_SQL),
+                                       {"household_id": TARGET_HOUSEHOLD}).mappings().all()
+                assert all(row["receipt_table_id"] != receipt["receipt_table_id"] for row in visible)
             processing = first_payload.get("inventory_processing") or {}
             assert int(processing.get("processed_count") or 0) > 0, processing
             assert int(processing.get("failed_count") or 0) == 0, processing
