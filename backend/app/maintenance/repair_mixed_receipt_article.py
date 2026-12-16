@@ -192,6 +192,8 @@ def apply_plan(conn, *, main_module, household_id, article_id, keep_sku, expecte
     # supported by either source. Do not change global products or raw barcodes.
     _one(conn, """
         UPDATE household_articles SET global_product_id=NULL, barcode=NULL,
+            representative_image_url=NULL, representative_image_global_product_id=NULL,
+            representative_image_gpc_brick_code=NULL,
             updated_at=CURRENT_TIMESTAMP WHERE id=:article AND household_id=:owner
     """, base)
     for row in proof["lines"]:
@@ -212,7 +214,7 @@ def apply_plan(conn, *, main_module, household_id, article_id, keep_sku, expecte
             UPDATE purchase_import_lines pil SET matched_household_article_id=:target,
                 suggested_household_article_id=CASE WHEN suggested_household_article_id=:article
                     THEN :target ELSE suggested_household_article_id END,
-                matched_global_product_id=NULL, match_status='unmatched'
+                matched_global_product_id=NULL, match_status='matched'
             FROM purchase_import_batches b WHERE pil.id=:line AND pil.batch_id=b.id
                 AND b.household_id=:owner AND pil.matched_household_article_id=:article
                 AND pil.processed_event_id=:event
@@ -530,7 +532,7 @@ def allocate_exact_live_events(purchases, events, current_stock):
 
 
 
-def _baseline_and_stock(detail, *, household_id, article_id, cutoff):
+def _baseline_and_stock(detail, *, household_id, article_id, cutoff, exhausted_deduction=None):
     """Only the existing historical writer's exact owned opening balance."""
     require(len(detail["baselines"]) == 1, "Beginvoorraad niet uniek")
     baseline = detail["baselines"][0]
@@ -551,8 +553,24 @@ def _baseline_and_stock(detail, *, household_id, article_id, cutoff):
         row["space_id"] is None and row["sublocation_id"] is None
         and row["status"] == "active" for row in detail["stock"]), "Niet-eenduidige voorraadlocatie")
     if baseline["inventory_id"]:
-        require(len(detail["stock"]) == 1 and detail["stock"][0]["id"] == baseline["inventory_id"],
-                "Oorspronkelijke voorraadpositie niet aanwezig")
+        same_position = len(detail["stock"]) == 1 and detail["stock"][0]["id"] == baseline["inventory_id"]
+        # The canonical consumption writer deletes a position at zero.
+        # Admit a missing position only for an exactly identified complete
+        # automatic depletion, with no later or manual event whatsoever.
+        exhausted = (
+            exhausted_deduction is not None and not detail["stock"] and quantity > 0
+            and {e["id"] for e in detail["events"]} == {event["id"], exhausted_deduction["id"]}
+            and exhausted_deduction["household_id"] == household_id
+            and exhausted_deduction["household_article_id"] == article_id
+            and exhausted_deduction["article_id"] == article_id
+            and exhausted_deduction["event_type"] == "auto_repurchase"
+            and exhausted_deduction["source"] == "auto_repurchase"
+            and Decimal(str(exhausted_deduction["quantity"])) == -quantity
+            and Decimal(str(exhausted_deduction["old_quantity"])) == quantity
+            and Decimal(str(exhausted_deduction["new_quantity"])) == 0
+            and detail["manual_override_absent"] and detail["unknown_references_absent"]
+        )
+        require(same_position or exhausted, "Oorspronkelijke voorraadpositie niet aanwezig")
     require(all(row["household_article_id"] == article_id and row["article_id"] == article_id
                 and row["location_id"] is None for row in detail["events"]),
             "Niet-eenduidige gebeurtenisidentiteit")
@@ -691,7 +709,12 @@ def _plan_historical_anchor_split(conn, *, household_id, article_id, detail):
                     "Afboeking op ander artikel heeft geen bewezen oorspronkelijke synoniemrelatie")
             other = read_mixed_allocation_detail(conn,household_id=household_id,article_id=target)
             other_event, other_balance, other_total = _baseline_and_stock(
-                other,household_id=household_id,article_id=target,cutoff=cutoff)
+                other,household_id=household_id,article_id=target,cutoff=cutoff,
+                exhausted_deduction=cancelled)
+            if not other["stock"] and other["baselines"][0]["inventory_id"]:
+                require(not _rows(conn, "SELECT id FROM inventory WHERE id=:id",
+                    {"id": other["baselines"][0]["inventory_id"]}),
+                    "Oorspronkelijke voorraadpositie bestaat elders")
             require({e["id"] for e in other["events"]} == {other_event["id"],event_id}
                     and amount == other_balance and other_total == other_balance-amount
                     and Decimal(str(cancelled["old_quantity"])) == other_balance,
@@ -882,8 +905,20 @@ def apply_proven_anchor_split(conn, *, main_module, household_id, article_id, ex
             existing = _rows(conn, "SELECT id FROM inventory WHERE household_id=:owner AND household_article_id=:target",
                              {"owner": household_id,"target":target})
             if not existing:
-                apply_inventory_purchase_by_identity(conn, household_id=household_id,
+                restored_id = apply_inventory_purchase_by_identity(conn, household_id=household_id,
                     household_article_id=target,quantity=int(qty),space_id=None,sublocation_id=None)
+                other = proof.get("other_detail")
+                if other and target == other["article"]["id"] and not other["stock"]:
+                    baseline = other["baselines"][0]
+                    # Rebind the historical writer's own position to the newly
+                    # projected row. The original baseline event remains intact.
+                    _one(conn, """
+                        UPDATE household_historical_auto_stock_baselines
+                        SET inventory_id=:restored,updated_at=CURRENT_TIMESTAMP
+                        WHERE household_id=:owner AND household_article_id=:target
+                          AND inventory_event_id=:event AND inventory_id=:previous
+                    """, {"owner":household_id,"target":target,"event":baseline["inventory_event_id"],
+                          "previous":baseline["inventory_id"],"restored":restored_id})
         replay = reconcile_inventory_total(conn,household_id=household_id,household_article_id=target)
         require(not replay.get("replay_skipped") and replay["projected_after"] == qty
                 and get_inventory_total_by_household_article(conn,household_id,target) == qty,

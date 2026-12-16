@@ -354,3 +354,30 @@ def test_mixed_historical_deduction_requires_exact_saved_booking():
             prove_mistaken_automatic_deduction(purchase,proof,{**deduction,**changed})
     with pytest.raises(ValueError):
         prove_mistaken_automatic_deduction(purchase,{**proof,"auto_consume_event_id":"other"},deduction)
+
+
+def test_exhausted_owned_baseline_allows_missing_projection_only_with_exact_deduction():
+    from app.maintenance.repair_mixed_receipt_article import _baseline_and_stock
+    from decimal import Decimal
+    import pytest
+    base = dict(id="opening",household_id="h",household_article_id="a",article_id="a",
+                event_type="baseline",source="historical_auto_stock",source_reference="historical-auto:h:a",
+                effective_at="2026-01-01",quantity=1,old_quantity=0,new_quantity=1,location_id=None)
+    deduction = dict(id="deduct",household_id="h",household_article_id="a",article_id="a",
+                     event_type="auto_repurchase",source="auto_repurchase",quantity=-1,
+                     old_quantity=1,new_quantity=0,location_id=None)
+    detail = dict(baselines=[dict(inventory_event_id="opening",inventory_id="removed",
+                                  quantity=1,first_current_purchase_date="2026-01-01")],
+                  events=[base,deduction],stock=[],manual_override_absent=True,
+                  unknown_references_absent=True)
+    args = dict(household_id="h",article_id="a",cutoff="2026-01-01")
+    assert _baseline_and_stock(detail,**args,exhausted_deduction=deduction)[1:] == (Decimal(1),Decimal(0))
+    with pytest.raises(ValueError):
+        _baseline_and_stock(detail,**args)
+    for changed in (dict(quantity=-2),dict(new_quantity=1),dict(source="manual"),dict(household_id="other")):
+        wrong = {**deduction,**changed}
+        with pytest.raises(ValueError):
+            _baseline_and_stock({**detail,"events":[base,wrong]},**args,exhausted_deduction=wrong)
+    with pytest.raises(ValueError):
+        _baseline_and_stock({**detail,"events":[base,deduction,{**deduction,"id":"later"}]},
+                            **args,exhausted_deduction=deduction)
