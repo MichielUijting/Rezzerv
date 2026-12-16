@@ -312,3 +312,7 @@ TEST_LEVEL_PROVISIONAL: L. De praktijkproef 1.12.510 toont nog acht geweigerde b
 ### PR745 5K — eerste gecontroleerde promotie-uitsluiting
 
 TEST_LEVEL_PROVISIONAL: L. Hergebruik de bestaande AH-nulwaardecampagne-authority (`receipt_spaarzegels_terms.json`, `is_ah_zero_value_campaign_label`, `_ah_missing_code_line_type`) voor de door de PO bevestigde gratis MINI-regel. Geen prijs- of naamheuristiek buiten de bestaande voorwaarden. De historische writer voert dezelfde bronreplay uit met digest-, correctie-, identiteits- en voorraadbescherming. De bestaande PostgreSQL-proef wordt voor MINI herhaald, inclusief geweigerde tampering en handmatige validatie, baseline-expiratie en idempotentie. Het generieke, Superuser-only bewerkbare register en scherm zijn een volgende implementatie-eenheid; geen tweede runtime-authority introduceren.
+
+### Stap 5K — centraal uitsluitingsregister
+
+De actuele uitsluitingsbeslissing komt uit `receipt_exclusion_rule_versions` (laatste versie per regel). De bestaande digitale bonnormalisatie ontvangt een expliciete snapshot; een lege snapshot is geen terugval naar de oude seed. Exacte winkel, genormaliseerde bonnaam, winkelartikelnummer, nulbedrag, ontbrekende barcode en eventuele aankoopdatumgrenzen zijn vereist. Betaalde regels blijven ongewijzigd. Bestaande bronbonnen worden nooit gewijzigd. Historisch herstel blijft begrensd tot het bestaande bewezen AH-nulcodeherstel; deactiveren herstelt niet automatisch eerder gecorrigeerde historie.

@@ -5,12 +5,14 @@ const AREAS = [
   { key: 'matching', title: 'Matchen', requiresMatchingPermission: true },
   { key: 'classify', title: 'Classificeren' },
   { key: 'synonyms', title: 'Synoniemen' },
+  { key: 'exclusions', title: 'Uitsluitingen', requiresExclusionPermission: true },
 ]
 
-export default function ClassificationWorkMonitor({ activeArea, onAreaChange, canMatch = false }) {
+export default function ClassificationWorkMonitor({ activeArea, onAreaChange, canMatch = false, canManageExclusions = false }) {
   return <nav aria-label="Artikelbeheer: werkgebieden" data-testid="classification-work-monitor">
     <div className="rz-article-management-areas">
-      {AREAS.filter((area) => !area.requiresMatchingPermission || canMatch).map((area) => <Button key={area.key} type="button"
+      {AREAS.filter((area) => (!area.requiresMatchingPermission || canMatch)
+        && (!area.requiresExclusionPermission || canManageExclusions)).map((area) => <Button key={area.key} type="button"
         variant={area.key === activeArea ? 'primary' : 'secondary'}
         aria-pressed={area.key === activeArea}
         onClick={() => onAreaChange(area.key)}>

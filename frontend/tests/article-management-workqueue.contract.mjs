@@ -241,3 +241,14 @@ assert.equal(variants.tasks.find(t => t.sourceId === 'variant-unknown').type, 'i
 assert.equal(variants.tasks.find(t => t.sourceId === 'variant-unknown').reason,
   'Controleer product en verpakking.')
 assert.equal(variants.tasks.find(t => t.sourceId === 'variant-anchor').type, 'matching')
+
+// Central exclusions are a distinct, Superuser-only work area.
+const exclusionPage = readFileSync(new URL('../src/features/externalDatabases/ExternalDatabases2Page.jsx', import.meta.url), 'utf8')
+const exclusionNav = readFileSync(new URL('../src/features/externalDatabases/ClassificationWorkMonitor.jsx', import.meta.url), 'utf8')
+const exclusionEditor = readFileSync(new URL('../src/features/externalDatabases/ReceiptExclusions.jsx', import.meta.url), 'utf8')
+assert.ok(exclusionPage.includes("isPlatformSuperuser && actor?.context_type === 'system'"))
+assert.ok(exclusionPage.includes('activeArea === "exclusions" && canManageExclusions'))
+assert.ok(exclusionNav.includes('!area.requiresExclusionPermission || canManageExclusions'))
+assert.ok(exclusionEditor.includes('expected_version: row?.version || 0'))
+assert.ok(exclusionEditor.includes("amount: '0.00'"))
+assert.ok(exclusionEditor.includes('Wijzigingshistorie'))

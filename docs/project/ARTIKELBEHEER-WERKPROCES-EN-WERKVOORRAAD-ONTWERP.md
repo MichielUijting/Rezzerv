@@ -210,3 +210,7 @@ Dit zijn technische inventarisatie- en securitycontrolepunten, geen uitnodiging 
 3. Op welk betrouwbaar na-commit moment kan de ingestroomde bron worden aangemeld, zonder extra receipt-/inventory-side-effects?
 4. Welke fout-/herstelindicator toont een tijdelijk niet-beschikbare centrale projectie zonder onjuiste nulcijfers?
 5. Welke bestaande UI-navigatie leidt veilig terug naar de concrete bron-ID, ook na pagineren of filteren?
+
+### Uitsluitingen (stap 5K)
+
+Artikelbeheer > Uitsluitingen is uitsluitend beschikbaar voor de actieve platform-Superuser in systeemcontext. Het centrale register gebruikt de standaard DataTable, paginering, selectie, actieknoppen en bevestigingsoverlay. Toevoegen, wijzigen en activeren/deactiveren verlopen via de versiegebonden centrale API; Historie toont eerdere en huidige waarden, verantwoordelijke gebruiker en tijdstip. Geen verwijderactie. De regel geldt voor alle huishoudens en uitsluitend voor bewezen gratis digitale bonregels zonder barcode. De betaalde AH MINI blijft buiten het register. Een regel kan optionele inclusieve aankoopdatumgrenzen bevatten.
