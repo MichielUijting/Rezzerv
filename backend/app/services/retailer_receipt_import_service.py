@@ -849,10 +849,23 @@ def repair_verified_ah_item_discounts(conn, root, *, household_id, receipt_id):
             sku = line.get("external_article_code" if persisted else "retailer_sku")
             # Already repaired nonphysical zero-code campaign rows retain
             # their historical original code; it is not an article identity.
-            if role["line_role"] == "metadata" and str(sku or "").strip().strip("0") == "":
+            quantity = number(line.get("quantity"))
+            price = number(line.get("unit_price"))
+            amount = number(line.get("line_total"))
+            if (role["line_role"] == "metadata" and not role["inventory_eligible"]
+                    and str(sku or "").strip().strip("0") == ""):
                 sku = None
+                # A historically repaired free campaign line can retain its
+                # explicit zero price; the current canonical footer has no
+                # price observation. Compare only these economically identical
+                # representations. Both complete original/proposed facts must
+                # still match; a physical or nonzero line cannot pass here.
+                if (amount == Decimal(0) and quantity is not None and quantity > 0
+                        and line.get("barcode") in (None, "")
+                        and price in (None, Decimal(0))):
+                    price = None
             return (line["raw_label"], line.get("normalized_label"),
-                    *(number(line.get(key)) for key in ("quantity","unit_price","line_total")),
+                    quantity, price, amount,
                     line.get("unit"), line.get("barcode"), sku,
                     role["line_role"], bool(role["inventory_eligible"]))
 

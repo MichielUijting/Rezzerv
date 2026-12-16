@@ -830,7 +830,7 @@ def _prove_verified_ah_item_discounts(conn):
     """), {"rid":rid})
     conn.execute(text("""
         UPDATE receipt_tables SET total_amount=3.80,discount_total=-1.20,
-            parse_status='approved',line_count=2 WHERE id=:rid
+            parse_status='approved',line_count=3 WHERE id=:rid
     """), {"rid":rid})
     first = conn.execute(text("""
         UPDATE receipt_table_lines SET raw_label='BISCUIT',normalized_label='BISCUIT',
@@ -845,6 +845,13 @@ def _prove_verified_ah_item_discounts(conn):
             logical_line_key,line_role,inventory_eligible)
         VALUES (:id,:rid,1,'GRILLWORST','GRILLWORST',1,2,2,'101','unmatched',:key,'product',1)
     """), {"id":second,"rid":rid,"key":_id()})
+    campaign = _id()
+    conn.execute(text("""
+        INSERT INTO receipt_table_lines (id,receipt_table_id,line_index,raw_label,normalized_label,
+            quantity,unit_price,line_total,external_article_code,article_match_status,
+            logical_line_key,line_role,inventory_eligible)
+        VALUES (:id,:rid,2,'MINI','MINI',1,0,0,'0','unmatched',:key,'metadata',0)
+    """), {"id":campaign,"rid":rid,"key":_id()})
     with TemporaryDirectory() as tmp:
         root = Path(tmp)
         path = root / "synthetic.json"
@@ -858,7 +865,9 @@ def _prove_verified_ah_item_discounts(conn):
                      "items":[{"name":"BISCUIT","articleNumber":"100","quantity":1,
                                "unitPrice":"3.00","lineTotal":"3.00"},
                               {"name":"GRILLWORST","articleNumber":"101","quantity":1,
-                               "unitPrice":"2.00","lineTotal":"2.00"}]})
+                               "unitPrice":"2.00","lineTotal":"2.00"},
+                              {"name":"MINI","articleNumber":"0","quantity":1,
+                               "lineTotal":"0.00"}]})
         raw = envelope.stable_json_bytes()
         path.write_bytes(raw)
         conn.execute(text("""
@@ -870,8 +879,8 @@ def _prove_verified_ah_item_discounts(conn):
         assert not repair(), "Missing original PDF must not allocate"
         original_pdf_path(path).write_bytes(pdf)
         pdf_text = ("AANTAL OMSCHRIJVING PRIJS BEDRAG\n"
-                    "1 BISCUIT 3,00 BB\n1 GRILLWORST 2,00 BB\n"
-                    "2 SUBTOTAAL 5,00\nBBOX LU BISCUIT -0,70\nBBOX AHGRILLWPL -0,50\n"
+                    "1 BISCUIT 3,00 BB\n1 GRILLWORST 2,00 BB\n1 MINI 0,00\n"
+                    "3 SUBTOTAAL 5,00\nBBOX LU BISCUIT -0,70\nBBOX AHGRILLWPL -0,50\n"
                     "UW VOORDEEL 1,20\nSUBTOTAAL 3,80\nTOTAAL 3,80\nBETAALD MET:\nPINNEN 3,80")
         with patch.object(text_extraction,"_extract_pdf_text",return_value=pdf_text):
             assert not repair(), "Existing downstream batch must block repair"
@@ -885,16 +894,24 @@ def _prove_verified_ah_item_discounts(conn):
             conn.execute(text("UPDATE receipt_table_lines SET line_total=4 WHERE id=:id"),{"id":first})
             assert not repair()
             conn.execute(text("UPDATE receipt_table_lines SET line_total=3 WHERE id=:id"),{"id":first})
+            # A nonzero price or a physical role on a campaign row is
+            # not the zero/missing metadata representation.
+            conn.execute(text("UPDATE receipt_table_lines SET unit_price=1 WHERE id=:id"),{"id":campaign})
+            assert not repair()
+            conn.execute(text("UPDATE receipt_table_lines SET unit_price=0,line_role='product',inventory_eligible=1 WHERE id=:id"),{"id":campaign})
+            assert not repair()
+            conn.execute(text("UPDATE receipt_table_lines SET line_role='metadata',inventory_eligible=0 WHERE id=:id"),{"id":campaign})
             assert repair() == 2
             assert not repair(), "Repair must be idempotent"
         rows = conn.execute(text("""
-            SELECT id,line_total,discount_amount,inventory_eligible
+            SELECT id,line_total,unit_price,discount_amount,inventory_eligible
             FROM receipt_table_lines WHERE receipt_table_id=:rid ORDER BY line_index
         """),{"rid":rid}).mappings().all()
-        assert [row["id"] for row in rows] == [first,second]
-        assert [row["line_total"] for row in rows] == [Decimal("3"),Decimal("2")]
-        assert [row["discount_amount"] for row in rows] == [Decimal("-0.70"),Decimal("-0.50")]
-        assert all(row["inventory_eligible"]==1 for row in rows)
+        assert [row["id"] for row in rows] == [first,second,campaign]
+        assert [row["line_total"] for row in rows] == [Decimal("3"),Decimal("2"),Decimal("0")]
+        assert [row["discount_amount"] for row in rows] == [Decimal("-0.70"),Decimal("-0.50"),None]
+        assert [row["inventory_eligible"] for row in rows] == [1,1,0]
+        assert rows[-1]["unit_price"] == Decimal(0)
         header = conn.execute(text("SELECT total_amount,discount_total FROM receipt_tables WHERE id=:rid"),
                               {"rid":rid}).mappings().one()
         assert header["total_amount"]==Decimal("3.80") and header["discount_total"]==0
