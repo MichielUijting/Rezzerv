@@ -76,13 +76,8 @@ def _discount_or_free_total_zero_case(
     return bool(lines) and gross_sum >= Decimal('0.00') and abs(net_sum) <= Decimal('0.05')
 
 
-def receipt_paid_line_amounts(lines, *, total_amount, receipt_discount):
-    """Existing gross + signed discount contract, not an identity decision.
-
-    Return only proven net physical amounts for the purchase projection.
-    Positive discount metadata (e.g. already-net Lidl) is never subtracted.
-    If the receipt does not close exactly, retain the original line amounts.
-    """
+def _reconciled_signed_amounts(lines, *, total_amount, receipt_discount):
+    """Return a proven gross + signed-discount representation, or None."""
     def number(value):
         if value is None:
             return None
@@ -93,14 +88,35 @@ def receipt_paid_line_amounts(lines, *, total_amount, receipt_discount):
     try:
         total = number(total_amount)
         if total is None:
-            return {}
+            return None
         rows = [dict(line) for line in lines]
         gross = [number(line.get("line_total")) for line in rows]
         discounts = [number(line.get("discount_amount")) or Decimal(0) for line in rows]
-        if (any(v is None for v in gross) or any(v > 0 for v in discounts)
+        if (not rows or any(v is None for v in gross) or any(v > 0 for v in discounts)
                 or sum(gross, Decimal(0)) + sum(discounts, Decimal(0))
                    + (number(receipt_discount) or Decimal(0)) != total):
-            return {}
+            return None
+        return rows, gross, discounts
+    except (ValueError, TypeError, ArithmeticError, KeyError):
+        return None
+
+
+def receipt_signed_totals_match(lines, *, total_amount, receipt_discount):
+    """Approval uses the same exact proof as the purchase projection."""
+    return _reconciled_signed_amounts(
+        lines, total_amount=total_amount, receipt_discount=receipt_discount,
+    ) is not None
+
+
+def receipt_paid_line_amounts(lines, *, total_amount, receipt_discount):
+    """Only proven net physical amounts; already-net metadata stays untouched."""
+    proof = _reconciled_signed_amounts(
+        lines, total_amount=total_amount, receipt_discount=receipt_discount,
+    )
+    if proof is None:
+        return {}
+    rows, gross, discounts = proof
+    try:
         return {str(line["id"]): amount + discount
                 for line, amount, discount in zip(rows, gross, discounts)
                 if line.get("line_role") == "product" and line.get("inventory_eligible")

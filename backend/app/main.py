@@ -9468,9 +9468,16 @@ def sync_unpack_batch_lines_for_receipt(conn, batch_id: str, receipt, *, refresh
     ).mappings().all()
 
     from app.receipt_ingestion.parsing.financial_helpers import receipt_paid_line_amounts
+    # Callers often pass a lightweight header without financial fields.
+    # Always use the household-scoped persisted amounts, not caller metadata.
+    financial_header = conn.execute(text("""
+        SELECT total_amount, discount_total FROM receipt_tables
+        WHERE id = :receipt_id AND household_id = :household_id
+    """), {'receipt_id': receipt_table_id,
+           'household_id': str((receipt or {}).get('household_id') or '')}).mappings().first()
     paid_line_amounts = receipt_paid_line_amounts(
-        line_rows, total_amount=(receipt or {}).get('total_amount'),
-        receipt_discount=(receipt or {}).get('discount_total'))
+        line_rows, total_amount=(financial_header or {}).get('total_amount'),
+        receipt_discount=(financial_header or {}).get('discount_total'))
 
     source_refs = {
         f"receipt-line:{line.get('id')}"
@@ -9589,6 +9596,9 @@ def sync_unpack_batch_lines_for_receipt(conn, batch_id: str, receipt, *, refresh
                 matched_household_article_id = str(owned_article)
 
         if existing_line:
+            # An already booked purchase is immutable on projection replay.
+            if existing_line.get('processed_event_id'):
+                continue
             conn.execute(
                 text("""
                 UPDATE purchase_import_lines
@@ -13204,6 +13214,17 @@ def _approve_receipt_table_in_transaction(
             totals_match = abs(float(total_amount) - (float(line_total_sum or 0) + float(discount_total or 0))) < 0.01
         except Exception:
             totals_match = False
+        if not totals_match:
+            from app.receipt_ingestion.parsing.financial_helpers import receipt_signed_totals_match
+            signed_rows = conn.execute(text("""
+                SELECT COALESCE(corrected_line_total, line_total) AS line_total, discount_amount
+                FROM receipt_table_lines
+                WHERE receipt_table_id = :receipt_table_id
+                  AND COALESCE(is_deleted, FALSE) = FALSE
+            """), {'receipt_table_id': receipt_table_id}).mappings().all()
+            totals_match = receipt_signed_totals_match(
+                signed_rows, total_amount=total_amount, receipt_discount=discount_total,
+            )
 
     if not totals_match and not allow_totals_override:
         raise HTTPException(status_code=409, detail='Totaalbedrag wijkt af; automatische goedkeuring is gestopt')
@@ -18916,7 +18937,7 @@ def process_purchase_import_batch(batch_id: str, payload: ProcessBatchRequest, a
             lines = conn.execute(
                 text(
                     """
-                    SELECT id, external_line_ref, article_name_raw, brand_raw, external_article_code, quantity_raw, unit_raw, review_decision, matched_household_article_id,
+                    SELECT id, external_line_ref, article_name_raw, brand_raw, external_article_code, quantity_raw, unit_raw, line_price_raw, review_decision, matched_household_article_id,
                            matched_global_product_id,
                            COALESCE(
                                selected_article_group_id,

@@ -6,6 +6,7 @@ from sqlalchemy import text
 from app.services.household_product_configuration_service import (
     resolve_household_product_configuration,
 )
+from app.services.purchase_import_store_identity import read_receipt_batch_retailer
 from app.services.receipt_stock_review_service import (
     checked_stock_quantity,
     resolve_stock_household_article,
@@ -63,18 +64,37 @@ def _prepare_receipt_batch_for_direct_inventory(
     # enter inventory with real NULL/NULL location fields.
     target_location_id = None
 
+    try:
+        retailer = read_receipt_batch_retailer(
+            conn, household_id=normalized_household_id, batch_id=normalized_batch_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
     lines = conn.execute(
         text(
             """
-            SELECT id, article_name_raw, matched_household_article_id,
-                   matched_global_product_id, external_article_code, brand_raw,
-                   quantity_raw, unit_raw, processing_status, processed_event_id
-            FROM purchase_import_lines
-            WHERE batch_id = :batch_id
-            ORDER BY COALESCE(ui_sort_order, 999999), created_at ASC, id ASC
+            SELECT pil.id, pil.article_name_raw, pil.matched_household_article_id,
+                   pil.matched_global_product_id, pil.external_article_code, pil.brand_raw,
+                   pil.quantity_raw, pil.unit_raw, pil.processing_status, pil.processed_event_id,
+                   pil.article_override_mode,
+                   rtl.id AS receipt_line_id, rtl.matched_article_id AS receipt_article_id,
+                   rtl.matched_global_product_id AS receipt_global_product_id,
+                   rtl.external_article_code AS receipt_sku, rtl.barcode AS receipt_barcode,
+                   rtl.line_role AS receipt_line_role, rtl.inventory_eligible AS receipt_inventory_eligible
+            FROM purchase_import_lines pil
+            JOIN purchase_import_batches b ON b.id = pil.batch_id
+            LEFT JOIN receipt_tables rt ON b.source_reference = 'receipt:' || rt.id
+                                       AND rt.household_id = b.household_id
+                                       AND rt.deleted_at IS NULL
+            LEFT JOIN receipt_table_lines rtl ON rtl.receipt_table_id = rt.id
+                                             AND pil.external_line_ref = 'receipt-line:' || rtl.id
+                                             AND COALESCE(rtl.is_deleted, FALSE) = FALSE
+            WHERE pil.batch_id = :batch_id AND b.household_id = :household_id
+            ORDER BY COALESCE(pil.ui_sort_order, 999999), pil.created_at ASC, pil.id ASC
             """
         ),
-        {"batch_id": normalized_batch_id},
+        {"batch_id": normalized_batch_id, "household_id": normalized_household_id},
     ).mappings().all()
 
     prepared_count = 0
@@ -84,17 +104,47 @@ def _prepare_receipt_batch_for_direct_inventory(
         if not line_id:
             continue
 
+        # A retry must never replace a previously booked identity or event.
+        if line.get("processing_status") == "processed" and line.get("processed_event_id"):
+            prepared_count += 1
+            continue
+
+        line = dict(line)
+        article_name = str(line.get("article_name_raw") or "").strip()
+        if retailer:
+            if (not line.get("receipt_line_id") or line.get("receipt_line_role") != "product"
+                    or not line.get("receipt_inventory_eligible")
+                    or str(line.get("receipt_sku") or "").strip()
+                       != str(line.get("external_article_code") or "").strip()):
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"De oorspronkelijke voorraadregel van '{article_name}' kan niet worden bevestigd.",
+                )
+            # Generic Uitpakken name-memory is not retailer/SKU evidence.
+            # Only a persisted manual choice or the original receipt link is
+            # authoritative. Re-evaluate automatic prefill through the SSOT.
+            override = str(line.get("article_override_mode") or "auto")
+            if override == "auto":
+                line["matched_household_article_id"] = line.get("receipt_article_id")
+                line["matched_global_product_id"] = line.get("receipt_global_product_id")
+            elif override == "cleared":
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"De artikelkeuze voor '{article_name}' is gewist. Controleer deze keuze.",
+                )
+            line["barcode"] = line.get("receipt_barcode")
+
         if checked_stock_quantity(line.get("quantity_raw"), line.get("unit_raw")) <= 0:
             raise HTTPException(
                 status_code=409,
-                detail="Een kassabonartikel heeft geen betrouwbare hoeveelheid. Controleer de hoeveelheid in Kassa.",
+                detail=f"Kassabonartikel '{article_name}' heeft geen betrouwbare hoeveelheid. Controleer de hoeveelheid in Kassa.",
             )
         article_id = resolve_stock_household_article(
             conn,
             main_module=main_module,
             household_id=normalized_household_id,
             line=line,
-            store_provider_code=store_provider_code,
+            store_provider_code=retailer or store_provider_code,
             allow_new_receipt_article=True,
             transaction_receipt_identities=transaction_receipt_identities,
         )
@@ -102,9 +152,8 @@ def _prepare_receipt_batch_for_direct_inventory(
             raise HTTPException(
                 status_code=409,
                 detail=(
-                    "Een kassabonartikel kan niet met zekerheid aan Mijn artikel worden "
-                    "gekoppeld. Controleer de artikelkoppeling in Kassa; er is niets "
-                    "naar Voorraad geboekt."
+                    f"Kassabonartikel '{article_name}' kan niet met zekerheid aan Mijn artikel worden "
+                    "gekoppeld. Controleer de artikelkoppeling in Kassa; deze poging heeft geen voorraad geboekt."
                 ),
             )
 
@@ -113,15 +162,11 @@ def _prepare_receipt_batch_for_direct_inventory(
                 """
                 UPDATE purchase_import_lines
                 SET matched_household_article_id = :article_id,
-                    suggested_household_article_id = COALESCE(
-                        suggested_household_article_id,
-                        :article_id
-                    ),
+                    suggested_household_article_id = :article_id,
                     match_status = 'matched',
                     review_decision = 'selected',
                     target_location_id = :target_location_id,
                     suggested_location_id = NULL,
-                    article_override_mode = 'auto',
                     location_override_mode = 'cleared',
                     updated_at = CURRENT_TIMESTAMP
                 WHERE id = :line_id
@@ -135,6 +180,26 @@ def _prepare_receipt_batch_for_direct_inventory(
                 "batch_id": normalized_batch_id,
             },
         )
+        if retailer:
+            # Persist the resolved household identity on the original receipt
+            # line: the same historical SKU proof reader can reuse it later.
+            # No catalog identity is invented or overwritten here.
+            conn.execute(text("""
+                UPDATE receipt_table_lines
+                SET matched_article_id = :article_id,
+                    article_match_status = 'matched',
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = :receipt_line_id
+                  AND receipt_table_id IN (
+                      SELECT rt.id FROM receipt_tables rt
+                      JOIN purchase_import_batches b
+                        ON b.source_reference = 'receipt:' || rt.id
+                       AND b.household_id = rt.household_id
+                      WHERE b.id = :batch_id AND b.household_id = :household_id
+                  )
+                  AND COALESCE(is_deleted, FALSE) = FALSE
+            """), {"article_id": str(article_id), "receipt_line_id": line["receipt_line_id"],
+                   "batch_id": normalized_batch_id, "household_id": normalized_household_id})
         prepared_count += 1
 
     main_module.update_batch_status(conn, normalized_batch_id)
@@ -187,6 +252,10 @@ def _remember_successful_direct_receipt_choices(
     entry is not changed, so its preferred location is never discarded.
     """
     with main_module.engine.begin() as conn:
+        # Digital receipt identities are persisted on the source line above.
+        # Do not train generic, name-only receipt memory from digital SKUs.
+        if read_receipt_batch_retailer(conn, household_id=household_id, batch_id=batch_id):
+            return
         rows = conn.execute(text("""
             SELECT pil.article_name_raw, pil.brand_raw,
                    pil.matched_household_article_id, sp.code AS store_provider_code
@@ -404,7 +473,7 @@ def install_receipt_direct_inventory_approval_patch(main_module) -> None:
                                 SELECT COUNT(*) AS total_count,
                                        SUM(
                                            CASE
-                                               WHEN processing_status = 'processed' THEN 1
+                                               WHEN processing_status = 'processed' AND processed_event_id IS NOT NULL THEN 1
                                                ELSE 0
                                            END
                                        ) AS processed_count
@@ -461,64 +530,41 @@ def install_receipt_direct_inventory_approval_patch(main_module) -> None:
                 detail="Controleer eerst de aankoopdatum van deze kassabon voordat deze naar voorraad gaat.",
             )
 
-        # Do not approve a direct receipt whose quantity is only a guessed
-        # one-piece parser default. Uitpakken uses the same stock normalizer.
-        with main_module.engine.begin() as conn:
-            receipt_owner = conn.execute(text(
-                "SELECT household_id FROM receipt_tables WHERE id = :id LIMIT 1"
-            ), {"id": receipt_table_id}).mappings().first()
-            if receipt_owner:
-                main_module.require_receipt_write_context(
-                    conn, receipt_table_id, authorization,
-                )
-                try:
-                    direct_config = resolve_household_product_configuration(
-                        conn, str(receipt_owner["household_id"]),
-                    )
-                except LookupError:
-                    direct_config = None
-                if should_process_approved_receipt_directly_to_inventory(direct_config):
-                    _validate_direct_receipt_quantities(
-                        main_module, conn, receipt_table_id,
-                    )
-
-        result = original_approve(receipt_table_id, authorization)
-
+        # The approval and canonical identity preparation are one transaction.
+        # If identity resolution fails on a new receipt, neither its approval
+        # nor newly created household articles are committed.
         direct_batch_id = None
         direct_actor = "ui"
         with main_module.engine.begin() as conn:
-            receipt = conn.execute(
-                text(
-                    """
-                    SELECT household_id, approved_by_user_email
-                    FROM receipt_tables
-                    WHERE id = :receipt_table_id
-                    LIMIT 1
-                    """
-                ),
-                {"receipt_table_id": receipt_table_id},
-            ).mappings().first()
+            context = main_module.require_receipt_write_context(
+                conn, receipt_table_id, authorization,
+            )
+            receipt = conn.execute(text("""
+                SELECT household_id, approved_at, approved_by_user_email
+                FROM receipt_tables
+                WHERE id = :receipt_table_id
+                LIMIT 1
+                FOR UPDATE
+            """), {"receipt_table_id": receipt_table_id}).mappings().first()
             if not receipt:
-                return result
+                raise HTTPException(status_code=404, detail="Bon niet gevonden")
 
-            household_id = str(receipt.get("household_id") or "").strip()
-            direct_actor = str(receipt.get("approved_by_user_email") or "").strip() or "ui"
+            household_id = str(receipt["household_id"])
             try:
-                configuration = resolve_household_product_configuration(
-                    conn,
-                    household_id,
-                )
+                configuration = resolve_household_product_configuration(conn, household_id)
             except LookupError:
                 configuration = None
 
-            if not should_process_approved_receipt_directly_to_inventory(configuration):
-                result["approval_destination"] = "unpacking"
-                return result
-
-            batch = conn.execute(
-                text(
-                    """
-                    SELECT pib.id AS id, sp.code AS store_provider_code
+            if should_process_approved_receipt_directly_to_inventory(configuration):
+                _validate_direct_receipt_quantities(main_module, conn, receipt_table_id)
+                params = {"household_id": household_id,
+                          "source_reference": f"receipt:{receipt_table_id}"}
+                batch_sql = text("""
+                    SELECT pib.id AS id, sp.code AS store_provider_code,
+                           EXISTS (
+                               SELECT 1 FROM purchase_import_lines pil
+                               WHERE pil.batch_id = pib.id AND pil.processed_event_id IS NOT NULL
+                           ) AS has_booked_events
                     FROM purchase_import_batches pib
                     JOIN store_providers sp ON sp.id = pib.store_provider_id
                     WHERE pib.household_id = :household_id
@@ -526,33 +572,37 @@ def install_receipt_direct_inventory_approval_patch(main_module) -> None:
                       AND pib.source_reference = :source_reference
                     ORDER BY pib.created_at DESC, pib.id DESC
                     LIMIT 1
-                    """
-                ),
-                {
-                    "household_id": household_id,
-                    "source_reference": f"receipt:{receipt_table_id}",
-                },
-            ).mappings().first()
-            if not batch:
-                raise HTTPException(
-                    status_code=500,
-                    detail="Goedgekeurde bon heeft geen voorraadbatch gekregen",
-                )
+                """)
+                batch = conn.execute(batch_sql, params).mappings().first()
+                direct_actor = str(context.get("email") or receipt.get("approved_by_user_email") or "ui").strip()
+                # For a partial existing approval, keep already booked rows
+                # untouched. With no events, refresh via the canonical approval
+                # route (also repairs the unbooked net purchase projection).
+                if not (receipt.get("approved_at") and batch and batch.get("has_booked_events")):
+                    main_module._approve_receipt_table_in_transaction(
+                        conn, receipt_table_id, user_email=direct_actor,
+                        allow_totals_override=True,
+                    )
+                    batch = conn.execute(batch_sql, params).mappings().first()
+                if not batch:
+                    raise HTTPException(status_code=500, detail="Goedgekeurde bon heeft geen voorraadbatch gekregen")
 
-            direct_batch_id = str(batch["id"])
-            prepared_count = _prepare_receipt_batch_for_direct_inventory(
-                main_module,
-                conn,
-                batch_id=direct_batch_id,
-                household_id=household_id,
-                configuration=configuration,
-                store_provider_code=str(batch.get("store_provider_code") or ""),
-            )
-            if prepared_count < 1:
-                raise HTTPException(
-                    status_code=400,
-                    detail="De goedgekeurde bon bevat geen voorraadregels om te verwerken",
+                direct_batch_id = str(batch["id"])
+                prepared_count = _prepare_receipt_batch_for_direct_inventory(
+                    main_module, conn, batch_id=direct_batch_id,
+                    household_id=household_id, configuration=configuration,
+                    store_provider_code=str(batch.get("store_provider_code") or ""),
                 )
+                if prepared_count < 1:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="De goedgekeurde bon bevat geen voorraadregels om te verwerken",
+                    )
+
+        if direct_batch_id is None:
+            result = original_approve(receipt_table_id, authorization)
+            result["approval_destination"] = "unpacking"
+            return result
 
         inventory_processing = main_module.process_purchase_import_batch(
             direct_batch_id,

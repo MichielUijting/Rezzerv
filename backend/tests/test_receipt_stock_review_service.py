@@ -727,3 +727,68 @@ def test_catalog_cache_reuses_only_equivalent_central_tuple_keys(monkeypatch):
     proofs.clear()
     assert read("Verse melk", "AB12") == "central-product"
     assert lookup.call_count == 6
+
+
+@pytest.mark.parametrize("retailer", ["ah", "jumbo", "lidl", "manual_upload"])
+def test_direct_receipt_uses_persisted_retailer_not_generic_batch(monkeypatch, retailer):
+    from app.services import receipt_direct_inventory_approval_patch as direct
+    from app.services.purchase_import_store_identity import read_receipt_batch_retailer
+
+    digital = retailer != "manual_upload"
+    class Conn:
+        def __init__(self):
+            self.queries = []
+        def execute(self, statement, params):
+            sql = " ".join(str(statement).split())
+            self.queries.append((sql, params))
+            if "SELECT rs.type AS source_type" in sql:
+                assert params == {"batch_id": "batch", "household_id": "house-1"}
+                assert "rs.household_id = rr.household_id" in sql
+                return Rows([{"source_type": "retailer_api" if digital else retailer,
+                              "source_path": retailer}])
+            if "SELECT pil.id" in sql:
+                return Rows([{
+                    "id": "line", "article_name_raw": "Product",
+                    "quantity_raw": 1, "unit_raw": "", "external_article_code": "123",
+                    "matched_household_article_id": "unproved-prefill",
+                    "receipt_line_id": "receipt-line-id", "receipt_sku": "123",
+                    "receipt_line_role": "product", "receipt_inventory_eligible": True,
+                    "receipt_barcode": None, "article_override_mode": "auto",
+                }])
+            return Rows()
+
+    conn = Conn()
+    assert read_receipt_batch_retailer(conn, household_id="house-1", batch_id="batch") == (retailer if digital else "")
+    resolver = Mock(return_value="canonical")
+    monkeypatch.setattr(direct, "resolve_stock_household_article", resolver)
+    m = SimpleNamespace(update_batch_status=Mock())
+    assert direct._prepare_receipt_batch_for_direct_inventory(
+        m, conn, batch_id="batch", household_id="house-1",
+        configuration=SimpleNamespace(location_tracking_level="none"),
+        store_provider_code="receipt",
+    ) == 1
+    args = resolver.call_args.kwargs
+    assert args["store_provider_code"] == (retailer if digital else "receipt")
+    assert args["allow_new_receipt_article"] is True
+    assert args["line"]["matched_household_article_id"] == (None if digital else "unproved-prefill")
+    assert any("UPDATE receipt_table_lines" in sql for sql, _ in conn.queries) == digital
+
+
+def test_direct_receipt_resume_never_resolves_or_rewrites_booked_event(monkeypatch):
+    from app.services import receipt_direct_inventory_approval_patch as direct
+    class Conn:
+        def execute(self, statement, params):
+            sql = str(statement)
+            if "SELECT rs.type" in sql:
+                return Rows([{"source_type": "retailer_api", "source_path": "ah"}])
+            if "SELECT pil.id" in sql:
+                return Rows([{"id": "line", "processing_status": "processed", "processed_event_id": "event"}])
+            raise AssertionError("Previously booked line was changed")
+    resolver = Mock(side_effect=AssertionError("Already booked line was resolved again"))
+    monkeypatch.setattr(direct, "resolve_stock_household_article", resolver)
+    assert direct._prepare_receipt_batch_for_direct_inventory(
+        SimpleNamespace(update_batch_status=Mock()), Conn(), batch_id="batch",
+        household_id="house-1", configuration=SimpleNamespace(location_tracking_level="none"),
+        store_provider_code="receipt",
+    ) == 1
+    resolver.assert_not_called()

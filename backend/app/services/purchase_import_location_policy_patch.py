@@ -243,7 +243,7 @@ def _process_locationless_ready_only_batch(
                 text(
                     """
                     SELECT id, external_line_ref, article_name_raw, brand_raw,
-                           external_article_code, quantity_raw, unit_raw,
+                           external_article_code, quantity_raw, unit_raw, line_price_raw,
                            review_decision, article_override_mode,
                            matched_household_article_id, matched_global_product_id,
                            COALESCE(

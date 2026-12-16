@@ -216,3 +216,23 @@ def test_paid_line_projection_only_uses_reconciled_signed_amounts():
     net = [{"id":"lidl","line_role":"product","inventory_eligible":1,
             "line_total":"2.00","discount_amount":"1.00"}]
     assert not receipt_paid_line_amounts(net,total_amount="2.00",receipt_discount="1.00")
+
+
+def test_signed_discounts_approval_and_projection_share_exact_reconciliation():
+    from app.receipt_ingestion.parsing.financial_helpers import (
+        receipt_paid_line_amounts, receipt_signed_totals_match,
+    )
+    rows = [
+        {"id": "a", "line_total": "4.00", "discount_amount": "-0.80",
+         "line_role": "product", "inventory_eligible": 1},
+        {"id": "b", "line_total": "2.50", "discount_amount": "-0.30",
+         "line_role": "product", "inventory_eligible": 1},
+        {"id": "c", "line_total": "0.60", "discount_amount": None,
+         "line_role": "loyalty", "inventory_eligible": 0},
+    ]
+    assert receipt_signed_totals_match(rows, total_amount="6.00", receipt_discount="0")
+    assert receipt_paid_line_amounts(rows, total_amount="6.00", receipt_discount="0") == {
+        "a": Decimal("3.20"), "b": Decimal("2.20"),
+    }
+    assert not receipt_signed_totals_match(rows, total_amount="6.00", receipt_discount="-1.10")
+    assert not receipt_paid_line_amounts(rows, total_amount="6.00", receipt_discount="-1.10")

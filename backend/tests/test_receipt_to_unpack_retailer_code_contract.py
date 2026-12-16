@@ -99,3 +99,30 @@ def test_locationless_catalog_article_creation_does_not_promote_retailer_sku_to_
     assert len(calls) == 1
     barcode = next(kw.value for kw in calls[0].keywords if kw.arg == "barcode")
     assert isinstance(barcode, ast.Constant) and barcode.value is None
+
+
+def test_paid_purchase_amount_survives_both_stock_processor_selects():
+    """Both actual writers must read the persisted net purchase amount."""
+    root = Path(__file__).resolve().parents[1] / "app"
+    for path, name in [(root / "main.py", "process_purchase_import_batch"),
+                       (root / "services/purchase_import_location_policy_patch.py",
+                        "_process_locationless_ready_only_batch")]:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        fn = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == name)
+        selects = [node.value for node in ast.walk(fn) if isinstance(node, ast.Constant)
+                   and isinstance(node.value, str) and "SELECT id, external_line_ref" in node.value
+                   and "FROM purchase_import_lines" in node.value]
+        assert len(selects) == 1
+        assert "line_price_raw" in selects[0]
+
+
+def test_direct_approval_prepares_identity_before_committing():
+    """The direct approval/identity preparation share the same transaction."""
+    root = Path(__file__).resolve().parents[1] / "app"
+    tree = ast.parse((root / "services/receipt_direct_inventory_approval_patch.py").read_text(encoding="utf-8"))
+    fn = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)
+              and node.name == "approve_receipt_table_with_direct_inventory")
+    transaction = next(node for node in fn.body if isinstance(node, ast.With)
+                       and "_prepare_receipt_batch_for_direct_inventory" in ast.unparse(node))
+    assert "main_module._approve_receipt_table_in_transaction" in ast.unparse(transaction)
+    assert "main_module.process_purchase_import_batch" not in ast.unparse(transaction)
