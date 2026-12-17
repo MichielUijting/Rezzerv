@@ -620,3 +620,29 @@ daarna wordt ook de oude response geobserveerd, en blijft de gewone bon buiten
 de financiële lijst. Geen timeoutverhoging, extra retry, native-/dashboard-,
 backend-, schema- of datawijziging. Versie 1.12.546; TEST_LEVEL_PROVISIONAL: L
 voor de integrale PR blijft gelden. Exacte kandidaatvalidatie nog open.
+
+### Mobiel Dashboard — PO-herbeoordeling Android (17 december)
+
+PO-screenshot op Android na APK 1.12.546: titelbalk niet zichtbaar na scroll,
+grafieken, productfamilielegenda en actiebalk vallen rechts buiten het scherm.
+Horizontale scrollbar zichtbaar. Praktijkacceptatie negatief. De APK bevat
+alleen de native launcher/retailerbridge; de gewone website wordt via de
+gekozen HTTPS-origin geladen (packaging/mobile-inhuis-app/README.md).
+De op de telefoon geladen serverversie is niet vastgesteld; een nieuwe APK
+is geen bewijs van een nieuwe frontend. Eerst dezelfde kandidaat op de
+bedoelde testserver starten via de canonieke PO-startroute en de versie daar
+verifiëren. Geen productie- of serveromschakeling op basis van deze aanname.
+
+De eerdere grid had geen expliciete begrensde kolom; de dashboard-inner en
+de legenda hadden eveneens intrinsieke minimumkolommen. Een lange echte
+productfamilienaam kan de beschikbare breedte overschrijden. Behoud centrale
+header, bestaande hoogte/iconen en navigatie; begrens de gridkolommen en
+laat alle legendatekst omlopen met vaste kleurswatch. Verwijder uitsluitend
+op dit dashboard de legacy knopshadow die Meer afwijkend kadert.
+De eerdere lege API-fixture wordt vervangen door gevulde grafieken en lange
+productfamilies bij 320 en 390 CSS-pixels met mobiele Chromium-emulatie.
+Controleer horizontale overflow, volledige breedte van beide balken, hoogte
+van de actiebalk, interne scroll, legenda en Meer. Geen wijziging aan
+native bridge, router, database of voorraad. Versie 1.12.547.
+STYLEGUIDE_REASON: behoud bestaande vaste balken en standaard icoonhoogte;
+Meer ongekaderd zoals vastgelegd. Werkelijke Android-acceptatie blijft open.

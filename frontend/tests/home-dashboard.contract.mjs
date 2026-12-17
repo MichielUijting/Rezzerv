@@ -219,3 +219,6 @@ const dashboardChromeCss = readFileSync(new URL('../src/app/mobileAppChrome.css'
 assert.match(dashboardChromeCss, /\.rz-mobile-app-chrome:has\(> \.rz-mobile-home\[data-testid="mobile-home-page"\]\)\s*\{[^}]*height: 100dvh;[^}]*grid-template-rows: auto minmax\(0, 1fr\) auto;[^}]*overflow: hidden;/)
 assert.match(dashboardChromeCss, /\.rz-mobile-app-chrome > \.rz-mobile-home\[data-testid="mobile-home-page"\]\s*\{[^}]*min-height: 0;[^}]*overflow-y: auto;/)
 assert.match(dashboardChromeCss, /\.rz-mobile-app-chrome:has\(> \.rz-mobile-home\[data-testid="mobile-home-page"\]\) > \.rz-mobile-action-bar\s*\{[^}]*position: sticky;[^}]*bottom: 0;/)
+assert.match(dashboardChromeCss, /grid-template-columns: minmax\(0, 1fr\);/)
+assert.match(homeCss, /\.rz-mobile-home-inner\{[^}]*grid-template-columns:minmax\(0,1fr\)/)
+assert.match(homeCss, /\.rz-dashboard-shared-legend \.rz-dashboard-stack-legend > span\s*\{[^}]*grid-template-columns:10px minmax\(0,1fr\);[^}]*overflow-wrap:anywhere;/)
