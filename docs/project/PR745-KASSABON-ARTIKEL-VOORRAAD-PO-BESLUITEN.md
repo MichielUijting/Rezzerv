@@ -351,3 +351,10 @@ niet vergelijkbaar; geen tweede runtime-voorspelmotor, geen browseracceptatiecla
 De normale endpointcaller geeft geen observer mee. De uitgebreide diagnose
 blijft binnen dezelfde lokale read-only transactie. Nieuwe gerichte tests en
 praktijkbewijs op exacte kandidaat vereist.
+
+
+### Technische herstelreview: temporal inventory PostgreSQL-testinfrastructuur (17 december 2026)
+
+TEST_LEVEL_PROVISIONAL: L. Aanleiding: kandidaat 8af6eed8, PostgreSQL test infrastructure boundary run 50022033936: de gewijzigde temporal-inventory-test gebruikte nog een SQLite-engine. De bestaande twaalf scenario's (inclusief exacte bonchronologie, migratie en fail-closed indexcontract) draaien voortaan in afzonderlijke schema's op een expliciet benoemde PostgreSQL-testdatabase. Geen productie- of migratiecodewijziging, geen wijziging aan de residual-scan of allowlist, geen releaseversiebump.
+
+CI-optimalisatiereview: de bestaande gerouteerde Temporal inventory validation behoudt dezelfde padtriggers, workflow_dispatch en testset; één gedeelde PostgreSQL-service voor de twaalf scenario's, geen full-stack bootstrap of nieuwe workflow. Syntaxcontrole blijft voorafgaan aan de tests; de database-URL is verplicht in deze workflow en de fixture weigert een niet-afzonderlijke database. Geen interne carry-forwardclaim: de eerdere temporal-test- en infrastructuurfout moeten op de nieuwe kandidaat worden herbevestigd. Lokale runs zonder expliciete testdatabase slaan deze scenario's over, niet de CI-authority. Overige gates blijven intact. Werkelijke duur en uiteindelijke CI-uitkomst nog te verifiëren.
