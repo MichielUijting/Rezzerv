@@ -644,7 +644,6 @@ export default function MobileKassa({ scannerProvider = 'inhuis' }) {
         <main className="rz-mobile-kassa-content" data-testid="mobile-kassa-financial-detail">
           <div role="status">{receipt.financially_handled ? 'Financieel afgehandeld' : 'Afhandelingsbewijs gewijzigd; controleer de actieve bonnen.'}</div>
           <ReceiptSummary receipt={receipt} lines={lines} editable={false} />
-          <Button type="button" variant="secondary" onClick={showReceiptList}>Terug naar bonnen</Button>
         </main>
       ) : null}
 

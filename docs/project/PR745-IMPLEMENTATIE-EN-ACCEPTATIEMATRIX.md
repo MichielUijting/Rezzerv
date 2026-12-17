@@ -509,3 +509,19 @@ household/session- en browseracceptatie, performance met veel afgehandelde
 bonnen en gewijzigde bron, herimport en overige CI blijven te bewijzen.
 STYLEGUIDE_REASON: bestaand Button-, tabel-, kaart-, feedback- en detailpatroon;
 geen nieuw component, kleur of lay-outstandaard.
+
+### A6 — gerichte CI-reparaties (17 december 2026)
+
+- R1: de nieuwe optionele queryparameter financieel afgehandeld gebruikte
+  een truthy FastAPI Query-object als Python-default bij rechtstreekse
+  aanroep. Gebruik Annotated met echte False-default; HTTP blijft een
+  gevalideerde boolean. De bestaande PostgreSQL-proef vergelijkt impliciete
+  en expliciete actieve selectie en controleert de lege financiële lijst.
+- R2: verwijder uitsluitend de extra mobiele terugknop in financieel detail;
+  de bestaande gedeelde back-eventhandler blijft leidend. Broncontract borgt
+  geen extra knop en behoud van de eventlistener.
+- Geen gewijzigde afhandelingssemantiek, schema, voorraad- of bonmutatie.
+  Versie 1.12.543. Eerder falende kassabonketen, PR732 PostgreSQL en frontend
+  regressie moeten opnieuw groen zijn op deze kandidaat. Positieve A6-proef
+  met echte PostgreSQL en functionele acceptatie blijven afzonderlijk open.
+STYLEGUIDE_REASON: herstel van de bestaande gedeelde mobiele navigatiestandaard.

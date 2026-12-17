@@ -12,6 +12,7 @@ import unicodedata
 from datetime import datetime
 from functools import cmp_to_key
 from time import perf_counter
+from typing import Annotated
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Header, Query
@@ -248,7 +249,7 @@ def list_kassa_receipts_page(
     sort_key: str = Query(default="date", pattern="^(store|date|total|items)$"),
     sort_direction: str = Query(default="desc", pattern="^(asc|desc)$"),
     initialize: bool = Query(default=False),
-    financially_handled: bool = Query(default=False),
+    financially_handled: Annotated[bool, Query()] = False,
     authorization: str | None = Header(default=None),
 ):
     # Use the exact legacy authorization + initialization authority, but never

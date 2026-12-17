@@ -227,6 +227,25 @@ def _prove_historical_workflows(
         assert historic_id not in active_ids
         assert fresh_id in active_ids
         assert undated_id in active_ids
+        # Direct callers must get the same default as FastAPI HTTP callers.
+        # The previous Query object was truthy when the argument was omitted.
+        explicit_active = kassa.list_kassa_receipts_page(
+            householdId=household_id, page=1, page_size=10,
+            focus_receipt_id="", winkel="", datum="", totaal="",
+            artikelen="", status="", zoek="", time_zone="UTC",
+            sort_key="date", sort_direction="desc", initialize=False,
+            financially_handled=False, authorization="ci-token",
+        )
+        assert explicit_active == kassa_before
+        financial_history = kassa.list_kassa_receipts_page(
+            householdId=household_id, page=1, page_size=10,
+            focus_receipt_id="", winkel="", datum="", totaal="",
+            artikelen="", status="", zoek="", time_zone="UTC",
+            sort_key="date", sort_direction="desc", initialize=False,
+            financially_handled=True, authorization="ci-token",
+        )
+        assert financial_history["items"] == []
+        assert financial_history["total"] == 0
         print("RECEIPT_HISTORY_POSTGRESQL_KASSA_PROJECTION_GREEN")
 
         history = kassa.list_historical_kassa_receipts(

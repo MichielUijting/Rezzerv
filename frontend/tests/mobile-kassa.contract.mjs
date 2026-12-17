@@ -142,3 +142,6 @@ assert.match(mobile, /financial_only_action\?\.can_handle === true/)
 assert.match(mobile, /mobile-kassa-financial-history/)
 assert.match(mobile, /financially_handled: String\(financialHistory\)/)
 assert.match(mobile, /mobile-kassa-financial-detail/)
+// Financial detail uses the same shared back-navigation as ordinary detail.
+assert.doesNotMatch(mobile, /Terug naar bonnen/)
+assert.match(mobile, /addEventListener\('inhuis:mobile-kassa-back', handleBack\)/)
