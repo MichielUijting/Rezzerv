@@ -543,3 +543,11 @@ De bestaande buitenste PostgreSQL-transactie wordt altijd teruggedraaid.
 Geen testresultaatclaim vóór groene CI. Echte parallelle transacties,
 volledige HTTP-sessie/browser-/dashboardacceptatie en echte PDF-parserdekking
 blijven afzonderlijk te bewijzen; deze proef simuleert geen gebruikersdata.
+
+Run 50102110299 op 1e4d4f90: legacy-, historische en actuele A6-proef
+plus transactie-rollback gaven alle succesmarkers. De workflow faalde bij
+de bestaande exacte grep-controle omdat de oorspronkelijke marker een scope
+als suffix had gekregen. Herstel de ongewijzigde exacte marker pas nadat
+alle drie scopes succesvol terugkeren; behoud de afzonderlijke markers en
+alle assertions. Geen wijziging aan de workflow, runtime of versie. De
+betrokken CI-authority moet op de nieuwe kandidaat nog groen worden.

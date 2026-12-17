@@ -2710,6 +2710,8 @@ def main() -> None:
                     _prove_receipt_exclusion_role_boundary()
                     for financial_scope in ("legacy", "historical", "current"):
                         _prove_pr745_exclusive_ah_redemption_import(conn, scope=financial_scope)
+                    # Preserve the exact CI evidence contract after all three scopes pass.
+                    print("PR745_EXCLUSIVE_AH_REDEMPTION_POSTGRESQL_GREEN")
                     campaign_savepoint.rollback()
                 with conn.begin_nested() as archive_savepoint:
                     _prove_pr745_older_receipt_identity_calendar(conn)
