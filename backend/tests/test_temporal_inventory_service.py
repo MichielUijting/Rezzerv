@@ -10,6 +10,7 @@ from sqlalchemy import create_engine, text
 
 from app.services.canonical_inventory_identity_service import (
     apply_inventory_purchase_by_identity,
+    bind_receipt_purchase_event,
     ensure_locationless_inventory_identity_guard,
 )
 from app.services.temporal_inventory_service import (
@@ -352,7 +353,10 @@ def test_unpacking_uses_exact_receipt_purchase_time_not_batch_date_label():
             id TEXT PRIMARY KEY,
             household_id TEXT NOT NULL,
             purchase_at TEXT,
-            purchase_at_source TEXT
+            purchase_at_source TEXT,
+            store_name TEXT,
+            raw_receipt_id TEXT,
+            deleted_at TEXT
         )
         """
     ))
@@ -378,13 +382,33 @@ def test_unpacking_uses_exact_receipt_purchase_time_not_batch_date_label():
             processing_status TEXT,
             ui_sort_order INTEGER,
             created_at TEXT,
-            updated_at TEXT
+            updated_at TEXT,
+            external_line_ref TEXT,
+            external_article_code TEXT,
+            unit_raw TEXT,
+            line_price_raw NUMERIC,
+            processed_event_id TEXT
         )
         """
     ))
     conn.execute(text(
-        "INSERT INTO receipt_tables (id, household_id, purchase_at, purchase_at_source) "
-        "VALUES ('R1','H1','2026-08-04T18:21:37','detected')"
+        "CREATE TABLE raw_receipts (id TEXT PRIMARY KEY, household_id TEXT NOT NULL, "
+        "deleted_at TEXT, duplicate_of_raw_receipt_id TEXT)"
+    ))
+    conn.execute(text("INSERT INTO raw_receipts (id, household_id) VALUES ('RAW1','H1')"))
+    conn.execute(text(
+        "CREATE TABLE receipt_table_lines (id TEXT PRIMARY KEY, receipt_table_id TEXT, "
+        "quantity NUMERIC, corrected_quantity NUMERIC, unit TEXT, corrected_unit TEXT, "
+        "external_article_code TEXT, is_deleted BOOLEAN, line_role TEXT, inventory_eligible INTEGER, "
+        "matched_article_id TEXT)"
+    ))
+    conn.execute(text(
+        "INSERT INTO receipt_table_lines (id,receipt_table_id,quantity,unit,line_role,inventory_eligible,matched_article_id) "
+        "VALUES ('RL1','R1',3,'stuk','product',1,'A1')"
+    ))
+    conn.execute(text(
+        "INSERT INTO receipt_tables (id, household_id, purchase_at, purchase_at_source,raw_receipt_id,store_name) "
+        "VALUES ('R1','H1','2026-08-04T18:21:37','detected','RAW1','Testwinkel')"
     ))
     conn.execute(text(
         "INSERT INTO purchase_import_batches (id, household_id, source_type, source_reference, created_at) "
@@ -394,9 +418,9 @@ def test_unpacking_uses_exact_receipt_purchase_time_not_batch_date_label():
         """
         INSERT INTO purchase_import_lines (
             id, batch_id, matched_household_article_id, target_location_id,
-            quantity_raw, processing_status, ui_sort_order, created_at, updated_at
+            quantity_raw, processing_status, ui_sort_order, created_at, updated_at, external_line_ref,unit_raw
         ) VALUES (
-            'L1','B1','A1','S1',3,'pending',0,'2026-08-08 09:00:00','2026-08-08 09:00:00'
+            'L1','B1','A1','S1',3,'pending',0,'2026-08-08 09:00:00','2026-08-08 09:00:00','receipt-line:RL1','stuk'
         )
         """
     ))
@@ -413,6 +437,11 @@ def test_unpacking_uses_exact_receipt_purchase_time_not_batch_date_label():
         """
     ))
 
+    # Same exact binding order as the canonical purchase writer; the
+    # inventory projection no longer guesses an event from a pending line.
+    assert bind_receipt_purchase_event(
+        conn, household_id='H1', batch_id='B1', line_id='L1', event_id='E1',
+    )
     apply_inventory_purchase_by_identity(
         conn,
         household_id='H1',

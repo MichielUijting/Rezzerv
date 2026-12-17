@@ -20,6 +20,9 @@ BACKEND_ROOT = Path(__file__).resolve().parents[1]
 MAIN_PATH = BACKEND_ROOT / "app" / "main.py"
 ENTRYPOINT_PATH = BACKEND_ROOT / "app" / "session_entrypoint.py"
 SESSION_CONTEXT_PATH = BACKEND_ROOT / "app" / "services" / "session_request_context.py"
+RECEIPT_DIRECT_APPROVAL_PATH = (
+    BACKEND_ROOT / "app" / "services" / "receipt_direct_inventory_approval_patch.py"
+)
 FIXTURE_ROUTE_AUTH_PATH = (
     BACKEND_ROOT / "app" / "services" / "receipt_export_fixture_route_authorization.py"
 )
@@ -250,6 +253,81 @@ def _verify_purchase_import_diagnostics_permission_boundary(
     assert "require_platform_permission_from_session(" in entrypoint_source
 
 
+def _verify_receipt_batch_guard(route, service_source):
+    """Prove the imported guard and its private, exact-batch capability.
+
+    The external guard is not a blanket trusted name: verify the exact
+    import/call, normal user delegation, and restricted automatic branch.
+    Any change to this security boundary requires renewed audit evidence.
+    """
+    imports = [node for node in ast.walk(route) if isinstance(node, ast.ImportFrom)
+               and node.module == "app.services.receipt_direct_inventory_approval_patch"
+               and any(alias.name == "require_receipt_batch_processing_context"
+                       and alias.asname is None for alias in node.names)]
+    calls = [node for node in ast.walk(route) if isinstance(node, ast.Call)
+             and isinstance(node.func, ast.Name)
+             and node.func.id == "require_receipt_batch_processing_context"]
+    assert len(imports) == len(calls) == 1, "receipt batch guard import/call ontbreekt"
+    expected_call = ast.parse(
+        'require_receipt_batch_processing_context(sys.modules[__name__], conn, authorization, batch_id, str(batch["household_id"]))',
+        mode="eval",
+    ).body
+    assert ast.dump(calls[0]) == ast.dump(expected_call), "receipt batch guard scope gewijzigd"
+
+    tree = ast.parse(service_source)
+    helpers = [node for node in tree.body if isinstance(node, ast.FunctionDef)
+               and node.name == "require_receipt_batch_processing_context"]
+    assert len(helpers) == 1
+    helper = helpers[0]
+    # Check the complete, reviewed control flow, including the SQL ownership
+    # and approved-by-system restrictions. No unchecked early return is accepted.
+    expected = ast.parse('''
+def require_receipt_batch_processing_context(main_module, conn, authorization, batch_id, household_id):
+    capability = _auto_receipt_batch.get()
+    if capability is None:
+        return main_module.require_household_context(authorization, household_id)
+    owner, receipt_id, expected_batch = capability
+    if authorization is not None or owner != household_id or expected_batch != batch_id:
+        raise HTTPException(status_code=403, detail="Automatische bonverwerking buiten de toegestane batch")
+    context = _automatic_receipt_context(main_module, conn, receipt_id, owner)
+    if not should_process_approved_receipt_directly_to_inventory(
+            resolve_household_product_configuration(conn, owner)):
+        raise HTTPException(status_code=409, detail="Directe voorraadverwerking niet actief")
+    if not conn.execute(text("""
+        SELECT 1 FROM purchase_import_batches b
+        JOIN receipt_tables rt ON rt.household_id=b.household_id
+             AND b.source_reference='receipt:' || rt.id
+        WHERE b.id=:batch AND b.household_id=:owner AND b.source_type='receipt'
+          AND rt.id=:receipt AND rt.approved_at IS NOT NULL
+          AND rt.approved_by_user_email=:actor AND rt.parse_status='approved'
+          AND COALESCE(rt.totals_overridden,FALSE)=FALSE
+    """), {"batch": batch_id, "owner": owner, "receipt": receipt_id, "actor": _AUTO_ACTOR}).first():
+        raise HTTPException(status_code=403, detail="Automatische bonbatch niet bevestigd")
+    return context
+''').body[0]
+    actual_body = helper.body[1:] if ast.get_docstring(helper) else helper.body
+    assert ast.dump(helper.args) == ast.dump(expected.args)
+    assert [ast.dump(node) for node in actual_body] == [ast.dump(node) for node in expected.body], (
+        "receipt batch guard gewijzigd; herbeoordeling van de beveiligingsketen vereist"
+    )
+    assert 'ContextVar(\n    "auto_receipt_batch", default=None,' in service_source
+    setters = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
+               and isinstance(node.func, ast.Attribute)
+               and isinstance(node.func.value, ast.Name)
+               and node.func.value.id == "_auto_receipt_batch" and node.func.attr == "set"]
+    resets = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
+              and isinstance(node.func, ast.Attribute)
+              and isinstance(node.func.value, ast.Name)
+              and node.func.value.id == "_auto_receipt_batch" and node.func.attr == "reset"]
+    assert len(setters) == len(resets) == 1
+    assert ast.dump(setters[0]) == ast.dump(ast.parse(
+        "_auto_receipt_batch.set((household_id, receipt_table_id, direct_batch_id))", mode="eval"
+    ).body)
+    assert any(any(resets[0] is child for child in ast.walk(ast.Module(body=node.finalbody, type_ignores=[])))
+               for node in ast.walk(tree) if isinstance(node, ast.Try)), "capability reset niet in finally"
+    return "require_receipt_batch_processing_context"
+
+
 def _derive_trusted_guards(
     functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef],
     runtime_guards: set[str],
@@ -324,7 +402,14 @@ def run() -> int:
             guarded_routes += 1
             continue
 
-        safe, delegated, direct_uses = _authorization_uses_are_guarded(node, trusted_guards)
+        route_guards = trusted_guards
+        if _route_key(node) == ("/api/purchase-import-batches/{batch_id}/process", "POST"):
+            route_guards = trusted_guards | {
+                _verify_receipt_batch_guard(
+                    node, RECEIPT_DIRECT_APPROVAL_PATH.read_text(encoding="utf-8"),
+                )
+            }
+        safe, delegated, direct_uses = _authorization_uses_are_guarded(node, route_guards)
         if not delegated:
             failures.append(
                 f"{node.name} line {node.lineno}: Authorization-parameter zonder bewezen centrale guardketen"
