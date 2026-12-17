@@ -240,13 +240,26 @@ def _same_sku_label_variant(left, right):
 
     Work on the technical labels with punctuation and meaningful quantities
     preserved. Never remove a qualifier or a number. Only the position of
-    a standalone Bio qualifier, an explicit prefix abbreviation, or an
-    unfinished final word can produce this hint. The operator must confirm
+    a standalone Bio qualifier, one alphabetic compound-word boundary,
+    an explicit prefix abbreviation, or an unfinished final word can produce
+    this hint. The operator must confirm
     the exact source tuple through the existing Catalogus authority.
     """
     if left == right:
         return False
     a, b = left.split(), right.split()
+    if abs(len(a) - len(b)) == 1:
+        # A single added/removed space between alphabetic word parts is a
+        # presentation hint. Do not collapse arbitrary whitespace or alter
+        # numbers, units, punctuation, qualifiers, or the stored exact tuple.
+        parts, joined = (a, b) if len(a) > len(b) else (b, a)
+        for i in range(len(parts) - 1):
+            x, y = parts[i:i + 2]
+            if (min(len(x), len(y)) >= 2 and len(x + y) >= 5
+                    and x.isalpha() and y.isalpha()
+                    and joined == parts[:i] + [x + y] + parts[i + 2:]):
+                return True
+        return False
     if len(a) != len(b):
         return False
     if (len(a) == 2 and a == list(reversed(b)) and "bio" in a

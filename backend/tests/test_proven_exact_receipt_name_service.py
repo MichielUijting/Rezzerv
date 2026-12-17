@@ -883,6 +883,12 @@ def test_same_sku_variant_review_requires_explicit_catalog_confirmation():
     ("volle melk", "halfvolle melk", False),
     ("thee 20", "thee 200", False),
     ("bio appel", "appel", False),
+    ("fruit cake", "fruitcake", True),
+    ("extra appel moes", "extra appelmoes", True),
+    ("appelsap 1 l", "appelsap 1l", False),
+    ("fruit cake 2", "fruitcake 3", False),
+    ("fruit cake", "fruit-cake", False),
+    ("a b c", "abc", False),
 ])
 def test_same_sku_variant_lexical_hint_never_drops_qualifiers(left, right, expected):
     assert service._same_sku_label_variant(left, right) is expected
@@ -1018,3 +1024,16 @@ def test_deferred_manual_matching_commits_then_finishes_once(monkeypatch):
     assert events == ["commit", "commit"]
     assert catalog_routes.finish_ed2_manual_receipt_matching()["ok"]
     assert events == ["commit", "commit", "wake"]
+
+
+def test_compound_spacing_is_only_same_sku_human_review_with_unique_anchor():
+    anchor = row("ah", "Fruit cake", "00071", "p1", "catalog_linked")
+    variant = row("ah", "Fruitcake", "00071")
+    other = row("ah", "Fruitcake", "71")
+    rows = [anchor, variant, other]
+    match, identify = service.same_sku_variant_review_reasons(rows)
+    assert variant["id"] in match and other["id"] not in match
+    assert variant["id"] not in {x["receipt_item_id"] for x in service._candidate_plan(rows)[0]}
+    conflict = row("ah", "Fruitcake extra", "00071", "p2", "catalog_linked")
+    match, identify = service.same_sku_variant_review_reasons(rows + [conflict])
+    assert variant["id"] not in match and variant["id"] in identify

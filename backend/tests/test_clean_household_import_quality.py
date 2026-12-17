@@ -688,6 +688,7 @@ def test_verified_exclusive_redemption_distinguishes_financial_proof_from_review
     assert Decimal(settlement["purchase_total"]) == Decimal("0.00")
     assert result["financial_only_settlement"]["review_status_retained"] is True
     assert result["current_parser_quality"]["parser_status"] == "review_needed"
+    assert quality.verified_financial_action(result)["approval_authorized"] is False
     for altered in (
         measure(deps=None), measure(deps={**dependencies, "direct_events": 1}),
         measure(deps={**dependencies, "loyalty_transactions": 1}),
@@ -699,6 +700,7 @@ def test_verified_exclusive_redemption_distinguishes_financial_proof_from_review
     ):
         assert altered["status"] != "conditional_match", altered
         assert "financial_only_settlement" not in altered
+        assert quality.verified_financial_action(altered) is None
 
 
 def test_baseline_event_review_reports_actual_blockers_without_changing_verdict():
@@ -789,3 +791,91 @@ def test_compare_almost_out_projection_compares_negative_signals_and_keeps_scope
     assert result["mismatch_reason_counts"] == {"forecast_trigger": 1}
     assert "private" not in repr(result)
     assert result["writes_database"] is False
+
+
+def test_cli_projection_fails_before_audit_without_live_builder():
+    from app.maintenance.clean_household_import_quality import independent_stock_evidence
+    with pytest.raises(ValueError, match="authenticated live backend"):
+        independent_stock_evidence(None, household_id="home", roots=(), compare_runtime_projection=True)
+
+
+def test_live_projection_rejects_non_readonly_transaction():
+    from app.maintenance.clean_household_import_quality import read_live_almost_out_projection
+    class Result:
+        def scalar_one(self): return "off"
+    class Conn:
+        def exec_driver_sql(self, sql):
+            assert sql == "SHOW transaction_read_only"
+            return Result()
+    with pytest.raises(ValueError, match="Read-only repeatable-read"):
+        read_live_almost_out_projection(Conn(), household_id="home", roots=(), projection_builder=None)
+
+
+def test_live_projection_uses_injected_production_builder_and_only_aggregate(monkeypatch):
+    from app.maintenance import clean_household_import_quality as quality
+    class Result:
+        def __init__(self, value): self.value = value
+        def scalar_one(self): return self.value
+    class Conn:
+        def exec_driver_sql(self, sql):
+            return Result({"SHOW transaction_read_only":"on", "SHOW transaction_isolation":"repeatable read"}[sql])
+        def execute(self, query, params):
+            assert params == {"owner":"home"}
+            return Result(2)
+    conn = Conn()
+    builder = lambda *a, **k: []
+    monkeypatch.setattr(quality, "_rows", lambda c, q, o: [{key:1 for key in ("raw_receipts", "receipts", "articles", "inventory_positions", "inventory_events", "baselines", "cadences")}])
+    monkeypatch.setattr(quality, "database_context_evidence", lambda c: {"logical_database_key":"fixture"})
+    def read(c, **kw):
+        assert c is conn and kw == {"household_id":"home", "roots":(), "compare_runtime_projection":True, "projection_builder":builder}
+        return {"almost_out_backend_projection":{"status":"READ_ONLY_BACKEND_PROJECTION_NOT_BROWSER_ACCEPTANCE", "writes_database":False}, "private_unrelated": "not exported"}
+    monkeypatch.setattr(quality, "independent_stock_evidence", read)
+    assert quality.read_live_almost_out_projection(conn, household_id="home", roots=(), projection_builder=builder) == {
+        "status":"READ_ONLY_BACKEND_PROJECTION_NOT_BROWSER_ACCEPTANCE", "writes_database":False,
+        "database_context":{"logical_database_key":"fixture"}}
+
+
+def test_financial_action_is_presentation_only_and_requires_complete_proof():
+    from app.maintenance.clean_household_import_quality import verified_financial_action
+    settlement = {"kind":"exclusive_ah_stamp_redemption", "review_status_retained":True,
+                  "original_payment_block_verified":True, "downstream_transactions_absent":True,
+                  "redeemed_amount":"25.00", "refund_amount":"25.00", "purchase_total":"0"}
+    source = {"status":"conditional_match", "financial_only_settlement":settlement}
+    action = verified_financial_action(source)
+    assert action["kind"] == "verified_financial_only_no_physical_action"
+    assert action["approval_authorized"] is False and action["writes_database"] is False
+    assert "po_norm_status" not in action
+    for change in ({"downstream_transactions_absent":False}, {"original_payment_block_verified":False},
+                   {"refund_amount":"24.00"}, {"purchase_total":"1"}, {"redeemed_amount":"NaN"}):
+        assert verified_financial_action(dict(source, financial_only_settlement=dict(settlement, **change))) is None
+    assert verified_financial_action(dict(source, status="review_difference")) is None
+
+
+def test_financial_action_reader_rejects_nonunique_or_foreign_receipt(monkeypatch):
+    from app.maintenance import clean_household_import_quality as quality
+    def no_rows(conn, query, owner, **kw):
+        assert "rt.id=:rid" in query and "rs.source_path='ah'" in query
+        assert owner == "home" and kw == {"rid":"other", "limit":2}
+        return []
+    monkeypatch.setattr(quality, "_rows", no_rows)
+    assert quality.read_verified_ah_financial_action(None, household_id="home", receipt_id="other", roots=()) is None
+
+
+def test_runtime_projection_diagnostic_never_imports_application_and_route_is_admin_readonly():
+    import ast
+    from pathlib import Path
+    from app.maintenance import clean_household_import_quality as quality
+    module = ast.parse(Path(quality.__file__).read_text(encoding="utf-8-sig"))
+    for node in ast.walk(module):
+        if isinstance(node, ast.ImportFrom):
+            assert node.module != "app.main"
+        elif isinstance(node, ast.Import):
+            assert all(alias.name != "app.main" for alias in node.names)
+    app_path = Path(quality.__file__).resolve().parents[1] / "main.py"
+    app = ast.parse(app_path.read_text(encoding="utf-8-sig"))
+    route = next(node for node in app.body if isinstance(node, ast.FunctionDef)
+                 and node.name == "get_household_almost_out_quality_projection")
+    source = ast.unparse(route)
+    assert source.index("require_household_admin_context(authorization") < source.index("read_live_almost_out_projection(")
+    assert source.index("REPEATABLE READ READ ONLY") < source.index("read_live_almost_out_projection(")
+    assert "projection_builder=build_almost_out_items" in source and "conn.rollback()" in source

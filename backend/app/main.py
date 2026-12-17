@@ -12599,8 +12599,10 @@ def list_receipts(householdId: str = Query(...), authorization: Optional[str] = 
 
 @app.get("/api/receipts/{receipt_table_id}")
 def get_receipt_detail(receipt_table_id: str, authorization: Optional[str] = Header(None)):
+    financial_only_action = None
     with engine.begin() as conn:
-        require_entity_household_access(conn, "receipt_tables", receipt_table_id, authorization, admin_only=False)
+        conn.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        context = require_entity_household_access(conn, "receipt_tables", receipt_table_id, authorization, admin_only=False)
         header = conn.execute(
             text(
                 f"""
@@ -12718,9 +12720,21 @@ def get_receipt_detail(receipt_table_id: str, authorization: Optional[str] = Hea
             ),
             {"receipt_table_id": receipt_table_id},
         ).mappings().all()
+        # No status inference from a label or zero total. Only eligible
+        # two-line receipts are sent through the existing exact source audit.
+        if (header["parse_status"] == "review_needed"
+                and header["total_amount"] == 0 and header["line_count"] == 2):
+            from app.maintenance.clean_household_import_quality import read_verified_ah_financial_action
+            roots = (Path("/app/data"), Path(os.getenv("RETAILER_RECEIPT_STORAGE_ROOT", "/app/data/retailer-receipts/raw")))
+            financial_only_action = read_verified_ah_financial_action(
+                conn, household_id=context["active_household_id"],
+                receipt_id=receipt_table_id, roots=roots,
+            )
     from app.services.receipt_ssot_status import apply_po_norm_status
     payload = apply_po_norm_status(serialize_receipt_row(dict(header)))
     payload["lines"] = [serialize_receipt_row(dict(line)) for line in lines]
+    if financial_only_action is not None:
+        payload["financial_only_action"] = financial_only_action
     return payload
 
 
@@ -14251,6 +14265,29 @@ def get_household_almost_out_endpoint(household_id: str, authorization: Optional
             'items': items,
             'count': len(items),
         }
+
+
+@app.get("/api/households/{household_id}/almost-out/quality-projection")
+def get_household_almost_out_quality_projection(household_id: str, authorization: Optional[str] = Header(None)):
+    # Existing server-side household-admin authority; never accept an
+    # arbitrary household from the audit or bypass the ordinary session.
+    context = require_household_admin_context(authorization, str(household_id or "").strip())
+    owner = str(context["active_household_id"])
+    from app.maintenance.clean_household_import_quality import read_live_almost_out_projection
+    roots = (Path("/app/data"), Path(os.getenv("RETAILER_RECEIPT_STORAGE_ROOT", "/app/data/retailer-receipts/raw")))
+    with engine.connect() as conn:
+        conn.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        conn.exec_driver_sql("SET LOCAL statement_timeout = '60s'")
+        try:
+            result = read_live_almost_out_projection(
+                conn, household_id=owner, roots=roots,
+                projection_builder=build_almost_out_items,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail="Kwaliteitsmeting niet aantoonbaar beschikbaar.") from exc
+        finally:
+            conn.rollback()
+    return result
 
 
 @app.get("/api/household-articles/{household_article_id}/automation-override")

@@ -42,7 +42,7 @@ SELECT
  (SELECT COUNT(*) FROM household_jumbo_import_runs WHERE household_id=:owner) AS household_jumbo_runs,
  (SELECT COUNT(*) FROM household_settings WHERE household_id=:owner AND setting_key='lidl_browser_import_run_v1') AS household_lidl_runs
 """
-_RECEIPTS = """
+_RECEIPTS_BASE = """
 SELECT rr.id AS raw_id, rr.sha256_hash, rr.storage_path,
        rs.source_path AS provider, rt.id AS receipt_id, rt.parse_status,
        rt.total_amount, rt.discount_total, rt.purchase_at, rt.purchase_at_source,
@@ -53,9 +53,9 @@ LEFT JOIN receipt_tables rt ON rt.raw_receipt_id=rr.id AND rt.household_id=rr.ho
   AND rt.deleted_at IS NULL
 WHERE rr.household_id=:owner AND rr.deleted_at IS NULL
   AND rr.duplicate_of_raw_receipt_id IS NULL
-ORDER BY rr.id,rt.id LIMIT :limit
 """
-_LINES = """
+_RECEIPTS = _RECEIPTS_BASE + "ORDER BY rr.id,rt.id LIMIT :limit\n"
+_LINES_BASE = """
 SELECT rt.id AS receipt_id, rtl.id, rtl.line_role, rtl.inventory_eligible,
        rtl.line_total, rtl.discount_amount, rtl.quantity, rtl.unit_price,
        rtl.raw_label, rtl.normalized_label, rtl.unit,
@@ -71,8 +71,8 @@ FROM receipt_tables rt
 JOIN receipt_table_lines rtl ON rtl.receipt_table_id=rt.id
 LEFT JOIN household_articles ha ON ha.id=rtl.matched_article_id AND ha.household_id=:owner
 WHERE rt.household_id=:owner AND rt.deleted_at IS NULL
-ORDER BY rt.id,rtl.id LIMIT :limit
 """
+_LINES = _LINES_BASE + "ORDER BY rt.id,rtl.id LIMIT :limit\n"
 _QUEUE = """
 SELECT provider,status,COUNT(*) AS count FROM retailer_import_queue
 WHERE household_id=:owner GROUP BY provider,status ORDER BY provider,status
@@ -410,6 +410,105 @@ def _verified_exclusive_ah_redemption(envelope, row, stored, canonical, parsed, 
             "original_payment_block_verified": True, "downstream_transactions_absent": True}
 
 
+def _exclusive_redemption_dependencies(conn, owner, rid):
+    return dict(conn.execute(text("""
+        SELECT
+          (SELECT COUNT(*) FROM purchase_import_batches b
+           WHERE b.household_id=:owner AND b.source_type='receipt'
+             AND b.source_reference=:ref) AS import_batches,
+          (SELECT COUNT(*) FROM inventory_events e
+           WHERE e.household_id=:owner AND
+             (e.source_reference=:ref OR e.source_line_id IN
+               (SELECT l.id FROM receipt_table_lines l WHERE l.receipt_table_id=:rid)
+              OR e.id IN (SELECT pil.processed_event_id FROM purchase_import_lines pil
+                 JOIN purchase_import_batches b ON b.id=pil.batch_id
+                 WHERE b.household_id=:owner AND b.source_reference=:ref))) AS direct_events,
+          (SELECT COUNT(*) FROM loyalty_stamp_transactions t
+           WHERE t.household_id=:owner AND t.receipt_table_id=:rid) AS loyalty_transactions
+    """), {"owner": owner, "rid": rid, "ref": "receipt:" + rid}).mappings().one())
+
+
+def read_verified_ah_financial_action(conn, *, household_id, receipt_id, roots):
+    """Exact source-based explanation for a single authorized receipt.
+
+    Never assigns Kassa status, approves, creates a transaction or repairs
+    stored data. Missing, changed or conflicting source evidence gives no
+    special action. Reuse the same proof and dependency query as stage A.
+    """
+    from app.maintenance.ah_duplicate_audit import _identity_evidence
+    from app.maintenance.ah_pdf_comparison import _read_bounded
+    from app.integrations.retailer_receipts.source_document_evidence import observe_original_pdf
+    from app.services.receipt_discount_aliases import read_discount_aliases
+
+    owner, rid = str(household_id or "").strip(), str(receipt_id or "").strip()
+    if not owner or owner == "0" or not rid:
+        return None
+    rows = _rows(conn, _RECEIPTS_BASE + """
+        AND rt.id=:rid AND rs.type='retailer_api' AND rs.source_path='ah'
+        AND rt.workflow_state='active' AND rt.parse_status='review_needed'
+        AND rt.total_amount=0 AND rt.line_count=2
+        ORDER BY rr.id,rt.id LIMIT :limit
+    """, owner, rid=rid, limit=2)
+    if len(rows) != 1:
+        return None
+    row = rows[0]
+    lines = _rows(conn, _LINES_BASE + """
+        AND rt.id=:rid ORDER BY rt.id,rtl.id LIMIT :limit
+    """, owner, rid=rid, limit=3)
+    if len(lines) != 2:
+        return None
+    try:
+        _, payload, state, _ = _identity_evidence(row, roots)
+        if (state != "verified_sha256"
+                or payload.get("_ah_pdf_fallback_source") != "authenticated_original_pdf_v1"
+                or payload.get("products") != []):
+            return None
+        path = Path(str(row["storage_path"] or ""))
+        root = next(r for r in roots if path.resolve().is_relative_to(r.resolve()))
+        raw = _read_bounded(path, root)
+        state, pdf = observe_original_pdf(path, root, json.loads(raw)["receipt"], str(row["sha256_hash"]))
+        if state != "verified_sha256" or not pdf:
+            return None
+        result = compare_source(
+            raw, row, [dict(line) for line in lines], "ah",
+            original_ah_pdf=pdf,
+            discount_aliases=read_discount_aliases(conn, household_id=owner, provider="ah",
+                                                  exclude_receipt_id=rid),
+            exclusive_redemption_dependencies=_exclusive_redemption_dependencies(conn, owner, rid),
+        )
+        return verified_financial_action(result)
+    except (ValueError, TypeError, KeyError, OSError, StopIteration, AttributeError, ArithmeticError):
+        return None
+
+
+def verified_financial_action(source):
+    """Presentation only, based on a server-derived exact source comparison."""
+    from decimal import Decimal
+    if not isinstance(source, dict) or source.get("status") != "conditional_match":
+        return None
+    settlement = source.get("financial_only_settlement") or {}
+    if (not isinstance(settlement, dict)
+            or settlement.get("kind") != "exclusive_ah_stamp_redemption"
+            or settlement.get("review_status_retained") is not True
+            or settlement.get("original_payment_block_verified") is not True
+            or settlement.get("downstream_transactions_absent") is not True):
+        return None
+    try:
+        redeemed = Decimal(str(settlement["redeemed_amount"]))
+        refunded = Decimal(str(settlement["refund_amount"]))
+        total = Decimal(str(settlement["purchase_total"]))
+        if (not all(x.is_finite() for x in (redeemed, refunded, total))
+                or redeemed <= 0 or refunded != redeemed or total != 0):
+            return None
+    except (KeyError, ValueError, TypeError, ArithmeticError):
+        return None
+    return {"kind": "verified_financial_only_no_physical_action",
+            "message": "Koopzegels verzilverd: uitsluitend financiële afwikkeling. "
+                       "Geen aankoop of voorraadboeking nodig. De technische beoordelingsstatus blijft behouden.",
+            "redeemed_amount": str(redeemed), "purchase_total": str(total),
+            "approval_authorized": False, "writes_database": False}
+
+
 def compare_source(raw, row, stored_lines, provider, *, original_ah_pdf=None, discount_aliases=None,
                    exclusive_redemption_dependencies=None):
     """Compare persisted facts to canonical replay of the retained source.
@@ -709,8 +808,11 @@ def compare_almost_out_projection(comparisons, evaluations, visible_items, *, ev
     }
 
 
-def independent_stock_evidence(conn, *, household_id, roots, compare_runtime_projection=False):
+def independent_stock_evidence(conn, *, household_id, roots, compare_runtime_projection=False,
+                               projection_builder=None):
     """Reuse the independent audit on the exact measured household, without raw data."""
+    if compare_runtime_projection and projection_builder is None:
+        raise ValueError("Runtime projection requires the authenticated live backend")
     from app.services.receipt_historical_import_policy import read_household_cutover
     from app.maintenance.pr732_independent_stock_audit import audit
     if read_household_cutover(conn, household_id) is None:
@@ -720,7 +822,8 @@ def independent_stock_evidence(conn, *, household_id, roots, compare_runtime_pro
         raise ValueError("independent audit household mismatch")
     projection_evidence = {}
     if compare_runtime_projection:
-        from app.main import build_almost_out_items
+        # The live endpoint supplies its existing builder. Never import
+        # app.main from a diagnostic process: import initializes runtime data.
         evaluations = []
         def observe(item, grouped):
             # Keep only values used by the comparison, not receipt/event
@@ -731,7 +834,7 @@ def independent_stock_evidence(conn, *, household_id, roots, compare_runtime_pro
                     "purchase_event_count", "last_purchase_at", "prediction_triggered",
                     "include_in_almost_out")
             evaluations.append(({key: item.get(key) for key in keys}, grouped))
-        visible = build_almost_out_items(conn, household_id, evaluation_observer=observe)
+        visible = projection_builder(conn, household_id, evaluation_observer=observe)
         projection_evidence["almost_out_backend_projection"] = compare_almost_out_projection(
             result["comparisons"], evaluations, visible, evaluation_date=date.today().isoformat(),
         )
@@ -761,6 +864,40 @@ def independent_stock_evidence(conn, *, household_id, roots, compare_runtime_pro
         **projection_evidence,
     }
 
+
+
+def read_live_almost_out_projection(conn, *, household_id, roots, projection_builder):
+    """Bounded same-snapshot comparison on the already running backend.
+
+    Caller must authenticate and select its household before opening the
+    transaction. Only aggregate comparison evidence leaves this function.
+    """
+    if (conn.exec_driver_sql("SHOW transaction_read_only").scalar_one() != "on"
+            or conn.exec_driver_sql("SHOW transaction_isolation").scalar_one() != "repeatable read"):
+        raise ValueError("Read-only repeatable-read transaction required")
+    owner = str(household_id or "").strip()
+    if not owner or owner == "0":
+        raise ValueError("regular household required")
+    counts = _rows(conn, _COUNTS, owner)[0]
+    line_count = conn.execute(text("""
+        SELECT COUNT(*) FROM receipt_table_lines rtl
+        JOIN receipt_tables rt ON rt.id=rtl.receipt_table_id
+        WHERE rt.household_id=:owner
+    """), {"owner": owner}).scalar_one()
+    if (counts["raw_receipts"] > MAX_RECEIPTS or counts["receipts"] > MAX_RECEIPTS
+            or line_count > MAX_LINES
+            or any(counts[key] > MAX_LINES for key in
+                   ("articles", "inventory_positions", "inventory_events", "baselines", "cadences"))):
+        raise ValueError("evidence limit exceeded")
+    result = independent_stock_evidence(
+        conn, household_id=owner, roots=roots, compare_runtime_projection=True,
+        projection_builder=projection_builder,
+    )
+    projection = result.get("almost_out_backend_projection")
+    if projection is None:
+        return {"status": result["status"], "writes_database": False,
+                "database_context": database_context_evidence(conn)}
+    return {**projection, "database_context": database_context_evidence(conn)}
 
 
 def read_practice_members(conn, owner, *, existing_household=False):
@@ -1348,21 +1485,7 @@ def snapshot(conn, *, household_id, stage, roots, previous=None,
                     payload = json.loads(raw)["receipt"]
                     if (payload.get("_ah_pdf_fallback_source") == "authenticated_original_pdf_v1"
                             and payload.get("products") == [] and len(receipt_lines) == 2):
-                        dependencies = dict(conn.execute(text("""
-                            SELECT
-                              (SELECT COUNT(*) FROM purchase_import_batches b
-                               WHERE b.household_id=:owner AND b.source_type='receipt'
-                                 AND b.source_reference=:ref) AS import_batches,
-                              (SELECT COUNT(*) FROM inventory_events e
-                               WHERE e.household_id=:owner AND
-                                 (e.source_reference=:ref OR e.source_line_id IN
-                                   (SELECT l.id FROM receipt_table_lines l WHERE l.receipt_table_id=:rid)
-                                  OR e.id IN (SELECT pil.processed_event_id FROM purchase_import_lines pil
-                                     JOIN purchase_import_batches b ON b.id=pil.batch_id
-                                     WHERE b.household_id=:owner AND b.source_reference=:ref))) AS direct_events,
-                              (SELECT COUNT(*) FROM loyalty_stamp_transactions t
-                               WHERE t.household_id=:owner AND t.receipt_table_id=:rid) AS loyalty_transactions
-                        """), {"owner": owner, "rid": rid, "ref": "receipt:" + rid}).mappings().one())
+                        dependencies = _exclusive_redemption_dependencies(conn, owner, rid)
                 source_comparison = compare_source(raw,row,receipt_lines,provider,original_ah_pdf=pdf,
                                                    discount_aliases=aliases,
                                                    exclusive_redemption_dependencies=dependencies)
@@ -1601,6 +1724,12 @@ def main():
                         help="Compare source forecasts to the read-only backend projection in stage A")
     args = parser.parse_args()
     try:
+        if args.almost_out_projection:
+            # The former CLI import of app.main ran application initialization.
+            # Fail closed and direct the operator to the authenticated live route.
+            print(json.dumps({"status": "BLOCKED_LIVE_BACKEND_REQUIRED",
+                              "writes_database": False}))
+            raise SystemExit(2)
         if (args.identity_review_details or args.almost_out_projection) and (
                 args.stage != "A" or args.list_households or args.watch_m1 or args.previous_stdin):
             raise ValueError("Extended diagnostics require explicit local stage A")
