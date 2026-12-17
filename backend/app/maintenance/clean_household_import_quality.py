@@ -702,8 +702,11 @@ def baseline_event_review_summary(comparisons):
 def compare_almost_out_projection(comparisons, evaluations, visible_items, *, evaluation_date):
     """Compare the exact production projection with independent forecasts.
 
-    Aggregate groups, hidden/unevaluated articles and different horizons or
-    models remain separate, not falsely counted as individual matches.
+    A group with exactly its one representative has conversion factor one
+    (the member's package divided by itself). Compare its original independent
+    forecast with the same strict criteria as an ordinary article. Multi-member
+    groups, hidden/unevaluated articles and different horizons or models remain
+    separate, not falsely counted as individual matches.
     No raw article IDs, prices or labels are exported.
     """
     from decimal import Decimal, InvalidOperation
@@ -711,14 +714,37 @@ def compare_almost_out_projection(comparisons, evaluations, visible_items, *, ev
     mismatches = Counter()
     visible = Counter(str(item.get("household_article_id") or "") for item in visible_items)
     grouped_ids = set()
+    group_reasons = {}
+    singleton_group_ids = set()
+    singleton_group_results = Counter()
+    group_scope_gaps = Counter()
     actual = {}
     duplicate_ids = set()
     for item, grouped in evaluations:
         aid = str(item.get("household_article_id") or "")
         if grouped:
-            grouped_ids.update(str(member) for member in (item.get("member_article_ids") or ()))
-            grouped_ids.add(aid)
-        elif aid in actual:
+            members = tuple(str(member or "") for member in (item.get("member_article_ids") or ()))
+            scope = item.get("aggregation_scope")
+            # Only the canonical one-member automatic product-type projection
+            # has unit conversion exactly one and no cross-article threshold
+            # aggregation. Do not equate missing, duplicate or foreign IDs.
+            if aid and members == (aid,) and scope == "automatic_product_type":
+                singleton_group_ids.add(aid)
+            else:
+                ids = {member for member in members if member} | {aid}
+                grouped_ids.update(ids)
+                reason = (
+                    "invalid_or_missing_group_membership"
+                    if not aid or not members or aid not in members or "" in members
+                       or len(set(members)) != len(members)
+                    else "multiple_members_require_independent_factor_and_calendar_proof"
+                    if len(members) > 1
+                    else "unverified_single_member_group_scope"
+                )
+                for member in ids:
+                    group_reasons.setdefault(member, set()).add(reason)
+                continue
+        if aid in actual:
             duplicate_ids.add(aid)
         else:
             actual[aid] = item
@@ -730,6 +756,8 @@ def compare_almost_out_projection(comparisons, evaluations, visible_items, *, ev
         item = actual.get(aid)
         if aid in grouped_ids:
             counts["group_projection_requires_separate_proof"] += 1
+            for reason in group_reasons.get(aid, ()):
+                group_scope_gaps[reason] += 1
             continue
         if aid in duplicate_ids:
             counts["duplicate_individual_projection"] += 1
@@ -792,18 +820,23 @@ def compare_almost_out_projection(comparisons, evaluations, visible_items, *, ev
         if (item.get("include_in_almost_out") is not expected_visible
                 or visible[aid] != int(expected_visible)):
             reasons.append("visible_backend_signal")
-        counts["conditional_projection_mismatch" if reasons else "conditional_projection_match"] += 1
+        outcome = "conditional_projection_mismatch" if reasons else "conditional_projection_match"
+        counts[outcome] += 1
+        if aid in singleton_group_ids:
+            singleton_group_results[outcome] += 1
         mismatches.update(reasons)
     return {
         "status": "READ_ONLY_BACKEND_PROJECTION_NOT_BROWSER_ACCEPTANCE",
         "source_forecasts_examined": sum(counts.values()),
         "outcome_counts": dict(sorted(counts.items())),
         "mismatch_reason_counts": dict(sorted(mismatches.items())),
+        "single_member_group_comparison_counts": dict(sorted(singleton_group_results.items())),
+        "remaining_group_scope_reason_counts": dict(sorted(group_scope_gaps.items())),
         "runtime_visible_items": len(visible_items),
         "writes_database": False,
         "limitations": [
             "The same production projection as the endpoint is evaluated in the local read-only transaction.",
-            "No browser, authentication, UI rendering or grouped forecast acceptance is claimed.",
+            "No browser, authentication, UI rendering or multi-member grouped forecast acceptance is claimed.",
             "Non-comparable and missing runtime outcomes are not matches.",
         ],
     }
@@ -829,7 +862,7 @@ def independent_stock_evidence(conn, *, household_id, roots, compare_runtime_pro
         def observe(item, grouped):
             # Keep only values used by the comparison, not receipt/event
             # arrays or private article presentation fields.
-            keys = ("household_article_id", "member_article_ids", "effective_prediction_days",
+            keys = ("household_article_id", "member_article_ids", "aggregation_scope", "effective_prediction_days",
                     "data_state", "prediction_available", "prediction_basis", "policy_mode",
                     "current_quantity", "min_stock", "predicted_quantity_at_horizon",
                     "purchase_event_count", "last_purchase_at", "prediction_triggered",

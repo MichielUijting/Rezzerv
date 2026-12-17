@@ -1,7 +1,7 @@
 {
   "name": "rezzerv-frontend",
   "private": true,
-  "version": "1.12.537",
+  "version": "1.12.538",
   "type": "module",
   "scripts": {
     "dev": "node ./node_modules/vite/bin/vite.js",

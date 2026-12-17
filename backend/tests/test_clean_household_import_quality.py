@@ -957,3 +957,50 @@ def test_quality_read_connection_real_postgresql_pool_and_reset():
             assert state(conn) == original
     finally:
         pool.dispose()
+
+
+def test_single_member_automatic_type_group_is_compared_but_never_multi_member_or_unknown_scope():
+    from app.maintenance.clean_household_import_quality import compare_almost_out_projection
+    forecast = {"forecast_evaluation_date": "2026-01-20", "forecast_horizon_days": 30,
+                "forecast_threshold_quantity": "0", "forecast_threshold_basis": "implicit_zero",
+                "predicted_quantity_at_horizon": "-0.200", "low_stock_at_horizon": True,
+                "source_purchase_days": 3, "latest_source_purchase_date": "2026-01-01"}
+    def row(aid):
+        return {"household_article_id": aid, "conditional_expected_current_stock": "2",
+                "predictive_bijna_op_evidence": forecast}
+    def actual(aid, **updates):
+        return {"household_article_id": aid, "member_article_ids": [aid],
+                "aggregation_scope": "automatic_product_type",
+                "current_quantity": 2, "min_stock": None, "effective_prediction_days": 30,
+                "data_state": "no_min_stock", "prediction_available": True, "policy_mode": "advisory",
+                "prediction_basis": "confirmed_historical_replacement_and_untouched_opening_stock",
+                "predicted_quantity_at_horizon": -0.2001, "prediction_triggered": True,
+                "include_in_almost_out": True, "purchase_event_count": 3,
+                "last_purchase_at": "2026-01-01T00:00:00+00:00", **updates}
+    evaluations = [
+        (actual("one"), True),
+        (actual("wrong", current_quantity=3), True),
+        (actual("multi", member_article_ids=["multi", "other"]), True),
+        (actual("unknown", aggregation_scope=None), True),
+        (actual("invalid", member_article_ids=["invalid", "invalid"]), True),
+        (actual("duplicate"), True), (actual("duplicate"), False),
+    ]
+    report = compare_almost_out_projection(
+        [row(aid) for aid in ("one", "wrong", "multi", "other", "unknown", "invalid", "duplicate")],
+        evaluations, [item for item, _ in evaluations],
+        evaluation_date="2026-01-20",
+    )
+    assert report["source_forecasts_examined"] == 7
+    assert report["outcome_counts"] == {
+        "conditional_projection_match": 1, "conditional_projection_mismatch": 1,
+        "group_projection_requires_separate_proof": 4, "duplicate_individual_projection": 1,
+    }
+    assert report["single_member_group_comparison_counts"] == {
+        "conditional_projection_match": 1, "conditional_projection_mismatch": 1,
+    }
+    assert report["remaining_group_scope_reason_counts"] == {
+        "multiple_members_require_independent_factor_and_calendar_proof": 2,
+        "unverified_single_member_group_scope": 1, "invalid_or_missing_group_membership": 1,
+    }
+    assert report["mismatch_reason_counts"] == {"current_stock": 1}
+    assert report["writes_database"] is False
