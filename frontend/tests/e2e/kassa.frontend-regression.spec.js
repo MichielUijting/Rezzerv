@@ -116,13 +116,24 @@ for (const mobile of [false, true]) {
         await expect(page.getByRole('button', { name, exact: true })).toHaveCount(0)
       }
       if (!mobile) {
-        releaseOld()
-        await expect.poll(() => requests.filter((request) => request.history).length).toBeGreaterThan(0)
+        // Keep the old active refresh blocked until a NEW history focus
+        // response has arrived. Releasing it first made the old shared
+        // guard race against this test and hid a real missed refresh.
+        const historyRequestsBefore = requests.filter((request) => request.history).length
+        expect(historyRequestsBefore).toBeGreaterThan(0)
         const refreshed = page.waitForResponse((response) =>
           new URL(response.url()).pathname === '/api/kassa/receipts-page' &&
           new URL(response.url()).searchParams.get('financially_handled') === 'true')
         await page.evaluate(() => window.dispatchEvent(new Event('focus')))
-        await refreshed
+        const historyResponse = await refreshed
+        expect(await historyResponse.finished()).toBeNull()
+        expect(requests.filter((request) => request.history).length).toBeGreaterThan(historyRequestsBefore)
+        // Observe the obsolete response as well, before switching back.
+        const obsolete = page.waitForResponse((response) =>
+          new URL(response.url()).pathname === '/api/kassa/receipts-page' &&
+          new URL(response.url()).searchParams.get('financially_handled') === 'false')
+        releaseOld()
+        expect(await (await obsolete).finished()).toBeNull()
         await expect(count).toHaveText('Aantal financieel afgehandelde bonnen: 0')
         await expect(row).toHaveCount(0)
       }

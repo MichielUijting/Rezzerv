@@ -603,3 +603,20 @@ meet daadwerkelijk scrollbereik, balkposities en bereikbaarheid van Meer.
 Echte Android-praktijkacceptatie blijft vereist. Versie 1.12.545.
 STYLEGUIDE_REASON: herstel van de bestaande vaste mobiele header/actiebalk,
 geen afwijkend designpatroon.
+
+### A6 — deterministische focusverversing na lijstwisseling (17 december)
+
+Op e04c900b en 4e1dd76c mislukte dezelfde desktopbrowserproef eerst op
+waitForResponse en slaagde zij na retry; de mobiele proef slaagde direct.
+De gedeelde boolean hield een oude actieve focusverversing bezet terwijl de
+financiële raadpleeglijst al was geladen. De test liet de oude response los
+vlak vóór de nieuwe focus: de afloopvolgorde bepaalde of focus werd genegeerd.
+Herstel uitsluitend in de bestaande desktopfocus-handler: een refresh-token
+bezit de guard; lijstwisseling en effect-cleanup maken het oude bezit ongeldig;
+alleen de eigenaar mag de guard vrijgeven. De bestaande requestvolgorde- en
+lijstpartitiecontroles blijven ongewijzigd. De regressie houdt de oude actieve
+response bewust vast totdat de nieuwe financiële focusresponse is ontvangen;
+daarna wordt ook de oude response geobserveerd, en blijft de gewone bon buiten
+de financiële lijst. Geen timeoutverhoging, extra retry, native-/dashboard-,
+backend-, schema- of datawijziging. Versie 1.12.546; TEST_LEVEL_PROVISIONAL: L
+voor de integrale PR blijft gelden. Exacte kandidaatvalidatie nog open.

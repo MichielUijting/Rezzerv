@@ -2007,7 +2007,7 @@ export default function KassaPage({ scannerProvider = 'inhuis' }) {
   const uploadBatchPollerRef = useRef(null)
   const uploadBatchLastProcessedRef = useRef(-1)
   const uploadProgressTimersRef = useRef([])
-  const receiptInboxRefreshInFlightRef = useRef(false)
+  const receiptInboxRefreshInFlightRef = useRef(null)
   const inboxScrollFrameRef = useRef(null)
   const [inboxScrollHeightPx, setInboxScrollHeightPx] = useState(KASSA_INBOX_FALLBACK_SCROLL_HEIGHT_PX)
   const [inboxSort, setInboxSort] = useState({ key: 'date', direction: 'desc' })
@@ -2391,11 +2391,16 @@ export default function KassaPage({ scannerProvider = 'inhuis' }) {
     let cancelled = false
     const refreshKassaInbox = async () => {
       if (cancelled || inboxBootstrapRef.current || receiptInboxRefreshInFlightRef.current) return
-      receiptInboxRefreshInFlightRef.current = true
+      // A refresh owns its guard. An obsolete response must not release
+      // the guard of a newer refresh started after a list/effect change.
+      const refreshToken = {}
+      receiptInboxRefreshInFlightRef.current = refreshToken
       try {
         await latestInboxLoaderRef.current?.(householdId, { silent: true, initialize: !financialHistoryRef.current })
       } finally {
-        receiptInboxRefreshInFlightRef.current = false
+        if (receiptInboxRefreshInFlightRef.current === refreshToken) {
+          receiptInboxRefreshInFlightRef.current = null
+        }
       }
     }
     refreshKassaInbox()
@@ -2403,7 +2408,7 @@ export default function KassaPage({ scannerProvider = 'inhuis' }) {
     return () => {
       cancelled = true
       window.removeEventListener('focus', refreshKassaInbox)
-      receiptInboxRefreshInFlightRef.current = false
+      receiptInboxRefreshInFlightRef.current = null
     }
   }, [householdId, isAddReceiptRoute, isUploading])
 
@@ -3495,6 +3500,10 @@ export default function KassaPage({ scannerProvider = 'inhuis' }) {
                   <Button type="button" variant="secondary" disabled={isLoading || isBulkApprovingReceipts || isUploading} onClick={() => {
                     const nextHistory = !financialHistoryRef.current
                     financialHistoryRef.current = nextHistory
+                    // The previous list's in-flight refresh no longer owns
+                    // the current list. Its response is already invalidated
+                    // by the request sequence below.
+                    receiptInboxRefreshInFlightRef.current = null
                     ++inboxPageRequestRef.current
                     inboxQueryKeyRef.current = ''
                     setFinancialHistory(nextHistory)
