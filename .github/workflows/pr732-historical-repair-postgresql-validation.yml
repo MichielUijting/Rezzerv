@@ -169,6 +169,14 @@ jobs:
           grep -Fx 'PR745_POSTGRESQL_PERSONAL_LIDL_RESUME_GREEN' pr732-postgresql-evidence.log
           grep -Fx 'PR745_POSTGRESQL_LIDL_DELAYED_ACK_EVIDENCE_GREEN' pr732-postgresql-evidence.log
           grep -F 'RECEIPT_HISTORY_POSTGRESQL_TRANSACTION_ROLLBACK_GREEN' pr732-postgresql-evidence.log
+      - name: A6 concurrent financial disposition on isolated PostgreSQL
+        env:
+          INHUIS_A6_CONCURRENCY_CI: '1'
+        run: |
+          set -euo pipefail
+          env -u MIGRATION_DATABASE_URL python backend/tests/receipt_historical_postgresql_selftest.py --a6-concurrency-ci | tee -a pr732-postgresql-evidence.log
+          grep -Fx 'PR745_A6_CONCURRENT_DISPOSITION_GREEN' pr732-postgresql-evidence.log
+          grep -Fx 'PR745_A6_CONCURRENT_LINE_CHANGE_REJECTED_GREEN' pr732-postgresql-evidence.log
       - name: Preserve synthetic numeric evidence
         if: always()
         uses: actions/upload-artifact@v4

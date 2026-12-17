@@ -939,7 +939,7 @@ def _prove_verified_ah_item_discounts(conn):
     print("PR745_AH_ITEM_DISCOUNT_POSTGRESQL_GREEN")
 
 
-def _prove_pr745_exclusive_ah_redemption_import(conn, *, scope="legacy"):
+def _prove_pr745_exclusive_ah_redemption_import(conn, *, scope="legacy", concurrent_probe=None):
     """Use the production import/duplicate/PDF path in the rollback-only fixture."""
     import base64
     from contextlib import contextmanager
@@ -1026,10 +1026,15 @@ def _prove_pr745_exclusive_ah_redemption_import(conn, *, scope="legacy"):
         for table in ("receipt_tables","raw_receipts","household_articles","inventory_events","loyalty_stamp_transactions"):
             expected = 1 if table in ("receipt_tables","raw_receipts") else 0
             assert conn.execute(text(f"SELECT COUNT(*) FROM {table} WHERE household_id=:home"),{"home":home}).scalar_one()==expected, table
-        _prove_a6_financial_disposition(
-            conn, home=home, receipt_id=receipt_id, root=root, raw_path=raw_path,
-            raw=raw, pdf=pdf, pdf_text=pdf_text, parsed=parsed, scope=scope,
-        )
+        if concurrent_probe is None:
+            _prove_a6_financial_disposition(
+                conn, home=home, receipt_id=receipt_id, root=root, raw_path=raw_path,
+                raw=raw, pdf=pdf, pdf_text=pdf_text, parsed=parsed, scope=scope,
+            )
+        else:
+            assert scope == "current"
+            concurrent_probe(conn, home=home, receipt_id=receipt_id, root=root,
+                             raw_path=raw_path, raw=raw, pdf=pdf, pdf_text=pdf_text, parsed=parsed)
     print("PR745_EXCLUSIVE_AH_REDEMPTION_POSTGRESQL_GREEN", scope)
 
 
@@ -2752,5 +2757,183 @@ def main() -> None:
     print("RECEIPT_HISTORY_POSTGRESQL_TRANSACTION_ROLLBACK_GREEN")
 
 
+
+def _a6_concurrent_probe(conn, *, home, receipt_id, root, raw_path, raw, pdf,
+                         pdf_text, parsed):
+    """Two genuine PostgreSQL sessions; observe the lock wait before releasing it.
+
+    Only used in the dedicated ephemeral CI service. The seed must be committed
+    for both sessions to see it; all writes concern the newly seeded household.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+    from queue import Queue
+    from app.integrations.retailer_receipts.source_document_evidence import original_pdf_path
+    from app.maintenance import ah_pdf_comparison, clean_household_import_quality as quality
+    from app.receipt_ingestion.service_parts import text_extraction
+    from app.services import receipt_lifecycle_foundation_service as lifecycle
+
+    assert conn.in_transaction()
+    engine = conn.engine
+    params = {"home": home, "rid": receipt_id}
+    actors = [_id(), _id()]
+
+    def facts(c):
+        return {
+            table: c.execute(text(
+                f"SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY CAST(to_jsonb(t) AS text)), '[]'::jsonb) "
+                f"FROM {table} t WHERE household_id=:home"
+            ), params).scalar_one()
+            for table in (
+                "receipt_tables", "raw_receipts", "purchase_import_batches",
+                "household_articles", "inventory", "inventory_events",
+                "household_historical_auto_stock_baselines",
+                "household_historical_purchase_cadences", "loyalty_stamp_transactions",
+            )
+        }
+
+    def lines(c):
+        return c.execute(text("""
+            SELECT COALESCE(jsonb_agg(to_jsonb(l) ORDER BY l.id), '[]'::jsonb)
+            FROM receipt_table_lines l WHERE l.receipt_table_id=:rid
+        """), params).scalar_one()
+
+    def dispositions(c):
+        return [dict(row) for row in c.execute(text("""
+            SELECT source_version, handled_by, handled_at
+            FROM receipt_financial_dispositions
+            WHERE household_id=:home AND receipt_table_id=:rid
+        """), params).mappings().all()]
+
+    def handle(c, actor):
+        return lifecycle.record_financial_receipt_disposition(
+            c, household_id=home, receipt_id=receipt_id, actor_id=actor, roots=(root,),
+        )
+
+    def waiter(pid_queue, actor):
+        # Distinct engine checkout and committed outcome, not a savepoint.
+        try:
+            with engine.begin() as c:
+                c.exec_driver_sql("SET LOCAL lock_timeout = '10s'")
+                c.exec_driver_sql("SET LOCAL statement_timeout = '15s'")
+                pid_queue.put(c.exec_driver_sql("SELECT pg_backend_pid()").scalar_one())
+                result = handle(c, actor)
+            return result
+        except HTTPException as exc:
+            return {"status": exc.status_code}
+
+    def race(first_action):
+        ready = Queue()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            # Manually delimit the transaction so the waiter can finish before
+            # executor shutdown, including on assertion/timeout failures.
+            with engine.connect() as blocker:
+                tx = blocker.begin()
+                try:
+                    blocker.exec_driver_sql("SET LOCAL statement_timeout = '15s'")
+                    blocker_pid = blocker.exec_driver_sql("SELECT pg_backend_pid()").scalar_one()
+                    result = first_action(blocker)
+                    future = pool.submit(waiter, ready, actors[1])
+                    pid = ready.get(timeout=5)
+                    assert pid != blocker_pid
+                    deadline = time.monotonic() + 5
+                    while time.monotonic() < deadline:
+                        blockers = blocker.execute(text(
+                            "SELECT pg_blocking_pids(:pid)"
+                        ), {"pid": pid}).scalar_one()
+                        if blocker_pid in blockers:
+                            break
+                        assert not future.done(), "Second request did not wait for the real lock"
+                        time.sleep(0.025)
+                    else:
+                        raise AssertionError("Expected PostgreSQL lock wait was not observed")
+                    tx.commit()
+                finally:
+                    if tx.is_active:
+                        tx.rollback()
+            return result, future.result(timeout=20)
+
+    with (
+        patch.object(text_extraction, "_extract_pdf_text", return_value=pdf_text),
+        patch.object(ah_pdf_comparison, "parse_original_pdf", return_value=parsed),
+    ):
+        before, original_lines = facts(conn), lines(conn)
+        assert not dispositions(conn)
+        assert quality.read_verified_ah_financial_action(
+            conn, household_id=home, receipt_id=receipt_id, roots=(root,),
+        ) is not None
+        # The separate CI-only entrypoint explicitly permits this fixture commit.
+        conn.commit()
+
+        first, second = race(lambda c: handle(c, actors[0]))
+        assert first == {"financially_handled": True, "already_handled": False}, first
+        assert second == {"financially_handled": True, "already_handled": True}, second
+        with engine.connect() as check:
+            stored = dispositions(check)
+            assert len(stored) == 1 and stored[0]["handled_by"] == actors[0]
+            assert facts(check) == before and lines(check) == original_lines
+            assert receipt_id in lifecycle.read_financial_receipt_dispositions(
+                check, household_id=home, roots=(root,),
+            )
+        print("PR745_A6_CONCURRENT_DISPOSITION_GREEN")
+
+        def change_line(c):
+            changed = c.execute(text("""
+                UPDATE receipt_table_lines SET line_total=line_total+1
+                WHERE receipt_table_id=:rid AND line_index=0
+            """), params)
+            assert changed.rowcount == 1
+
+        # A concurrent source-line edit wins the lock before the second
+        # disposition proof. The waiting request must re-read changed facts.
+        _, rejected = race(change_line)
+        assert rejected == {"status": 409}, rejected
+        with engine.connect() as check:
+            assert dispositions(check) == stored
+            assert facts(check) == before and lines(check) != original_lines
+            assert lifecycle.read_financial_receipt_dispositions(
+                check, household_id=home, roots=(root,),
+            ) == {}
+        assert raw_path.read_bytes() == raw
+        assert original_pdf_path(raw_path).read_bytes() == pdf
+        print("PR745_A6_CONCURRENT_LINE_CHANGE_REJECTED_GREEN")
+
+
+def _run_a6_concurrency_ci():
+    """Only the disposable PR732 CI service may run committed race fixtures."""
+    if (os.environ.get("GITHUB_ACTIONS") != "true"
+            or os.environ.get("GITHUB_WORKFLOW") != "PR732 historical household repair PostgreSQL contract"
+            or os.environ.get("INHUIS_A6_CONCURRENCY_CI") != "1"
+            or os.environ.get("MIGRATION_DATABASE_URL")):
+        raise RuntimeError("A6 concurrency requires the dedicated disposable CI service")
+    url = make_url(os.environ.get("DATABASE_URL", ""))
+    if (url.get_backend_name() != "postgresql" or url.host != "127.0.0.1"
+            or url.port != 5432 or url.database != "rezzerv" or url.username != "rezzerv_app"):
+        raise RuntimeError("Unexpected isolated runtime connection")
+    if url.drivername == "postgresql":
+        url = url.set(drivername="postgresql+psycopg")
+    engine = create_engine(url, future=True)
+    try:
+        # Import main before seeding, as in the existing historical selftest.
+        importlib.import_module("app.main")
+        with engine.connect() as conn:
+            assert conn.exec_driver_sql("SELECT current_user").scalar_one() == "rezzerv_app"
+            assert not conn.exec_driver_sql(
+                "SELECT has_schema_privilege(current_user, 'public', 'CREATE')"
+            ).scalar_one()
+            _prove_pr745_exclusive_ah_redemption_import(
+                conn, scope="current", concurrent_probe=_a6_concurrent_probe,
+            )
+    finally:
+        engine.dispose()
+    # This database is destroyed with its GitHub service. No delete, reset,
+    # migration or user-data path is permitted by this test.
+
+
 if __name__ == "__main__":
-    main()
+    import sys
+    if sys.argv[1:] == ["--a6-concurrency-ci"]:
+        _run_a6_concurrency_ci()
+    elif not sys.argv[1:]:
+        main()
+    else:
+        raise SystemExit("Unknown test mode")

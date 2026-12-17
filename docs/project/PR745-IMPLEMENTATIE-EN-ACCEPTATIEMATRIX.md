@@ -551,3 +551,20 @@ als suffix had gekregen. Herstel de ongewijzigde exacte marker pas nadat
 alle drie scopes succesvol terugkeren; behoud de afzonderlijke markers en
 alle assertions. Geen wijziging aan de workflow, runtime of versie. De
 betrokken CI-authority moet op de nieuwe kandidaat nog groen worden.
+
+### A6 — echte gelijktijdige PostgreSQL-transacties
+
+De bestaande PR732-authority krijgt een afzonderlijke CI-only stap op dezelfde
+wegwerpservice (geen nieuwe workflow). De huidige synthetische AH-importfixture
+wordt uitsluitend in deze expliciete modus gecommit om twee onafhankelijke
+runtimeverbindingen zicht op dezelfde nieuwe bon te geven. De mode weigert
+andere workflow, ontbrekende opt-in, migratiecredentials en afwijkende runtime
+verbinding; de gewone rollback-only proef blijft ongewijzigd. De proef observeert
+pg_blocking_pids voordat de eerste transactie commit: twee gelijktijdige writers
+moeten precies één afhandeling geven; een concurrerende wijziging van de
+bonregel moet een wachtende writer met 409 afwijzen en de bestaande afhandeling
+ongeldig maken. Alle overige domeinrijen en bronbestanden blijven gelijk.
+Geen delete/reset/migratie, geen lokale database; de CI-service vervalt na de job.
+PDF-tekst/parserkop blijven synthetisch; echte HTTP-sessie, browseracceptatie en
+andere racevormen zijn niet door deze proef bewezen. Geen runtimeversiebump.
+Beide nieuwe exacte succesmarkers zijn verplicht; resultaat op kandidaat open.
