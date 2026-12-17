@@ -525,3 +525,21 @@ geen nieuw component, kleur of lay-outstandaard.
   regressie moeten opnieuw groen zijn op deze kandidaat. Positieve A6-proef
   met echte PostgreSQL en functionele acceptatie blijven afzonderlijk open.
 STYLEGUIDE_REASON: herstel van de bestaande gedeelde mobiele navigatiestandaard.
+
+### A6 — positieve en negatieve PostgreSQL-praktijkproef
+
+Uitbreiding van de bestaande geïsoleerde DML-only historische bonketenproef,
+zonder nieuwe CI-workflow, migratie of runtimeversie. De bestaande synthetische
+AH-importfixture wordt uitgevoerd voor legacy, historisch en actueel. De
+originele PDF-bytes, hash, opgeslagen regels, bronreconciliatie en SQL-writer
+worden daadwerkelijk gebruikt; de synthetische PDF-tekst en parserkop worden
+op de bestaande parsergrens aangeboden. De geregistreerde afhandelingsroute,
+objectlookup, rolcontrole, actieve/financiële Kassa-paginatie, idempotentie,
+rollback, afwijzing gewone approval en gewijzigde bron/regel worden getoetst.
+De sessieautoriteit is een fixture, geen echte browserlogin. Alle kolommen van
+de relevante bon-, artikel-, voorraad-, aankoop- en spaarzegeltabellen moeten
+ongewijzigd blijven bij afhandeling; alleen een dispositionrecord mag ontstaan.
+De bestaande buitenste PostgreSQL-transactie wordt altijd teruggedraaid.
+Geen testresultaatclaim vóór groene CI. Echte parallelle transacties,
+volledige HTTP-sessie/browser-/dashboardacceptatie en echte PDF-parserdekking
+blijven afzonderlijk te bewijzen; deze proef simuleert geen gebruikersdata.

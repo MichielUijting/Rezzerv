@@ -939,7 +939,7 @@ def _prove_verified_ah_item_discounts(conn):
     print("PR745_AH_ITEM_DISCOUNT_POSTGRESQL_GREEN")
 
 
-def _prove_pr745_exclusive_ah_redemption_import(conn):
+def _prove_pr745_exclusive_ah_redemption_import(conn, *, scope="legacy"):
     """Use the production import/duplicate/PDF path in the rollback-only fixture."""
     import base64
     from contextlib import contextmanager
@@ -952,17 +952,24 @@ def _prove_pr745_exclusive_ah_redemption_import(conn):
     from app.services.loyalty_stamp_transaction_service import sync_loyalty_stamp_transactions_for_receipt_table
 
     home = _seed_household(conn)
+    assert scope in {"legacy", "historical", "current"}
+    day = date(2026, 1, 3)
+    if scope != "legacy":
+        assert activate_cutover_for_new_onboarding(conn, household_id=home)
+        cutoff = read_household_cutover(conn, home)
+        day = cutoff if scope == "current" else cutoff - timedelta(days=1)
+    purchased = f"{day.isoformat()}T11:00:00"
     pdf = b"%PDF-1.4\nsynthetic zero purchase\n%%EOF"
     pdf_text = ("AANTAL OMSCHRIJVING PRIJS BEDRAG\n0 SUBTOTAAL 0,00\nTOTAAL 0,00\n"
                 "BETAALD MET:\nKOOPZEGELS 25,00\nTERUG:\nRETOUR PIN 25,00\nPOI: TEST")
-    source = RetailerReceiptEnvelope(provider="ah", external_receipt_id="ci-exclusive-redemption",
-        receipt={"dateTime":"2026-01-03T11:00:00", "totalAmount":0, "total":{"amount":0},
+    source = RetailerReceiptEnvelope(provider="ah", external_receipt_id="ci-exclusive-redemption-"+scope,
+        receipt={"dateTime":purchased, "totalAmount":0, "total":{"amount":0},
                  "products":[], "subtotalProducts":{"quantity":0,"amount":{"amount":0}},
                  "returnPayment":{"method":"PIN","amount":{"amount":25}},
                  "_sourcePdfDataUrl":"data:application/pdf;base64,"+base64.b64encode(pdf).decode()})
-    summary = SimpleNamespace(receipt_id=source.external_receipt_id, date_time="2026-01-03T11:00:00", total_amount=0)
+    summary = SimpleNamespace(receipt_id=source.external_receipt_id, date_time=purchased, total_amount=0)
     parsed = SimpleNamespace(is_receipt=True, store_name="Albert Heijn",
-        purchase_at="2026-01-03T11:00:00", total_amount=0, parser_diagnostics={},
+        purchase_at=purchased, total_amount=0, parser_diagnostics={},
         lines=[{"raw_label":"Totaal","line_type":"total","line_total":0}])
     with patch.object(ah_pdf_fallback, "_extract_pdf_text", return_value=pdf_text), \
          patch.object(ah_pdf_fallback, "parse_receipt_content", return_value=parsed):
@@ -1019,7 +1026,189 @@ def _prove_pr745_exclusive_ah_redemption_import(conn):
         for table in ("receipt_tables","raw_receipts","household_articles","inventory_events","loyalty_stamp_transactions"):
             expected = 1 if table in ("receipt_tables","raw_receipts") else 0
             assert conn.execute(text(f"SELECT COUNT(*) FROM {table} WHERE household_id=:home"),{"home":home}).scalar_one()==expected, table
-    print("PR745_EXCLUSIVE_AH_REDEMPTION_POSTGRESQL_GREEN")
+        _prove_a6_financial_disposition(
+            conn, home=home, receipt_id=receipt_id, root=root, raw_path=raw_path,
+            raw=raw, pdf=pdf, pdf_text=pdf_text, parsed=parsed, scope=scope,
+        )
+    print("PR745_EXCLUSIVE_AH_REDEMPTION_POSTGRESQL_GREEN", scope)
+
+
+def _prove_a6_financial_disposition(conn, *, home, receipt_id, root, raw_path,
+                                    raw, pdf, pdf_text, parsed, scope):
+    """Real PostgreSQL and production source/route logic; synthetic PDF parser boundary.
+
+    The caller owns a rollback-only fixture. Neither the proof reader nor the
+    disposition writer is mocked. Session lookup is replaced with a fixture
+    authority, while the actual entity ownership lookup and role gate run.
+    """
+    from app import main
+    from app.api import kassa_pagination_routes as kassa
+    from app.integrations.retailer_receipts.source_document_evidence import original_pdf_path
+    from app.maintenance import ah_pdf_comparison, clean_household_import_quality as quality
+    from app.receipt_ingestion.service_parts import text_extraction
+    from app.services import receipt_lifecycle_foundation_service as lifecycle
+
+    actor = _id()
+    foreign = _seed_household(conn)
+    context = {"active_household_id": home, "display_role": "admin", "user_id": actor}
+    pdf_path = original_pdf_path(raw_path)
+    assert classify_receipt_for_household(conn, household_id=home, receipt_table_id=receipt_id) == scope
+
+    class FixtureEngine:
+        def begin(self):
+            return nullcontext(conn)
+        def connect(self):
+            return nullcontext(conn)
+
+    def authority(token, owner):
+        assert token == "ci-token"
+        if owner != context["active_household_id"]:
+            raise HTTPException(status_code=403, detail="Fixture household denied")
+        return dict(context)
+
+    def projection(handled=False):
+        result = kassa.list_kassa_receipts_page(
+            householdId=home, page=1, page_size=10, focus_receipt_id="",
+            winkel="", datum="", totaal="", artikelen="", status="", zoek="",
+            time_zone="UTC", sort_key="date", sort_direction="desc",
+            initialize=False, financially_handled=handled, authorization="ci-token",
+        )
+        return {str(row["receipt_table_id"]) for row in result["items"]}, result["total"]
+
+    def dispositions():
+        return conn.execute(text("""
+            SELECT source_version, handled_by, handled_at
+            FROM receipt_financial_dispositions
+            WHERE household_id=:home AND receipt_table_id=:rid
+        """), {"home": home, "rid": receipt_id}).mappings().all()
+
+    def domain_facts():
+        # Include every column, not only counts, for the household-local domain.
+        facts = {}
+        for table in (
+            "receipt_tables", "raw_receipts", "purchase_import_batches",
+            "household_articles", "inventory", "inventory_events",
+            "household_historical_auto_stock_baselines",
+            "household_historical_purchase_cadences", "loyalty_stamp_transactions",
+        ):
+            facts[table] = conn.execute(text(
+                f"SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY CAST(to_jsonb(t) AS text)), '[]'::jsonb) "
+                f"FROM {table} t WHERE household_id=:home"
+            ), {"home": home}).scalar_one()
+        facts["receipt_lines"] = conn.execute(text("""
+            SELECT COALESCE(jsonb_agg(to_jsonb(l) ORDER BY l.id), '[]'::jsonb)
+            FROM receipt_table_lines l JOIN receipt_tables rt ON rt.id=l.receipt_table_id
+            WHERE rt.household_id=:home
+        """), {"home": home}).scalar_one()
+        return facts
+
+    registered = [route for route in main.app.routes
+                  if getattr(route, "path", "") == "/api/receipts/{receipt_table_id}/financial-disposition"
+                  and "POST" in (getattr(route, "methods", set()) or set())]
+    assert len(registered) == 1 and registered[0].endpoint is main.handle_financial_receipt
+
+    def handle():
+        return registered[0].endpoint(receipt_id, "ci-token")
+
+    def denied(action, status):
+        try:
+            action()
+        except HTTPException as exc:
+            assert exc.status_code == status, (exc.status_code, exc.detail)
+        else:
+            raise AssertionError("Disallowed financial disposition accepted")
+
+    with (
+        patch.object(main, "engine", FixtureEngine()),
+        patch.object(main, "require_household_context", side_effect=authority),
+        patch.object(main, "resolve_authorized_household_id", return_value=home),
+        patch.object(kassa, "engine", FixtureEngine()),
+        patch.object(text_extraction, "_extract_pdf_text", return_value=pdf_text),
+        patch.object(ah_pdf_comparison, "parse_original_pdf", return_value=parsed),
+        patch.dict(os.environ, {"RETAILER_RECEIPT_STORAGE_ROOT": str(root)}),
+    ):
+        before = domain_facts()
+        proof = quality.read_verified_ah_financial_action(
+            conn, household_id=home, receipt_id=receipt_id, roots=(root,),
+        )
+        assert proof is not None, "Production source proof did not verify synthetic settlement"
+        assert not dispositions()
+        assert projection(True) == (set(), 0)
+        if scope != "current":
+            denied(handle, 409)
+            assert not dispositions() and domain_facts() == before
+            assert (receipt_id in projection()[0]) == (scope == "legacy")
+            print("PR745_A6_NONCURRENT_REJECTED_GREEN", scope)
+            return
+
+        assert projection() == ({receipt_id}, 1)
+        context["display_role"] = "viewer"
+        denied(handle, 403)
+        context["display_role"] = "lid"
+        context["active_household_id"] = foreign
+        denied(handle, 403)
+        context["active_household_id"] = home
+        denied(lambda: lifecycle.record_financial_receipt_disposition(
+            conn, household_id=foreign, receipt_id=receipt_id, actor_id=actor, roots=(root,),
+        ), 409)
+        denied(lambda: lifecycle.record_financial_receipt_disposition(
+            conn, household_id=home, receipt_id=receipt_id, actor_id="", roots=(root,),
+        ), 403)
+        # Reusing ordinary approval is forbidden even before the financial action.
+        for override in (True, False):
+            denied(lambda: main._approve_receipt_table_in_transaction(
+                conn, receipt_id, user_email="ci@example.test", allow_totals_override=override,
+            ), 409)
+        pdf_path.write_bytes(pdf + b"\nchanged")
+        try:
+            denied(handle, 409)
+        finally:
+            pdf_path.write_bytes(pdf)
+        assert not dispositions() and domain_facts() == before
+        # A successful writer inside a savepoint must roll back completely.
+        with conn.begin_nested() as sp:
+            assert handle()["financially_handled"] is True
+            assert len(dispositions()) == 1
+            sp.rollback()
+        assert not dispositions() and domain_facts() == before
+        assert projection() == ({receipt_id}, 1)
+        first = handle()
+        assert first == {"receipt_table_id": receipt_id, "financially_handled": True,
+                         "already_handled": False}, first
+        stored = [dict(row) for row in dispositions()]
+        assert len(stored) == 1 and stored[0]["handled_by"] == actor
+        assert len(stored[0]["source_version"]) == 64 and stored[0]["handled_at"] is not None
+        context["display_role"] = "admin"
+        assert handle()["already_handled"] is True
+        assert [dict(row) for row in dispositions()] == stored
+        assert projection() == (set(), 0)
+        assert projection(True) == ({receipt_id}, 1)
+        assert lifecycle.read_financial_receipt_dispositions(
+            conn, household_id=foreign, roots=(root,),
+        ) == {}
+        assert domain_facts() == before
+        assert raw_path.read_bytes() == raw and pdf_path.read_bytes() == pdf
+        # Exact source and line evidence must still be valid on every read.
+        pdf_path.write_bytes(pdf + b"\nchanged")
+        try:
+            assert projection() == ({receipt_id}, 1)
+            assert projection(True) == (set(), 0)
+            denied(handle, 409)
+        finally:
+            pdf_path.write_bytes(pdf)
+        with conn.begin_nested() as sp:
+            conn.execute(text("""
+                UPDATE receipt_table_lines SET line_total=line_total+1
+                WHERE receipt_table_id=:rid AND line_index=0
+            """), {"rid": receipt_id})
+            assert projection() == ({receipt_id}, 1)
+            assert projection(True) == (set(), 0)
+            denied(handle, 409)
+            sp.rollback()
+        assert [dict(row) for row in dispositions()] == stored
+        assert domain_facts() == before
+        assert projection(True) == ({receipt_id}, 1)
+    print("PR745_A6_CURRENT_DISPOSITION_POSTGRESQL_GREEN")
 
 
 def _prove_pr745_ah_campaign_source_repair(conn, label='DISNEY ZEGEL'):
@@ -2519,7 +2708,8 @@ def main() -> None:
                     _prove_verified_ah_item_discounts(conn)
                     _prove_discount_alias_evidence(conn)
                     _prove_receipt_exclusion_role_boundary()
-                    _prove_pr745_exclusive_ah_redemption_import(conn)
+                    for financial_scope in ("legacy", "historical", "current"):
+                        _prove_pr745_exclusive_ah_redemption_import(conn, scope=financial_scope)
                     campaign_savepoint.rollback()
                 with conn.begin_nested() as archive_savepoint:
                     _prove_pr745_older_receipt_identity_calendar(conn)
