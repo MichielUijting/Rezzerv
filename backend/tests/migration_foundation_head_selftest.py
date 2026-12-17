@@ -47,6 +47,7 @@ _SQLITE_HEAD_EXTENSION_TABLES = {
     "retailer_ah_import_outcomes",  # Current migration-owned AH outcome schema.
     "receipt_exclusion_rule_versions",
     "receipt_discount_alias_evidence",
+    "receipt_financial_dispositions",
     HOUSEHOLD_PROFILE_TABLE,
     HOUSEHOLD_RESIDENT_TABLE,
     "household_lidl_import_windows",
@@ -1197,6 +1198,11 @@ def _assert_receipt_discount_register_schema(connection) -> None:
             ("household_id","provider","kind","offer_label","source_receipt_id"),
             {"ck_discount_evidence_regular_household","ck_discount_evidence_source",
              "ck_discount_evidence_provenance","ck_discount_evidence_identity"}),
+        "receipt_financial_dispositions": (
+            {"household_id", "receipt_table_id", "source_version", "handled_by", "handled_at"},
+            ("household_id", "receipt_table_id", "source_version"),
+            {"ck_financial_disposition_household", "ck_financial_disposition_proof",
+             "ck_financial_disposition_actor"}),
     }
     for table, (names, pk, checks) in contracts.items():
         columns = {col["name"]:col for col in inspector.get_columns(table)}

@@ -25,7 +25,7 @@ from app.alembic_head_authority import repository_head_revision
 
 HEAD_REVISION = repository_head_revision()
 BASELINE_REVISION = "20260827_01"
-EXPECTED_APPLICATION_TABLES = 123  # Includes exclusion decisions and discount alias evidence.
+EXPECTED_APPLICATION_TABLES = 124  # Includes separate financial receipt dispositions.
 REQUIRED_HISTORY_TABLES = frozenset({
     "household_jumbo_import_runs",
     "personal_retailer_account_credentials",
@@ -37,6 +37,7 @@ REQUIRED_HISTORY_TABLES = frozenset({
     "household_historical_purchase_cadences",
     "receipt_exclusion_rule_versions",
     "receipt_discount_alias_evidence",
+    "receipt_financial_dispositions",
 })
 REQUIRED_CBS_TABLES = frozenset({
     "cbs_ecoicop_categories",

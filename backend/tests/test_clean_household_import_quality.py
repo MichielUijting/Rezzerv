@@ -1132,3 +1132,59 @@ def test_identity_workqueue_evidence_observes_only_requested_exact_tuples():
                                      "ambiguous_source_projection": 1}
     assert "private" not in repr(result).lower()
     assert result["writes_database"] is False and result["matching_authorized"] is False
+
+@pytest.mark.parametrize("scope,proof,changed,existing,expected", [
+    ("current", True, False, False, 200),
+    ("current", True, False, True, 200),
+    ("historical", True, False, False, 409),
+    ("legacy", True, False, False, 409),
+    ("current", False, False, False, 409),
+    ("current", True, True, False, 409),
+])
+def test_financial_disposition_writer_is_separate_and_fail_closed(monkeypatch, scope, proof, changed, existing, expected):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from fastapi import HTTPException
+    from app.maintenance import clean_household_import_quality as quality
+    from app.services import receipt_historical_import_policy as policy
+    from app.services.receipt_lifecycle_foundation_service import record_financial_receipt_disposition
+
+    conn = Mock()
+    conn.dialect.name = "postgresql"
+    conn.in_transaction.return_value = True
+    statements = []
+    versions = iter(["a" * 64, ("b" if changed else "a") * 64])
+
+    def execute(query, params):
+        sql = str(query)
+        statements.append((sql, params))
+        if "FOR UPDATE OF rt, rr" in sql:
+            value = "receipt"
+        elif "SELECT rl.id" in sql:
+            return SimpleNamespace(all=lambda: [("line1",), ("line2",)])
+        elif "jsonb_build_array" in sql:
+            value = next(versions)
+        elif "INSERT INTO receipt_financial_dispositions" in sql:
+            value = None if existing else "a" * 64
+            assert params == {"owner": "house-a", "rid": "receipt", "actor": "user-a", "version": "a" * 64}
+        else:
+            raise AssertionError(sql)
+        return SimpleNamespace(scalar_one_or_none=lambda: value)
+
+    conn.execute.side_effect = execute
+    monkeypatch.setattr(policy, "classify_receipt_for_household", lambda *a, **kw: scope)
+    monkeypatch.setattr(quality, "read_verified_ah_financial_action", lambda *a, **kw: {} if proof else None)
+    if expected == 200:
+        assert record_financial_receipt_disposition(
+            conn, household_id="house-a", receipt_id="receipt", actor_id="user-a", roots=(),
+        ) == {"financially_handled": True, "already_handled": existing}
+    else:
+        with pytest.raises(HTTPException) as error:
+            record_financial_receipt_disposition(
+                conn, household_id="house-a", receipt_id="receipt", actor_id="user-a", roots=(),
+            )
+        assert error.value.status_code == expected
+    writes = [sql for sql, _ in statements if sql.lstrip().startswith(("INSERT", "UPDATE", "DELETE"))]
+    assert len(writes) == (1 if expected == 200 else 0)
+    assert all("receipt_financial_dispositions" in sql for sql in writes)
+    assert all(params["owner"] == "house-a" and params["rid"] == "receipt" for _, params in statements)

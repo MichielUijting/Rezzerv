@@ -471,3 +471,19 @@ retrospectief worden ontleed; die beperking blijft expliciet. De bestaande
 onafhankelijke voorraad- en ritmecontrole blijft leidend. Alleen diagnose en
 test gewijzigd; geen gebruikerszichtbare runtimewijziging of versiebump op
 dit tussencontrolepunt.
+
+### A6 — afzonderlijke backendbasis voor financiële afhandeling
+
+TEST_LEVEL_PROVISIONAL: L. Nieuwe Alembic-opslag en een interne,
+transactiegebonden lifecycle-writer voor een bewezen actuele uitsluitend
+financiële bon. Geen endpoint of gebruikersactie aangesloten in deze stap.
+De toekomstige caller moet actor en huishouden afleiden uit de bestaande
+Kassa-autorisatie. Lock op bon, bron en bestaande regels; opnieuw bestaande
+settlement-proof, actuele cutover en een SHA-256 van exacte opgeslagen
+bon-/bron-/regelversie. Alleen een append van afhandelingsbewijs met actor
+en tijdstip; idempotente unieke sleutel per bronversie. Bij gewijzigd
+bronbewijs geen hergebruik. Geen approval-, status-, voorraad- of
+spaartegoedmutatie. Schema-inventaris en gerichte synthetische tests
+aangepast; echte PostgreSQL- en concurrencyproeven, autorisatieroute,
+desktop/mobiel, paginatie/tellers/historie en reimportintegratie blijven open.
+Geen vrijgave of claim van volledige A6-implementatie.
