@@ -1124,7 +1124,8 @@
       "file": "temporal-inventory-validation.yml",
       "category": "already_routed",
       "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
-      "execution_profile": "routed_workflow"
+      "execution_profile": "routed_workflow",
+      "optimization_review": "PR745: de twaalf temporal scenario's gebruiken een gedeelde tijdelijke PostgreSQL 17-service met afzonderlijk schema per scenario; geen full-stack bootstrap. De bestaande broncontracten en scanner-/synoniem-/productdagtests blijven in dezelfde workflow. Goedkope syntaxcontrole voor uitvoering van pytest; bij fout eerst de concrete test of deze workflow gericht herhalen. Geen interne carry-forwardclaim: kleinste veilig herbruikbare eenheid blijft de volledig groene workflow op compatibele kandidaat/dependencies volgens de centrale router; gewijzigde testinfrastructuur en ontbrekend of rood bewijs vereisen nieuwe uitvoering. Ready-paden en dispatch blijven behouden; finale F7 blijft exact-SHA-gebonden."
     },
     {
       "file": "test-orchestration-platform-authorization.yml",
