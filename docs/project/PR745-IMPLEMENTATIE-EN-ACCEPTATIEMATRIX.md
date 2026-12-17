@@ -487,3 +487,25 @@ spaartegoedmutatie. Schema-inventaris en gerichte synthetische tests
 aangepast; echte PostgreSQL- en concurrencyproeven, autorisatieroute,
 desktop/mobiel, paginatie/tellers/historie en reimportintegratie blijven open.
 Geen vrijgave of claim van volledige A6-implementatie.
+
+### A6 — aansluiting Kassa en afzonderlijke raadpleeglijst
+
+TEST_LEVEL_PROVISIONAL: L. De nieuwe POST financial-disposition gebruikt
+de bestaande receipt-write-context (admin/lid, objectownership, actieve
+huishoudcontext en actor uit sessie), niet de gewone approval. Detail
+toont can_handle uitsluitend na bestaand exact bronbewijs, actuele cutover
+en ontbrekende geldige afhandeling. Dezelfde versie-/bewijsreader
+partitioneert de desktop-/mobiele paginatie, legacy-inbox en dashboardteller;
+alleen eerder geregistreerde kandidaten met overeenkomende opgeslagen
+bronversie worden opnieuw tegen originele bron/PDF en downstream-absence
+gecontroleerd. Bij ontbrekend of veranderd bewijs geen uitsluiting uit Kassa.
+De financiële raadpleeglijst gebruikt dezelfde page-route met afzonderlijke
+selectie, geen initialisatie/auto-approval. Desktop en mobiel gebruiken
+bestaande Button, tabel-/kaart- en paginatiepatronen; bulkacties uitgeschakeld
+voor de raadpleeglijst, detail alleen raadplegen. Geen nieuwe statuskleur,
+geen tweede bonstatus, geen approval-, aankoop-, voorraad- of spaartegoedwrite.
+Gerichte unit- en broncontracttests toegevoegd. Echte PostgreSQL-concurrency,
+household/session- en browseracceptatie, performance met veel afgehandelde
+bonnen en gewijzigde bron, herimport en overige CI blijven te bewijzen.
+STYLEGUIDE_REASON: bestaand Button-, tabel-, kaart-, feedback- en detailpatroon;
+geen nieuw component, kleur of lay-outstandaard.

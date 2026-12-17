@@ -1188,3 +1188,44 @@ def test_financial_disposition_writer_is_separate_and_fail_closed(monkeypatch, s
     assert len(writes) == (1 if expected == 200 else 0)
     assert all("receipt_financial_dispositions" in sql for sql in writes)
     assert all(params["owner"] == "house-a" and params["rid"] == "receipt" for _, params in statements)
+
+def test_financial_disposition_partition_reuses_only_verified_version(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from app.maintenance import clean_household_import_quality as quality
+    from app.services import receipt_lifecycle_foundation_service as lifecycle
+    conn = Mock()
+    conn.dialect.name = "postgresql"
+    rows = [{"receipt_table_id": "ok"}, {"receipt_table_id": "changed"}, {"receipt_table_id": "normal"}]
+    candidates = [{"receipt_id": "ok", "handled_at": "date"},
+                  {"receipt_id": "changed", "handled_at": "date"}]
+    conn.execute.return_value = SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: candidates))
+    calls = []
+    def proof(conn, *, household_id, receipt_id, roots):
+        assert household_id == "house-a"
+        calls.append(receipt_id)
+        return {} if receipt_id == "ok" else None
+    monkeypatch.setattr(quality, "read_verified_ah_financial_action", proof)
+    active = lifecycle.partition_financial_receipt_rows(conn, rows, household_id="house-a")
+    history = lifecycle.partition_financial_receipt_rows(conn, rows, household_id="house-a", handled_only=True)
+    assert active == rows[1:]
+    assert history == [{"receipt_table_id": "ok", "financially_handled": True, "financially_handled_at": "date"}]
+    assert calls == ["ok", "changed", "ok", "changed"]
+    sql, params = conn.execute.call_args.args
+    assert params == {"owner": "house-a"}
+    assert "fd.source_version=" in str(sql) and "fd.household_id=:owner" in str(sql)
+    assert "rt.approved_at IS NULL" in str(sql)
+
+
+def test_financial_disposition_http_route_uses_canonical_write_authority():
+    import ast
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    tree = ast.parse((root / "app/main.py").read_text(encoding="utf-8"))
+    route = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
+                 and node.name == "handle_financial_receipt")
+    source = ast.unparse(route)
+    assert source.index("require_receipt_write_context(") < source.index("record_financial_receipt_disposition(")
+    assert "context['active_household_id']" in source and "context.get('user_id')" in source
+    assert "_approve_receipt_table_in_transaction" not in source
+    assert "financial-disposition" in source

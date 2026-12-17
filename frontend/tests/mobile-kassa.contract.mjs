@@ -135,3 +135,10 @@ assert.match(mobile, /function showReceiptList\(\)\s*\{\s*manualReceiptListRef\.
 assert.match(mobile, /if \(requestedView === 'bonnen' \|\| manualReceiptListRef\.current\)/)
 assert.match(mobile, /async function startCamera\(\)\s*\{\s*if \(manualReceiptListRef\.current\) return/)
 assert.match(mobile, /if \(manualReceiptListRef\.current\) return\s*if \(granted\) return openCamera\(\)/)
+
+// A separate explicit financial action; no approval or inventory route.
+assert.match(mobile, /financial-disposition/)
+assert.match(mobile, /financial_only_action\?\.can_handle === true/)
+assert.match(mobile, /mobile-kassa-financial-history/)
+assert.match(mobile, /financially_handled: String\(financialHistory\)/)
+assert.match(mobile, /mobile-kassa-financial-detail/)

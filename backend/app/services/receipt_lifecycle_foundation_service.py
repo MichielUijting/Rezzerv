@@ -49,13 +49,15 @@ APPROVAL_GUARD_TRIGGER = "trg_receipt_tables_preserve_explicit_approval"
 # Separate disposition: never set approved_at, parse_status or workflow_state.
 # The receipt and raw source plus every stored line are bound to one conservative
 # version. A metadata change may invalidate it; no changed source inherits proof.
-_FINANCIAL_VERSION_SQL = """
-    SELECT encode(sha256(convert_to(CAST(jsonb_build_array(
+_FINANCIAL_VERSION_EXPRESSION = """encode(sha256(convert_to(CAST(jsonb_build_array(
         to_jsonb(rt), to_jsonb(rr),
         COALESCE((SELECT jsonb_agg(to_jsonb(rl) ORDER BY rl.id)
                   FROM receipt_table_lines rl WHERE rl.receipt_table_id=rt.id),
                  '[]'::jsonb)
-    ) AS text), 'UTF8')), 'hex')
+    ) AS text), 'UTF8')), 'hex')"""
+
+_FINANCIAL_VERSION_SQL = f"""
+    SELECT {_FINANCIAL_VERSION_EXPRESSION}
     FROM receipt_tables rt
     JOIN raw_receipts rr ON rr.id=rt.raw_receipt_id AND rr.household_id=rt.household_id
     WHERE rt.id=:rid AND rt.household_id=:owner
@@ -64,6 +66,73 @@ _FINANCIAL_VERSION_SQL = """
       AND rt.workflow_state='active' AND rt.approved_at IS NULL
       AND rt.parse_status='review_needed'
 """
+
+
+def financial_receipt_roots():
+    import os
+    from pathlib import Path
+    return (Path("/app/data"), Path(os.getenv("RETAILER_RECEIPT_STORAGE_ROOT", "/app/data/retailer-receipts/raw")))
+
+
+def read_financial_receipt_dispositions(conn, *, household_id: str, receipt_id: str | None = None,
+                                        roots=None) -> dict:
+    """Only still-current, source-version-bound and reverified dispositions.
+
+    One scoped candidate read; PDF/financial dependency reproof is restricted
+    to previously handled matching records, not all receipts. A changed or
+    missing proof reopens the receipt for ordinary review, never silent reuse.
+    """
+    from app.maintenance.clean_household_import_quality import read_verified_ah_financial_action
+
+    owner = str(household_id or "").strip()
+    if not owner or owner == "0":
+        return {}
+    if conn.dialect.name != "postgresql":
+        return {}  # Only legacy non-production fixtures lack this lifecycle.
+    params = {"owner": owner}
+    scope = ""
+    if receipt_id is not None:
+        scope = " AND rt.id=:rid"
+        params["rid"] = str(receipt_id)
+    rows = conn.execute(text(f"""
+        SELECT rt.id AS receipt_id, fd.handled_at
+        FROM receipt_financial_dispositions fd
+        JOIN receipt_tables rt ON rt.id=fd.receipt_table_id AND rt.household_id=fd.household_id
+        JOIN raw_receipts rr ON rr.id=rt.raw_receipt_id AND rr.household_id=rt.household_id
+        JOIN household_receipt_history_cutovers hrc ON hrc.household_id=rt.household_id
+        WHERE fd.household_id=:owner
+          AND rt.deleted_at IS NULL AND rr.deleted_at IS NULL
+          AND rr.duplicate_of_raw_receipt_id IS NULL
+          AND rt.workflow_state='active' AND rt.approved_at IS NULL
+          AND rt.parse_status='review_needed'
+          AND rt.purchase_at IS NOT NULL
+          AND lower(trim(COALESCE(rt.purchase_at_source,''))) <> 'import_default'
+          AND CAST(rt.purchase_at AS DATE) >= hrc.first_current_purchase_date
+          AND fd.source_version={_FINANCIAL_VERSION_EXPRESSION}
+          {scope}
+        ORDER BY rt.id
+    """), params).mappings().all()
+    result = {}
+    for row in rows:
+        rid = str(row["receipt_id"])
+        if read_verified_ah_financial_action(
+            conn, household_id=owner, receipt_id=rid,
+            roots=roots if roots is not None else financial_receipt_roots(),
+        ) is not None:
+            result[rid] = {"financially_handled": True, "financially_handled_at": row["handled_at"]}
+    return result
+
+
+def partition_financial_receipt_rows(conn, rows, *, household_id: str, handled_only: bool = False):
+    dispositions = read_financial_receipt_dispositions(conn, household_id=household_id)
+    result = []
+    for row in rows:
+        handled = dispositions.get(str(row["receipt_table_id"]))
+        if handled_only and handled is not None:
+            result.append({**dict(row), **handled})
+        elif not handled_only and handled is None:
+            result.append(row)
+    return result
 
 
 def record_financial_receipt_disposition(conn, *, household_id: str,

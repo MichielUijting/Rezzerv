@@ -83,6 +83,13 @@ ORDER BY COALESCE(rt.purchase_at, rt.created_at) DESC, rt.created_at DESC, rt.id
 """
 
 
+def read_kassa_summary_rows(conn, household_id, *, handled_only=False):
+    from app.services.receipt_lifecycle_foundation_service import partition_financial_receipt_rows
+
+    rows = conn.execute(text(_KASSA_SUMMARIES_SQL), {"household_id": household_id}).mappings().all()
+    return partition_financial_receipt_rows(conn, rows, household_id=household_id, handled_only=handled_only)
+
+
 def _normalized_key_part(value):
     return re.sub(r"\s+", " ", str(value or "").strip().lower())
 
@@ -241,6 +248,7 @@ def list_kassa_receipts_page(
     sort_key: str = Query(default="date", pattern="^(store|date|total|items)$"),
     sort_direction: str = Query(default="desc", pattern="^(asc|desc)$"),
     initialize: bool = Query(default=False),
+    financially_handled: bool = Query(default=False),
     authorization: str | None = Header(default=None),
 ):
     # Use the exact legacy authorization + initialization authority, but never
@@ -250,14 +258,14 @@ def list_kassa_receipts_page(
     household_id = legacy.resolve_authorized_household_id(
         authorization, householdId, require_authorization=True,
     )
-    if initialize:
+    if initialize and not financially_handled:
         legacy.ensure_default_receipt_sources(
             engine, legacy.RECEIPT_STORAGE_ROOT, household_id,
         )
         legacy._auto_approve_pending_receipts_for_household(household_id)
     initialized = perf_counter()
     with engine.connect() as conn:
-        rows = conn.execute(text(_KASSA_SUMMARIES_SQL), {"household_id": household_id}).mappings().all()
+        rows = read_kassa_summary_rows(conn, household_id, handled_only=financially_handled)
     queried = perf_counter()
     result = _page_payload(
         rows, page=page, page_size=page_size, winkel=winkel, datum=datum,

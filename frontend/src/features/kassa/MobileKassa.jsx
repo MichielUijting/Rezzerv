@@ -46,6 +46,7 @@ export default function MobileKassa({ scannerProvider = 'inhuis' }) {
   const [receipts, setReceipts] = useState([])
   const [receiptPage, setReceiptPage] = useState(1)
   const [receiptTotal, setReceiptTotal] = useState(0)
+  const [financialHistory, setFinancialHistory] = useState(false)
   const receiptQueryKeyRef = useRef('')
   const receiptBootstrapRef = useRef(true)
   const receiptHouseholdRef = useRef('')
@@ -91,7 +92,7 @@ export default function MobileKassa({ scannerProvider = 'inhuis' }) {
   async function loadReceipts(id = householdId, options = {}) {
     const requestedPage = Math.max(1, Number(options.page ?? receiptPage) || 1)
     const requestId = ++receiptRequestRef.current
-    const queryKey = JSON.stringify([String(id), requestedPage, receiptFilter])
+    const queryKey = JSON.stringify([String(id), requestedPage, receiptFilter, financialHistory])
     receiptQueryKeyRef.current = queryKey
     if (receiptHouseholdRef.current && receiptHouseholdRef.current !== String(id)) {
       setReceipts([])
@@ -110,7 +111,8 @@ export default function MobileKassa({ scannerProvider = 'inhuis' }) {
         page_size: '10',
         zoek: receiptFilter,
         time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
-        initialize: String(options.initialize !== false),
+        initialize: String(options.initialize !== false && !financialHistory),
+        financially_handled: String(financialHistory),
       })
       const result = await fetchJson(`/api/kassa/receipts-page?${params.toString()}`)
       if (!Array.isArray(result?.items) || !Number.isFinite(Number(result?.total))) {
@@ -135,13 +137,13 @@ export default function MobileKassa({ scannerProvider = 'inhuis' }) {
   // receipt initialization/auto-approval write path on every page change.
   useEffect(() => {
     if (!householdId || mode !== 'list' || receiptBootstrapRef.current) return undefined
-    const key = JSON.stringify([householdId, receiptPage, receiptFilter])
+    const key = JSON.stringify([householdId, receiptPage, receiptFilter, financialHistory])
     if (receiptQueryKeyRef.current === key) return undefined
     const timer = window.setTimeout(() => {
       loadReceipts(householdId, { page: receiptPage, initialize: false }).catch(() => {})
     }, receiptFilter ? 250 : 0)
     return () => window.clearTimeout(timer)
-  }, [householdId, mode, receiptPage, receiptFilter])
+  }, [householdId, mode, receiptPage, receiptFilter, financialHistory])
 
   function showReceiptList() {
     manualReceiptListRef.current = true
@@ -487,8 +489,22 @@ export default function MobileKassa({ scannerProvider = 'inhuis' }) {
     }
   }
 
+  async function handleFinancialReceipt() {
+    if (!receiptId(receipt) || busy || receipt?.financial_only_action?.can_handle !== true) return
+    setBusy(true)
+    try {
+      const result = await fetchJson(`/api/receipts/${encodeURIComponent(receiptId(receipt))}/financial-disposition`, { method: 'POST' })
+      if (result?.financially_handled !== true) throw new Error('Afhandeling niet bevestigd.')
+      setSelectedReceiptIds((current) => current.filter((id) => id !== receiptId(receipt)))
+      showReceiptList()
+      showFeedback({ variant: 'success', message: 'Bon financieel afgehandeld. Geen voorraadboeking nodig.' })
+    } catch (error) {
+      feedbackError(error, 'Financiële afhandeling niet gelukt.')
+    } finally { setBusy(false) }
+  }
+
   async function approve() {
-    if (!receiptId(receipt) || busy) return
+    if (!receiptId(receipt) || busy || receipt?.financial_only_action?.physical_action_required === false || receipt?.financially_handled) return
     if (!String(receipt.store_name || '').trim()) {
       showFeedback({ variant: 'warning', message: 'Vul eerst de winkel in bij Bonkop.' })
       return
@@ -578,9 +594,17 @@ export default function MobileKassa({ scannerProvider = 'inhuis' }) {
       {mode === 'list' ? (
         <main className="rz-mobile-kassa-content" data-testid="mobile-kassa-list" aria-busy={receiptsLoading}>
           <div className="rz-mobile-kassa-list-actions"><input type="file" accept="image/*,application/pdf" hidden ref={uploadRef} aria-label="Bonbestand kiezen" onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ''; if (file) uploadImage(file, 'upload') }} /><Button type="button" variant="secondary" disabled={busy} onClick={() => uploadRef.current?.click()}>Bonbestand uploaden</Button><Button type="button" onClick={startCamera}>Nieuwe scan</Button></div>
+          <Button type="button" variant="secondary" disabled={busy || receiptsLoading} onClick={() => {
+            setFinancialHistory((current) => !current)
+            setReceiptPage(1)
+            setReceiptFilter('')
+            setSelectedReceiptIds([])
+            setReceipts([])
+            setReceiptTotal(0)
+          }} data-testid="mobile-kassa-financial-history">{financialHistory ? 'Actieve bonnen' : 'Financieel afgehandeld'}</Button>
           <input className="rz-mobile-kassa-search" aria-label="Zoek kassabonnen" placeholder="Zoek winkel of status" value={receiptFilter} onChange={(event) => { setReceiptPage(1); setReceiptFilter(event.target.value) }} />
           <div className="rz-mobile-table-select-row" aria-label="Selectie Kassa-bonnen">
-            <label><input type="checkbox" aria-label="Selecteer alle zichtbare bonnen" checked={receiptPagination.pageItems.length > 0 && receiptPagination.pageItems.every((item) => selectedReceiptIds.includes(receiptId(item)))} onChange={(event) => setSelectedReceiptIds((current) => event.target.checked ? [...new Set([...current, ...receiptPagination.pageItems.map(receiptId)])] : current.filter((id) => !receiptPagination.pageItems.some((item) => receiptId(item) === id)))} disabled={busy || receiptsLoading || !receiptPagination.pageItems.length} /> Alles</label>
+            <label><input type="checkbox" aria-label="Selecteer alle zichtbare bonnen" checked={receiptPagination.pageItems.length > 0 && receiptPagination.pageItems.every((item) => selectedReceiptIds.includes(receiptId(item)))} onChange={(event) => setSelectedReceiptIds((current) => event.target.checked ? [...new Set([...current, ...receiptPagination.pageItems.map(receiptId)])] : current.filter((id) => !receiptPagination.pageItems.some((item) => receiptId(item) === id)))} disabled={financialHistory || busy || receiptsLoading || !receiptPagination.pageItems.length} /> Alles</label>
           </div>
           {receiptsLoading && filteredReceipts.length === 0 ? <div className="rz-mobile-kassa-empty" role="status">Kassabonnen laden…</div> : null}
 
@@ -597,7 +621,7 @@ export default function MobileKassa({ scannerProvider = 'inhuis' }) {
                 return (
                   <div key={receiptId(item)} className={`rz-mobile-inventory-card rz-mobile-unpack-card rz-mobile-kassa-receipt-card ${mobileReceiptStatusClass(statusLabel)}${selected ? ' rz-mobile-unpack-card--selected' : ''}`} data-testid={`mobile-kassa-receipt-${receiptId(item)}`}>
                     <label className="rz-mobile-article-row-leading">
-                      <input type="checkbox" checked={selected} onChange={(event) => setSelectedReceiptIds((current) => event.target.checked ? [...current, receiptId(item)] : current.filter((id) => id !== receiptId(item)))} aria-label={`Selecteer ${storeName} van ${purchaseDate}`} />
+                      <input type="checkbox" checked={selected} disabled={financialHistory} onChange={(event) => setSelectedReceiptIds((current) => event.target.checked ? [...current, receiptId(item)] : current.filter((id) => id !== receiptId(item)))} aria-label={`Selecteer ${storeName} van ${purchaseDate}`} />
                     </label>
                     <button type="button" className="rz-mobile-unpack-main" disabled={receiptsLoading} onClick={() => openReceipt(receiptId(item))} aria-label={`${storeName}, ${purchaseDate}, ${lineCount} artikelen, ${statusLabel}`}>
                       <span className="rz-mobile-inventory-card-title">{storeName}</span>
@@ -610,20 +634,29 @@ export default function MobileKassa({ scannerProvider = 'inhuis' }) {
           ) : null}
           <div style={{ pointerEvents: receiptsLoading ? 'none' : undefined }}><MobilePaginationControls {...receiptPagination} ariaLabel="Paginering Bonnen" /></div>
           <div className="rz-mobile-kassa-bulk-actions rz-mobile-table-bulk-actions" data-testid="mobile-kassa-bulk-actions">
-            <Button type="button" disabled={!selectedReceiptIds.length || busy || receiptsLoading} onClick={approveSelectedReceipts}>Goedkeuren</Button>
-            <Button type="button" variant="secondary" disabled={!selectedReceiptIds.length || busy || receiptsLoading} onClick={() => confirmDeleteReceipts(selectedReceiptIds)}>Verwijderen</Button>
+            <Button type="button" disabled={financialHistory || !selectedReceiptIds.length || busy || receiptsLoading} onClick={approveSelectedReceipts}>Goedkeuren</Button>
+            <Button type="button" variant="secondary" disabled={financialHistory || !selectedReceiptIds.length || busy || receiptsLoading} onClick={() => confirmDeleteReceipts(selectedReceiptIds)}>Verwijderen</Button>
           </div>
         </main>
       ) : null}
 
-      {mode === 'detail' && receipt ? (
+      {mode === 'detail' && receipt && (financialHistory || receipt.financially_handled) ? (
+        <main className="rz-mobile-kassa-content" data-testid="mobile-kassa-financial-detail">
+          <div role="status">{receipt.financially_handled ? 'Financieel afgehandeld' : 'Afhandelingsbewijs gewijzigd; controleer de actieve bonnen.'}</div>
+          <ReceiptSummary receipt={receipt} lines={lines} editable={false} />
+          <Button type="button" variant="secondary" onClick={showReceiptList}>Terug naar bonnen</Button>
+        </main>
+      ) : null}
+
+      {mode === 'detail' && receipt && !financialHistory && !receipt.financially_handled ? (
         <main className="rz-mobile-kassa-content" data-testid="mobile-kassa-detail">
+          {receipt?.financial_only_action?.message ? <div role="status">{receipt.financial_only_action.message}</div> : null}
           <div className={totalsMatch || alreadyControlled ? 'rz-mobile-kassa-totals rz-mobile-kassa-totals--ok' : 'rz-mobile-kassa-totals rz-mobile-kassa-totals--warning'} data-testid="mobile-kassa-totals">
             <strong>{totalsMatch || alreadyControlled ? 'Bonbedragen sluiten aan' : 'Totaalbedrag wijkt af van de bonregels'}</strong>
             <div>Bonregels: {money(lineSum, receipt.currency)} · Regelkortingen: {money(lineDiscount, receipt.currency)} · Boncorrectie: {money(receiptDiscount, receipt.currency)}</div>
             <div>Netto bonregels: {money(netTotal, receipt.currency)} · Bonkop: {money(headerTotal, receipt.currency)}</div>
             {receipt?.direct_inventory_pending ? <div role="status">Voorraadverwerking nog niet voltooid. Klik op Goedkeuren om verder te gaan.</div> : null}
-            {!totalsMatch && !alreadyControlled ? <div>Controleer de bedragen. Je kunt de afwijking bij Goedkeuren overrulen.</div> : null}
+            {!totalsMatch && !alreadyControlled && receipt?.financial_only_action?.physical_action_required !== false ? <div>Controleer de bedragen. Je kunt de afwijking bij Goedkeuren overrulen.</div> : null}
           </div>
           <Tabs tabs={['Bonregels', 'Bonkop']} defaultTab="Bonregels" ariaLabel="Kassabondetails" rootTestId="mobile-kassa-detail-tabs">
             {(tab) => tab === 'Bonkop' ? (
@@ -686,7 +719,11 @@ export default function MobileKassa({ scannerProvider = 'inhuis' }) {
             )}
           </Tabs>
           <div className="rz-mobile-kassa-primary-actions">
-            <Button type="button" onClick={approve} disabled={busy}>{busy ? 'Goedkeuren…' : 'Bon goedkeuren'}</Button>
+            {receipt?.financial_only_action?.can_handle === true ? (
+              <Button type="button" onClick={handleFinancialReceipt} disabled={busy} data-testid="mobile-kassa-financial-disposition">Financieel afhandelen</Button>
+            ) : receipt?.financial_only_action?.physical_action_required !== false ? (
+              <Button type="button" onClick={approve} disabled={busy}>{busy ? 'Goedkeuren…' : 'Bon goedkeuren'}</Button>
+            ) : null}
           </div>
         </main>
       ) : null}

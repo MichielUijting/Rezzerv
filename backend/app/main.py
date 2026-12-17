@@ -12552,6 +12552,8 @@ def list_receipts(householdId: str = Query(...), authorization: Optional[str] = 
             ),
             {"household_id": effective_household_id},
         ).mappings().all()
+        from app.services.receipt_lifecycle_foundation_service import partition_financial_receipt_rows
+        rows = partition_financial_receipt_rows(conn, rows, household_id=effective_household_id)
 
     query_done = perf_counter()
 
@@ -12602,6 +12604,7 @@ def get_receipt_detail(receipt_table_id: str, authorization: Optional[str] = Hea
     from app.maintenance.clean_household_import_quality import quality_read_connection
 
     financial_only_action = None
+    financial_disposition = None
     with quality_read_connection(engine) as conn:
         context = require_entity_household_access(conn, "receipt_tables", receipt_table_id, authorization, admin_only=False)
         header = conn.execute(
@@ -12732,11 +12735,27 @@ def get_receipt_detail(receipt_table_id: str, authorization: Optional[str] = Hea
                 conn, household_id=context["active_household_id"],
                 receipt_id=receipt_table_id, roots=roots,
             )
+            if financial_only_action is not None:
+                from app.services.receipt_lifecycle_foundation_service import read_financial_receipt_dispositions
+                from app.services.receipt_historical_import_policy import classify_receipt_for_household
+                owner = context["active_household_id"]
+                financial_disposition = read_financial_receipt_dispositions(
+                    conn, household_id=owner, receipt_id=receipt_table_id, roots=roots,
+                ).get(receipt_table_id)
+                financial_only_action["can_handle"] = (
+                    financial_disposition is None
+                    and str(context.get("display_role") or "").lower() in {"admin", "lid"}
+                    and classify_receipt_for_household(
+                        conn, household_id=owner, receipt_table_id=receipt_table_id,
+                    ) == "current"
+                )
     from app.services.receipt_ssot_status import apply_po_norm_status
     payload = apply_po_norm_status(serialize_receipt_row(dict(header)))
     payload["lines"] = [serialize_receipt_row(dict(line)) for line in lines]
     if financial_only_action is not None:
         payload["financial_only_action"] = financial_only_action
+    if financial_disposition is not None:
+        payload.update(serialize_receipt_row(financial_disposition))
     return payload
 
 
@@ -13395,6 +13414,20 @@ def _auto_approve_pending_receipts_for_household(household_id: str) -> None:
         ]
     for current_receipt_id in receipt_ids:
         auto_approve_receipt_if_enabled(current_receipt_id, normalized_household_id)
+
+
+@app.post("/api/receipts/{receipt_table_id}/financial-disposition")
+def handle_financial_receipt(receipt_table_id: str, authorization: Optional[str] = Header(None)):
+    from app.services.receipt_lifecycle_foundation_service import (
+        financial_receipt_roots, record_financial_receipt_disposition,
+    )
+    with engine.begin() as conn:
+        context = require_receipt_write_context(conn, receipt_table_id, authorization)
+        result = record_financial_receipt_disposition(
+            conn, household_id=context["active_household_id"], receipt_id=receipt_table_id,
+            actor_id=context.get("user_id"), roots=financial_receipt_roots(),
+        )
+    return {"receipt_table_id": receipt_table_id, **result}
 
 
 @app.post("/api/receipts/{receipt_table_id}/approve")
