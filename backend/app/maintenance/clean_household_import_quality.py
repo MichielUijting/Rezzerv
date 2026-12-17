@@ -429,6 +429,17 @@ def _exclusive_redemption_dependencies(conn, owner, rid):
     """), {"owner": owner, "rid": rid, "ref": "receipt:" + rid}).mappings().one())
 
 
+def is_financial_action_candidate(header):
+    """Cheap prefilter only: never a financial decision or approval proof."""
+    from decimal import Decimal, InvalidOperation
+    if header.get("parse_status") != "review_needed" or header.get("line_count") != 2:
+        return False
+    try:
+        return Decimal(str(header.get("total_amount"))) == 0
+    except (TypeError, ValueError, InvalidOperation):
+        return False
+
+
 def read_verified_ah_financial_action(conn, *, household_id, receipt_id, roots):
     """Exact source-based explanation for a single authorized receipt.
 
@@ -504,10 +515,34 @@ def verified_financial_action(source):
     except (KeyError, ValueError, TypeError, ArithmeticError):
         return None
     return {"kind": "verified_financial_only_no_physical_action",
+            "resolution_status": "financially_explained_no_physical_action",
+            "physical_action_required": False,
             "message": "Koopzegels verzilverd: uitsluitend financiële afwikkeling. "
-                       "Geen aankoop of voorraadboeking nodig. De technische beoordelingsstatus blijft behouden.",
+                       "Geen aankoop, goedkeuring voor Uitpakken of voorraadboeking nodig. "
+                       "De technische beoordelingsstatus blijft behouden.",
             "redeemed_amount": str(redeemed), "purchase_total": str(total),
             "approval_authorized": False, "writes_database": False}
+
+
+def summarize_financial_action_scope(observations):
+    """Distinguish historical source retention from current Kassa actions.
+
+    A verified settlement is not a recorded approval, loyalty mutation or
+    new workflow state. Missing evidence is never counted as resolved.
+    """
+    counts = Counter()
+    for entry in observations:
+        if verified_financial_action(entry.get("financial_source_reconciliation")) is None:
+            continue
+        scope = entry.get("financial_receipt_scope")
+        if scope not in {"historical", "current", "legacy", "review_required"}:
+            scope = "unverified"
+        counts[scope] += 1
+    return {"verified_no_physical_action_by_receipt_scope": dict(sorted(counts.items())),
+            "verified_no_physical_action_total": sum(counts.values()),
+            "receipt_approval_inferred": False, "writes_database": False,
+            "limitations": ["Technical parser review and original receipts are retained.",
+                            "Current Kassa receipts remain visible; no automatic removal or approval."]}
 
 
 def compare_source(raw, row, stored_lines, provider, *, original_ah_pdf=None, discount_aliases=None,
@@ -1434,6 +1469,8 @@ def snapshot(conn, *, household_id, stage, roots, previous=None,
     # even when source replay or its original quality cannot be read.
     review_quality = {p: {"statuses": Counter(), "issues": Counter()} for p in PROVIDERS}
     verified_financial_only_review_receipts = set()
+    from app.services.receipt_historical_import_policy import classify_purchase_date, read_household_cutover
+    financial_cutover = read_household_cutover(conn, owner)
     for row in rows:
         provider = row["provider"] if row["provider"] in PROVIDERS else "other"
         bucket = provider_counts[provider]
@@ -1589,7 +1626,11 @@ def snapshot(conn, *, household_id, stage, roots, previous=None,
                              **({"original_pdf_integrity": pdf_state or "source_unverified"}
                                 if provider == "ah" else {}),
                              "original_import_quality":original_quality,
-                             "financial_source_reconciliation":source_comparison})
+                             "financial_source_reconciliation":source_comparison,
+                             **({"financial_receipt_scope": classify_purchase_date(
+                                 row["purchase_at"], purchase_at_source=row["purchase_at_source"],
+                                 first_current_purchase_date=financial_cutover,
+                             )} if source_comparison.get("financial_only_settlement") else {})})
     for (provider,_), count in identities.items():
         if count>1:
             provider_counts[provider]["extra_external_identity_records"] += count-1
@@ -1691,6 +1732,7 @@ def snapshot(conn, *, household_id, stage, roots, previous=None,
             verified_financial_only_receipts=verified_financial_only_review_receipts,
         )
         report["ah_review_resolution"] = summarize_ah_review_resolution(observations)
+        report["financial_action_scope"] = summarize_financial_action_scope(observations)
         # Existing canonical diagnostic projection only; not independent stock proof.
         projection = load_automatic_historical_stock(
             conn, household_id=owner, include_identity_proof=True,

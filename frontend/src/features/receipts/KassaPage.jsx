@@ -1321,7 +1321,7 @@ async function saveLine(lineId, overrides = null) {
   }
 
   async function approveReceipt() {
-    if (!canEdit) return
+    if (!canEdit || receipt?.financial_only_action?.physical_action_required === false) return
     const normalizedStoreName = String(headerDraft.store_name || '').trim()
     const normalizedPurchaseAt = String(headerDraft.purchase_at || '').trim()
     if (!normalizedStoreName) {
@@ -1578,7 +1578,9 @@ async function saveLine(lineId, overrides = null) {
                 </div>
               <div className="rz-kassa-secondary-actions">
                 {canEdit ? <Button type="button" variant="secondary" onClick={() => onDeleteReceipt?.(receipt?.id)} data-testid="receipt-delete-whole-button">Bon verwijderen</Button> : null}
-                <Button type="button" onClick={approveReceipt} disabled={isApproving}>{isApproving ? 'Goedkeuren...' : 'Goedkeuren'}</Button>
+                {receipt?.financial_only_action?.physical_action_required === false ? null : (
+                  <Button type="button" onClick={approveReceipt} disabled={isApproving}>{isApproving ? 'Goedkeuren...' : 'Goedkeuren'}</Button>
+                )}
                 <Button type="button" variant="secondary" onClick={downloadParsingDebug} data-testid="receipt-debug-download-button">JSON</Button>
               </div>
               </div>

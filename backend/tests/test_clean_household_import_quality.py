@@ -1004,3 +1004,77 @@ def test_single_member_automatic_type_group_is_compared_but_never_multi_member_o
     }
     assert report["mismatch_reason_counts"] == {"current_stock": 1}
     assert report["writes_database"] is False
+
+
+def test_financial_action_scope_distinguishes_historical_and_current_without_approval():
+    from app.maintenance.clean_household_import_quality import (
+        is_financial_action_candidate, summarize_financial_action_scope, verified_financial_action,
+    )
+    settlement = {"kind": "exclusive_ah_stamp_redemption", "review_status_retained": True,
+                  "original_payment_block_verified": True, "downstream_transactions_absent": True,
+                  "redeemed_amount": "12.00", "refund_amount": "12.00", "purchase_total": "0"}
+    proof = {"status": "conditional_match", "financial_only_settlement": settlement}
+    action = verified_financial_action(proof)
+    assert action["physical_action_required"] is False
+    assert action["resolution_status"] == "financially_explained_no_physical_action"
+    assert action["approval_authorized"] is False and action["writes_database"] is False
+    candidate = {"parse_status": "review_needed", "line_count": 2, "total_amount": "0.00"}
+    assert is_financial_action_candidate(candidate)
+    for changed in ({"line_count": 3}, {"parse_status": "approved"}, {"total_amount": "bad"},
+                    {"total_amount": "0.01"}, {"total_amount": None}):
+        assert not is_financial_action_candidate(dict(candidate, **changed))
+    entries = [{"financial_source_reconciliation": proof, "financial_receipt_scope": scope}
+               for scope in ("historical", "historical", "current", "review_required")]
+    entries.append({"financial_source_reconciliation": {"status": "review_difference"},
+                    "financial_receipt_scope": "historical"})
+    result = summarize_financial_action_scope(entries)
+    assert result["verified_no_physical_action_by_receipt_scope"] == {
+        "historical": 2, "current": 1, "review_required": 1,
+    }
+    assert result["verified_no_physical_action_total"] == 4
+    assert result["receipt_approval_inferred"] is False and result["writes_database"] is False
+
+
+def test_canonical_approval_rejects_proven_financial_action_before_mutation(monkeypatch):
+    # Execute just the canonical function AST, not the application startup.
+    import ast
+    from pathlib import Path
+    from fastapi import HTTPException
+    from app.maintenance import clean_household_import_quality as quality
+    import os
+    from sqlalchemy import text
+    module = ast.parse((Path(quality.__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8-sig"))
+    func = next(node for node in module.body if isinstance(node, ast.FunctionDef)
+                and node.name == "_approve_receipt_table_in_transaction")
+    namespace = {"HTTPException": HTTPException, "Path": Path, "os": os, "text": text}
+    exec(compile(ast.Module(body=[func], type_ignores=[]), "<canonical approval>", "exec"), namespace)
+    calls = []
+    class Result:
+        def mappings(self): return self
+        def first(self):
+            return {"id": "receipt", "household_id": "home", "store_name": "AH",
+                    "purchase_at": "2026-01-03", "total_amount": 0,
+                    "parse_status": "review_needed", "line_count": 2}
+        def scalar_one_or_none(self): return "receipt"
+    class Conn:
+        def execute(self, query, params):
+            sql = str(query)
+            calls.append(sql)
+            assert sql.lstrip().startswith("SELECT")
+            assert "UPDATE receipt_tables" not in sql
+            return Result()
+    conn = Conn()
+    def proof(c, **kw):
+        assert c is conn and kw["household_id"] == "home" and kw["receipt_id"] == "receipt"
+        assert "FOR UPDATE" in calls[-1]
+        return {"physical_action_required": False, "approval_authorized": False}
+    monkeypatch.setattr(quality, "read_verified_ah_financial_action", proof)
+    for override in (True, False):
+        calls.clear()
+        with pytest.raises(HTTPException) as exc:
+            namespace["_approve_receipt_table_in_transaction"](
+                conn, "receipt", user_email="operator@example.test", allow_totals_override=override,
+            )
+        assert exc.value.status_code == 409
+        assert "Geen goedkeuring" in exc.value.detail
+        assert len(calls) == 2

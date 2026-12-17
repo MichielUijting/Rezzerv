@@ -12723,9 +12723,10 @@ def get_receipt_detail(receipt_table_id: str, authorization: Optional[str] = Hea
         ).mappings().all()
         # No status inference from a label or zero total. Only eligible
         # two-line receipts are sent through the existing exact source audit.
-        if (header["parse_status"] == "review_needed"
-                and header["total_amount"] == 0 and header["line_count"] == 2):
-            from app.maintenance.clean_household_import_quality import read_verified_ah_financial_action
+        from app.maintenance.clean_household_import_quality import (
+            is_financial_action_candidate, read_verified_ah_financial_action,
+        )
+        if is_financial_action_candidate(header):
             roots = (Path("/app/data"), Path(os.getenv("RETAILER_RECEIPT_STORAGE_ROOT", "/app/data/retailer-receipts/raw")))
             financial_only_action = read_verified_ah_financial_action(
                 conn, household_id=context["active_household_id"],
@@ -13203,11 +13204,39 @@ def _approve_receipt_table_in_transaction(
     allow_totals_override: bool,
 ):
     header = conn.execute(
-        text("SELECT id, store_name, purchase_at, total_amount FROM receipt_tables WHERE id = :id LIMIT 1"),
+        text("""SELECT id, household_id, store_name, purchase_at, total_amount, parse_status, line_count
+                FROM receipt_tables WHERE id = :id LIMIT 1"""),
         {'id': receipt_table_id},
     ).mappings().first()
     if not header:
         raise HTTPException(status_code=404, detail='Bon niet gevonden')
+
+    # The canonical approval writer must never convert exact, verified
+    # zero-purchase settlements into product approvals. The approval-date
+    # trigger would otherwise restore parse_status=approved and permit a
+    # purchase batch. Keep the original technical review and all source data.
+    from app.maintenance.clean_household_import_quality import (
+        is_financial_action_candidate, read_verified_ah_financial_action,
+    )
+    if is_financial_action_candidate(header):
+        owner = str(header.get("household_id") or "")
+        if owner and owner != "0":
+            # The direct path already holds this lock; the historical/manual
+            # path takes it here. Reprove the exact source after acquiring it.
+            conn.execute(text("""
+                SELECT id FROM receipt_tables
+                WHERE id=:rid AND household_id=:owner AND deleted_at IS NULL
+                FOR UPDATE
+            """), {"rid": receipt_table_id, "owner": owner}).scalar_one_or_none()
+            roots = (Path("/app/data"), Path(os.getenv("RETAILER_RECEIPT_STORAGE_ROOT", "/app/data/retailer-receipts/raw")))
+            if read_verified_ah_financial_action(
+                conn, household_id=owner, receipt_id=receipt_table_id, roots=roots,
+            ) is not None:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Deze verzilveringsbon is financieel verklaard. "
+                           "Geen goedkeuring voor Uitpakken of voorraadboeking nodig.",
+                )
 
     store_name = str(header.get('store_name') or '').strip()
     purchase_at = str(header.get('purchase_at') or '').strip()
