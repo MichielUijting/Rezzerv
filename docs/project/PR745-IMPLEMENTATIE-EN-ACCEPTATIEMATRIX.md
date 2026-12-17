@@ -586,3 +586,20 @@ inclusief vertraagde oude actieve response en focusverversing op desktop.
 Werkelijke PO-runtime en positieve browserafhandeling blijven open.
 STYLEGUIDE_REASON: bestaande Button, tabel, mobiele kaarten, feedback en navigatie;
 geen nieuw designpatroon. Versie 1.12.544.
+
+### Mobiel Dashboard — vaste titelbalk en actiebalk (17 december)
+
+PO-praktijkbevinding Android op e04c900b: beide centrale balken verdwijnen
+bij scrollen. De bestaande centrale header en actiebalk zijn al sticky/fixed
+gedeclareerd, maar het Dashboard gebruikte document-scroll en een eigen
+min-height plus twee onderruimte-reserveringen. De feitelijke Android-WebView
+scrollvolgorde is niet opgenomen. Beperk de correctie tot de bestaande
+mobiele Dashboard-root in MobileAppChrome: viewport-hoge grid met beide
+bestaande balken als eigen rij; alleen de Dashboard-inhoud scrollt.
+Behoud safe-area, bestaande navigatie, feedback, kleur, actieknoppen en
+overige route-layouts. Geen nieuwe component, platformafhankelijke route,
+backend-, schema- of datawijziging. Browserproef in de bestaande frontend-suite
+meet daadwerkelijk scrollbereik, balkposities en bereikbaarheid van Meer.
+Echte Android-praktijkacceptatie blijft vereist. Versie 1.12.545.
+STYLEGUIDE_REASON: herstel van de bestaande vaste mobiele header/actiebalk,
+geen afwijkend designpatroon.

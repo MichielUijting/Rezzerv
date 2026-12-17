@@ -211,3 +211,11 @@ assert.doesNotMatch(homeNavigation, /key:\s*'artikelsynoniemen'/)
 assert.match(homeNavigation, /key:\s*'externe-databases-2', label:\s*'Artikelbeheer'/)
 assert.match(articleManagement, /activeArea === "synonyms"\s*\?\s*<ArticleSynonymsPage[\s\S]*?embedded initialArticleId=\{queueTaskFocus\?\.area === 'synonyms'/)
 assert.match(articleManagement, /import ArticleSynonymsPage from/)
+
+// A dashboard scrolls inside the shared chrome, not the document. The
+// header and bottom navigation have their own rows; only dashboard content
+// scrolls and the other mobile routes retain their existing contract.
+const dashboardChromeCss = readFileSync(new URL('../src/app/mobileAppChrome.css', import.meta.url), 'utf8')
+assert.match(dashboardChromeCss, /\.rz-mobile-app-chrome:has\(> \.rz-mobile-home\[data-testid="mobile-home-page"\]\)\s*\{[^}]*height: 100dvh;[^}]*grid-template-rows: auto minmax\(0, 1fr\) auto;[^}]*overflow: hidden;/)
+assert.match(dashboardChromeCss, /\.rz-mobile-app-chrome > \.rz-mobile-home\[data-testid="mobile-home-page"\]\s*\{[^}]*min-height: 0;[^}]*overflow-y: auto;/)
+assert.match(dashboardChromeCss, /\.rz-mobile-app-chrome:has\(> \.rz-mobile-home\[data-testid="mobile-home-page"\]\) > \.rz-mobile-action-bar\s*\{[^}]*position: sticky;[^}]*bottom: 0;/)

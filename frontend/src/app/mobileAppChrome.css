@@ -85,3 +85,40 @@
 .rz-mobile-more-dialog-list{display:grid}
 .rz-mobile-more-dialog-list button{min-height:50px;padding:10px 14px;border:0;border-bottom:1px solid var(--color-border-default);background:#fff;color:var(--color-text-primary);font:inherit;text-align:left;cursor:pointer}
 .rz-mobile-more-dialog-list button:last-child{border-bottom:0}
+
+/* The Dashboard is longer than a mobile viewport. Keep both existing global
+   bars in the viewport layout, rather than asking the WebView's document
+   scroll to pin them. Other protected routes keep their current scroll model. */
+html:has(.rz-mobile-app-chrome > .rz-mobile-home[data-testid="mobile-home-page"]),
+body:has(.rz-mobile-app-chrome > .rz-mobile-home[data-testid="mobile-home-page"]) {
+  overflow: hidden;
+}
+
+.rz-mobile-app-chrome:has(> .rz-mobile-home[data-testid="mobile-home-page"]) {
+  height: 100vh;
+  height: 100dvh;
+  min-height: 0;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  overflow: hidden;
+}
+
+.rz-mobile-app-chrome > .rz-mobile-home[data-testid="mobile-home-page"] {
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  /* The action bar occupies its own row; no second bar-height spacer. */
+  padding-bottom: 14px;
+  background-attachment: scroll;
+}
+
+.rz-mobile-app-chrome:has(> .rz-mobile-home[data-testid="mobile-home-page"]) > .rz-mobile-app-bottom-space {
+  display: none;
+}
+
+.rz-mobile-app-chrome:has(> .rz-mobile-home[data-testid="mobile-home-page"]) > .rz-mobile-action-bar {
+  position: sticky;
+  bottom: 0;
+  min-width: 0;
+}

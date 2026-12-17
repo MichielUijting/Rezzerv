@@ -252,3 +252,48 @@ test('ordinary member cannot enter Superuser Startpagina-action management', asy
   await expect(page.getByTestId('superuser-control-tab-action-buttons')).toHaveCount(0)
   expect(state.managementReads).toBe(0)
 })
+
+test('mobiel Dashboard houdt de titelbalk en actiebalk in beeld tijdens scrollen', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 480 })
+  await mockApi(page, 'member', initialState())
+  await page.route('**/api/dashboard', route => route.fulfill({ json: { status: { notifications: 0, shopping: 0, put_away: 0 } } }))
+  await page.route('**/api/maintenance/status', route => route.fulfill({ json: { state: 'normal' } }))
+  await page.route('**/api/receipts/retailers/pending-summary', route => route.fulfill({ json: { count_available: true, pending_downloads: 0 } }))
+  await page.route('**/api/households/*/almost-out', route => route.fulfill({ json: { items: [] } }))
+  await page.goto('/home')
+  const dashboard = page.getByTestId('mobile-home-page')
+  const header = page.getByTestId('mobile-global-header')
+  const nav = page.getByTestId('mobile-global-bottom-nav')
+  await expect(dashboard.getByTestId('dashboard-card-begroting')).toBeVisible()
+  await expect(header).toBeVisible()
+  await expect(nav.getByTestId('mobile-global-bottom-nav-meer')).toBeVisible()
+  const geometry = () => page.evaluate(() => {
+    const content = document.querySelector('[data-testid="mobile-home-page"]')
+    const header = document.querySelector('[data-testid="mobile-global-header"]').getBoundingClientRect()
+    const nav = document.querySelector('[data-testid="mobile-global-bottom-nav"]').getBoundingClientRect()
+    const inner = content.getBoundingClientRect()
+    return {
+      top: header.top, headerBottom: header.bottom, bottom: nav.bottom, navTop: nav.top,
+      contentTop: inner.top, contentBottom: inner.bottom,
+      scrollTop: content.scrollTop, maxScroll: content.scrollHeight - content.clientHeight,
+      viewportHeight: window.innerHeight, documentScroll: document.scrollingElement.scrollTop,
+    }
+  })
+  const before = await geometry()
+  expect(before.maxScroll).toBeGreaterThan(50)
+  expect(Math.abs(before.top)).toBeLessThanOrEqual(1)
+  expect(Math.abs(before.bottom - before.viewportHeight)).toBeLessThanOrEqual(1)
+  expect(Math.abs(before.contentTop - before.headerBottom)).toBeLessThanOrEqual(1)
+  expect(Math.abs(before.contentBottom - before.navTop)).toBeLessThanOrEqual(1)
+  await dashboard.evaluate(element => { element.scrollTop = element.scrollHeight })
+  await expect.poll(async () => (await geometry()).scrollTop).toBeGreaterThan(50)
+  const after = await geometry()
+  expect(after.documentScroll).toBe(0)
+  expect(Math.abs(after.top - before.top)).toBeLessThanOrEqual(1)
+  expect(Math.abs(after.bottom - before.bottom)).toBeLessThanOrEqual(1)
+  await dashboard.evaluate(element => { element.scrollTop = 0 })
+  await expect.poll(async () => (await geometry()).scrollTop).toBe(0)
+  // The actual global navigation is still actionable after scrolling.
+  await nav.getByTestId('mobile-global-bottom-nav-meer').click()
+  await expect(page.getByTestId('mobile-more-dialog')).toBeVisible()
+})
