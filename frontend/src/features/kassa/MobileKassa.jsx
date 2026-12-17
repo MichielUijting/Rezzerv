@@ -47,6 +47,7 @@ export default function MobileKassa({ scannerProvider = 'inhuis' }) {
   const [receiptPage, setReceiptPage] = useState(1)
   const [receiptTotal, setReceiptTotal] = useState(0)
   const [financialHistory, setFinancialHistory] = useState(false)
+  const financialHistoryRef = useRef(false)
   const receiptQueryKeyRef = useRef('')
   const receiptBootstrapRef = useRef(true)
   const receiptHouseholdRef = useRef('')
@@ -77,7 +78,7 @@ export default function MobileKassa({ scannerProvider = 'inhuis' }) {
     }
     window.addEventListener('inhuis:mobile-kassa-back', handleBack)
     return () => window.removeEventListener('inhuis:mobile-kassa-back', handleBack)
-  }, [mode, householdId])
+  }, [mode, householdId, financialHistory, receiptPage, receiptFilter])
 
   useEffect(() => {
     if (!message || message === 'Bon wordt herkend en gestructureerd…') return
@@ -90,6 +91,7 @@ export default function MobileKassa({ scannerProvider = 'inhuis' }) {
   }, [message, showFeedback])
 
   async function loadReceipts(id = householdId, options = {}) {
+    if (financialHistory !== financialHistoryRef.current) return []
     const requestedPage = Math.max(1, Number(options.page ?? receiptPage) || 1)
     const requestId = ++receiptRequestRef.current
     const queryKey = JSON.stringify([String(id), requestedPage, receiptFilter, financialHistory])
@@ -118,13 +120,17 @@ export default function MobileKassa({ scannerProvider = 'inhuis' }) {
       if (!Array.isArray(result?.items) || !Number.isFinite(Number(result?.total))) {
         throw new Error('De kassabonlijst heeft een onverwacht antwoord ontvangen.')
       }
-      if (requestId === receiptRequestRef.current) {
+      if (result.items.some((item) => (item.financially_handled === true) !== financialHistory)) {
+        throw new Error('De ontvangen bonnen horen niet bij de gekozen lijst.')
+      }
+      if (requestId === receiptRequestRef.current && financialHistory === financialHistoryRef.current) {
         setReceipts(result.items)
         setReceiptTotal(Number(result.total))
       }
       return result.items
     } catch (error) {
       if (requestId === receiptRequestRef.current) {
+        if (financialHistory) { setReceipts([]); setReceiptTotal(0) }
         setReceiptsLoadError(normalizeErrorMessage(error?.message) || 'Kassabonnen konden niet worden geladen.')
       }
       throw error
@@ -153,7 +159,7 @@ export default function MobileKassa({ scannerProvider = 'inhuis' }) {
     setReceipt(null)
     setSelectedLineIds([])
     setMode('list')
-    loadReceipts().catch(() => {})
+    loadReceipts(householdId, { initialize: !financialHistory }).catch(() => {})
   }
 
   async function openCamera(deviceId = '') {
@@ -593,9 +599,17 @@ export default function MobileKassa({ scannerProvider = 'inhuis' }) {
 
       {mode === 'list' ? (
         <main className="rz-mobile-kassa-content" data-testid="mobile-kassa-list" aria-busy={receiptsLoading}>
-          <div className="rz-mobile-kassa-list-actions"><input type="file" accept="image/*,application/pdf" hidden ref={uploadRef} aria-label="Bonbestand kiezen" onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ''; if (file) uploadImage(file, 'upload') }} /><Button type="button" variant="secondary" disabled={busy} onClick={() => uploadRef.current?.click()}>Bonbestand uploaden</Button><Button type="button" onClick={startCamera}>Nieuwe scan</Button></div>
+          {!financialHistory ? <div className="rz-mobile-kassa-list-actions"><input type="file" accept="image/*,application/pdf" hidden ref={uploadRef} aria-label="Bonbestand kiezen" onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ''; if (file) uploadImage(file, 'upload') }} /><Button type="button" variant="secondary" disabled={busy} onClick={() => uploadRef.current?.click()}>Bonbestand uploaden</Button><Button type="button" onClick={startCamera}>Nieuwe scan</Button></div> : null}
           <Button type="button" variant="secondary" disabled={busy || receiptsLoading} onClick={() => {
-            setFinancialHistory((current) => !current)
+            const nextHistory = !financialHistoryRef.current
+            financialHistoryRef.current = nextHistory
+            ++receiptRequestRef.current
+            receiptQueryKeyRef.current = ''
+            setFinancialHistory(nextHistory)
+            setReceiptsLoading(true)
+            setReceiptsLoadError('')
+            setReceipt(null)
+            setSelectedLineIds([])
             setReceiptPage(1)
             setReceiptFilter('')
             setSelectedReceiptIds([])
@@ -603,26 +617,26 @@ export default function MobileKassa({ scannerProvider = 'inhuis' }) {
             setReceiptTotal(0)
           }} data-testid="mobile-kassa-financial-history">{financialHistory ? 'Actieve bonnen' : 'Financieel afgehandeld'}</Button>
           <input className="rz-mobile-kassa-search" aria-label="Zoek kassabonnen" placeholder="Zoek winkel of status" value={receiptFilter} onChange={(event) => { setReceiptPage(1); setReceiptFilter(event.target.value) }} />
-          <div className="rz-mobile-table-select-row" aria-label="Selectie Kassa-bonnen">
+          {financialHistory ? <div role="status" data-testid="mobile-kassa-financial-count">{receiptsLoading ? 'Financieel afgehandelde bonnen laden…' : receiptsLoadError ? 'Financieel afgehandelde bonnen konden niet worden geladen.' : `Aantal financieel afgehandelde bonnen: ${receiptTotal}`}</div> : <div className="rz-mobile-table-select-row" aria-label="Selectie Kassa-bonnen">
             <label><input type="checkbox" aria-label="Selecteer alle zichtbare bonnen" checked={receiptPagination.pageItems.length > 0 && receiptPagination.pageItems.every((item) => selectedReceiptIds.includes(receiptId(item)))} onChange={(event) => setSelectedReceiptIds((current) => event.target.checked ? [...new Set([...current, ...receiptPagination.pageItems.map(receiptId)])] : current.filter((id) => !receiptPagination.pageItems.some((item) => receiptId(item) === id)))} disabled={financialHistory || busy || receiptsLoading || !receiptPagination.pageItems.length} /> Alles</label>
-          </div>
+          </div>}
           {receiptsLoading && filteredReceipts.length === 0 ? <div className="rz-mobile-kassa-empty" role="status">Kassabonnen laden…</div> : null}
 
           {!receiptsLoading && !receiptsLoadError && filteredReceipts.length === 0 ? (
-            <div className="rz-mobile-kassa-empty">Nog geen opgeslagen kassabonnen voor dit huishouden.</div>
+            <div className="rz-mobile-kassa-empty">{financialHistory ? 'Geen financieel afgehandelde bonnen gevonden.' : 'Nog geen opgeslagen kassabonnen voor dit huishouden.'}</div>
           ) : !receiptsLoadError && receiptPagination.pageItems.length > 0 ? (
             <div className="rz-mobile-inventory-list rz-mobile-unpack-list">
               {receiptPagination.pageItems.map((item) => {
-                const statusLabel = item.po_norm_status_label || item.inbox_status || 'Controle nodig'
+                const statusLabel = financialHistory ? 'Financieel afgehandeld' : item.po_norm_status_label || item.inbox_status || 'Controle nodig'
                 const selected = selectedReceiptIds.includes(receiptId(item))
                 const storeName = item.store_name || 'Onbekende winkel'
                 const purchaseDate = dateLabel(item.purchase_at)
                 const lineCount = item.line_count ?? 0
                 return (
                   <div key={receiptId(item)} className={`rz-mobile-inventory-card rz-mobile-unpack-card rz-mobile-kassa-receipt-card ${mobileReceiptStatusClass(statusLabel)}${selected ? ' rz-mobile-unpack-card--selected' : ''}`} data-testid={`mobile-kassa-receipt-${receiptId(item)}`}>
-                    <label className="rz-mobile-article-row-leading">
+                    {!financialHistory ? <label className="rz-mobile-article-row-leading">
                       <input type="checkbox" checked={selected} disabled={financialHistory} onChange={(event) => setSelectedReceiptIds((current) => event.target.checked ? [...current, receiptId(item)] : current.filter((id) => id !== receiptId(item)))} aria-label={`Selecteer ${storeName} van ${purchaseDate}`} />
-                    </label>
+                    </label> : null}
                     <button type="button" className="rz-mobile-unpack-main" disabled={receiptsLoading} onClick={() => openReceipt(receiptId(item))} aria-label={`${storeName}, ${purchaseDate}, ${lineCount} artikelen, ${statusLabel}`}>
                       <span className="rz-mobile-inventory-card-title">{storeName}</span>
                       <span className="rz-mobile-inventory-card-meta"><span>{purchaseDate}</span><span>{lineCount} artikelen</span></span>
@@ -633,10 +647,10 @@ export default function MobileKassa({ scannerProvider = 'inhuis' }) {
             </div>
           ) : null}
           <div style={{ pointerEvents: receiptsLoading ? 'none' : undefined }}><MobilePaginationControls {...receiptPagination} ariaLabel="Paginering Bonnen" /></div>
-          <div className="rz-mobile-kassa-bulk-actions rz-mobile-table-bulk-actions" data-testid="mobile-kassa-bulk-actions">
+          {!financialHistory ? <div className="rz-mobile-kassa-bulk-actions rz-mobile-table-bulk-actions" data-testid="mobile-kassa-bulk-actions">
             <Button type="button" disabled={financialHistory || !selectedReceiptIds.length || busy || receiptsLoading} onClick={approveSelectedReceipts}>Goedkeuren</Button>
             <Button type="button" variant="secondary" disabled={financialHistory || !selectedReceiptIds.length || busy || receiptsLoading} onClick={() => confirmDeleteReceipts(selectedReceiptIds)}>Verwijderen</Button>
-          </div>
+          </div> : null}
         </main>
       ) : null}
 

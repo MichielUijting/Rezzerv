@@ -568,3 +568,21 @@ Geen delete/reset/migratie, geen lokale database; de CI-service vervalt na de jo
 PDF-tekst/parserkop blijven synthetisch; echte HTTP-sessie, browseracceptatie en
 andere racevormen zijn niet door deze proef bewezen. Geen runtimeversiebump.
 Beide nieuwe exacte succesmarkers zijn verplicht; resultaat op kandidaat open.
+
+### A6 — praktijkbevinding financiële raadpleeglijst (17 december)
+
+De PO zag een gewone actuele AH-bon ook in de raadpleeglijst. De desktop
+focus-handler hield de oude loadReceipts-closure vast; dit is een aantoonbare
+fout, maar de precieze requestvolgorde van de PO is niet opgenomen. Hergebruik
+dezelfde paginaroute en bestaande statusauthority. Focus leest de actuele
+loader, omschakelen invalideert oude requests onmiddellijk en wist selectie,
+detail, tellers en preview. Desktop en mobiel weigeren rijen waarvan de
+server-bevestigde financieel-afgehandeld-flag niet bij de lijst past.
+De raadpleeglijst verbergt import/scan, bulkmutaties, selectie en technische
+statustellers; toont het aantal gevonden afgehandelde bonnen en lege-/laad-/
+foutmelding. Geen wijziging aan bronbewijs, voorraad of database. Bestaande
+Playwright-suite aangevuld met desktop- en mobiele browserproef met API-fixture,
+inclusief vertraagde oude actieve response en focusverversing op desktop.
+Werkelijke PO-runtime en positieve browserafhandeling blijven open.
+STYLEGUIDE_REASON: bestaande Button, tabel, mobiele kaarten, feedback en navigatie;
+geen nieuw designpatroon. Versie 1.12.544.

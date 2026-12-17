@@ -2014,6 +2014,8 @@ export default function KassaPage({ scannerProvider = 'inhuis' }) {
   const [inboxPage, setInboxPage] = useState(1)
   const [inboxTotal, setInboxTotal] = useState(0)
   const [financialHistory, setFinancialHistory] = useState(false)
+  const financialHistoryRef = useRef(false)
+  const latestInboxLoaderRef = useRef(null)
   const [inboxSummary, setInboxSummary] = useState({ 'Controle nodig': 0, Gecontroleerd: 0 })
   const inboxPageRequestRef = useRef(0)
   const inboxQueryKeyRef = useRef('')
@@ -2282,7 +2284,7 @@ export default function KassaPage({ scannerProvider = 'inhuis' }) {
     return mergedItems
   }
   async function loadReceipts(nextHouseholdId = householdId, options = {}) {
-    if (!nextHouseholdId) return []
+    if (!nextHouseholdId || financialHistory !== financialHistoryRef.current) return []
     const requestedPage = Math.max(1, Number(options?.page ?? inboxPage) || 1)
     const activeFilters = options?.resetFilters ? DEFAULT_RECEIPT_FILTERS : filters
     const focusReceiptId = String(options?.focusReceiptId || "").trim()
@@ -2323,8 +2325,14 @@ export default function KassaPage({ scannerProvider = 'inhuis' }) {
     let items = []
     try {
       const list = await fetchJson(`/api/kassa/receipts-page?${params.toString()}`)
-      items = Array.isArray(list?.items) ? list.items : []
-      if (requestId === inboxPageRequestRef.current) {
+      if (!Array.isArray(list?.items) || !Number.isFinite(Number(list?.total))) {
+        throw new Error('De kassabonlijst heeft een onverwacht antwoord ontvangen.')
+      }
+      if (list.items.some((item) => (item.financially_handled === true) !== financialHistory)) {
+        throw new Error('De ontvangen bonnen horen niet bij de gekozen lijst.')
+      }
+      items = list.items
+      if (requestId === inboxPageRequestRef.current && financialHistory === financialHistoryRef.current) {
         if (focusReceiptId) {
           const focusedPage = Math.max(1, Number(list?.page || requestedPage) || requestedPage)
           // Keep the subsequent page-change effect in sync with the resolved page.
@@ -2354,13 +2362,19 @@ export default function KassaPage({ scannerProvider = 'inhuis' }) {
       }
     } catch (err) {
       if (requestId === inboxPageRequestRef.current) {
+        if (financialHistory) {
+          setReceipts([])
+          setInboxTotal(0)
+        }
         setError(normalizeErrorMessage(err?.message) || 'Kassabonnen konden niet worden geladen.')
       }
     } finally {
-      if (!options?.silent && requestId === inboxPageRequestRef.current) setIsLoading(false)
+      if (requestId === inboxPageRequestRef.current) setIsLoading(false)
     }
     return items
   }
+
+  useLayoutEffect(() => { latestInboxLoaderRef.current = loadReceipts })
 
   // Changing pages and filters must request a new household-scoped server page;
   // the previous rows stay visible, but cannot be operated on while loading.
@@ -2379,7 +2393,7 @@ export default function KassaPage({ scannerProvider = 'inhuis' }) {
       if (cancelled || inboxBootstrapRef.current || receiptInboxRefreshInFlightRef.current) return
       receiptInboxRefreshInFlightRef.current = true
       try {
-        await loadReceipts(householdId, { silent: true })
+        await latestInboxLoaderRef.current?.(householdId, { silent: true, initialize: !financialHistoryRef.current })
       } finally {
         receiptInboxRefreshInFlightRef.current = false
       }
@@ -2820,6 +2834,7 @@ export default function KassaPage({ scannerProvider = 'inhuis' }) {
     setError('')
     try {
       const detail = prefetchedDetail || await fetchJson(`/api/receipts/${encodeURIComponent(receiptTableId)}`)
+      if (financialHistory !== financialHistoryRef.current) return null
       const sourceItem = sourceItems.find((item) => String(item.receipt_table_id) === String(receiptTableId)) || null
       const mergedDetail = sourceItem ? { ...sourceItem, ...detail } : detail
       setOpenedReceiptId(receiptTableId)
@@ -3472,13 +3487,22 @@ export default function KassaPage({ scannerProvider = 'inhuis' }) {
                   <div style={{ color: '#667085', marginTop: '4px' }}>
                     {financialHistory ? 'Financieel afgehandelde bonnen – alleen raadplegen.' : 'Zie direct welke bonnen nieuw zijn, controle nodig hebben of al gecontroleerd zijn.'}
                   </div>
-                  <div style={{ marginTop: '8px', fontSize: '14px' }} data-testid="kassa-scanner-status">
+                  {!financialHistory ? <div style={{ marginTop: '8px', fontSize: '14px' }} data-testid="kassa-scanner-status">
                     Actieve scanner: <strong>{scannerProvider === 'in-huis-demo' ? 'AI' : 'Inhuis'}</strong>
-                  </div>
+                  </div> : null}
                 </div>
                 <div className="rz-stock-table-actions" style={{ justifyContent: 'flex-start' }}>
                   <Button type="button" variant="secondary" disabled={isLoading || isBulkApprovingReceipts || isUploading} onClick={() => {
-                    setFinancialHistory((current) => !current)
+                    const nextHistory = !financialHistoryRef.current
+                    financialHistoryRef.current = nextHistory
+                    ++inboxPageRequestRef.current
+                    inboxQueryKeyRef.current = ''
+                    setFinancialHistory(nextHistory)
+                    setIsLoading(true)
+                    setError('')
+                    setInboxSummary({ 'Controle nodig': 0, Gecontroleerd: 0 })
+                    setTransientReceiptPreview(null)
+                    setReceiptInboxFocusId('')
                     setInboxPage(1)
                     setFilters(DEFAULT_RECEIPT_FILTERS)
                     setSelectedReceiptIds([])
@@ -3488,10 +3512,11 @@ export default function KassaPage({ scannerProvider = 'inhuis' }) {
                     setReceipts([])
                     setInboxTotal(0)
                   }} data-testid="kassa-financial-history">{financialHistory ? 'Actieve bonnen' : 'Financieel afgehandeld'}</Button>
-                  <Button type="button" variant="primary" onClick={openSourceHub} disabled={isUploading || financialHistory} data-testid="kassa-add-receipt-button">{isUploading ? 'Uploaden...' : 'Bon toevoegen'}</Button>
+                  {!financialHistory ? <Button type="button" variant="primary" onClick={openSourceHub} disabled={isUploading} data-testid="kassa-add-receipt-button">{isUploading ? 'Uploaden...' : 'Bon toevoegen'}</Button> : null}
                 </div>
               </div>
 
+              {!financialHistory ? <>
               <ReceiptSourceHubContent
                 onChooseReceiptFile={handleChooseReceiptFileFromHub}
                 onChooseCamera={handleChooseCameraFromHub}
@@ -3548,6 +3573,7 @@ export default function KassaPage({ scannerProvider = 'inhuis' }) {
                 <Button type="button" onClick={approveSelectedReceipts} disabled={financialHistory || selectedReceiptIds.length === 0 || isBulkApprovingReceipts || isLoading} aria-label="Geselecteerde bonnen goedkeuren" data-testid="kassa-approve-selected-button">{isBulkApprovingReceipts ? 'Goedkeuren…' : 'Goedkeuren'}</Button>
                 <Button type="button" variant="secondary" onClick={deleteSelectedReceipts} disabled={financialHistory || selectedReceiptIds.length === 0 || isBulkApprovingReceipts || isLoading} data-testid="kassa-delete-selected-button">Verwijderen</Button>
               </div>
+              </> : <div role="status" data-testid="kassa-financial-count">{isLoading ? 'Financieel afgehandelde bonnen laden…' : error ? 'Financieel afgehandelde bonnen konden niet worden geladen.' : `Aantal financieel afgehandelde bonnen: ${inboxTotal}`}</div>}
 
               <style>{`
                 .rz-kassa-inbox-scroll-frame > .rz-kassa-inbox-table-wrapper {
@@ -3599,13 +3625,13 @@ export default function KassaPage({ scannerProvider = 'inhuis' }) {
                 <thead>
                   <tr className="rz-table-header">
                     <ResizableHeaderCell columnKey="select" widths={inboxTableWidths} onStartResize={startInboxTableResize} style={{ width: '44px' }}>
-                      <input
+                      {!financialHistory ? <input
                         type="checkbox"
                         checked={allVisibleSelected}
                         disabled={isLoading || financialHistory}
                         onChange={toggleSelectAllVisible}
                         aria-label="Selecteer alle zichtbare bonnen"
-                      />
+                      /> : null}
                     </ResizableHeaderCell>
                     <ResizableHeaderCell columnKey="store" widths={inboxTableWidths} onStartResize={startInboxTableResize} sortable isSorted={inboxSort.key === 'store'} sortDirection={inboxSort.direction} onSort={handleInboxSort}>Winkel</ResizableHeaderCell>
                     <ResizableHeaderCell columnKey="date" widths={inboxTableWidths} onStartResize={startInboxTableResize} sortable isSorted={inboxSort.key === 'date'} sortDirection={inboxSort.direction} onSort={handleInboxSort}>Datum</ResizableHeaderCell>
@@ -3654,7 +3680,7 @@ export default function KassaPage({ scannerProvider = 'inhuis' }) {
                 </thead>
                 <tbody aria-busy={isLoading} style={{ pointerEvents: isLoading ? 'none' : undefined }}>
                   {listItems.length === 0 ? (
-                    <tr><td colSpan={5}>{isLoading ? 'Bonnen laden…' : 'Er zijn nog geen bonnen in de inbox beschikbaar.'}</td></tr>
+                    <tr><td colSpan={5}>{isLoading ? 'Bonnen laden…' : error ? 'Kassabonnen konden niet worden geladen.' : financialHistory ? 'Geen financieel afgehandelde bonnen gevonden.' : 'Er zijn nog geen bonnen in de inbox beschikbaar.'}</td></tr>
                   ) : pageInboxItems.map((item) => {
                     const receiptId = String(item.receipt_table_id || '')
                     const selected = selectedReceiptIds.includes(receiptId)
@@ -3682,13 +3708,13 @@ export default function KassaPage({ scannerProvider = 'inhuis' }) {
                             aria-hidden="true"
                             tabIndex={-1}
                           />
-                          <input
+                          {!financialHistory ? <input
                             type="checkbox"
                             checked={selected}
                             disabled={financialHistory}
                             onChange={() => toggleSelectedReceipt(receiptId)}
                             aria-label={`Selecteer bon ${item.store_name || 'onbekend'} van ${formatDateTime(item.purchase_at)}`}
-                          />
+                          /> : null}
                         </td>
                         <td>{item.store_name || 'Onbekende winkel'}</td>
                         <td>{formatDateTime(item.purchase_at)}</td>
