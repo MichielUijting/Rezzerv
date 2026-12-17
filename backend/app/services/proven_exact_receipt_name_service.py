@@ -375,7 +375,8 @@ def _candidate_plan(rows, aliases=None):
             continue
         if (row.get("article_code") or row.get("manual_barcode") or
                 row.get("identity_catalog_product_id") or
-                row.get("catalog_product_id") or _has_pending_catalog_claim(row)):
+                row.get("catalog_product_id") or _has_pending_catalog_claim(row)
+                or row.get("same_sku_unconfirmed_tuple")):
             blocked += 1
             continue
         seen.add(key)
@@ -730,6 +731,11 @@ def manually_match_confirmed_receipt(
             if str(source["id"]) not in variant_matches:
                 raise ValueError("De variant of het Catalogusbewijs is gewijzigd. Beoordeel opnieuw.")
             variant_options = {"confirmed_variant_target": target_key}
+
+    if source.get("same_sku_unconfirmed_tuple") and not variant_options:
+        raise ValueError("Dit winkelartikelnummer is alleen voor een andere bonnaam bevestigd. "
+                         "Bevestig uitsluitend een bewezen variant van dezelfde bronidentiteit; "
+                         "beoordeel overige gevallen via Identificeren.")
 
     witness = {
         "retailer": canonical_catalog_retailer(target["retailer_code"]),

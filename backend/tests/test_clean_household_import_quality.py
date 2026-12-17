@@ -1078,3 +1078,29 @@ def test_canonical_approval_rejects_proven_financial_action_before_mutation(monk
         assert exc.value.status_code == 409
         assert "Geen goedkeuring" in exc.value.detail
         assert len(calls) == 2
+
+
+def test_identity_workqueue_evidence_observes_only_requested_exact_tuples():
+    from app.maintenance.clean_household_import_quality import identity_workqueue_route_evidence
+    details = [{"retailer": "ah", "retailer_article_number": "00071",
+                "variants": [{"receipt_label": name, "stored_catalog_link": linked}
+                             for name, linked in (("Fruit cake", True), ("Fruitcake", False),
+                                                  ("Other", False), ("Missing", False),
+                                                  ("Ambiguous", False))]}]
+    def row(label, **kw):
+        return {"id": "private-source-id", "retailer_code": "Albert Heijn",
+                "receipt_line_text": label, "receipt_article_number": "00071",
+                "identity_status": "not_identified", **kw}
+    result = identity_workqueue_route_evidence(details, [
+        row("Fruit cake", identity_status="catalog_linked", catalog_product_id="private-product-id"),
+        row("Fruitcake", automatic_match_review_reason="private platform reason"),
+        row("Other", same_sku_variant_review_reason="private platform reason"),
+        row("Missing", receipt_article_number="71"),
+        row("Ambiguous"), row("Ambiguous"),
+        row("Private unrelated"),
+    ])
+    assert result["route_counts"] == {"catalog_link_visible": 1, "manual_matching": 1,
+                                     "identification": 1, "not_visible": 1,
+                                     "ambiguous_source_projection": 1}
+    assert "private" not in repr(result).lower()
+    assert result["writes_database"] is False and result["matching_authorized"] is False

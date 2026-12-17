@@ -489,3 +489,80 @@ def test_hidden_pending_claim_is_visible_for_review_not_matching(monkeypatch):
     assert anchor["identity_status"] == "catalog_linked"
     other = next(row for row in rows if row["receipt_article_number"] == "00002")
     assert other["identity_status"] == "not_identified"
+
+
+def test_receipt_code_only_projection_does_not_hide_unconfirmed_exact_variant(monkeypatch):
+    def receipt(rid, label, number, barcode=""):
+        return dict(receipt_line_id=rid, retailer_code="Albert Heijn",
+                    receipt_line_text=label, retailer_article_number=number,
+                    source_gtin=barcode, quantity_label="1")
+    article_sources(monkeypatch, [], receipts=[
+        receipt("anchor", "Fruit cake", "00071"),
+        receipt("variant", "Fruitcake", "00071"),
+        receipt("different", "Boter", "00071"),
+        receipt("barcode", "Fruit cake extra", "00072", "8712345678906"),
+        receipt("other", "Fruit cake", "00072"),
+        receipt("exact", "Fruit cake", "00073"),
+    ])
+    def projection(conn, source):
+        number = source["external_article_code"]
+        return {**source, "central_link_active": True, "linked_gtin": "8720326035617",
+                "central_external_article_product_link": {
+                    "id": "link-" + number, "global_product_id": "p-" + number,
+                    "external_article_code": number, "receipt_text_normalized": "fruit cake",
+                    "status": "confirmed", "confirmed_by": "external_databases_off_manual_link",
+                }}
+    monkeypatch.setattr(service, "project_central_link_truth", projection)
+    rows = {r["id"]: r for r in service.list_all_external_articles()["items"]}
+    anchor = rows["receipt-table-line:anchor"]
+    variant = rows["receipt-table-line:variant"]
+    different = rows["receipt-table-line:different"]
+    barcode = rows["receipt-table-line:barcode"]
+    assert anchor["identity_status"] == "catalog_linked"
+    assert anchor["off_link_id"] == "link-00071"
+    assert variant["identity_status"] == "not_identified" and variant["link_status"] == "unlinked"
+    assert variant["same_sku_unconfirmed_tuple"] is True
+    assert variant["automatic_match_review_reason"]
+    assert not any(variant[key] for key in ("catalog_product_id", "identity_catalog_product_id",
+                                           "article_code", "off_link_id"))
+    assert different["identity_status"] == "not_identified"
+    assert different["same_sku_variant_review_reason"] and not different["automatic_match_review_reason"]
+    assert barcode["identity_status"] == "review" and barcode["workqueue_review_reason"]
+    assert not barcode["automatic_match_review_reason"]
+    assert rows["receipt-table-line:exact"]["identity_status"] == "catalog_linked"
+    assert rows["receipt-table-line:other"]["identity_status"] == "catalog_linked"
+    from app.services.proven_exact_receipt_name_service import _candidate_plan
+    assert not any(item["receipt_item_id"] in {variant["id"], different["id"]}
+                   for item in _candidate_plan(list(rows.values()))[0])
+
+
+def test_exact_saved_family_and_pending_claims_are_not_erased_by_tuple_projection(monkeypatch):
+    article_sources(monkeypatch, [], receipts=[
+        dict(receipt_line_id="a", retailer_code="ah", receipt_line_text="Ander label",
+             retailer_article_number="77", quantity_label="1"),
+        dict(receipt_line_id="b", retailer_code="ah", receipt_line_text="Familie label",
+             retailer_article_number="78", quantity_label="1"),
+        dict(receipt_line_id="c", retailer_code="ah", receipt_line_text="Wachtend label",
+             retailer_article_number="79", quantity_label="1"),
+    ])
+    monkeypatch.setattr(service, "_saved_ed2_catalog_evidence", lambda conn: {
+        ("ah", "ander label", "77"): {"state": "catalog_linked", "catalog_product_id": "p"}
+    })
+    monkeypatch.setattr(service, "_confirmed_barcode_free_family_lookup", lambda conn: {
+        ("ah", "familie label", "78"): {"product_id": "p", "product_name": "Test"}
+    })
+    def project(conn, source):
+        number = source["external_article_code"]
+        return {**source, "central_link_active": True, "linked_gtin": "",
+                "central_external_article_product_link": {
+                    "global_product_id": "p", "external_article_code": number,
+                    "receipt_text_normalized": "oude naam",
+                    "status": "classification_pending" if number == "79" else "confirmed",
+                    "confirmed_by": "test",
+                }}
+    monkeypatch.setattr(service, "project_central_link_truth", project)
+    rows = {r["id"]: r for r in service.list_all_external_articles()["items"]}
+    assert rows["receipt-table-line:a"]["identity_status"] == "catalog_linked"
+    assert rows["receipt-table-line:b"]["identity_status"] == "catalog_linked"
+    assert rows["receipt-table-line:c"]["identity_status"] == "review"
+    assert all(not row.get("same_sku_unconfirmed_tuple") for row in rows.values())

@@ -432,6 +432,30 @@ def list_all_external_articles(*, conn=None, source_rows=None, on_progress=None)
             else:
                 skipped += 1
                 projected = {}
+            exact_key = _ed2_manual_barcode_identity(
+                source.get("retailer_code"), receipt_text, article_number)
+            evidence = saved_evidence.get(exact_key, {})
+            family = family_evidence.get(exact_key, {})
+            projected_link = projected.get("central_external_article_product_link") or {}
+            # The operational lookup may return a confirmed store-number
+            # link belonging to another original receipt label. That is not
+            # exact source confirmation for this digital receipt in ED2.
+            # Do not change the shared operational resolver or suppress an
+            # existing exact saved-barcode/family claim or staged review.
+            unconfirmed_tuple = bool(
+                source.get("receipt_item_type") == "receipt_table_line"
+                and retailer in {"ah", "jumbo", "lidl"} and exact_key[2]
+                and projected.get("central_link_active") is True
+                and projected_link.get("status") == "confirmed"
+                and projected_link.get("external_article_code") == exact_key[2]
+                and "receipt_text_normalized" in projected_link
+                and projected_link["receipt_text_normalized"] != exact_key[1]
+                and not evidence and not family
+            )
+            if unconfirmed_tuple:
+                # The other label's product, barcode and unlink ID belong
+                # only to that other source. Keep this source visible.
+                projected = {}
             if projected.get("central_link_active") is True:
                 central_link = projected.get("central_external_article_product_link") or {}
                 # Identity can be proven while the independent GS1/CBS
@@ -453,8 +477,6 @@ def list_all_external_articles(*, conn=None, source_rows=None, on_progress=None)
                 pending_gtin = str((pending or {}).get("primary_gtin") or "")
                 article_code = pending_gtin if is_valid_gtin(pending_gtin) else ""
                 central_link = pending or {}
-            exact_key = _ed2_manual_barcode_identity(
-                source.get("retailer_code"), receipt_text, article_number)
             raw_pending = pending_claims.get(exact_key, [])
             # The operational resolver can omit incomplete or contradictory
             # staged products. The explicit OFF review/unlink route must still
@@ -464,12 +486,6 @@ def list_all_external_articles(*, conn=None, source_rows=None, on_progress=None)
                 central_link = {**raw_pending[0], "status": "classification_pending"}
                 status = "classification_pending"
                 # Raw staging data is not a validated barcode or match witness.
-            evidence = saved_evidence.get(_ed2_manual_barcode_identity(
-                source.get("retailer_code"), receipt_text, article_number,
-            ), {})
-            family = family_evidence.get(_ed2_manual_barcode_identity(
-                source.get("retailer_code"), receipt_text, article_number,
-            ), {})
             identity_status = evidence.get("state") or (
                 "catalog_linked" if status == "linked"
                 and central_link.get("global_product_id") else "not_identified"
@@ -490,7 +506,8 @@ def list_all_external_articles(*, conn=None, source_rows=None, on_progress=None)
             hidden_number_claim = (identity_status == "not_identified"
                                    and (exact_key[0], exact_key[2]) in pending_numbers)
             pending_conflict_review = bool(raw_pending and not pending_review) or hidden_number_claim
-            if pending_review or pending_conflict_review:
+            source_barcode_requires_review = bool(unconfirmed_tuple and source.get("gtin"))
+            if pending_review or pending_conflict_review or source_barcode_requires_review:
                 identity_status = "review"
             identity_labels = {
                 "not_identified": "Nog identificeren",
@@ -531,7 +548,11 @@ def list_all_external_articles(*, conn=None, source_rows=None, on_progress=None)
                 "link_status": status,
                 "identity_status": identity_status,
                 "identity_status_label": identity_labels[identity_status],
+                **({"same_sku_unconfirmed_tuple": True} if unconfirmed_tuple else {}),
                 "workqueue_review_reason": (
+                    "De bronbarcode moet afzonderlijk worden gecontroleerd; het winkelartikelnummer "
+                    "is alleen voor een andere bonnaam bevestigd."
+                    if source_barcode_requires_review else
                     "Er bestaat een wachtende koppeling voor dit bonartikel of winkelartikelnummer. "
                     "Controleer de bestaande registratie voordat je matcht."
                     if hidden_pending or pending_conflict_review else (
@@ -570,8 +591,17 @@ def list_all_external_articles(*, conn=None, source_rows=None, on_progress=None)
     variant_matches, variant_identification = same_sku_variant_review_reasons(items)
     for item in items:
         item_id = str(item["id"])
-        item["automatic_match_review_reason"] = review_reasons.get(item_id) or variant_matches.get(item_id, "")
-        item["same_sku_variant_review_reason"] = variant_identification.get(item_id, "")
+        if item.get("same_sku_unconfirmed_tuple"):
+            # A broader name-based suggestion must not bypass the exact
+            # same-number variant review and its selected-target guard.
+            item["automatic_match_review_reason"] = variant_matches.get(item_id, "")
+            item["same_sku_variant_review_reason"] = variant_identification.get(item_id, "") or (
+                "Winkelartikelnummer is voor een andere bonnaam bevestigd; controleer de exacte bronidentiteit."
+                if not item["automatic_match_review_reason"] else ""
+            )
+        else:
+            item["automatic_match_review_reason"] = review_reasons.get(item_id) or variant_matches.get(item_id, "")
+            item["same_sku_variant_review_reason"] = variant_identification.get(item_id, "")
 
     elapsed_ms = (perf_counter() - started) * 1000
     if elapsed_ms >= 250:

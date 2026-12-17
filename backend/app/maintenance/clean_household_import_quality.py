@@ -1432,6 +1432,66 @@ def summarize_ah_review_resolution(observations):
                             "Financial-only proof is not authorization to approve or create purchase or loyalty transactions."]}
 
 
+def identity_workqueue_route_evidence(details, overview_rows):
+    """Observe actual ED2 rows for only the already reported local tuples.
+
+    Exact normalized source keys and original store numbers are required.
+    Never export platform source IDs, product IDs, other household names,
+    barcodes or the platform-wide list. Route evidence is not a match decision.
+    """
+    from app.services.catalog_retailer_identity_keys import canonical_catalog_retailer
+    from app.services.external_article_product_link_service import normalize_external_link_receipt_text
+
+    def key(store, label, number):
+        return (canonical_catalog_retailer(store), normalize_external_link_receipt_text(label),
+                str(number or "").strip())
+
+    wanted = {key(group["retailer"], variant["receipt_label"], group["retailer_article_number"])
+              for group in details for variant in group.get("variants", ())}
+    rows_by_key = {}
+    for item in overview_rows:
+        identity = key(item.get("retailer_code"), item.get("receipt_line_text"),
+                       item.get("receipt_article_number"))
+        if identity in wanted:
+            rows_by_key.setdefault(identity, []).append(item)
+    counts = Counter()
+    groups = []
+    for group in details:
+        variants = []
+        for variant in group.get("variants", ()):
+            rows = rows_by_key.get(key(group["retailer"], variant["receipt_label"],
+                                      group["retailer_article_number"]), ())
+            if len(rows) != 1:
+                route = "not_visible" if not rows else "ambiguous_source_projection"
+            else:
+                item = rows[0]
+                status = item.get("identity_status")
+                explicit = item.get("identity_catalog_product_id")
+                central = item.get("catalog_product_id")
+                pending = item.get("link_status") == "classification_pending" or item.get("pending_global_product_id")
+                conflict = ((explicit and central and explicit != central)
+                            or (item.get("manual_barcode") and item.get("article_code")
+                                and item["manual_barcode"] != item["article_code"]))
+                if pending or conflict or status in {"review", "saved_only"}:
+                    route = "identification_review"
+                elif status == "catalog_linked" and (explicit or central):
+                    route = "catalog_link_visible"
+                elif status == "not_identified":
+                    route = ("manual_matching" if item.get("automatic_match_review_reason")
+                             and not any(item.get(field) for field in ("article_code", "manual_barcode",
+                                          "identity_catalog_product_id", "catalog_product_id"))
+                             else "identification")
+                else:
+                    route = "unverified_projection"
+            counts[route] += 1
+            variants.append({**variant, "observed_articlebeheer_route": route})
+        groups.append({**group, "variants": variants})
+    return {"groups": groups, "route_counts": dict(sorted(counts.items())),
+            "writes_database": False, "matching_authorized": False,
+            "limitations": ["Observed platform read projection, not browser or human confirmation.",
+                            "No Catalogus or household link has been changed."]}
+
+
 def snapshot(conn, *, household_id, stage, roots, previous=None,
              include_identity_review_details=False, compare_runtime_projection=False):
     from app.maintenance.ah_duplicate_audit import _identity_evidence
@@ -1739,6 +1799,16 @@ def snapshot(conn, *, household_id, stage, roots, previous=None,
             **({"include_review_details": True} if include_identity_review_details else {}),
         )
         report["historical_identity_review"] = projection.get("repair_evidence", {})
+        if include_identity_review_details:
+            details = report["historical_identity_review"].get("sku_description_conflict_review_details", [])
+            # Complete existing ED2 projection is necessary: do not infer
+            # a unique anchor from a filtered subset of platform sources.
+            if details:
+                from app.services.external_unlinked_articles_service import list_all_external_articles
+                overview_rows = list_all_external_articles(conn=conn)["items"]
+            else:
+                overview_rows = []
+            report["identity_workqueue_route_evidence"] = identity_workqueue_route_evidence(details, overview_rows)
         report["historical_identity_review_limitations"] = [
             "Current stored identity observations, not proof of variant equivalence.",
             "Rejected AH originals may never have been stored; latest personal outcomes remain separate.",

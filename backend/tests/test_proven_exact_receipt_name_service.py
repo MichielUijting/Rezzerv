@@ -1037,3 +1037,28 @@ def test_compound_spacing_is_only_same_sku_human_review_with_unique_anchor():
     conflict = row("ah", "Fruitcake extra", "00071", "p2", "catalog_linked")
     match, identify = service.same_sku_variant_review_reasons(rows + [conflict])
     assert variant["id"] not in match and variant["id"] in identify
+
+
+def test_unconfirmed_store_number_projection_cannot_use_general_name_or_other_target(monkeypatch):
+    source = row("ah", "Fruitcake", "00071", same_sku_unconfirmed_tuple=True)
+    target = row("ah", "Fruit cake", "00071", "p1", "catalog_linked")
+    other = row("jumbo", "Fruitcake", "00072", "p2", "catalog_linked")
+    rows = [source, target, other]
+    assert not service._candidate_plan(rows)[0]
+    monkeypatch.setattr(service, "list_all_external_articles", lambda **kw: {"items": rows})
+    by_id = {r["id"]: r for r in rows}
+    def actual(conn, item_id):
+        item = by_id[item_id]
+        return {"retailer_code": item["retailer_code"], "receipt_text": item["receipt_line_text"],
+                "external_article_code": item["receipt_article_number"]}
+    monkeypatch.setattr(service, "resolve_external_article_identity", actual)
+    writes = []
+    monkeypatch.setattr(service, "_persist_exact_name_match", lambda *a, **kw: writes.append(kw) or True)
+    with pytest.raises(ValueError, match="andere bonnaam bevestigd"):
+        service.manually_match_confirmed_receipt(FakeConn(), source_receipt_item_id=source["id"],
+                                                 target_receipt_item_id=other["id"], actor_id="reviewer")
+    assert not writes
+    result = service.manually_match_confirmed_receipt(FakeConn(), source_receipt_item_id=source["id"],
+                                                       target_receipt_item_id=target["id"], actor_id="reviewer")
+    assert result["linked"] == 1
+    assert writes[0]["confirmed_variant_target"] == service._key("ah", "Fruit cake", "00071")
