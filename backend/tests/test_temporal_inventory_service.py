@@ -6,6 +6,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from fastapi import HTTPException
 from alembic.operations import Operations
 from alembic.runtime.migration import MigrationContext
 from sqlalchemy import create_engine, text
@@ -501,6 +502,26 @@ def test_unpacking_uses_exact_receipt_purchase_time_not_batch_date_label(tempora
         )
         """
     ))
+
+    # A missing exact source line or foreign household must not hydrate
+    # an unbound event, even when the remaining source facts look identical.
+    before = conn.execute(text("""
+        SELECT effective_at, effective_at_precision, source_reference, source_line_id,
+               old_quantity, new_quantity, supplier_name
+        FROM inventory_events WHERE id='E1'
+    """)).one()
+    for owner, line_id in (("H2", "L1"), ("H1", "unknown-line")):
+        with pytest.raises(HTTPException) as exc:
+            bind_receipt_purchase_event(
+                conn, household_id=owner, batch_id='B1', line_id=line_id, event_id='E1',
+            )
+        assert exc.value.status_code == 409
+        assert conn.execute(text("""
+            SELECT effective_at, effective_at_precision, source_reference, source_line_id,
+                   old_quantity, new_quantity, supplier_name
+            FROM inventory_events WHERE id='E1'
+        """)).one() == before
+        assert conn.execute(text("SELECT aantal FROM inventory WHERE id='I1'")).scalar_one() == 0
 
     # Same exact binding order as the canonical purchase writer; the
     # inventory projection no longer guesses an event from a pending line.
