@@ -93,6 +93,18 @@ def digest(value):
                                      separators=(",", ":")).encode()).hexdigest()
 
 
+def stock_component_fingerprints(stock):
+    """Aggregate-only fingerprints of the existing sorted row-digest lists.
+
+    Keep the legacy all-table fingerprint unchanged. Component hashes identify
+    which table changed, not why a row changed or whether stock is incorrect.
+    """
+    return {
+        table: {"row_count": len(row_digests), "sha256": digest(row_digests)}
+        for table, row_digests in stock.items()
+    }
+
+
 def _rows(conn, query, owner, **extra):
     return conn.execute(text(query), {"owner": owner, **extra}).mappings().all()
 
@@ -1778,6 +1790,7 @@ def snapshot(conn, *, household_id, stage, roots, previous=None,
         **({"compare_runtime_projection": True} if compare_runtime_projection else {}),
     )
     if existing_household:
+        report["stock_component_fingerprints"] = stock_component_fingerprints(stock)
         from app.services.household_consumable_review import read_consumable_quality_evidence
         report["consumable_classification_evidence"] = read_consumable_quality_evidence(
             conn, household_id=owner,

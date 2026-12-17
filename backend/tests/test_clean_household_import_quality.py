@@ -12,6 +12,34 @@ def evidence(stage, counts=None):
     return result
 
 
+def test_stock_component_fingerprints_localize_same_count_changes():
+    from app.maintenance.clean_household_import_quality import stock_component_fingerprints
+
+    stock = {
+        "inventory": sorted([digest({"quantity": 1}), digest({"quantity": 2})]),
+        "household_articles": [digest({"updated_at": "before"})],
+        "loyalty_stamp_transactions": [],
+    }
+    legacy = digest(stock)
+    before = stock_component_fingerprints(stock)
+    assert digest(stock) == legacy
+    assert before["inventory"] == {
+        "row_count": 2, "sha256": digest(stock["inventory"]),
+    }
+    assert before["loyalty_stamp_transactions"] == {
+        "row_count": 0, "sha256": digest([]),
+    }
+    after_stock = deepcopy(stock)
+    after_stock["household_articles"] = [digest({"updated_at": "after"})]
+    after = stock_component_fingerprints(after_stock)
+    assert digest(after_stock) != legacy
+    assert before["inventory"] == after["inventory"]
+    assert before["loyalty_stamp_transactions"] == after["loyalty_stamp_transactions"]
+    assert before["household_articles"]["row_count"] == after["household_articles"]["row_count"]
+    assert before["household_articles"]["sha256"] != after["household_articles"]["sha256"]
+    assert all(set(component) == {"row_count", "sha256"} for component in before.values())
+
+
 def test_clean_is_not_assumed():
     assert stage_result("M0",{"receipts":0,"articles":0})=="clean_observed"
     assert stage_result("M0",{"receipts":0,"articles":1})=="not_clean"

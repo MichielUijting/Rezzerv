@@ -414,3 +414,60 @@ autorisatieproef in de bestaande PostgreSQL-proef onder te brengen, zonder
 verzwakking van de test. De migratiecheck valideert beide nieuwe registers als
 uitbreiding, niet als wijziging aan de onveranderlijke baseline. Nog niet
 gevalideerd in praktijk; geen automatische merge of release.
+
+### Afrondingscontrole A4 / A6 / A8 (17 december 2026)
+
+TEST_LEVEL_PROVISIONAL: L blijft gelden voor de volledige PR. Dit is een
+technisch controlepunt, geen nieuw PO-besluit of functionele acceptatie.
+
+**A4 — artikelvarianten.** Behoud de bestaande Identificeren-/Matchen-route en
+exacte bronidentiteitsbevestiging. Routeringsbewijs is geen bevestiging van
+identiteit of verpakking. De bevoegde actor beoordeelt iedere variant op de
+oorspronkelijke productinformatie; bij onvoldoende bewijs blijft de variant
+apart. De bestaande post-commit historische herkenning/replay blijft de enige
+herstelroute. Acceptatie: exacte bevestigde tuple, behoud bronregels en
+Catalogusanker, veilige huishoudidentiteit of expliciet behouden onderscheid,
+geen verloren of dubbel geboekte aankoop, voorraad en ritme herberekend en
+onafhankelijk gecontroleerd. Geen handmatige SQL, product-specifieke regels of
+automatische samenvoeging. Werkelijke actorbevestiging en doorwerking blijven open.
+
+**A6 — ontwerpvoorstel voor actuele uitsluitend financiële verzilveringsbonnen
+(nog niet geïmplementeerd; afzonderlijke functionele keuze).** De bestaande
+read-only no-action-proof is een noodzakelijke voorwaarde, geen goedkeuring.
+Voorgestelde gebruikersroute: een expliciete actie 'Financieel afhandelen' in
+het bestaande Kassa-detail, alleen voor een actuele bon met opnieuw bewezen
+volledige financiële settlement. De bon verdwijnt daarna uit de actieve
+werklijst maar blijft raadpleegbaar met oorspronkelijke bron, technische
+reviewstatus en afzonderlijk zichtbaar afhandelingsbewijs. Geen fictieve
+approved_at, parse_status-wijziging, archive/delete als substituut,
+aankoopbatch, voorraadmutatie of extra spaartegoedtransactie.
+
+De nog te realiseren lifecycle-authority moet duurzaam en huishoudgebonden
+vastleggen wie wanneer welke exacte bronversie afhandelde; dezelfde
+Kassa-autorisatie, objectownership, receipt-lock en bestaande volledige
+settlement-proof opnieuw controleren vóór iedere write. Herhaalde actie is
+idempotent; gewijzigd/ontbrekend bewijs, historische/legacy-onzekere scope,
+fysieke regels, downstream-conflict en onbevoegde actor blokkeren. Een
+herimport of bronwijziging mag een oude afhandeling niet stilzwijgend op nieuw
+bewijs toepassen. Desktop, mobiel, paginatie, tellers en historie lezen dezelfde
+lifecycle-authority; de gewone status-SSOT en aankooppoort blijven intact.
+Beoordeel bestaande lifecycle-opslag en auditmogelijkheden vóór schema-/API-
+keuze; geen tweede concurrerende bonstatusautoriteit. Vereiste regressies:
+positieve actuele case, herhaling, concurrente goedkeuring/herimport, gewijzigde
+bron, rollback, andere huishoudens/rollen, gemengde bon en historische case,
+ongewijzigde parserreview/bron/financiële ledger/voorraad, desktop/mobiele
+werklijst en historie. Dit voorstel sluit A6 niet; expliciete functionele
+acceptatie en implementatiebewijs zijn nog nodig.
+
+**A8 — diagnose van de samengestelde voorraadvingerafdruk.** De bestaande
+fase-A-reader rapporteert aanvullend per reeds gelezen tabel het aantal rijen
+en één SHA-256 van dezelfde gesorteerde rijhashes. De oude totale fingerprint
+en M0–M4-contracten blijven ongewijzigd. Geen extra query, datawriter,
+migratie, ruwe rijhashes of identifiers in deze uitbreiding. Hiermee kan een
+volgende vergelijking de gewijzigde tabel aanwijzen, ook bij identieke
+aantallen. Een tabelhash verklaart geen individuele kolom of inhoudelijke
+voorraadfout. Oudere rapporten zonder componenthashes kunnen niet
+retrospectief worden ontleed; die beperking blijft expliciet. De bestaande
+onafhankelijke voorraad- en ritmecontrole blijft leidend. Alleen diagnose en
+test gewijzigd; geen gebruikerszichtbare runtimewijziging of versiebump op
+dit tussencontrolepunt.
