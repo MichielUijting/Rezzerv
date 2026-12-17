@@ -312,3 +312,42 @@ De PO heeft de uitbreiding van besluit 12B expliciet goedgekeurd: eenduidig herk
 **TEST_LEVEL_PROVISIONAL: L.** De PO bevestigt dat de gratis AH-MINI-promotieregel geen huishoudvoorraadartikel is. Voeg de exacte term MINI toe aan de reeds bestaande centrale AH-nulwaarde-campagnelijst. De bestaande bewijsvoorwaarden (AH, exacte genormaliseerde bonnaam, nulcode, geen barcode, nulbedrag en geen tegenstrijdige financiële componenten) blijven ongewijzigd. De betaalde AH MINI, genummerde echte producten, andere winkels en niet-geregistreerde gratis artikelen blijven buiten deze uitsluiting. Bewaar alle originele bronregels en bedragen. Gebruik voor historische correctie uitsluitend de bestaande bewaakte historische herstel- en replayroute; behoud gebruikerscorrecties en andere historie. Geen verwijdering van huishoudartikelen op naam.
 
 Vervolgopdracht: maak het centrale register generiek, bewerkbaar in Artikelbeheer > Uitsluitingen. Alleen een actieve platform-Superuser in systeemcontext mag regels toevoegen, wijzigen, activeren of deactiveren; Frontteam, huishoudbeheerders, Platformbeheerder zonder Superuserrol en overige gebruikers krijgen geen schrijfrecht. Server en UI bewaken dit afzonderlijk. Traceer oude/nieuwe waarden, verantwoordelijke Superuser en tijdstip. Ondersteun specifieke winkel, exacte bonnaam, winkelartikelnummer, bedragvoorwaarden, reden en optionele geldigheid. Geldigheidsdatums van MINI zijn nog niet vastgesteld; de eerste correctie gebruikt de bestaande strikte nulwaarderegel. De configureerbare administratie, autorisatie en beheer-UI zijn nog afzonderlijke implementatiepunten, niet geleverd door deze seedwijziging.
+
+
+### R1B–R4 — aanvullende praktijkbewijsroute (17 december 2026)
+
+**TEST_LEVEL_PROVISIONAL: L.** De bestaande onafhankelijke audit krijgt een begrensde
+nulbeginvoorraadroute: uitsluitend complete, exact gekoppelde actuele
+bon-/import-/aankoopevents, geen eerdere fysieke bron in het beginvoorraadvenster,
+geen onverklaarde mutaties, geen onopgeloste groep of interacterende actuele
+groepsmutaties. Meerdere productdagen met automatische afboeking blijven zonder
+afzonderlijk verbruiksbewijs onbewezen. Een bevestigde synoniemrelatie zonder
+fysieke beginvoorraad is op zichzelf geen reden een fictieve nulboeking te maken.
+De voorraadschrijver, bronbonnen en historische gebruikersdata blijven ongewijzigd.
+
+De bestaande identiteitsdiagnose kan uitsluitend met expliciete lokale fase-A-optie
+`--identity-review-details` de exacte nog te beoordelen winkelcode en bonlabels
+rapporteren. De standaardrapportage blijft geaggregeerd. De bestaande centrale
+identiteitsautoriteit en Artikelbeheer blijven beslissend; gemengde bewezen
+Catalogus-/privébronidentiteiten zijn geen merge-bewijs. Geen nieuwe werkvoorraad,
+matchautoriteit of mutatie.
+
+De bestaande canonieke payment-only PDF-contracttest verbiedt expliciet een
+approved-status zonder het oorspronkelijke reviewcontract. Financiële bronproof
+is niet functionele bonacceptatie. De PDF-diagnose toont daarom apart welke
+retained reviewgevallen volgens de bestaande exacte settlement-proof geen fysieke
+actie vereisen; de ruwe PDF- en parserstatus blijven zichtbaar en onveranderd.
+Geen automatische goedkeuring, voorraad- of spaartegoedtransactie; eventuele
+wijziging van de functionele status vereist een afzonderlijk uitgewerkt
+statuscontract en acceptatiebewijs.
+
+De expliciete lokale fase-A-optie `--almost-out-projection` gebruikt een observer
+in de bestaande `build_almost_out_items`-projectie (zelfde evaluator, prefetch en
+filters als het endpoint). Vergelijk positieve én negatieve onafhankelijke
+voorspellingen met dezelfde datum, horizon, individuele scope, modelbasis,
+koopdagen, voorraad, minimum, signaal en opname in de backendprojectie. Verborgen,
+gegroepeerde, ontbrekende of anders berekende uitkomsten blijven zichtbaar als
+niet vergelijkbaar; geen tweede runtime-voorspelmotor, geen browseracceptatieclaim.
+De normale endpointcaller geeft geen observer mee. De uitgebreide diagnose
+blijft binnen dezelfde lokale read-only transactie. Nieuwe gerichte tests en
+praktijkbewijs op exacte kandidaat vereist.

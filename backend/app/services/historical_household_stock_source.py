@@ -218,17 +218,22 @@ def _confirmed_group_factors(conn, *, owner, articles, modes, candidates):
 
 
 def load_automatic_historical_stock(conn, *, household_id: str,
-                                    include_identity_proof: bool = False) -> dict:
+                                    include_identity_proof: bool = False,
+                                    include_review_details: bool = False) -> dict:
+    if include_review_details and not include_identity_proof:
+        raise ValueError("Expliciet identiteitsbewijs vereist")
     if include_identity_proof:
         return _load_automatic_historical_stock(
             conn, household_id=household_id, include_identity_proof=True,
+            include_review_details=include_review_details,
         )
     return _load_automatic_historical_stock(conn, household_id=household_id)
 
 
 def _load_automatic_historical_stock(conn, *, household_id: str,
                                      diagnostic_exclusions: frozenset[str] = frozenset(),
-                                     include_identity_proof: bool = False) -> dict:
+                                     include_identity_proof: bool = False,
+                                     include_review_details: bool = False) -> dict:
     """Read-only complete replay for the entire household, no page truncation."""
     owner = str(household_id or "").strip()
     if not owner or owner == "0":
@@ -362,7 +367,8 @@ def _load_automatic_historical_stock(conn, *, household_id: str,
     )
     repair_evidence = {
         **summarize_historical_repair_evidence(
-            source, articles, **({"identity_proof_conn": conn, "household_id": owner}
+            source, articles, **({"identity_proof_conn": conn, "household_id": owner,
+                                  "include_review_details": include_review_details}
                                  if include_identity_proof else {}),
         ),
         **prediction_setting_blockers(conn, owner),

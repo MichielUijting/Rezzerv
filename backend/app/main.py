@@ -4675,7 +4675,7 @@ def evaluate_household_article_almost_out(conn, household_id: str, article_row: 
     return item_payload
 
 
-def build_almost_out_items(conn, household_id: str) -> list[dict]:
+def build_almost_out_items(conn, household_id: str, *, evaluation_observer=None) -> list[dict]:
     # Each stage measures its own cost; logging contains only timings/counts,
     # never inventory content, auth state or household identifiers.
     phase_started = perf_counter()
@@ -4818,6 +4818,11 @@ def build_almost_out_items(conn, household_id: str) -> list[dict]:
                     for member in members
                 ),
             )
+            # The opt-in local quality audit observes the actual evaluation
+            # before filtering, including negative forecasts. The normal
+            # endpoint has no observer and its projection is unchanged.
+            if evaluation_observer is not None:
+                evaluation_observer(evaluation, grouped)
             if evaluation.get('include_in_almost_out'):
                 items.append(evaluation)
 

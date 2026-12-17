@@ -2,7 +2,8 @@
 
 Never treat retailer SKU/receipt text as a verified product match. The counts
 help explain why a historical replay did not repair older household identities
-or a stored consumable flag. No names, SKU values or receipt data are returned.
+or a stored consumable flag. Default reports are aggregate-only. An explicitly
+requested local review detail reports exact unresolved source labels and SKU only.
 This module never writes and never authorizes a merge or classification change.
 """
 from __future__ import annotations
@@ -72,12 +73,15 @@ def _description_conflict_proof(conn, owner, store, sku, claims, articles, cache
 
 
 def summarize_historical_repair_evidence(rows, articles: dict, *,
-                                         identity_proof_conn=None, household_id=None) -> dict:
+                                         identity_proof_conn=None, household_id=None,
+                                         include_review_details=False) -> dict:
     """Summarize trusted digital rows; all article IDs belong to the caller's household.
 
     Retailer code plus normalized description is only a *review candidate*.
     Confirmation by the canonical identity authorities remains mandatory.
     """
+    if include_review_details and identity_proof_conn is None:
+        raise ValueError("Expliciet identiteitsbewijs vereist voor detaildiagnose")
     if identity_proof_conn is not None and (not household_id or str(household_id) == "0"):
         raise ValueError("Regulier huishouden vereist voor identiteitsbewijs")
     grouped = defaultdict(lambda: {"days": set(), "ids": set()})
@@ -206,6 +210,7 @@ def summarize_historical_repair_evidence(rows, articles: dict, *,
     proof_counts = {store: defaultdict(int) for store in ("ah", "jumbo", "lidl")}
     proof_cache = {}
     pending_groups = {store: defaultdict(int) for store in proof_counts}
+    review_details = []
     for key, labels in labels_by_code.items():
         if len(labels) < 2:
             continue
@@ -222,6 +227,22 @@ def summarize_historical_repair_evidence(rows, articles: dict, *,
             proof_counts[key[0]][proof] += 1
             if proof.endswith("_review") or proof in {"catalog_claim_disagreement", "missing_or_unverified_source_link"}:
                 pending_groups[key[0]][(proof, tuple(sorted(blockers or {"confirmed_catalog_split_requires_review"})))] += 1
+                if include_review_details:
+                    # Explicit local operator evidence only. Exact source tuple
+                    # can be looked up in existing Artikelbeheer; no new task
+                    # or matching decision. Do not export receipt/user IDs,
+                    # purchase dates, prices, barcodes or household article IDs.
+                    variants = sorted({
+                        (claim[1], bool(articles.get(claim[0], {}).get("global_product_id")))
+                        for claim in conflict_claims[key]
+                    })
+                    review_details.append({
+                        "retailer": key[0], "retailer_article_number": key[1],
+                        "proof_status": proof,
+                        "variants": [{"receipt_label": name, "stored_catalog_link": linked}
+                                     for name, linked in variants],
+                        "review_route": "existing_artikelbeheer_exact_source",
+                    })
     return {
         **({"sku_description_conflict_identity_proof": {
             store: dict(sorted(counts.items())) for store, counts in proof_counts.items()
@@ -230,6 +251,9 @@ def summarize_historical_repair_evidence(rows, articles: dict, *,
                     for (status, reasons), count in sorted(groups.items())]
             for store, groups in pending_groups.items()
         }} if identity_proof_conn is not None else {}),
+        **({"sku_description_conflict_review_details": sorted(
+            review_details, key=lambda row: (row["retailer"], row["retailer_article_number"])
+        )} if include_review_details else {}),
         "status": "read_only_review_evidence",
         "sku_description_conflicts_by_provider_and_link_observation": conflict_counts,
         "repeated_sku_description_groups": sum(

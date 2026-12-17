@@ -599,7 +599,117 @@ def baseline_event_review_summary(comparisons):
     return [{"reasons": list(reasons), "count": count} for reasons, count in sorted(groups.items())]
 
 
-def independent_stock_evidence(conn, *, household_id, roots):
+def compare_almost_out_projection(comparisons, evaluations, visible_items, *, evaluation_date):
+    """Compare the exact production projection with independent forecasts.
+
+    Aggregate groups, hidden/unevaluated articles and different horizons or
+    models remain separate, not falsely counted as individual matches.
+    No raw article IDs, prices or labels are exported.
+    """
+    from decimal import Decimal, InvalidOperation
+    counts = Counter()
+    mismatches = Counter()
+    visible = Counter(str(item.get("household_article_id") or "") for item in visible_items)
+    grouped_ids = set()
+    actual = {}
+    duplicate_ids = set()
+    for item, grouped in evaluations:
+        aid = str(item.get("household_article_id") or "")
+        if grouped:
+            grouped_ids.update(str(member) for member in (item.get("member_article_ids") or ()))
+            grouped_ids.add(aid)
+        elif aid in actual:
+            duplicate_ids.add(aid)
+        else:
+            actual[aid] = item
+    for row in comparisons:
+        forecast = row.get("predictive_bijna_op_evidence")
+        if not isinstance(forecast, dict):
+            continue
+        aid = str(row.get("household_article_id") or "")
+        item = actual.get(aid)
+        if aid in grouped_ids:
+            counts["group_projection_requires_separate_proof"] += 1
+            continue
+        if aid in duplicate_ids:
+            counts["duplicate_individual_projection"] += 1
+            continue
+        if item is None:
+            counts["hidden_or_not_evaluated"] += 1
+            continue
+        if (forecast.get("forecast_evaluation_date") != evaluation_date
+                or item.get("effective_prediction_days") != forecast.get("forecast_horizon_days")):
+            counts["different_evaluation_date_or_horizon"] += 1
+            continue
+        if item.get("data_state") == "inconsistent":
+            counts["runtime_data_inconsistent"] += 1
+            continue
+        if item.get("prediction_available") is not True:
+            counts["runtime_forecast_missing"] += 1
+            continue
+        if item.get("prediction_basis") != "confirmed_historical_replacement_and_untouched_opening_stock":
+            counts["different_runtime_forecast_basis"] += 1
+            continue
+        if item.get("policy_mode") not in {"advisory", "override"}:
+            counts["runtime_policy_not_comparable"] += 1
+            continue
+        try:
+            expected_stock = Decimal(str(row["conditional_expected_current_stock"]))
+            actual_stock = Decimal(str(item["current_quantity"]))
+            threshold = Decimal(str(forecast["forecast_threshold_quantity"]))
+            predicted = Decimal(str(forecast["predicted_quantity_at_horizon"]))
+            actual_prediction = Decimal(str(item["predicted_quantity_at_horizon"]))
+            actual_min = item.get("min_stock")
+            actual_threshold = Decimal(0) if actual_min is None else Decimal(str(actual_min))
+            if not all(value.is_finite() for value in (expected_stock, actual_stock, threshold,
+                                                         predicted, actual_prediction, actual_threshold)):
+                raise ValueError("nonfinite quantity")
+        except (ValueError, KeyError, TypeError, InvalidOperation):
+            counts["runtime_numeric_evidence_unverified"] += 1
+            continue
+        reasons = []
+        if expected_stock != actual_stock:
+            reasons.append("current_stock")
+        if (threshold != actual_threshold or
+                (forecast["forecast_threshold_basis"] == "implicit_zero") != (actual_min is None)):
+            reasons.append("minimum_stock")
+        if item.get("purchase_event_count") != forecast.get("source_purchase_days"):
+            reasons.append("purchase_day_count")
+        if str(item.get("last_purchase_at") or "")[:10] != forecast.get("latest_source_purchase_date"):
+            reasons.append("last_purchase_day")
+        # Independent report displays three decimal places. Compare that
+        # precision only; threshold boolean remains an exact comparison.
+        if abs(actual_prediction - predicted) > Decimal("0.000501"):
+            reasons.append("forecast_quantity")
+        expected_trigger = forecast["low_stock_at_horizon"]
+        if item.get("prediction_triggered") is not expected_trigger:
+            reasons.append("forecast_trigger")
+        expected_visible = expected_trigger or (
+            item["policy_mode"] == "advisory"
+            and forecast["forecast_threshold_basis"] == "configured_minimum"
+            and expected_stock <= threshold
+        )
+        if (item.get("include_in_almost_out") is not expected_visible
+                or visible[aid] != int(expected_visible)):
+            reasons.append("visible_backend_signal")
+        counts["conditional_projection_mismatch" if reasons else "conditional_projection_match"] += 1
+        mismatches.update(reasons)
+    return {
+        "status": "READ_ONLY_BACKEND_PROJECTION_NOT_BROWSER_ACCEPTANCE",
+        "source_forecasts_examined": sum(counts.values()),
+        "outcome_counts": dict(sorted(counts.items())),
+        "mismatch_reason_counts": dict(sorted(mismatches.items())),
+        "runtime_visible_items": len(visible_items),
+        "writes_database": False,
+        "limitations": [
+            "The same production projection as the endpoint is evaluated in the local read-only transaction.",
+            "No browser, authentication, UI rendering or grouped forecast acceptance is claimed.",
+            "Non-comparable and missing runtime outcomes are not matches.",
+        ],
+    }
+
+
+def independent_stock_evidence(conn, *, household_id, roots, compare_runtime_projection=False):
     """Reuse the independent audit on the exact measured household, without raw data."""
     from app.services.receipt_historical_import_policy import read_household_cutover
     from app.maintenance.pr732_independent_stock_audit import audit
@@ -608,6 +718,23 @@ def independent_stock_evidence(conn, *, household_id, roots):
     result = audit(conn, source_roots=roots, household_id=household_id)
     if result["household_id"] != household_id:
         raise ValueError("independent audit household mismatch")
+    projection_evidence = {}
+    if compare_runtime_projection:
+        from app.main import build_almost_out_items
+        evaluations = []
+        def observe(item, grouped):
+            # Keep only values used by the comparison, not receipt/event
+            # arrays or private article presentation fields.
+            keys = ("household_article_id", "member_article_ids", "effective_prediction_days",
+                    "data_state", "prediction_available", "prediction_basis", "policy_mode",
+                    "current_quantity", "min_stock", "predicted_quantity_at_horizon",
+                    "purchase_event_count", "last_purchase_at", "prediction_triggered",
+                    "include_in_almost_out")
+            evaluations.append(({key: item.get(key) for key in keys}, grouped))
+        visible = build_almost_out_items(conn, household_id, evaluation_observer=observe)
+        projection_evidence["almost_out_backend_projection"] = compare_almost_out_projection(
+            result["comparisons"], evaluations, visible, evaluation_date=date.today().isoformat(),
+        )
     # Explicit allowlist: never include source paths, raw receipt lines or article IDs.
     fields = (
         "status", "all_receipt_line_count", "historical_line_count",
@@ -621,6 +748,7 @@ def independent_stock_evidence(conn, *, household_id, roots):
         "conditional_current_stock_matches", "conditional_current_stock_mismatches",
         "conditional_no_opening_stock_matches",
         "conditional_event_ledger_matches", "conditional_event_ledger_mismatches",
+        "conditional_current_purchase_ledger_matches",
         "current_stock_not_independently_proven", "conditional_minimum_threshold_matches",
         "conditional_minimum_threshold_mismatches", "conditional_source_forecasts_not_ui_verified",
         "unresolved_synonym_members", "limitations",
@@ -630,6 +758,7 @@ def independent_stock_evidence(conn, *, household_id, roots):
         "unlinked_physical_evidence": unlinked_physical_evidence(result["lines"]),
         "unproven_stock_evidence": unproven_stock_evidence(result["comparisons"]),
         "baseline_event_review_groups": baseline_event_review_summary(result["comparisons"]),
+        **projection_evidence,
     }
 
 
@@ -1072,7 +1201,8 @@ def summarize_ah_review_resolution(observations):
                             "Financial-only proof is not authorization to approve or create purchase or loyalty transactions."]}
 
 
-def snapshot(conn, *, household_id, stage, roots, previous=None):
+def snapshot(conn, *, household_id, stage, roots, previous=None,
+             include_identity_review_details=False, compare_runtime_projection=False):
     from app.maintenance.ah_duplicate_audit import _identity_evidence
     from app.maintenance.ah_pdf_comparison import _read_bounded
     from app.services.ah_import_outcomes import read_ah_outcome
@@ -1107,6 +1237,7 @@ def snapshot(conn, *, household_id, stage, roots, previous=None):
     # persisted import observations. Every stored review receipt stays in scope,
     # even when source replay or its original quality cannot be read.
     review_quality = {p: {"statuses": Counter(), "issues": Counter()} for p in PROVIDERS}
+    verified_financial_only_review_receipts = set()
     for row in rows:
         provider = row["provider"] if row["provider"] in PROVIDERS else "other"
         bucket = provider_counts[provider]
@@ -1238,6 +1369,8 @@ def snapshot(conn, *, household_id, stage, roots, previous=None):
                 bucket["source_comparison_"+source_comparison["status"]] += 1
                 if source_comparison.get("financial_only_settlement"):
                     bucket["source_comparison_verified_financial_only"] += 1
+                    if row["parse_status"] == "review_needed":
+                        verified_financial_only_review_receipts.add(rid)
                 if source_comparison["status"] != "conditional_match":
                     issues.append("source_comparison_requires_review")
         except (ValueError,TypeError,KeyError,OSError,StopIteration,AttributeError):
@@ -1357,7 +1490,10 @@ def snapshot(conn, *, household_id, stage, roots, previous=None):
               "receipt_fingerprints":sorted(fingerprints),"stock_fingerprint":digest(stock),
               "complete_provider_history_proven":False,"financial_source_reconciliation_proven":False,
               "writes_database":False,"writes_source_files":False}
-    report["independent_stock"] = independent_stock_evidence(conn, household_id=owner, roots=roots)
+    report["independent_stock"] = independent_stock_evidence(
+        conn, household_id=owner, roots=roots,
+        **({"compare_runtime_projection": True} if compare_runtime_projection else {}),
+    )
     if existing_household:
         from app.services.household_consumable_review import read_consumable_quality_evidence
         report["consumable_classification_evidence"] = read_consumable_quality_evidence(
@@ -1370,11 +1506,13 @@ def snapshot(conn, *, household_id, stage, roots, previous=None):
         from app.services.historical_household_stock_source import load_automatic_historical_stock
         report["ah_review_pdf_evidence"] = audit_ah_pdf(
             conn, household_id=owner, roots=roots, parse_pdf=parse_original_pdf, review_only=True,
+            verified_financial_only_receipts=verified_financial_only_review_receipts,
         )
         report["ah_review_resolution"] = summarize_ah_review_resolution(observations)
         # Existing canonical diagnostic projection only; not independent stock proof.
         projection = load_automatic_historical_stock(
             conn, household_id=owner, include_identity_proof=True,
+            **({"include_review_details": True} if include_identity_review_details else {}),
         )
         report["historical_identity_review"] = projection.get("repair_evidence", {})
         report["historical_identity_review_limitations"] = [
@@ -1457,8 +1595,15 @@ def main():
     parser.add_argument("--previous-stdin",action="store_true")
     parser.add_argument("--household-name")
     parser.add_argument("--watch-m1", action="store_true")
+    parser.add_argument("--identity-review-details", action="store_true",
+                        help="Exact unresolved source labels and SKU for local stage A review only")
+    parser.add_argument("--almost-out-projection", action="store_true",
+                        help="Compare source forecasts to the read-only backend projection in stage A")
     args = parser.parse_args()
     try:
+        if (args.identity_review_details or args.almost_out_projection) and (
+                args.stage != "A" or args.list_households or args.watch_m1 or args.previous_stdin):
+            raise ValueError("Extended diagnostics require explicit local stage A")
         if DATASTORE_KIND!="postgresql" or get_runtime_datastore_info().get("policy")!="postgresql-only":
             raise ValueError("PostgreSQL required")
         if args.watch_m1:
@@ -1495,7 +1640,9 @@ def main():
                 if args.stage == "M1":
                     if previous is None or not m1_window(conn, owner):
                         raise M1NotObserved("Confirmed AH-only observation unavailable")
-                report=snapshot(conn,household_id=owner,stage=args.stage,roots=roots,previous=previous)
+                report=snapshot(conn,household_id=owner,stage=args.stage,roots=roots,previous=previous,
+                                include_identity_review_details=args.identity_review_details,
+                                compare_runtime_projection=args.almost_out_projection)
             conn.rollback()
         print(json.dumps(report,ensure_ascii=True,default=str,indent=2))
         if report.get("stage_result")=="not_clean":

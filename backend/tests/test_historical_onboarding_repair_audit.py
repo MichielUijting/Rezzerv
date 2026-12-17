@@ -245,5 +245,18 @@ def test_description_conflict_proof_reuses_exact_authorities_without_merging(mon
                and group["reasons"] == ["private_exact_identity_not_confirmed"]
                for group in groups)
     assert "ONE" not in str(groups) and "p1" not in str(groups)
+    detailed = summarize_historical_repair_evidence(
+        rows, articles, identity_proof_conn=object(), household_id="home",
+        include_review_details=True,
+    )
+    details = detailed["sku_description_conflict_review_details"]
+    assert len(details) == 5
+    pending = next(item for item in details if item["retailer_article_number"] == "pending")
+    assert pending["variants"] == [
+        {"receipt_label": "ONE", "stored_catalog_link": True},
+        {"receipt_label": "TWO", "stored_catalog_link": True},
+    ]
+    assert "p1" not in repr(details) and "home" not in repr(details)
+    assert "sku_description_conflict_review_details" not in result
     ordinary = summarize_historical_repair_evidence(rows, articles)
     assert "sku_description_conflict_identity_proof" not in ordinary

@@ -203,3 +203,55 @@ def test_structured_source_line_discount_comparison_does_not_change_pdf_contract
     assert _line_facts(left) == _line_facts(right)
     assert _line_facts(left, include_line_discount=True) != _line_facts(right, include_line_discount=True)
     assert _line_facts([line(discount_amount="unknown")], include_line_discount=True)[2]
+
+
+def test_financial_only_action_requires_same_verified_pdf_scope_without_relabeling_parser(tmp_path, monkeypatch):
+    import hashlib
+    import json
+    from app.maintenance import ah_pdf_comparison as audit_module
+
+    pdf = b"%PDF-1.4\nsynthetic\n%%EOF\n"
+    rows = []
+    for key in ("verified", "changed", "not-proven"):
+        path = tmp_path / (key + ".json")
+        raw = json.dumps({"provider": "ah", "receipt": {
+            "_ah_pdf_sha256": hashlib.sha256(pdf).hexdigest()}}).encode()
+        path.write_bytes(raw)
+        type(path)(str(path) + ".source-preview.pdf").write_bytes(
+            pdf if key != "changed" else pdf + b"changed")
+        rows.append({"id": key, "purchase_at": "2026-01-01",
+                     "parse_status": "review_needed", "total_amount": 2,
+                     "discount_total": None, "approved_at": None,
+                     "storage_path": str(path), "sha256_hash": hashlib.sha256(raw).hexdigest()})
+
+    class Result:
+        def __init__(self, value):
+            self.value = value
+        def mappings(self):
+            return self
+        def all(self):
+            return self.value
+
+    class Conn:
+        def execute(self, query, params):
+            assert str(query).strip().startswith("SELECT")
+            assert params["owner"] == "synthetic-house"
+            return Result(rows if "FROM receipt_tables rt" in str(query)
+                          else [line(line_role="product", inventory_eligible=True)])
+
+    monkeypatch.setattr(audit_module, "classify_current_ah_source",
+                        lambda _: ("review_needed", ["AH_PDF_FALLBACK_REVIEW_REQUIRED"]))
+    report = audit_module.audit(
+        Conn(), household_id="synthetic-house", roots=(tmp_path,),
+        parse_pdf=lambda _: parsed([line()]), review_only=True,
+        verified_financial_only_receipts={"verified", "changed", "out-of-scope"},
+    )
+    assert report["current_parser_statuses"] == {"review_needed": 3}
+    assert report["review_action_counts"] == {
+        "retained_review_requires_assessment": 2,
+        "verified_financial_only_no_physical_action": 1,
+    }
+    assert report["financial_only_proof_not_observed_in_pdf_scope"] == 2
+    assert report["pdf_comparison_counts"] == {"conditional_match": 2, "not_comparable": 1}
+    assert report["writes_receipts"] is False
+    assert report["writes_inventory"] is False

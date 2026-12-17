@@ -747,3 +747,45 @@ def test_ah_review_resolution_separates_current_financial_proof_from_old_warning
                                  "historical_warning_current_replay_reconciled": 1,
                                  "historical_warning_current_replay_unresolved": 1}
     assert not report["writes_receipts"] and not report["writes_inventory"]
+
+
+def test_compare_almost_out_projection_compares_negative_signals_and_keeps_scope_gaps():
+    from app.maintenance.clean_household_import_quality import compare_almost_out_projection
+    forecast = {"forecast_evaluation_date": "2026-12-17", "forecast_horizon_days": 30,
+                "forecast_threshold_quantity": "0", "forecast_threshold_basis": "implicit_zero",
+                "predicted_quantity_at_horizon": "-0.200", "low_stock_at_horizon": True,
+                "source_purchase_days": 3, "latest_source_purchase_date": "2026-12-01"}
+    def row(aid, **updates):
+        return {"household_article_id": aid, "conditional_expected_current_stock": "2",
+                "predictive_bijna_op_evidence": {**forecast, **updates}}
+    def actual(aid, **updates):
+        return {"household_article_id": aid, "current_quantity": 2, "min_stock": None,
+                "effective_prediction_days": 30, "data_state": "no_min_stock",
+                "prediction_available": True, "policy_mode": "advisory",
+                "prediction_basis": "confirmed_historical_replacement_and_untouched_opening_stock",
+                "predicted_quantity_at_horizon": -0.2001, "prediction_triggered": True,
+                "include_in_almost_out": True, "purchase_event_count": 3,
+                "last_purchase_at": "2026-12-01T00:00:00+00:00", **updates}
+    rows = [row("private-match"), row("private-negative", low_stock_at_horizon=False,
+                                     predicted_quantity_at_horizon="0.200"),
+            row("private-mismatch"), row("private-hidden"), row("private-group"),
+            row("private-other-horizon"), row("private-no-runtime")]
+    evaluations = [(actual("private-match"), False),
+                   (actual("private-negative", predicted_quantity_at_horizon=.2,
+                           prediction_triggered=False, include_in_almost_out=False), False),
+                   (actual("private-mismatch", prediction_triggered=False), False),
+                   (actual("representative", member_article_ids=["private-group"]), True),
+                   (actual("private-other-horizon", effective_prediction_days=31), False),
+                   (actual("private-no-runtime", prediction_available=False), False)]
+    result = compare_almost_out_projection(rows, evaluations,
+        [actual("private-match"), actual("private-mismatch")], evaluation_date="2026-12-17")
+    assert result["source_forecasts_examined"] == 7
+    assert result["outcome_counts"] == {
+        "conditional_projection_match": 2, "conditional_projection_mismatch": 1,
+        "different_evaluation_date_or_horizon": 1,
+        "group_projection_requires_separate_proof": 1,
+        "hidden_or_not_evaluated": 1, "runtime_forecast_missing": 1,
+    }
+    assert result["mismatch_reason_counts"] == {"forecast_trigger": 1}
+    assert "private" not in repr(result)
+    assert result["writes_database"] is False

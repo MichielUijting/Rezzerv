@@ -506,3 +506,35 @@ def test_current_cadence_requires_exact_booked_source_and_deduplicates_days():
                     dict(source_line_count=2), dict(quantity_raw=2), dict(import_sku="456"),
                     dict(external_line_ref="receipt-line:other")):
         assert _verified_current_cadence_day(event, [{**link, **changes}], sources) is None
+
+
+def test_first_current_receipt_ledger_requires_every_exact_source_and_no_other_movements():
+    from app.maintenance.pr732_independent_stock_audit import replay_current_receipt_only_stock
+    from decimal import Decimal
+    source = ("receipt:r", "receipt-line:l")
+    event = {"id": "e", "event_type": "purchase", "source": "store_import", "quantity": "2"}
+    args = dict(events=[event], verified_events={"e": {"source_key": source, "day": "2026-12-15", "quantity": 2}},
+                required_sources={source}, current_snapshot="2",
+                mode="consume_all_existing_before_purchase")
+    assert replay_current_receipt_only_stock(**args) == (
+        Decimal(2), "CONDITIONAL_MATCH_CURRENT_PURCHASE_LEDGER")
+    assert replay_current_receipt_only_stock(**dict(args, current_snapshot="1")) == (
+        Decimal(2), "CONDITIONAL_MISMATCH_CURRENT_PURCHASE_LEDGER")
+    for changes in (
+        {"required_sources": {source, ("receipt:r", "receipt-line:missing")}},
+        {"verified_events": {}}, {"events": [event, event]},
+        {"events": [dict(event, event_type="manual_adjustment")]},
+        {"events": [dict(event, quantity="-2")]},
+        {"events": [dict(event, quantity="3")]},
+        {"events": [event, dict(event, id="unknown")]},
+        {"mode": "direct_consumption"},
+    ):
+        assert replay_current_receipt_only_stock(**dict(args, **changes))[0] is None
+    other = ("receipt:r2", "receipt-line:l2")
+    twice = dict(args, events=[event, dict(event, id="e2")], required_sources={source, other},
+                 verified_events={**args["verified_events"],
+                                  "e2": {"source_key": other, "day": "2026-12-16", "quantity": 2}},
+                 current_snapshot="4")
+    assert replay_current_receipt_only_stock(**twice)[0] is None
+    assert replay_current_receipt_only_stock(**dict(twice, mode="none")) == (
+        Decimal(4), "CONDITIONAL_MATCH_CURRENT_PURCHASE_LEDGER")

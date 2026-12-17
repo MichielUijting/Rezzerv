@@ -265,6 +265,9 @@ def independent_baseline_replacement_forecast(
             "predicted_quantity_at_horizon": str(round(horizon_stock, 3)),
             "low_stock_at_horizon": horizon_scaled <= threshold * span,
             "source_purchase_days": len(days),
+            "forecast_horizon_days": horizon,
+            "forecast_evaluation_date": now.isoformat(),
+            "forecast_threshold_quantity": str(threshold),
             "forecast_threshold_basis": ("implicit_zero" if minimum_stock is None
                                          else "configured_minimum"),
             "latest_source_purchase_date": days[-1],
@@ -443,6 +446,42 @@ def _finite_physical_count(value):
     if not number.is_finite() or number != number.to_integral_value():
         return None
     return number
+
+
+def replay_current_receipt_only_stock(*, events, verified_events, required_sources,
+                                      current_snapshot, mode):
+    """Prove zero-origin stock from a complete, exact current receipt ledger.
+
+    Caller establishes absence of initial physical sources and opening baseline.
+    Only exact owned receipt purchase links are accepted here. No stored
+    old/new balances, inferred consumption, missing bookings or other events.
+    """
+    if not events or not required_sources or mode not in _MODES:
+        return None, "NOT_PROVEN_BASELINE_EVENT"
+    ids = [str(event.get("id") or "") for event in events]
+    if not all(ids) or len(set(ids)) != len(ids):
+        return None, "NOT_PROVEN_BASELINE_EVENT"
+    if any(identifier not in verified_events for identifier in ids):
+        return None, "NOT_PROVEN_BASELINE_EVENT"
+    claims = [verified_events[identifier] for identifier in ids]
+    keys = [claim["source_key"] for claim in claims]
+    if len(set(keys)) != len(keys) or set(keys) != set(required_sources):
+        return None, "NOT_PROVEN_BASELINE_EVENT"
+    # Replacement/consumption across multiple purchase days would require
+    # independently proven deduction movements. Do not invent those.
+    if mode != "none" and len({claim["day"] for claim in claims}) != 1:
+        return None, "NOT_PROVEN_BASELINE_EVENT"
+    quantities = [_finite_physical_count(event.get("quantity")) for event in events]
+    if any(qty is None or qty <= 0 or qty != _finite_physical_count(claim.get("quantity"))
+           or event.get("event_type") != "purchase" or event.get("source") != "store_import"
+           for event, qty, claim in zip(events, quantities, claims)):
+        return None, "NOT_PROVEN_BASELINE_EVENT"
+    expected = sum(quantities, Decimal(0))
+    snapshot = _finite_physical_count(current_snapshot)
+    if snapshot is None or snapshot < 0:
+        return None, "NOT_PROVEN_INVALID_STOCK_SNAPSHOT"
+    verdict = "MATCH" if expected == snapshot else "MISMATCH"
+    return expected, f"CONDITIONAL_{verdict}_CURRENT_PURCHASE_LEDGER"
 
 
 def baseline_event_review_reasons(*, stored, consistent, events, stock_rows, days,
@@ -895,6 +934,7 @@ def audit(conn, *, source_roots=(Path("/app/data"),), household_id=None):
     # Current purchases contribute to cadence, never to the opening-stock
     # quantity. Verify exact owned import/event/receipt links independently.
     current_events = []
+    verified_current_purchases = {}
     for event in event_rows:
         if event["event_type"] not in {"purchase", "auto_repurchase"}:
             continue
@@ -944,9 +984,18 @@ def audit(conn, *, source_roots=(Path("/app/data"),), household_id=None):
                 cadence_uncertainties[aid].add("current_purchase_source_unverified")
             else:
                 cadence_days[aid].add(day)
+                link = import_links[str(event["id"])][0]
+                verified_current_purchases[str(event["id"])] = {
+                    "source_key": (link["batch_reference"], link["external_line_ref"]),
+                    "day": day,
+                    "quantity": current_cadence_sources[
+                        (link["batch_reference"], link["external_line_ref"])
+                    ]["quantity"],
+                }
                 if aid in unresolved_synonym_articles:
                     cadence_uncertainties[aid].add("confirmed_synonym_component_unverified")
 
+    own_cadence_days = {aid: set(days) for aid, days in cadence_days.items()}
     # Independent calendar union: each confirmed, unambiguous product group
     # shares a purchase day, including purchases of its other members.
     # Propagate any failed source proof to every member, not only its origin.
@@ -985,6 +1034,19 @@ def audit(conn, *, source_roots=(Path("/app/data"),), household_id=None):
         if row["physical_stock_eligible"]
         and (not row["purchase_date"] or row["purchase_date"] >= history_start)
     }
+    initial_or_undated_physical_articles = set()
+    required_current_sources = defaultdict(set)
+    for line in outcomes:
+        if not line["physical_stock_eligible"]:
+            continue
+        aid = line["household_article_id"]
+        day = line["purchase_date"]
+        if not day or history_start <= day < str(cutoff)[:10]:
+            initial_or_undated_physical_articles.add(aid)
+        elif day >= str(cutoff)[:10]:
+            required_current_sources[aid].add((
+                "receipt:" + line["receipt_id"], "receipt-line:" + line["line_id"],
+            ))
     comparisons = []
     for aid in sorted(set(purchases) | set(baseline_by_article) | set(current_by_article)
                       | set(events_by_article) | set(cadence_by_article) | set(cadence_days)
@@ -1036,15 +1098,36 @@ def audit(conn, *, source_roots=(Path("/app/data"),), household_id=None):
             current_snapshot=active_stock,
             events=evidence_events,
             no_opening_stock_expected=(
-                bool(days) and all(day < history_start for day in days)
+                bool(own_cadence_days.get(aid))
+                and all(day < history_start for day in own_cadence_days[aid])
                 and article is not None and mode in _MODES
                 and str(article.get("status") or "active").lower() == "active"
-                and not purchases.get(aid) and aid not in group_expected
-                and aid not in synonym_articles and aid not in unresolved_synonym_articles
+                and not purchases.get(aid)
+                and (aid not in synonym_groups or group_expected.get(aid) == 0)
+                and aid not in unresolved_synonym_articles
                 and not cadence_uncertainties.get(aid)
                 and aid not in non_older_source_articles and not stock_rows
             ),
         )
+        # A first regular purchase may legitimately have no historical opening
+        # row. Require the exact full current source set, no earlier physical
+        # source, and no interacting current movement in a confirmed group.
+        if (stock_verdict == "NOT_PROVEN_BASELINE_EVENT" and stored is None
+                and expected == 0 and not has_overrides and article
+                and str(article.get("status") or "active").lower() == "active"
+                and aid not in initial_or_undated_physical_articles
+                and aid not in uncertainties and not cadence_uncertainties.get(aid)
+                and aid not in unresolved_synonym_articles
+                and not any(required_current_sources.get(member)
+                            or any(str(event.get("id") or "") in verified_current_purchases
+                                   or event.get("event_type") != "baseline"
+                                   for event in events_by_article.get(member, ()))
+                            for member in synonym_groups.get(aid, ()) if member != aid)):
+            independently_expected_stock, stock_verdict = replay_current_receipt_only_stock(
+                events=evidence_events, verified_events=verified_current_purchases,
+                required_sources=required_current_sources.get(aid, ()),
+                current_snapshot=active_stock, mode=mode,
+            )
         minimum_evidence = independent_minimum_stock_evidence(
             source_stock=independently_expected_stock,
             stored_stock=active_stock,
@@ -1164,8 +1247,18 @@ def audit(conn, *, source_roots=(Path("/app/data"),), household_id=None):
         "conditional_current_stock_matches": sum(x["current_stock_reconciliation"] == "CONDITIONAL_MATCH_BASELINE_ONLY" for x in comparisons),
         "conditional_no_opening_stock_matches": sum(x["current_stock_reconciliation"] == "CONDITIONAL_MATCH_NO_OPENING_STOCK" for x in comparisons),
         "conditional_current_stock_mismatches": sum(x["current_stock_reconciliation"] == "CONDITIONAL_MISMATCH_BASELINE_ONLY" for x in comparisons),
-        "conditional_event_ledger_matches": sum(x["current_stock_reconciliation"] == "CONDITIONAL_MATCH_EVENT_LEDGER" for x in comparisons),
-        "conditional_event_ledger_mismatches": sum(x["current_stock_reconciliation"].startswith("CONDITIONAL_MISMATCH_EVENT_LEDGER") for x in comparisons),
+        "conditional_event_ledger_matches": sum(x["current_stock_reconciliation"] in {
+            "CONDITIONAL_MATCH_EVENT_LEDGER", "CONDITIONAL_MATCH_CURRENT_PURCHASE_LEDGER"
+        } for x in comparisons),
+        "conditional_event_ledger_mismatches": sum(
+            x["current_stock_reconciliation"].startswith("CONDITIONAL_MISMATCH_EVENT_LEDGER")
+            or x["current_stock_reconciliation"] == "CONDITIONAL_MISMATCH_CURRENT_PURCHASE_LEDGER"
+            for x in comparisons
+        ),
+        "conditional_current_purchase_ledger_matches": sum(
+            x["current_stock_reconciliation"] == "CONDITIONAL_MATCH_CURRENT_PURCHASE_LEDGER"
+            for x in comparisons
+        ),
         "conditional_minimum_threshold_matches": sum(x["minimum_threshold_evidence"]["comparison"] == "CONDITIONAL_MINIMUM_THRESHOLD_MATCH" for x in comparisons),
         "conditional_minimum_threshold_mismatches": sum(x["minimum_threshold_evidence"]["comparison"] == "CONDITIONAL_MINIMUM_THRESHOLD_MISMATCH" for x in comparisons),
         "current_stock_not_independently_proven": sum(x["current_stock_reconciliation"].startswith("NOT_PROVEN") for x in comparisons),
@@ -1181,6 +1274,7 @@ def audit(conn, *, source_roots=(Path("/app/data"),), household_id=None):
             "Source-file mismatches, missing files, weighted units, synonyms, explicit overrides and historical cutoffs require further cross-check.",
             "Current stock uses independent source-derived baseline, followed by only proven signed purchases, consumptions, manual adjustments and transfers. Unknown events fail closed; stored old/new event balances are NOT reused as expected values.",
             "Older verified calendar-only articles without in-window or current physical sources, baseline, events or stock rows may conditionally match zero without an opening-stock booking.",
+            "First regular purchases can conditionally prove current stock without an opening row only with complete exact current purchase links, no initial physical source, no interacting group movements and no unexplained deduction.",
             "A stored source-to-household match is not independent identity proof. A conditional event ledger match is not full practice acceptance.",
             "The individual minimum-stock threshold is independently compared when safe. Product-type synonyms and predictive Bijna op remain explicitly unverified without separate source proof.",
             "No inventory, receipt, article, setting or product was modified.",

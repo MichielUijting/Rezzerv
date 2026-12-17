@@ -158,7 +158,8 @@ def classify_current_ah_source(raw):
     return status, reasons or (["UNEXPLAINED_REVIEW"] if status == "review_needed" else [])
 
 
-def audit(conn, *, household_id, roots, parse_pdf, review_only=False):
+def audit(conn, *, household_id, roots, parse_pdf, review_only=False,
+          verified_financial_only_receipts=None):
     if not household_id or household_id == "0":
         raise ValueError("regular household required")
     rows = conn.execute(text("""
@@ -175,6 +176,11 @@ def audit(conn, *, household_id, roots, parse_pdf, review_only=False):
     """), {"owner": household_id, "limit": MAX_RECEIPTS + 1, "review_only": review_only}).mappings().all()
     if len(rows) > MAX_RECEIPTS:
         raise ValueError("receipt_limit_reached")
+    verified_financial_only_receipts = frozenset(verified_financial_only_receipts or ())
+    if verified_financial_only_receipts and not review_only:
+        raise ValueError("financial-only action evidence requires review scope")
+    review_actions = Counter()
+    verified_observed = set()
     counts = Counter()
     exceptions = []
     replay_statuses = Counter()
@@ -241,6 +247,16 @@ def audit(conn, *, household_id, roots, parse_pdf, review_only=False):
             replay_reasons.update(set(reasons) or ({"SOURCE_UNVERIFIED"} if replay_status == "source_unverified" else set()))
             transitions[str(row.get("parse_status") or "unknown") + " -> " + replay_status] += 1
             pdf_reasons.update(set(result.get("reasons", [])))
+            if (str(row["id"]) in verified_financial_only_receipts
+                    and pdf_state == "verified_sha256"):
+                # The caller has already checked exact persisted financial
+                # facts, source identity and absence of downstream bookings
+                # in this same read-only snapshot. Preserve the raw parser/PDF
+                # result; this is action evidence, not receipt approval.
+                review_actions["verified_financial_only_no_physical_action"] += 1
+                verified_observed.add(str(row["id"]))
+            else:
+                review_actions["retained_review_requires_assessment"] += 1
             # Aggregate-only PO report; do not export product names, receipt IDs,
             # exact dates, amounts, PDF text, or private source payloads.
             continue
@@ -252,9 +268,14 @@ def audit(conn, *, household_id, roots, parse_pdf, review_only=False):
                 "current_parser_reasons": dict(replay_reasons), "status_transitions": dict(transitions),
                 "pdf_comparison_counts": dict(counts), "pdf_comparison_reasons": dict(pdf_reasons),
                 "pdf_integrity_counts": dict(pdf_integrity_counts),
+                "review_action_counts": dict(sorted(review_actions.items())),
+                "financial_only_proof_not_observed_in_pdf_scope": len(
+                    verified_financial_only_receipts - verified_observed
+                ),
                 "writes_inventory": False, "writes_receipts": False,
                 "limitations": ["Reason counts may overlap; parser approval is not authorization to reprocess.",
                                 "PDF comparison describes stored facts, not a fully verified source.",
+                                "Verified payment-only action evidence never changes the retained canonical parser or functional receipt status.",
                                 "No network requests to AH; missing documents remain missing."]}
     return {"status": "read_only", "receipt_count": len(rows), "counts": dict(counts),
             "pdf_integrity_counts": dict(pdf_integrity_counts),
