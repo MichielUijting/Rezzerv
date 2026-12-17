@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from contextlib import contextmanager
 from datetime import date
 import hashlib
 import json
@@ -864,6 +865,31 @@ def independent_stock_evidence(conn, *, household_id, roots, compare_runtime_pro
         **projection_evidence,
     }
 
+
+
+@contextmanager
+def quality_read_connection(engine):
+    """Acquire a PostgreSQL snapshot with driver-level transaction options.
+
+    SET TRANSACTION after autobegin is not safe with a pooled runtime
+    connection. Apply SQLAlchemy's psycopg isolation and read-only options
+    before checkout; do not mutate the shared engine or attempt to repair a
+    transaction already in progress. Verify the actual database state before
+    any domain read, and roll back even when evaluation fails.
+    """
+    if engine.dialect.name != "postgresql":
+        raise ValueError("PostgreSQL required for quality snapshot")
+    read_engine = engine.execution_options(
+        isolation_level="REPEATABLE READ", postgresql_readonly=True,
+    )
+    with read_engine.connect() as conn:
+        try:
+            if (conn.exec_driver_sql("SHOW transaction_read_only").scalar_one() != "on"
+                    or conn.exec_driver_sql("SHOW transaction_isolation").scalar_one() != "repeatable read"):
+                raise ValueError("Read-only repeatable-read transaction required")
+            yield conn
+        finally:
+            conn.rollback()
 
 
 def read_live_almost_out_projection(conn, *, household_id, roots, projection_builder):

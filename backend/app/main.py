@@ -12599,9 +12599,10 @@ def list_receipts(householdId: str = Query(...), authorization: Optional[str] = 
 
 @app.get("/api/receipts/{receipt_table_id}")
 def get_receipt_detail(receipt_table_id: str, authorization: Optional[str] = Header(None)):
+    from app.maintenance.clean_household_import_quality import quality_read_connection
+
     financial_only_action = None
-    with engine.begin() as conn:
-        conn.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+    with quality_read_connection(engine) as conn:
         context = require_entity_household_access(conn, "receipt_tables", receipt_table_id, authorization, admin_only=False)
         header = conn.execute(
             text(
@@ -14273,21 +14274,19 @@ def get_household_almost_out_quality_projection(household_id: str, authorization
     # arbitrary household from the audit or bypass the ordinary session.
     context = require_household_admin_context(authorization, str(household_id or "").strip())
     owner = str(context["active_household_id"])
-    from app.maintenance.clean_household_import_quality import read_live_almost_out_projection
+    from app.maintenance.clean_household_import_quality import (
+        quality_read_connection, read_live_almost_out_projection,
+    )
     roots = (Path("/app/data"), Path(os.getenv("RETAILER_RECEIPT_STORAGE_ROOT", "/app/data/retailer-receipts/raw")))
-    with engine.connect() as conn:
-        conn.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        conn.exec_driver_sql("SET LOCAL statement_timeout = '60s'")
-        try:
-            result = read_live_almost_out_projection(
+    try:
+        with quality_read_connection(engine) as conn:
+            conn.exec_driver_sql("SET LOCAL statement_timeout = '60s'")
+            return read_live_almost_out_projection(
                 conn, household_id=owner, roots=roots,
                 projection_builder=build_almost_out_items,
             )
-        except ValueError as exc:
-            raise HTTPException(status_code=409, detail="Kwaliteitsmeting niet aantoonbaar beschikbaar.") from exc
-        finally:
-            conn.rollback()
-    return result
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail="Kwaliteitsmeting niet aantoonbaar beschikbaar.") from exc
 
 
 @app.get("/api/household-articles/{household_article_id}/automation-override")

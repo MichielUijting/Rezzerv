@@ -877,5 +877,83 @@ def test_runtime_projection_diagnostic_never_imports_application_and_route_is_ad
                  and node.name == "get_household_almost_out_quality_projection")
     source = ast.unparse(route)
     assert source.index("require_household_admin_context(authorization") < source.index("read_live_almost_out_projection(")
-    assert source.index("REPEATABLE READ READ ONLY") < source.index("read_live_almost_out_projection(")
-    assert "projection_builder=build_almost_out_items" in source and "conn.rollback()" in source
+    assert source.index("with quality_read_connection(engine)") < source.index("read_live_almost_out_projection(")
+    assert "projection_builder=build_almost_out_items" in source
+    detail = next(node for node in app.body if isinstance(node, ast.FunctionDef)
+                  and node.name == "get_receipt_detail")
+    detail_source = ast.unparse(detail)
+    assert detail_source.index("with quality_read_connection(engine)") < detail_source.index("require_entity_household_access(")
+    assert detail_source.index("require_entity_household_access(") < detail_source.index("read_verified_ah_financial_action(")
+    assert "SET TRANSACTION" not in source and "SET TRANSACTION" not in detail_source
+
+
+def test_quality_read_connection_checks_driver_options_before_checkout_and_rolls_back():
+    from types import SimpleNamespace
+    from contextlib import contextmanager
+    from app.maintenance.clean_household_import_quality import quality_read_connection
+    events = []
+    class Result:
+        def __init__(self, value): self.value = value
+        def scalar_one(self): return self.value
+    class Conn:
+        def exec_driver_sql(self, sql):
+            events.append(sql)
+            return Result({"SHOW transaction_read_only": "on",
+                           "SHOW transaction_isolation": "repeatable read"}[sql])
+        def rollback(self): events.append("rollback")
+    class Engine:
+        dialect = SimpleNamespace(name="postgresql")
+        def execution_options(self, **kw):
+            assert kw == {"isolation_level": "REPEATABLE READ", "postgresql_readonly": True}
+            events.append("options")
+            return self
+        @contextmanager
+        def connect(self):
+            events.append("checkout")
+            try:
+                yield Conn()
+            finally:
+                events.append("close")
+    with pytest.raises(RuntimeError, match="test failure"):
+        with quality_read_connection(Engine()):
+            events.append("domain read")
+            raise RuntimeError("test failure")
+    assert events == ["options", "checkout", "SHOW transaction_read_only",
+                      "SHOW transaction_isolation", "domain read", "rollback", "close"]
+
+
+def test_quality_read_connection_real_postgresql_pool_and_reset():
+    """Run on the actual DML-only PR732 PostgreSQL CI role, no test-data writes."""
+    import os
+    from sqlalchemy import create_engine
+    from sqlalchemy.engine import make_url
+    from app.maintenance.clean_household_import_quality import quality_read_connection
+
+    url = os.environ.get("DATABASE_URL", "").strip()
+    if not url or make_url(url).get_backend_name() != "postgresql":
+        pytest.skip("PostgreSQL test database not configured")
+    parsed = make_url(url)
+    if parsed.drivername == "postgresql":
+        parsed = parsed.set(drivername="postgresql+psycopg")
+    pool = create_engine(parsed, pool_size=1, max_overflow=0, pool_pre_ping=True)
+    def state(conn):
+        return (conn.exec_driver_sql("SHOW transaction_read_only").scalar_one(),
+                conn.exec_driver_sql("SHOW transaction_isolation").scalar_one())
+    try:
+        # Exercise a reused connection, including a previous executed query.
+        with pool.begin() as conn:
+            original = state(conn)
+            assert conn.exec_driver_sql("SELECT 1").scalar_one() == 1
+        for _ in range(2):
+            with quality_read_connection(pool) as conn:
+                assert state(conn) == ("on", "repeatable read")
+                assert conn.exec_driver_sql("SELECT 1").scalar_one() == 1
+            with pool.begin() as conn:
+                assert state(conn) == original
+        with pytest.raises(RuntimeError, match="synthetic failure"):
+            with quality_read_connection(pool):
+                raise RuntimeError("synthetic failure")
+        with pool.begin() as conn:
+            assert state(conn) == original
+    finally:
+        pool.dispose()
