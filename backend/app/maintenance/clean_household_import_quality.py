@@ -47,7 +47,8 @@ _RECEIPTS_BASE = """
 SELECT rr.id AS raw_id, rr.sha256_hash, rr.storage_path,
        rs.source_path AS provider, rt.id AS receipt_id, rt.parse_status,
        rt.total_amount, rt.discount_total, rt.purchase_at, rt.purchase_at_source,
-       rt.line_count, rt.workflow_state, rt.retailer_import_quality_json
+       rt.line_count, rt.workflow_state, rt.approved_at, rt.reviewed_at,
+       rt.retailer_import_quality_json
 FROM raw_receipts rr
 LEFT JOIN receipt_sources rs ON rs.id=rr.source_id AND rs.household_id=rr.household_id
 LEFT JOIN receipt_tables rt ON rt.raw_receipt_id=rr.id AND rt.household_id=rr.household_id
@@ -102,6 +103,24 @@ def stock_component_fingerprints(stock):
     return {
         table: {"row_count": len(row_digests), "sha256": digest(row_digests)}
         for table, row_digests in stock.items()
+    }
+
+
+def household_article_field_fingerprints(rows):
+    """Locate future same-count changes without exporting article values.
+
+    Bind every field value to its row identity: swapping values across rows
+    must change the fingerprint. No change cause or repair authority is inferred.
+    """
+    if not rows:
+        return {"row_count": 0, "fields": {}}
+    fields = sorted(rows[0].keys())
+    return {
+        "row_count": len(rows),
+        "fields": {
+            field: digest(sorted(digest([str(row["id"]), row[field]]) for row in rows))
+            for field in fields
+        },
     }
 
 
@@ -1444,6 +1463,87 @@ def summarize_ah_review_resolution(observations):
                             "Financial-only proof is not authorization to approve or create purchase or loyalty transactions."]}
 
 
+_UNLINKED_SCOPE_FIELDS = (
+    "purchase_scope", "workflow", "parser", "explicit_approval",
+    "explicit_review", "source_comparison", "link", "inventory_event",
+)
+
+
+def unlinked_stored_product_scope(row, receipt_lines, source, purchase_scope):
+    """Explain scope of the existing provider counter, not historical eligibility.
+
+    Count the same stored, non-deleted, inventory-eligible product lines.
+    An unapproved current receipt is not evidence of a failed historical write.
+    An absent or foreign-reference anchor is never silently treated as a match.
+    """
+    counts = Counter()
+    for line in receipt_lines:
+        if (line["is_deleted"] or line["line_role"] != "product"
+                or not line["inventory_eligible"] or line["own_article_id"]):
+            continue
+        counts[(
+            purchase_scope if purchase_scope in {"historical", "current", "legacy", "review_required"} else "unverified",
+            row["workflow_state"] if row["workflow_state"] in {"active", "archived"} else "other",
+            row["parse_status"] if row["parse_status"] in {"approved", "parsed", "review_needed", "failed"} else "other",
+            row["approved_at"] is not None, row["reviewed_at"] is not None,
+            source.get("status") if source.get("status") in {"conditional_match", "review_difference"} else "not_proven",
+            "unresolved_reference" if line["matched_article_id"] else "no_reference",
+            bool(line["event_count"]),
+        )] += 1
+    return counts
+
+
+def summarize_unlinked_stored_products(scopes, provider_counts):
+    """Fail closed if the breakdown no longer covers the original counter."""
+    report = {}
+    for provider, counts in scopes.items():
+        total = sum(counts.values())
+        if total != provider_counts[provider].get("unlinked_physical_lines", 0):
+            raise ValueError("unlinked stored product scope count mismatch")
+        report[provider] = {
+            "total": total,
+            "groups": [{**dict(zip(_UNLINKED_SCOPE_FIELDS, key)), "count": count}
+                       for key, count in sorted(counts.items())],
+        }
+    return {"providers": report, "writes_database": False,
+            "limitations": ["Stored product scope, not the independent historical source population.",
+                            "Source comparison is conditional; no approval, inventory or writer execution inferred."]}
+
+
+def summarize_current_financial_evidence(observations):
+    """Keep retained original warnings separate from current conditional evidence."""
+    counts = {provider: Counter() for provider in PROVIDERS}
+    for entry in observations:
+        provider = entry.get("provider")
+        if provider not in counts:
+            continue
+        source = entry.get("financial_source_reconciliation") or {}
+        current = source.get("current_parser_quality") or {}
+        original = entry.get("original_import_quality") or {}
+        stored = entry.get("stored_parser_status")
+        if stored == "review_needed":
+            if provider == "ah" and verified_financial_action(source) is not None:
+                outcome = "verified_financial_only_review_retained"
+            elif source.get("status") == "conditional_match" and current.get("parser_status") == "approved":
+                outcome = "stored_review_current_replay_approved_requires_assessment"
+            else:
+                outcome = "stored_review_requires_assessment"
+        elif (stored in {"parsed", "approved"} and source.get("status") == "conditional_match"
+              and current.get("parser_status") == "approved"
+              and current.get("financial_check") == ("canonical_ah_reconciled" if provider == "ah"
+                                                     else "conditional_arithmetic_match")):
+            outcome = ("original_warning_current_replay_reconciled"
+                       if original.get("financial_check") == "not_proven"
+                       else "current_replay_reconciled")
+        else:
+            outcome = "current_financial_evidence_unproven"
+        counts[provider][outcome] += 1
+    return {"providers": {provider: dict(sorted(values.items())) for provider, values in counts.items()},
+            "writes_database": False,
+            "limitations": ["Current replay is conditional evidence; original import quality remains unchanged.",
+                            "No parser status or receipt approval is authorized by this summary."]}
+
+
 def identity_workqueue_route_evidence(details, overview_rows):
     """Observe actual ED2 rows for only the already reported local tuples.
 
@@ -1541,6 +1641,7 @@ def snapshot(conn, *, household_id, stage, roots, previous=None,
     # even when source replay or its original quality cannot be read.
     review_quality = {p: {"statuses": Counter(), "issues": Counter()} for p in PROVIDERS}
     verified_financial_only_review_receipts = set()
+    unlinked_scopes = {provider: Counter() for provider in provider_counts}
     from app.services.receipt_historical_import_policy import classify_purchase_date, read_household_cutover
     financial_cutover = read_household_cutover(conn, owner)
     for row in rows:
@@ -1686,6 +1787,13 @@ def snapshot(conn, *, household_id, stage, roots, previous=None,
                 bucket["original_quality_recorded"] += 1
                 bucket["financial_"+original_quality["financial_check"]] += 1
                 issues.extend(original_quality["issues"])
+        if existing_household and bucket.get("unlinked_physical_lines", 0):
+            unlinked_scopes[provider].update(unlinked_stored_product_scope(
+                row, receipt_lines, source_comparison, classify_purchase_date(
+                    row["purchase_at"], purchase_at_source=row["purchase_at_source"],
+                    first_current_purchase_date=financial_cutover,
+                ),
+            ))
         if issues:
             bucket["receipts_with_observations"] += 1
         fingerprint = digest([str(row["raw_id"]),rid,str(row["sha256_hash"]),
@@ -1753,10 +1861,13 @@ def snapshot(conn, *, household_id, stage, roots, previous=None,
     for table in ("inventory","inventory_events","household_articles",
                   "household_historical_auto_stock_baselines","household_historical_purchase_cadences",
                   "loyalty_stamp_transactions"):
-        stock[table] = sorted(digest(dict(row)) for row in _rows(
-            conn,f"SELECT * FROM {table} WHERE household_id=:owner LIMIT :limit",owner,limit=MAX_LINES+1))
-        if len(stock[table])>MAX_LINES:
+        stock_rows = _rows(
+            conn,f"SELECT * FROM {table} WHERE household_id=:owner LIMIT :limit",owner,limit=MAX_LINES+1)
+        if len(stock_rows)>MAX_LINES:
             raise ValueError("stock evidence limit")
+        stock[table] = sorted(digest(dict(row)) for row in stock_rows)
+        if existing_household and table == "household_articles":
+            article_field_fingerprints = household_article_field_fingerprints(stock_rows)
     onboarding_evidence = ({
         "members": members, "accepted_invitation_pairs": accepted,
         "stage_requirements_observed": False,
@@ -1791,6 +1902,9 @@ def snapshot(conn, *, household_id, stage, roots, previous=None,
     )
     if existing_household:
         report["stock_component_fingerprints"] = stock_component_fingerprints(stock)
+        report["household_article_field_fingerprints"] = article_field_fingerprints
+        report["unlinked_stored_product_scope"] = summarize_unlinked_stored_products(unlinked_scopes, provider_counts)
+        report["current_financial_evidence"] = summarize_current_financial_evidence(observations)
         from app.services.household_consumable_review import read_consumable_quality_evidence
         report["consumable_classification_evidence"] = read_consumable_quality_evidence(
             conn, household_id=owner,

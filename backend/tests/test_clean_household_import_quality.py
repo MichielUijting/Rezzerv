@@ -1229,3 +1229,92 @@ def test_financial_disposition_http_route_uses_canonical_write_authority():
     assert "context['active_household_id']" in source and "context.get('user_id')" in source
     assert "_approve_receipt_table_in_transaction" not in source
     assert "financial-disposition" in source
+
+
+def test_household_article_field_fingerprints_are_order_independent_and_row_bound():
+    from app.maintenance.clean_household_import_quality import household_article_field_fingerprints
+
+    rows = [{"id": "private-a", "name": "private-name-a", "quantity": 1},
+            {"id": "private-b", "name": "private-name-b", "quantity": 2}]
+    before = household_article_field_fingerprints(rows)
+    assert before == household_article_field_fingerprints(list(reversed(rows)))
+    changed = deepcopy(rows)
+    changed[0]["quantity"], changed[1]["quantity"] = changed[1]["quantity"], changed[0]["quantity"]
+    after = household_article_field_fingerprints(changed)
+    assert before["row_count"] == after["row_count"] == 2
+    assert before["fields"]["quantity"] != after["fields"]["quantity"]
+    assert before["fields"]["name"] == after["fields"]["name"]
+    assert before["fields"]["id"] == after["fields"]["id"]
+    assert "private" not in repr(before)
+    assert household_article_field_fingerprints([]) == {"row_count": 0, "fields": {}}
+
+
+def test_unlinked_stored_product_scope_keeps_workflow_and_ownership_distinct():
+    from app.maintenance.clean_household_import_quality import (
+        unlinked_stored_product_scope, summarize_unlinked_stored_products,
+    )
+
+    row = {"workflow_state": "active", "parse_status": "approved",
+           "approved_at": None, "reviewed_at": None}
+    line = {"is_deleted": False, "line_role": "product", "inventory_eligible": True,
+            "own_article_id": None, "matched_article_id": None, "event_count": 0}
+    source = {"status": "conditional_match"}
+    counts = unlinked_stored_product_scope(row, [
+        line, dict(line, own_article_id="private-own"), dict(line, is_deleted=True),
+        dict(line, line_role="financial"), dict(line, inventory_eligible=False),
+        dict(line, matched_article_id="private-foreign", event_count=1),
+    ], source, "current")
+    counts.update(unlinked_stored_product_scope(dict(row, approved_at="private-date"),
+        [line], {"status": "not_proven"}, "historical"))
+    summary = summarize_unlinked_stored_products(
+        {"ah": counts}, {"ah": {"unlinked_physical_lines": 3}},
+    )
+    groups = summary["providers"]["ah"]["groups"]
+    assert sum(group["count"] for group in groups) == 3
+    assert any(g["purchase_scope"] == "current" and not g["explicit_approval"]
+               and g["link"] == "no_reference" and not g["inventory_event"] for g in groups)
+    assert any(g["link"] == "unresolved_reference" and g["inventory_event"] for g in groups)
+    assert any(g["purchase_scope"] == "historical" and g["explicit_approval"]
+               and g["source_comparison"] == "not_proven" for g in groups)
+    assert "private" not in repr(summary)
+    assert summary["writes_database"] is False
+    with pytest.raises(ValueError, match="scope count mismatch"):
+        summarize_unlinked_stored_products({"ah": counts}, {"ah": {"unlinked_physical_lines": 4}})
+    empty = {}
+    assert summarize_unlinked_stored_products({"lidl": {}}, {"lidl": empty})["providers"]["lidl"]["total"] == 0
+    assert not empty
+
+
+def test_current_financial_evidence_keeps_original_warning_and_current_review_separate():
+    from app.maintenance.clean_household_import_quality import summarize_current_financial_evidence
+
+    approved = {"provider": "jumbo", "stored_parser_status": "approved",
+                "original_import_quality": {"financial_check": "not_proven"},
+                "financial_source_reconciliation": {"status": "conditional_match",
+                    "current_parser_quality": {"parser_status": "approved",
+                                               "financial_check": "conditional_arithmetic_match"}}}
+    retained = dict(approved, stored_parser_status="review_needed")
+    unknown = dict(retained, financial_source_reconciliation={"status": "not_proven"})
+    settlement = {"kind": "exclusive_ah_stamp_redemption", "review_status_retained": True,
+                  "original_payment_block_verified": True, "downstream_transactions_absent": True,
+                  "redeemed_amount": "10", "refund_amount": "10", "purchase_total": "0"}
+    ah = dict(retained, provider="ah", financial_source_reconciliation={
+        "status": "conditional_match", "financial_only_settlement": settlement})
+    lidl = dict(approved, provider="lidl",
+                original_import_quality={"financial_check": "conditional_arithmetic_match"})
+    unproven = dict(approved, financial_source_reconciliation={"status": "not_proven"})
+    report = summarize_current_financial_evidence([approved, retained, unknown, ah, lidl, unproven])
+    assert report["providers"] == {
+        "ah": {"verified_financial_only_review_retained": 1},
+        "jumbo": {"original_warning_current_replay_reconciled": 1,
+                  "stored_review_current_replay_approved_requires_assessment": 1,
+                  "stored_review_requires_assessment": 1,
+                  "current_financial_evidence_unproven": 1},
+        "lidl": {"current_replay_reconciled": 1},
+    }
+    assert report["writes_database"] is False
+    assert approved["original_import_quality"]["financial_check"] == "not_proven"
+    incomplete = dict(ah, financial_source_reconciliation={"status": "conditional_match",
+        "financial_only_settlement": dict(settlement, refund_amount="9")})
+    assert summarize_current_financial_evidence([incomplete])["providers"]["ah"] == {
+        "stored_review_requires_assessment": 1}

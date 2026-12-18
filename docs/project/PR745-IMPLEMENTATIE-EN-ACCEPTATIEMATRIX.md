@@ -810,3 +810,52 @@ proef controleren herbeoordeling, onveranderde AH/Lidl en andere
 huishoudens, onbekende credits, gewijzigde bron, expliciete gates,
 rollback en herhaalbaarheid. De lokale echte herbeoordeling en
 verificatie van de drie bonnen zijn nog vereist; geen merge/deployment.
+
+### Integrale eindbeoordeling — praktijkbewijs 18 december 2026
+
+TEST_LEVEL_PROVISIONAL: L blijft gelden. Draft; geen finale F7, Ready of
+merge. De onderstaande observaties betreffen de bestaande huishoudproef
+met beheerder en geaccepteerde genodigde, momentopname A op 1.12.553
+(5e79f8c9) en de geslaagde begrensde Jumbo-statusreparatie op 1.12.555
+(a7d610d9). Geen privésleutels, labels, bronbestanden of huishoud-ID's
+worden in Git gepubliceerd. De statusreparatie was geen herimport.
+
+| Scope / eerder restpunt | Actueel praktijkbewijs | Oordeel en resterende acceptatie |
+|---|---|---|
+| O1–O3, O7–O9 / 30A | Twee actieve leden met geaccepteerde uitnodiging, afzonderlijke persoonlijke winkelruns. Beheerder AH 6, Jumbo 1, Lidl 33; genodigde AH 431, Jumbo 11, Lidl 47. 92/92 Jumbo/Lidl-queue-items afgerond; persoonlijke AH-uitkomsten afgerond. | Ontvangst en hervatting waargenomen. De genodigde voltooide Jumbo via Instellingen; finale selectie was AH/Lidl. Volledig automatische drie-winkelroute, identiteit van externe accounts, onderbrekingsproef en exacte M0–M4-acceptatie dus niet volledig bewezen. |
+| O4–O6 | Reeds uitgevoerde gerichte optimalisaties en bestaande voortgangscontracten; geen nieuwe betrouwbare doorlooptijdmeting in deze rapporten. | Geen nieuwe prestatieclaim, geen speculatieve timer-/workerwijzigingen. Praktijkbeoordeling mobiele voortgang, sticky navigatie en timings blijft afzonderlijk. |
+| B1–B6 / 18A, 29A | 529 opgeslagen bonnen (437 AH, 12 Jumbo, 80 Lidl); 6107 regelrecords, alle 529 bronhashes geverifieerd. 436 AH-PDF's oorspronkelijk hashgebonden, één later vastgelegde PDF; 80 Lidl-bronvergelijkingen conditioneel sluitend. | Bronintegriteit is geen onafhankelijke volledige winkelhistorie. Late PDF niet herlabelen als oorspronkelijk bewijs; geen ruimere heuristiek voor financiële regels. |
+| B2/B4 en financiële A6 | Drie Jumbo-bonnen met bekende korting na bronreplay exact begrensd herbeoordeeld; alleen parserstatus/updated_at gewijzigd. Drie Jumbo-bonnen met onbekende signed regels blijven terecht review. Acht AH-bonnen zijn bewezen historische, uitsluitend financiële afwikkelingen; één oude AH-waarschuwing heeft nu sluitende replay en opgeslagen goedgekeurde parserstatus. | Originele kwaliteit behouden; technische parserstatus is geen expliciete goedkeuring. Actuele financiële bewijsstatus nu apart rapporteren. Onbekende Jumbo-regels niet als korting of fysiek artikel raden. Actuele financiële afhandelroute afzonderlijk acceptatietesten. |
+| A1–A5 / 1B–8A, 23A–26A | 764 herhaalde identieke SKU/naam-groepen, nul gesplitste identieke groepen, nul bewezen dubbele Catalogusproductgroepen. 39 SKU/omschrijvingconflicten: 29 blijvend afzonderlijk onder huidig bewijs, vijf wachten op beoordeling, drie bewezen gemeenschappelijk Catalogusanker, twee alleen variantgebonden hergebruik. | Geen onbewijsbare samenvoeging. Werkvoorraadroute van de vijf beoordelen met bestaande ED2-projectie; geen tweede classificatie-/matchingmotor. Synoniemen, actorrechten en gecontroleerde samenvoeging via bestaande contracten. |
+| A3/A4, V1 / 4A, 26A, 29A | Onafhankelijke historische audit: 4819 fysieke bronregels, nul zonder huishoudartikel; 4115 zonder Cataloguslink binnen die historische scope. Algemene opgeslagen productteller: zeven AH-regels zonder huishoudartikel; 4693 zonder regel-Catalogusreferentie over alle scopes. | De twee populaties niet verwarren. Zeven gevallen scoped uitsplitsen naar aankoopdatumgrens, workflow, parser, expliciete beoordeling/goedkeuring, bronvergelijking, ontbrekende/onopgeloste referentie en event. Geen voorraad boeken of bon goedkeuren zonder bewijs van falende reguliere writer. Catalogusachterstand is geen voorraadverlies. |
+| A6/A7 / 9C–14A, 23A–24A | 1797 actieve artikelen: Ja 904, Nee 16, Onbekend 877; nul bewezen voedselartikelen met opgeslagen niet-verbruik in historische identiteitscontrole. | Onbekend bij onvoldoende bewijs behouden, geen geforceerde Ja/Nee-classificatie. Afzonderlijke GS1/CBS-, conflicten-, overriden- en actorcontracten op finale kandidaat; productieclassificatie niet door diagnose vervangen. |
+| V1–V6 / 15A–20A | 1798 huishoudartikelen, 1652 posities, 1667 beginvoorraadvergelijkingen zonder mismatch of onbewezen baseline; 130 oudere kalender-only nulvoorraadvergelijkingen, 776 aankoopcadansen zonder mismatch of onbewezen cadans; nul onverklaarde actuele voorraad. | Binnen de gemeten bronpopulatie sterk positief historisch bewijs. Geen reguliere aankoopbatch gemeten; latere aankoop, override, gewicht-/verpakking- en daadwerkelijke dagafboeking aanvullend toetsen. |
+| V7 / 21A–22A | 715 conditionele bronvoorspellingen; opgeslagen horizon vijf dagen, behouden. | Bestaande geauthenticeerde read-only Bijna op-projectie vergelijken; UI, groepen en handmatige instellingen apart. Niet stilzwijgend naar standaard van 30 dagen terugzetten. |
+| V8–V9, B7, A8 / 27A–28A, 30A | Na Jumbo-statusreparatie alle niet-doelcomponenten en aantallen gelijk; 529 bonnen, 6107 regels, 1798 artikelen, 1652 posities, 1667 events, 776 cadansen behouden. Huishoudartikelen-componenthash week al vóór de reparatie af van eerdere A-meting, met gelijk aantal. | Geen aanwijzing dat statusreparatie voorraad veranderde. Oude hash lokaliseert geen kolom of oorzaak. Per veld aan rijidentiteit gebonden aggregate hashes toegevoegd boven dezelfde read-only artikelselectie. M4 echte hersynchronisatie zonder nieuwe aankoop, praktijkproef A op de bedoelde referentiedatabase en reguliere foto/handmatige/locatieplichtige keten blijven aan te tonen. |
+
+De nieuwe stage-A-rapportage gebruikt uitsluitend dezelfde transactie en
+bestaande canonical source comparison, datumclassificatie en financiële
+no-action-authority. De uitgesplitste ongekoppelde regels moeten exact
+optellen tot de oorspronkelijke teller, anders faalt de meting gesloten.
+Bronreplay, oorspronkelijke waarschuwing en actuele opgeslagen status zijn
+afzonderlijke feiten; een conditional match autoriseert geen statuswijziging.
+De veldhashes geven bij een volgende meting alleen aan welke velden anders
+zijn; de oorzaak van een wijziging in een ouder rapport blijft onbekend.
+De oude gezamenlijke voorraadfingerprint, provider-tellers, M0–M4-contracten,
+bronhashes en oorspronkelijke kwaliteitsgegevens blijven behouden.
+Geen import-, voorraad-, Catalogus-, onboarding- of financiële writer
+gewijzigd. De opgeslagen configuratie en gebruikersdata worden niet
+aangepast. Gerichte contracttests dekken telling/reconciliatie,
+ongeldige referenties, behouden review, volledige financiële no-action-proof
+en dezelfde-count veldwijzigingen inclusief verwisselde waarden.
+
+Vervolg vóór Ready: meet dezelfde bestaande huishoudproef read-only met
+de nieuwe velden en bestaande ED2-projectie; beoordeel de zeven regels
+en werkelijk onopgeloste reviewcategorieën op bronbewijs. Een nieuw
+huishouden is voor deze diagnose niet nodig. Alleen als een concrete
+writerfout bewezen wordt, volgt begrensde canonieke reparatie met bewijs
+van behoud van alle andere winkels. Werk de open PO-acceptatiepunten
+af zonder een oudere meetreeks te reconstrueren of te labelen als
+volledige nieuwe-huishoudenproef. Controleer scope, actuele base/head,
+normale/preflightchecks en functionele PO-acceptatie voordat native en
+exact-candidate-F7 worden vrijgegeven. Geen productieactie.
