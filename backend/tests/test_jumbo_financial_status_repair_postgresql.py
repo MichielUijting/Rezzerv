@@ -50,8 +50,8 @@ def _seed(conn, root, owner, *, provider="jumbo", unknown=False, current=False, 
     if existing is None:
         conn.execute(text("""INSERT INTO receipt_sources
             (id,household_id,type,source_path,label,is_active)
-            VALUES (:id,:owner,'retailer_api',:provider,:provider,TRUE)
-        """), {"id":source_id,"owner":owner,"provider":provider})
+            VALUES (:id,:owner,'retailer_api',:provider,:label,TRUE)
+        """), {"id":source_id,"owner":owner,"provider":provider,"label":provider})
     else:
         source_id = str(existing)
     conn.execute(text("""INSERT INTO raw_receipts
@@ -134,7 +134,7 @@ def test_historical_jumbo_status_repair_only_updates_proven_parser_status(tmp_pa
             before = immutable_facts()
             headers = tables()
             preview = plan(conn, home, tmp_path)
-            assert preview["proven_count"] == 3
+            assert preview["proven_count"] == 3, preview
             assert {x["receipt_id"] for x in preview["candidates"] if x["status"]=="proven"}==set(good)
             assert immutable_facts() == before and tables() == headers
             with pytest.raises(ValueError,match="Herstelbewijs gewijzigd"):
