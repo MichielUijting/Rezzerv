@@ -153,3 +153,107 @@ assert.match(appSource, /jumbo === run && run\.scriptInjected\) await InAppBrows
 }
 assert.match(appSource, /nativeBridgeAdvertisementScript\(origin, channel\)/)
 assert.match(appSource, /if \(!initialized \|\| opening \|\| inhuis\) return/)
+
+// Exercise the actual native handler across an administrator -> invitee
+// change on a single device. The native browser mock records the security
+// ordering and whether the blocked request is visibly recovered.
+{
+  const { runInNewContext } = await import('node:vm')
+  const { createHash, webcrypto } = await import('node:crypto')
+  const { TextEncoder } = await import('node:util')
+  const ownerKey = 'inhuis-jumbo-owner-sha256'
+  const first = { userId: '11111111-1111-4111-8111-111111111111', householdId: '33333333-3333-4333-8333-333333333333' }
+  const invitee = { userId: '22222222-2222-4222-8222-222222222222', householdId: '33333333-3333-4333-8333-333333333333' }
+  const digest = binding => createHash('sha256')
+    .update(JSON.stringify([tailscale, binding.userId, binding.householdId])).digest('hex')
+  const actual = appSource.slice(appSource.indexOf('const JUMBO_OWNER_KEY ='),
+    appSource.indexOf('async function handleInhuisMessage('))
+  assert.ok(actual.includes('async function handleInhuisAhStart('))
+  const makeShell = (previous, { clearFails = false, closeFails = false } = {}) => {
+    const calls = [], values = new Map(), messages = []
+    if (previous) values.set(ownerKey, digest(previous))
+    const shell = { id: 'inhuis-view', origin: tailscale, channel }
+    const sandbox = {
+      inhuis: shell, ah: null, jumbo: null, lidl: null, opening: false,
+      crypto: webcrypto, TextEncoder, validNativeAhLaunch,
+      localStorage: { getItem: key => values.get(key) || null, setItem: (key, value) => {
+        values.set(key, value); calls.push(['owner', value])
+      }},
+      say: message => messages.push(message),
+      InAppBrowser: {
+        async clearAllBrowsingData() {
+          calls.push(['clear'])
+          if (clearFails) throw Error('mock clear failed')
+        },
+        async close({ id }) {
+          calls.push(['close', id])
+          if (closeFails) throw Error('mock close failed')
+        },
+        async executeScript({ id, code }) { calls.push(['script', id, code]) },
+        async openWebView(options) { calls.push(['open', options.url]); return { id: 'ah-view' } },
+      },
+    }
+    runInNewContext(actual + '\nthis.start = handleInhuisAhStart;', sandbox)
+    return { sandbox, calls, values, messages, shell,
+      start: binding => sandbox.start({ binding, url: launch, channel, nonce: data.nonce }) }
+  }
+  const switched = makeShell(first)
+  await switched.start(invitee)
+  assert.deepEqual(switched.calls.map(c => c[0]), ['clear', 'owner', 'close'])
+  assert.equal(switched.calls[2][1], switched.shell.id)
+  assert.equal(switched.sandbox.inhuis, null)
+  assert.equal(switched.sandbox.ah, null)
+  assert.equal(switched.sandbox.opening, false)
+  assert.equal(switched.values.get(ownerKey), digest(invitee))
+  assert.match(switched.messages.at(-1), /Open Inhuis.*meld je opnieuw aan/i)
+  // After reopening and authenticating the same invitee, a fresh request
+  // opens exactly one AH window; no clearing or import of the previous user.
+  switched.sandbox.inhuis = { ...switched.shell, id: 'new-inhuis-view' }
+  await switched.start(invitee)
+  assert.deepEqual(switched.calls.map(c => c[0]), ['clear', 'owner', 'close', 'owner', 'open'])
+  assert.equal(switched.sandbox.ah.id, 'ah-view')
+  const fresh = makeShell(null)
+  await fresh.start(first)
+  assert.deepEqual(fresh.calls.map(c => c[0]), ['owner', 'open'])
+  const failed = makeShell(first, { clearFails: true })
+  await failed.start(invitee)
+  assert.deepEqual(failed.calls.map(c => c[0]), ['clear', 'close'])
+  assert.equal(failed.values.get(ownerKey), digest(first))
+  assert.equal(failed.sandbox.ah, null)
+  assert.match(failed.messages.at(-1), /niet veilig.*gewist/i)
+  const closeFailure = makeShell(first, { closeFails: true })
+  await closeFailure.start(invitee)
+  assert.deepEqual(closeFailure.calls.map(c => c[0]), ['clear', 'owner', 'close', 'script'])
+  assert.match(closeFailure.calls.at(-1)[2], /window\.top !== window/)
+  assert.match(closeFailure.calls.at(-1)[2], /location\.replace/)
+  assert.equal(closeFailure.sandbox.ah, null)
+  // The fallback addresses only the same trusted top-level Inhuis document.
+  const recoveryCode = closeFailure.calls.at(-1)[2]
+  const executeRecovery = (origin, activeChannel) => {
+    const effects = []
+    const win = { __inhuisNativeShell: { channel: activeChannel },
+      alert: message => effects.push(['alert', message]) }
+    win.top = win
+    runInNewContext(recoveryCode, {
+      window: win, location: { origin, replace: url => effects.push(['replace', url]) },
+    })
+    return effects
+  }
+  assert.deepEqual(executeRecovery(tailscale, 'wrong-channel'), [])
+  assert.deepEqual(executeRecovery('https://other.example.nl', channel), [])
+  assert.deepEqual(executeRecovery(tailscale, channel).map(e => e[0]), ['alert', 'replace'])
+  const same = makeShell(first)
+  await same.start(first)
+  assert.deepEqual(same.calls.map(c => c[0]), ['owner', 'open'])
+  const householdSwitch = makeShell(first)
+  await householdSwitch.start({ ...first, householdId: '44444444-4444-4444-8444-444444444444' })
+  assert.deepEqual(householdSwitch.calls.map(c => c[0]), ['clear', 'owner', 'close'])
+  const invalid = makeShell(first)
+  await invalid.start({ ...first, userId: 'bad user' })
+  assert.deepEqual(invalid.calls, [])
+  const badClearClose = makeShell(first, { clearFails: true, closeFails: true })
+  await badClearClose.start(invitee)
+  assert.deepEqual(badClearClose.calls.map(c => c[0]), ['clear', 'close', 'script'])
+  assert.match(badClearClose.calls.at(-1)[2], /if \(false\) location\.replace/)
+  assert.equal(badClearClose.values.get(ownerKey), digest(first))
+}

@@ -128,23 +128,62 @@ async function installOpenerAndScript(run, script) {
 // password/session cookie or a Jumbo token. All browsing data must be cleared
 // before a different Inhuis identity can reuse persistent Jumbo login state.
 const JUMBO_OWNER_KEY = 'inhuis-jumbo-owner-sha256'
+// The shell status is underneath the active Inhuis WebView. Returning
+// false alone strands the frontend in its busy state. After clearing the
+// process-wide cookies/storage, close the stale authenticated view so the
+// existing Open Inhuis button and reauthentication message become visible.
+async function returnToInhuisLogin(shell, message, cleared) {
+  if (inhuis !== shell) {
+    if (!inhuis) say(message)
+    return
+  }
+  try {
+    await InAppBrowser.close({ id: shell.id })
+    // The close event can arrive before or after this promise resolves.
+    if (inhuis === shell) inhuis = null
+    say(message)
+  } catch {
+    // If native close fails, do not start a store anyway. On the exact
+    // trusted view inform the user; after successful clearing only, navigate
+    // to the canonical origin for a fresh server-authenticated page.
+    say(message)
+    const code = `(() => {
+      if (window.top !== window || location.origin !== ${JSON.stringify(shell.origin)} ||
+          window.__inhuisNativeShell?.channel !== ${JSON.stringify(shell.channel)}) return;
+      window.alert(${JSON.stringify(message)});
+      if (${cleared === true}) location.replace(${JSON.stringify(shell.origin + '/')});
+    })()`
+    try { await InAppBrowser.executeScript({ id: shell.id, code }) }
+    catch { /* No retailer is opened; a manual app restart remains safe. */ }
+  }
+}
+
 async function safeJumboOwner(binding) {
-  if (!binding || !/^[^\\s]{1,128}$/.test(String(binding.userId || '')) ||
-      !/^[^\\s]{1,128}$/.test(String(binding.householdId || '')) ||
+  const shell = inhuis
+  if (!shell?.id || !binding || !/^[^\s]{1,128}$/.test(String(binding.userId || '')) ||
+      !/^[^\s]{1,128}$/.test(String(binding.householdId || '')) ||
       String(binding.householdId) === '0') return false
   const bytes = new TextEncoder().encode(JSON.stringify([
-    inhuis?.origin, binding.userId, binding.householdId,
+    shell.origin, binding.userId, binding.householdId,
   ]))
   const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))]
     .map(byte => byte.toString(16).padStart(2, '0')).join('')
+  if (inhuis !== shell) return false
   const old = localStorage.getItem(JUMBO_OWNER_KEY)
   if (old && old !== digest) {
     // CookieManager/WebStorage are process-wide on Android. Selectively
-    // clearing one WebView cannot prove an old Jumbo OAuth session is gone.
+    // clearing one WebView cannot prove an old retailer session is gone.
     // Clear and refuse this run; the user signs into Inhuis afresh.
-    await InAppBrowser.clearAllBrowsingData()
+    try {
+      await InAppBrowser.clearAllBrowsingData()
+    } catch {
+      await returnToInhuisLogin(shell,
+        'De oude winkelsessies konden niet veilig worden gewist. Open Inhuis opnieuw en probeer het nog eens.', false)
+      return false
+    }
     localStorage.setItem(JUMBO_OWNER_KEY, digest)
-    say('Andere Inhuis-gebruiker of ander huishouden. Bewaarde winkelsessies zijn gewist. Meld je opnieuw aan bij Inhuis en probeer Jumbo opnieuw.')
+    await returnToInhuisLogin(shell,
+      'Andere Inhuis-gebruiker of ander huishouden: oude winkelsessies zijn gewist. Open Inhuis en meld je opnieuw aan met je eigen account. Je winkelkeuze is bewaard.', true)
     return false
   }
   localStorage.setItem(JUMBO_OWNER_KEY, digest)

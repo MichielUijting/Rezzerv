@@ -78,3 +78,16 @@ nog steeds afhankelijk van een overeenkomende ondertekeningssleutel.
 ## Huishouduitnodiging (PR 739)
 
 De bestaande Android-testapp accepteert na een expliciete gebruikersactie ook de volledige HTTPS-uitnodigingslink in het startscherm. Alleen de eerder geconfigureerde origin wordt geaccepteerd als die al bekend is; bij eerste gebruik is de expliciet ingevoerde link de gekozen server. Alleen de origin blijft bewaard, niet het uitnodigingstoken. Het WebView opent direct de servergestuurde uitnodigingsonboarding. Een APK-installatie of automatisch openen vanuit een bericht is hiermee nog niet bewezen: Android App Links vereisen een geverifieerd domein en vaste signing-identiteit; de huidige testdistributie heeft die productievoorziening nog niet. Geen custom URI-scheme met bearer token of onveilige HTTP-fallback.
+
+
+### Wisselen tussen persoonlijke accounts op hetzelfde Android-toestel
+
+De gedeelde native winkelsessie blijft gebonden aan de combinatie van Inhuis-origin,
+gebruiker en huishouden. Bij een andere combinatie worden de oude WebView-cookies
+en -opslag volledig gewist vóór een nieuwe winkel geopend mag worden. De aanvraag
+die deze wissel constateerde wordt geweigerd. De oude Inhuis-WebView wordt gesloten,
+zodat de bestaande knop **Open Inhuis** met een duidelijke heraanmeldmelding zichtbaar
+wordt. Na opnieuw aanmelden wordt dezelfde serveropgeslagen winkelkeuze hervat;
+reeds bevestigde bonnen, koppelingen en onboardingresultaten in de database worden
+niet gewijzigd. Als de opschoning mislukt, blijft de oude eigenaarregistratie
+ongewijzigd en wordt geen winkel geopend.
