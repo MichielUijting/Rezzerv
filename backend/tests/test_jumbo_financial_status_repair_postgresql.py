@@ -12,7 +12,7 @@ from app.integrations.retailer_receipts import RetailerReceiptEnvelope, RETAILER
 from app.integrations.receipt_scanners.normalizer import canonical_to_receipt_parse_result
 from app.receipt_ingestion.receipt_line_semantics import derive_receipt_line_semantics
 from app.services.retailer_import_quality import build_import_quality
-from app.maintenance.repair_jumbo_financial_status import apply_plan, plan
+from app.maintenance.repair_jumbo_financial_status import apply_plan, configured_receipt_storage_root, plan
 
 
 def _id():
@@ -83,13 +83,30 @@ def _seed(conn, root, owner, *, provider="jumbo", unknown=False, current=False, 
     return rid
 
 
+def test_repair_uses_regular_receipt_volume_not_retailer_volume(monkeypatch, tmp_path):
+    from pathlib import Path
+    monkeypatch.delenv("RECEIPT_STORAGE_ROOT", raising=False)
+    monkeypatch.setenv("RETAILER_RECEIPT_STORAGE_ROOT", str(tmp_path / "retailer-receipts" / "raw"))
+    assert configured_receipt_storage_root() == Path("/app/data/receipts/raw")
+    regular = tmp_path / "receipts" / "raw"
+    monkeypatch.setenv("RECEIPT_STORAGE_ROOT", str(regular))
+    assert configured_receipt_storage_root() == regular
+
+
 @pytest.mark.skipif(os.getenv("INHUIS_JUMBO_STATUS_REPAIR_PG_CI") != "1",
                     reason="explicit isolated migrated PostgreSQL CI only")
-def test_historical_jumbo_status_repair_only_updates_proven_parser_status(tmp_path):
+def test_historical_jumbo_status_repair_only_updates_proven_parser_status(tmp_path, monkeypatch):
     from sqlalchemy import text
     from app.db import engine
     from app.services.receipt_historical_import_policy import activate_cutover_for_new_onboarding
     assert engine.dialect.name == "postgresql"
+    regular = tmp_path / "receipts" / "raw"
+    retailer = tmp_path / "retailer-receipts" / "raw"
+    regular.mkdir(parents=True)
+    retailer.mkdir(parents=True)
+    monkeypatch.setenv("RECEIPT_STORAGE_ROOT", str(regular))
+    monkeypatch.setenv("RETAILER_RECEIPT_STORAGE_ROOT", str(retailer))
+    root = configured_receipt_storage_root()
     with engine.connect() as conn:
         transaction=conn.begin()
         try:
@@ -98,14 +115,14 @@ def test_historical_jumbo_status_repair_only_updates_proven_parser_status(tmp_pa
             for owner in (home,foreign):
                 conn.execute(text("INSERT INTO household_registry (id,naam) VALUES (:id,'Jumbo status CI')"),{"id":owner})
                 assert activate_cutover_for_new_onboarding(conn, household_id=owner)
-            good = [_seed(conn,tmp_path,home) for _ in range(3)]
+            good = [_seed(conn,root,home) for _ in range(3)]
             untouched = [
-                _seed(conn,tmp_path,home,unknown=True),
-                _seed(conn,tmp_path,home,tamper=True),
-                _seed(conn,tmp_path,home,current=True),
-                _seed(conn,tmp_path,home,provider="ah"),
-                _seed(conn,tmp_path,home,provider="lidl"),
-                _seed(conn,tmp_path,foreign),
+                _seed(conn,root,home,unknown=True),
+                _seed(conn,root,home,tamper=True),
+                _seed(conn,root,home,current=True),
+                _seed(conn,root,home,provider="ah"),
+                _seed(conn,root,home,provider="lidl"),
+                _seed(conn,root,foreign),
             ]
 
             def immutable_facts():
@@ -123,7 +140,7 @@ def test_historical_jumbo_status_repair_only_updates_proven_parser_status(tmp_pa
                     SELECT rtl.* FROM receipt_table_lines rtl JOIN receipt_tables rt
                     ON rt.id=rtl.receipt_table_id WHERE rt.household_id IN (:home,:foreign) ORDER BY rtl.id
                 """),{"home":home,"foreign":foreign}).mappings()]
-                result["source_files"] = {p.name:p.read_bytes() for p in tmp_path.iterdir()}
+                result["source_files"] = {p.name:p.read_bytes() for p in root.iterdir()}
                 return result
 
             def tables():
@@ -133,14 +150,18 @@ def test_historical_jumbo_status_repair_only_updates_proven_parser_status(tmp_pa
 
             before = immutable_facts()
             headers = tables()
-            preview = plan(conn, home, tmp_path)
+            wrong_root_preview = plan(conn, home, retailer)
+            assert wrong_root_preview["proven_count"] == 0
+            assert any(case["reason"] == "stored_source_unavailable" for case in wrong_root_preview["candidates"])
+            assert immutable_facts() == before and tables() == headers
+            preview = plan(conn, home, root)
             assert preview["proven_count"] == 3, preview
             assert {x["receipt_id"] for x in preview["candidates"] if x["status"]=="proven"}==set(good)
             assert immutable_facts() == before and tables() == headers
             with pytest.raises(ValueError,match="Herstelbewijs gewijzigd"):
-                apply_plan(conn,home,tmp_path,"0"*64)
+                apply_plan(conn,home,root,"0"*64)
             assert immutable_facts() == before and tables() == headers
-            repaired=apply_plan(conn,home,tmp_path,preview["preview_sha256"])
+            repaired=apply_plan(conn,home,root,preview["preview_sha256"])
             assert repaired["repaired_count"]==3
             assert repaired["remaining_review"]["proven_count"]==0
             assert immutable_facts()==before
@@ -152,8 +173,8 @@ def test_historical_jumbo_status_repair_only_updates_proven_parser_status(tmp_pa
                     k:v for k,v in headers[rid].items() if k not in {"parse_status","updated_at"}}
             for rid in untouched:
                 assert after[rid]==headers[rid]
-            repeat=plan(conn,home,tmp_path)
-            assert apply_plan(conn,home,tmp_path,repeat["preview_sha256"])["repaired_count"]==0
+            repeat=plan(conn,home,root)
+            assert apply_plan(conn,home,root,repeat["preview_sha256"])["repaired_count"]==0
             assert immutable_facts()==before and tables()==after
         finally:
             transaction.rollback()

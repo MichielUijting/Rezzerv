@@ -222,6 +222,16 @@ def apply_plan(conn, household_id, root, expected_sha):
     ], "remaining_review": remaining, "applied_preview_sha256": expected_sha}
 
 
+def configured_receipt_storage_root() -> Path:
+    """Match the regular intake/queue storage for persisted raw_receipts.
+
+    RETAILER_RECEIPT_STORAGE_ROOT is a distinct retailer-data storage volume,
+    not the receipt_storage_root passed to ingest_receipt by app.main. Do not
+    search either volume, match filenames, or widen the allowed path boundary.
+    """
+    return Path(os.getenv("RECEIPT_STORAGE_ROOT", "/app/data/receipts/raw"))
+
+
 def main():
     from app.db import DATASTORE_KIND, engine, get_runtime_datastore_info
     from app.maintenance.clean_household_import_quality import database_context_evidence, quality_read_connection
@@ -233,7 +243,7 @@ def main():
     owner = args.household_id.strip()
     if DATASTORE_KIND != "postgresql" or get_runtime_datastore_info().get("policy") != "postgresql-only":
         raise ValueError("PostgreSQL vereist")
-    root = Path(os.getenv("RETAILER_RECEIPT_STORAGE_ROOT", "/app/data/retailer-receipts/raw"))
+    root = configured_receipt_storage_root()
     if args.apply_preview_sha256:
         # Official operator maintenance pattern, with current logical runtime
         # identity checked in the same serializable transaction.
