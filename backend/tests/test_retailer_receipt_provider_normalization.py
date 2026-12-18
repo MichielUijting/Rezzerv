@@ -956,3 +956,92 @@ def test_ah_discount_learning_requires_independent_source_and_reuses_exact_tuple
     assert [l.discount_amount for l in learned.receipt.lines] == [Decimal("-0.50"),Decimal("-0.25")]
     assert learned.receipt.totals.discount_total == 0
     assert evidence == [], "Remembered or lexical matches must not produce new proof"
+
+
+
+@pytest.mark.parametrize("label", ["Statiegeld retour", "Emballage", "Fust retour", "6pak Ger. statiegeld"])
+def test_jumbo_signed_deposit_validates_and_stays_out_of_stock(label):
+    from app.services.jumbo_receipt_validation import validate_jumbo_receipt_for_import
+    from app.receipt_ingestion.receipt_line_semantics import derive_receipt_line_semantics
+
+    envelope = RetailerReceiptEnvelope(provider="jumbo", external_receipt_id="TEST-SIGNED-01", receipt={
+        "transactionId": "TEST-SIGNED-01", "purchaseDateTime": "2026-10-11T12:00:00",
+        "grandTotal": "2.50", "depositTotal": "-0.50", "discountTotal": "0.00",
+        "items": [
+            {"description": "Brood", "lineType": "product", "quantity": 1,
+             "unitPrice": "3.00", "lineTotal": "3.00"},
+            {"description": label, "lineType": "deposit", "quantity": 1,
+             "unitPrice": "-0.50", "lineTotal": "-0.50"},
+        ],
+    })
+    original = envelope.stable_json_bytes()
+    validate_jumbo_receipt_for_import(envelope)
+    assert envelope.stable_json_bytes() == original
+    canonical = normalize_retailer_receipt(envelope, scan_id="signed_jumbo", document_sha256="d" * 64)
+    assert canonical.receipt.totals.grand_total == Decimal("2.50")
+    assert canonical.receipt.totals.deposit_total == Decimal("-0.50")
+    assert canonical.receipt.lines[1].line_total == Decimal("-0.50")
+    assert canonical.receipt.lines[1].line_type == "deposit"
+    legacy = canonical_to_receipt_parse_result(canonical)
+    assert derive_receipt_line_semantics(legacy.lines[0])["inventory_eligible"] is True
+    assert derive_receipt_line_semantics(legacy.lines[1])["inventory_eligible"] is False
+
+    envelope.receipt["depositTotal"] = "0.50"
+    with pytest.raises(ValueError, match="statiegeldtotaal"):
+        validate_jumbo_receipt_for_import(envelope)
+
+
+@pytest.mark.parametrize("kind", ["product", "deposit"])
+def test_jumbo_unknown_negative_line_cannot_be_passed_off_as_deposit(kind):
+    from app.services.jumbo_receipt_validation import validate_jumbo_receipt_for_import
+
+    envelope = RetailerReceiptEnvelope(provider="jumbo", external_receipt_id="TEST-SIGNED-02", receipt={
+        "transactionId": "TEST-SIGNED-02", "purchaseDateTime": "2026-10-11T12:00:00",
+        "grandTotal": "2.50", "depositTotal": "-0.50" if kind == "deposit" else "0.00",
+        "discountTotal": "0.00", "items": [
+            {"description": "Brood", "lineType": "product", "quantity": 1,
+             "unitPrice": "3.00", "lineTotal": "3.00"},
+            {"description": "Onbekende correctie", "lineType": kind, "quantity": 1,
+             "unitPrice": "-0.50", "lineTotal": "-0.50"},
+        ],
+    })
+    with pytest.raises(ValueError, match=r"Negatieve Jumbo-.*regel 2"):
+        validate_jumbo_receipt_for_import(envelope)
+
+
+@pytest.mark.parametrize("label", ["Korting brood", "Prijsvoordeel", "In prijs verlaagd"])
+def test_jumbo_signed_discount_retains_financial_sign_and_excludes_inventory(label):
+    from app.services.jumbo_receipt_validation import validate_jumbo_receipt_for_import
+    from app.receipt_ingestion.receipt_line_semantics import derive_receipt_line_semantics
+
+    envelope = RetailerReceiptEnvelope(provider="jumbo", external_receipt_id="TEST-SIGNED-03", receipt={
+        "transactionId": "TEST-SIGNED-03", "purchaseDateTime": "2026-10-11T12:00:00",
+        "grandTotal": "2.50", "depositTotal": "0.00", "discountTotal": "0.50", "items": [
+            {"description": "Brood", "lineType": "product", "quantity": 1,
+             "unitPrice": "3.00", "lineTotal": "3.00"},
+            {"description": label, "lineType": "discount", "quantity": 1,
+             "unitPrice": "-0.50", "lineTotal": "-0.50"},
+        ],
+    })
+    validate_jumbo_receipt_for_import(envelope)
+    canonical = normalize_retailer_receipt(envelope, scan_id="signed_jumbo", document_sha256="d" * 64)
+    assert canonical.receipt.totals.grand_total == Decimal("2.50")
+    assert canonical.receipt.lines[1].line_total == Decimal("-0.50")
+    assert canonical.receipt.lines[1].line_type == "discount"
+    legacy = canonical_to_receipt_parse_result(canonical)
+    assert derive_receipt_line_semantics(legacy.lines[1])["inventory_eligible"] is False
+    envelope.receipt["discountTotal"] = "0.00"
+    with pytest.raises(ValueError, match="kortingstotaal"):
+        validate_jumbo_receipt_for_import(envelope)
+
+
+@pytest.mark.parametrize("provider", ["ah", "lidl"])
+def test_jumbo_validator_leaves_other_retailer_payloads_untouched(provider):
+    from app.services.jumbo_receipt_validation import validate_jumbo_receipt_for_import
+
+    envelope = RetailerReceiptEnvelope(provider=provider, external_receipt_id="UNCHANGED", receipt={
+        "items": [{"description": "Onbekende correctie", "lineTotal": "-0.50"}],
+    })
+    original = envelope.stable_json_bytes()
+    validate_jumbo_receipt_for_import(envelope)
+    assert envelope.stable_json_bytes() == original

@@ -699,3 +699,24 @@ geclaimd. Werkelijke financiële afhandeling van een geschikte actuele bon
 in de PO-runtime is nog onbewezen; uitsluitend historische verzilveringsbonnen
 mogen niet worden heropend om deze proef te forceren. Versie 1.12.549; CI-bewijs
 op de kandidaat volgt. TEST_LEVEL_PROVISIONAL: L blijft gelden.
+
+### Jumbo — negatieve bronregels bij onboarding genodigde
+
+TEST_LEVEL_PROVISIONAL: L blijft gelden. De praktijkproef op 1.12.550
+toonde HTTP 422 bij staging door de bestaande negatieve-productprijscontrole;
+de afgewezen bronregel is niet duurzaam opgeslagen en de concrete labelsoort
+is daarom niet bewezen. De browseradapter herkende alleen letterlijk
+STATIEGELD, terwijl de canonieke bonclassifier ook statiegeldretour, emballage
+en fust herkent. Breng deze bestaande financiële herkenning in lijn vóór de
+afgeleide Jumbo-headerbedragen, behoud signed bedragen en toets negatieve
+statiegeldregels onafhankelijk met de bestaande serverclassifier. Expliciete
+prijsvoordeel-/prijsverlaginglabels krijgen alleen bij een negatief bedrag
+de bestaande kortingstypering. Onbekende negatieve productregels blijven
+fail-closed met datum, begrensd bronlabel en bedrag in de bestaande gebruikersmelding;
+geen opname als korting of fysieke voorraad op basis van het teken of de P-vlag.
+Geen wijziging aan bestaande batches, ontvangst-/voltooiingsbewijs, AH, Lidl,
+database, voorraadwriter of autorisatie. Synthetische browser- en backendcontracten
+controleren financiële aansluiting, negatieve bronbedragen, voorraadeligible,
+misclassificatie en batch-veto. Werkelijke bronregel en succesvolle Jumbo-import
+in hetzelfde huishouden moeten nog in een praktijkproef worden vastgesteld.
+Versie 1.12.551.

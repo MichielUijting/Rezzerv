@@ -48,8 +48,21 @@ export function buildJumboImportEnvelope(payload) {
         unitCents === null) {
       throw new Error('Jumbo-bon bevat een ontbrekend of ongeldig artikelbedrag.')
     }
-    const isDeposit = item.isDeposit === true
-    const isDiscount = !isDeposit && /^(?:korting|actievoordeel|bonus)\b/i.test(name)
+    // The browser layout flag only recognizes literal STATIEGELD. Align the
+    // envelope with the existing server-side financial-label classifier before
+    // computing the derived header totals. Word boundaries avoid e.g.
+    // 'statiegeldvrije fles'. Do not infer a discount from the amount or P flag.
+    const isDeposit = item.isDeposit === true || /(?:^|[^a-z0-9])(?:statiegeld|emballage|fust)(?=$|[^a-z0-9])/i.test(name)
+    const isDiscount = !isDeposit && (/^(?:korting|actievoordeel|bonus)\b/i.test(name) ||
+      (lineCents < 0 && /^(?:prijsvoordeel|jouw voordeel|uw voordeel|in prijs verlaagd|prijs verlaagd|prijsverlaging|afgeprijsd)\b/i.test(name)))
+    if (!isDeposit && !isDiscount && (lineCents < 0 || unitCents < 0)) {
+      // Only the active user sees this source evidence; no server write or
+      // receipt/account identifier is needed to diagnose an unknown credit.
+      const safeLabel = name.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 100)
+      throw new Error('Onbekende negatieve Jumbo-regel op ' + jumboDay(detail.purchaseEndOn) +
+        ': ' + safeLabel + ' (' + (lineCents / 100).toFixed(2) + ' euro). ' +
+        'Deze importpoging is niet opgeslagen; de bronsoort moet worden gecontroleerd.')
+    }
     if (!isDiscount && Math.abs(unitCents * quantity - lineCents) > 1) {
       throw new Error('Artikelbedrag en aantal sluiten niet op elkaar aan.')
     }

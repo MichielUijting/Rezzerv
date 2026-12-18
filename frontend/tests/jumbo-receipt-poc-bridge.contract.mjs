@@ -226,6 +226,44 @@ assert.equal(envelope.receipt.items[0].lineTotal, 1.88)
 assert.equal(envelope.receipt.items[2].lineType, 'deposit')
 assert.equal(envelope.receipt.grandTotal, 7.12)
 assert.deepEqual(Object.keys(envelope).sort(), ['external_receipt_id', 'provider', 'receipt', 'schema_version'])
+// Browser layout only marks literal STATIEGELD; signed alternatives must be
+// classified consistently with the canonical financial line classifier.
+const signedLayout = (label, amount) => JSON.stringify({ documents: [{ documents: [{
+  printSections: [{ textObjects: [{ textLines: [
+    { texts: [{ text: 'OMSCHRIJVING' }, { text: 'BEDRAG' }] },
+    { texts: [{ text: 'BROOD' }, { text: '3,00' }] },
+    { texts: [{ text: label }, { text: 'P' }, { text: amount }] },
+    { texts: [{ text: 'Totaal' }, { text: '2,50' }] },
+  ] }] }],
+}] }] })
+const signedObservation = label => ({ ...observation, first_detail: {
+  ...observation.first_detail, parsed: parseJumboReceiptLayout(signedLayout(label, '-0,50')),
+} })
+for (const label of ['Statiegeld retour', 'Emballage', 'Fust retour', '6pak Ger. statiegeld']) {
+  const signed = buildJumboImportEnvelope(signedObservation(label))
+  assert.equal(signed.receipt.items[1].lineType, 'deposit', label)
+  assert.equal(signed.receipt.items[1].lineTotal, -0.5)
+  assert.equal(signed.receipt.items[1].unitPrice, -0.5)
+  assert.equal(signed.receipt.depositTotal, -0.5)
+  assert.equal(signed.receipt.discountTotal, 0)
+  assert.equal(signed.receipt.grandTotal, 2.5)
+}
+for (const label of ['Korting brood', 'Prijsvoordeel', 'In prijs verlaagd']) {
+  const signed = buildJumboImportEnvelope(signedObservation(label))
+  assert.equal(signed.receipt.items[1].lineType, 'discount', label)
+  assert.equal(signed.receipt.items[1].lineTotal, -0.5)
+  assert.equal(signed.receipt.discountTotal, 0.5)
+  assert.equal(signed.receipt.depositTotal, 0)
+}
+for (const label of ['BROOD RETOUR', 'Statiegeldvrije fles', 'Onbekende P-regel']) {
+  assert.throws(() => buildJumboImportEnvelope(signedObservation(label)), /Onbekende negatieve Jumbo-regel/)
+}
+let signedWrites = 0
+await assert.rejects(() => stageJumboBatch({ ...observation, details: [
+  observation.first_detail, { ...signedObservation('BROOD RETOUR').first_detail, transactionId: 'TXN-SIGNED-02' },
+] }, async () => { signedWrites++; throw new Error('Unexpected write') }, buildJumboImportEnvelope), /Onbekende negatieve Jumbo-regel/)
+assert.equal(signedWrites, 0)
+
 const rejected = (obj) => assert.throws(() => buildJumboImportEnvelope(obj), Error)
 rejected({ ...observation, source_origin: 'https://jumbo.com' })
 rejected({ ...observation, source_origin: 'https://evil.example' })
