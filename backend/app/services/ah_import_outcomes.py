@@ -48,7 +48,14 @@ _PDF_RETRIEVAL_CODES = frozenset({
     "query_http_bad_request", "query_http_auth_rejected", "query_http_rate_limited",
     "query_http_server_error", "query_http_rejected",
 })
-_SOURCE_DIAGNOSTIC_CODES = _SOURCE_DIAGNOSTIC_CODES | frozenset(
+_SYNC_PREIMPORT_CODES = frozenset({
+    "sync_session_missing", "sync_session_read_failed",
+    "sync_list_auth_rejected", "sync_list_rate_limited",
+    "sync_list_server_error", "sync_list_http_rejected",
+    "sync_list_timeout", "sync_list_transport_failed",
+    "sync_list_response_unverified", "sync_list_unclassified",
+})
+_SOURCE_DIAGNOSTIC_CODES = _SOURCE_DIAGNOSTIC_CODES | _SYNC_PREIMPORT_CODES | frozenset(
     "pdf_retrieval_" + code for code in _PDF_RETRIEVAL_CODES
 )
 _PDF_CODES = frozenset({"pdf_stored", "pdf_unavailable", "pdf_storage_failed"})
@@ -65,7 +72,7 @@ def _identity(household_id, user_id):
     return {"household_id": house, "user_id": str(user_id) if user_id is not None else "__household__"}
 
 
-def _reasons(result, failure):
+def _reasons(result, failure, *, sync_diagnostic=None):
     codes = {}
     if isinstance(result, dict):
         for key in _SCAN_FIELDS:
@@ -75,6 +82,8 @@ def _reasons(result, failure):
     if failure:
         code = failure if failure in _ALLOWED else "sync_failed"
         codes[code] = 1
+        if code == "sync_unavailable" and isinstance(sync_diagnostic, str) and sync_diagnostic in _SYNC_PREIMPORT_CODES:
+            codes[sync_diagnostic] = 1
     errors = result.get("errors", []) if isinstance(result, dict) else []
     for item in errors if isinstance(errors, list) else ():
         code = item.get("reason_code") if isinstance(item, dict) else None
@@ -134,7 +143,19 @@ def _reasons(result, failure):
     return [{"code": code, "count": count} for code, count in sorted(codes.items())]
 
 
-def save_ah_outcome(engine, household_id, user_id=None, *, result=None, failure=None):
+def _verified_empty_scan(values, counts):
+    """Only a completed, fully accounted scan may replace a pre-import failure."""
+    found, known, household_known = (values.get(key) for key in _SCAN_FIELDS)
+    return (
+        all(value == 0 for value in counts.values())
+        and all(type(value) is int and 0 <= value <= 1000000
+                for value in (found, known, household_known))
+        and found == known and household_known <= known
+        and values.get("errors") == [] and values.get("receipts") == []
+    )
+
+
+def save_ah_outcome(engine, household_id, user_id=None, *, result=None, failure=None, sync_diagnostic=None):
     if result is None and not failure:
         raise ValueError("Importresultaat ontbreekt")
     values = result if isinstance(result, dict) else {}
@@ -143,7 +164,7 @@ def save_ah_outcome(engine, household_id, user_id=None, *, result=None, failure=
         value = values.get(key)
         counts[key] = value if type(value) is int and value >= 0 else None
     status = "failed" if failure else ("partial" if counts["receipts_failed"] else "completed")
-    reasons = _reasons(values, failure)
+    reasons = _reasons(values, failure, sync_diagnostic=sync_diagnostic)
     backfill_only = not failure and all(value == 0 for value in counts.values())
     backfill = [item for item in reasons if item["code"] in _BACKFILL_CODES | _BACKFILL_RETRIEVAL_CODES]
     params = {**_identity(household_id, user_id), **counts, "status": status,
@@ -161,6 +182,34 @@ def save_ah_outcome(engine, household_id, user_id=None, *, result=None, failure=
             """), {"user_id": str(user_id)}).scalar_one_or_none()
             if owner is None:
                 raise ValueError("Persoonlijke eigenaar bestaat niet meer")
+        if backfill_only and _verified_empty_scan(values, counts):
+            # A completed scan with no new import work must clear ONLY a stale
+            # pre-import failure, not the last meaningful receipt/partial result.
+            # The exact scoped row is checked and replaced atomically. Preserve
+            # the last backfill observations if the new scan did not measure them.
+            recovered = conn.execute(text("""
+                UPDATE retailer_ah_import_outcomes AS old
+                SET checked_at=CURRENT_TIMESTAMP, status=:status,
+                    receipts_new=:receipts_new, receipts_processed=:receipts_processed,
+                    receipts_failed=:receipts_failed,
+                    reasons_json=CAST(CAST(:reasons_json AS jsonb) ||
+                        CASE WHEN :has_backfill THEN CAST('[]' AS jsonb)
+                        ELSE COALESCE((SELECT jsonb_agg(item)
+                            FROM jsonb_array_elements(CAST(old.reasons_json AS jsonb)) AS entries(item)
+                            WHERE LEFT(item->>'code', 13) = 'backfill_pdf_'), CAST('[]' AS jsonb))
+                        END AS text)
+                WHERE old.household_id=:household_id AND old.user_id=:user_id
+                  AND old.status='failed'
+                  AND old.receipts_new IS NULL AND old.receipts_processed IS NULL
+                  AND old.receipts_failed IS NULL
+                  AND EXISTS (SELECT 1 FROM jsonb_array_elements(CAST(old.reasons_json AS jsonb)) AS entries(item)
+                              WHERE item->>'code'='sync_unavailable')
+                  AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(CAST(old.reasons_json AS jsonb)) AS entries(item)
+                                  WHERE NOT jsonb_exists(CAST(:recoverable_codes AS jsonb), COALESCE(item->>'code',''))
+                                    AND LEFT(COALESCE(item->>'code',''), 13) <> 'backfill_pdf_')
+            """), {**params, "recoverable_codes": json.dumps(sorted(_SYNC_PREIMPORT_CODES | {"sync_unavailable"}))})
+            if recovered.rowcount == 1:
+                return
         conn.execute(text("""
             INSERT INTO retailer_ah_import_outcomes
               (household_id,user_id,checked_at,status,receipts_new,receipts_processed,receipts_failed,reasons_json)
@@ -186,7 +235,7 @@ def save_ah_outcome(engine, household_id, user_id=None, *, result=None, failure=
         """), params)
 
 
-def try_save_ah_outcome(engine, household_id, user_id=None, *, result=None, failure=None):
+def try_save_ah_outcome(engine, household_id, user_id=None, *, result=None, failure=None, sync_diagnostic=None):
     """Optional diagnostics must never turn a committed import into a retry.
 
     The caller remains inside its existing writer admission. The diagnostic
@@ -194,7 +243,7 @@ def try_save_ah_outcome(engine, household_id, user_id=None, *, result=None, fail
     Do not log account identifiers, provider payloads or exception text.
     """
     try:
-        save_ah_outcome(engine, household_id, user_id, result=result, failure=failure)
+        save_ah_outcome(engine, household_id, user_id, result=result, failure=failure, sync_diagnostic=sync_diagnostic)
     except Exception:
         LOGGER.warning("AH import outcome could not be persisted")
         return False

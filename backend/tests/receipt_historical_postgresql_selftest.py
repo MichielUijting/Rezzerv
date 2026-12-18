@@ -939,6 +939,58 @@ def _prove_verified_ah_item_discounts(conn):
     print("PR745_AH_ITEM_DISCOUNT_POSTGRESQL_GREEN")
 
 
+def _prove_ah_empty_sync_recovers_preimport(conn):
+    from app.services.ah_import_outcomes import read_ah_outcome, save_ah_outcome
+
+    class FixtureEngine:
+        def begin(self):
+            return nullcontext(conn)
+
+    home = _seed_household(conn)
+    owners = [_id(), _id()]
+    for owner in owners:
+        conn.execute(text("""
+            INSERT INTO app_users (id,email,password,created_at,updated_at)
+            VALUES (:id,:email,'ci-only-fixture',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
+        """), {"id": owner, "email": owner + "@example.test"})
+    engine = FixtureEngine()
+    for owner in owners:
+        save_ah_outcome(engine, home, owner, failure="sync_unavailable",
+                        sync_diagnostic="sync_list_timeout")
+    clean = {
+        "receipts_new": 0, "receipts_processed": 0, "receipts_failed": 0,
+        "receipts_found": 3, "receipts_skipped_known": 3,
+        "receipts_skipped_household_known": 0, "receipts": [], "errors": [],
+    }
+    # Unaccounted scan must not clear the error, nor touch the other owner.
+    save_ah_outcome(engine, home, owners[0], result={**clean, "receipts_skipped_known": 2})
+    assert read_ah_outcome(conn, home, owners[0])["status"] == "failed"
+    save_ah_outcome(engine, home, owners[0], result={
+        **clean, "receipts_skipped_known": 2, "source_pdf_backfill": {"stored": 1},
+    })
+    assert read_ah_outcome(conn, home, owners[0])["status"] == "failed"
+    save_ah_outcome(engine, home, owners[0], result=clean)
+    recovered = read_ah_outcome(conn, home, owners[0])
+    assert recovered["status"] == "completed" and not recovered["reasons"], recovered
+    assert recovered["scan_counts"]["receipts_found"] == 3
+    assert recovered["source_pdf_backfill"]["stored"] == 1
+    assert read_ah_outcome(conn, home, owners[1])["status"] == "failed"
+
+    # Existing meaningful partial import evidence must survive empty checks.
+    save_ah_outcome(engine, home, owners[0], result={
+        "receipts_new": 1, "receipts_processed": 0, "receipts_failed": 1,
+        "errors": [{"reason_code": "missing_article_lines"}],
+    })
+    previous = read_ah_outcome(conn, home, owners[0])
+    save_ah_outcome(engine, home, owners[0], result=clean)
+    assert read_ah_outcome(conn, home, owners[0]) == previous
+    save_ah_outcome(engine, home, owners[1], failure="sync_failed")
+    previous = read_ah_outcome(conn, home, owners[1])
+    save_ah_outcome(engine, home, owners[1], result=clean)
+    assert read_ah_outcome(conn, home, owners[1]) == previous
+    print("PR745_AH_EMPTY_SYNC_RECOVERY_POSTGRESQL_GREEN")
+
+
 def _prove_pr745_exclusive_ah_redemption_import(conn, *, scope="legacy", concurrent_probe=None):
     """Use the production import/duplicate/PDF path in the rollback-only fixture."""
     import base64
@@ -2837,6 +2889,7 @@ def main() -> None:
                         _prove_pr745_exclusive_ah_redemption_import(conn, scope=financial_scope)
                     # Preserve the exact CI evidence contract after all three scopes pass.
                     print("PR745_EXCLUSIVE_AH_REDEMPTION_POSTGRESQL_GREEN")
+                    _prove_ah_empty_sync_recovers_preimport(conn)
                     campaign_savepoint.rollback()
                 with conn.begin_nested() as archive_savepoint:
                     _prove_pr745_older_receipt_identity_calendar(conn)
@@ -3019,6 +3072,127 @@ def _a6_concurrent_probe(conn, *, home, receipt_id, root, raw_path, raw, pdf,
         print("PR745_A6_CONCURRENT_LINE_CHANGE_REJECTED_GREEN")
 
 
+def _a6_authenticated_http_probe(conn, *, home, receipt_id, root, raw_path, raw, pdf,
+                                 pdf_text, parsed):
+    """Use the actual HTTP routes, token resolution and canonical DB memberships.
+
+    The isolated concurrency CI entrypoint already authorizes committed synthetic
+    fixtures. No actual user account, service startup or real provider is used.
+    """
+    from fastapi.testclient import TestClient
+    from app import main
+    from app.api import kassa_pagination_routes as kassa
+    from app.integrations.retailer_receipts.source_document_evidence import original_pdf_path
+    from app.maintenance import ah_pdf_comparison
+    from app.receipt_ingestion.service_parts import text_extraction
+
+    engine = conn.engine
+    foreign = _seed_household(conn)
+    profiles = {}
+    tokens = {}
+    actors = {}
+    for name, owner, role in (
+        ("admin", home, "household.admin"),
+        ("member", home, "household.member"),
+        ("viewer", home, "household.viewer"),
+        ("foreign", foreign, "household.member"),
+    ):
+        actor, membership = _id(), _id()
+        email = actor + "@example.test"
+        conn.execute(text("""
+            INSERT INTO app_users (id,email,password,created_at,updated_at)
+            VALUES (:actor,:email,'ci-only-fixture',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
+        """), {"actor": actor, "email": email})
+        conn.execute(text("""
+            INSERT INTO household_memberships(id,household_id,user_email,role,created_at,updated_at)
+            VALUES (:id,:owner,:email,:role,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
+        """), {"id": membership, "owner": owner, "email": email,
+                 "role": "admin" if name == "admin" else "member"})
+        conn.execute(text("""
+            INSERT INTO auth_membership_roles(household_id,membership_id,role_key,active)
+            VALUES (:owner,:membership,:role,TRUE)
+        """), {"owner": owner, "membership": membership, "role": role})
+        profiles[email] = {"id": actor, "email": email}
+        tokens[name] = {"Authorization": "Bearer rezzerv-dev-token::" + email}
+        actors[name] = actor
+
+    def facts(c):
+        result = {table: c.execute(text(
+            f"SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY CAST(to_jsonb(t) AS text)), '[]'::jsonb) "
+            f"FROM {table} t WHERE household_id=:home"
+        ), {"home": home}).scalar_one() for table in (
+            "receipt_tables", "raw_receipts", "purchase_import_batches",
+            "household_articles", "inventory", "inventory_events",
+            "household_historical_auto_stock_baselines",
+            "household_historical_purchase_cadences", "loyalty_stamp_transactions",
+        )}
+        result["lines"] = c.execute(text("""
+            SELECT COALESCE(jsonb_agg(to_jsonb(l) ORDER BY l.id), '[]'::jsonb)
+            FROM receipt_table_lines l WHERE l.receipt_table_id=:rid
+        """), {"rid": receipt_id}).scalar_one()
+        return result
+
+    before = facts(conn)
+    conn.commit()
+    detail_url = f"/api/receipts/{receipt_id}"
+    action_url = detail_url + "/financial-disposition"
+    with (
+        patch.object(main, "engine", engine),
+        patch.object(main, "users", profiles),
+        patch.object(kassa, "engine", engine),
+        patch.object(text_extraction, "_extract_pdf_text", return_value=pdf_text),
+        patch.object(ah_pdf_comparison, "parse_original_pdf", return_value=parsed),
+        patch.dict(os.environ, {"RETAILER_RECEIPT_STORAGE_ROOT": str(root)}),
+    ):
+        # Do not enter a TestClient lifespan: only HTTP requests against the
+        # disposable migrated database, no application/background startup.
+        client = TestClient(main.app)
+        try:
+            def detail(role):
+                response = client.get(detail_url, headers=tokens[role])
+                assert response.status_code == 200, response.text
+                return response.json()
+
+            def projection(handled):
+                response = client.get("/api/kassa/receipts-page", headers=tokens["admin"],
+                                      params={"householdId": home, "initialize": "false",
+                                              "financially_handled": str(handled).lower()})
+                assert response.status_code == 200, response.text
+                result = response.json()
+                return {str(item["receipt_table_id"]) for item in result["items"]}, result["total"]
+
+            assert projection(False) == ({receipt_id}, 1) and projection(True) == (set(), 0)
+            assert detail("admin")["financial_only_action"]["can_handle"] is True
+            assert detail("member")["financial_only_action"]["can_handle"] is True
+            assert detail("viewer")["financial_only_action"]["can_handle"] is False
+            assert client.post(action_url).status_code == 401
+            assert client.post(action_url, headers=tokens["viewer"]).status_code == 403
+            assert client.post(action_url, headers=tokens["foreign"]).status_code == 403
+            assert client.get(detail_url, headers=tokens["foreign"]).status_code == 403
+            first = client.post(action_url, headers=tokens["member"])
+            assert first.status_code == 200, first.text
+            assert first.json() == {"receipt_table_id": receipt_id, "financially_handled": True,
+                                    "already_handled": False}, first.text
+            repeat = client.post(action_url, headers=tokens["admin"])
+            assert repeat.status_code == 200 and repeat.json()["already_handled"] is True, repeat.text
+            assert projection(False) == (set(), 0) and projection(True) == ({receipt_id}, 1)
+            handled = detail("admin")
+            assert handled["financially_handled"] is True
+            assert handled["financial_only_action"]["can_handle"] is False
+            with engine.connect() as check:
+                stored = check.execute(text("""
+                    SELECT handled_by FROM receipt_financial_dispositions
+                    WHERE household_id=:home AND receipt_table_id=:rid
+                """), {"home": home, "rid": receipt_id}).scalars().all()
+                assert stored == [actors["member"]]
+                assert facts(check) == before
+            assert raw_path.read_bytes() == raw
+            assert original_pdf_path(raw_path).read_bytes() == pdf
+        finally:
+            client.close()
+    print("PR745_A6_AUTHENTICATED_HTTP_POSTGRESQL_GREEN")
+
+
 def _run_a6_concurrency_ci():
     """Only the disposable PR732 CI service may run committed race fixtures."""
     if (os.environ.get("GITHUB_ACTIONS") != "true"
@@ -3043,6 +3217,9 @@ def _run_a6_concurrency_ci():
             ).scalar_one()
             _prove_pr745_exclusive_ah_redemption_import(
                 conn, scope="current", concurrent_probe=_a6_concurrent_probe,
+            )
+            _prove_pr745_exclusive_ah_redemption_import(
+                conn, scope="current", concurrent_probe=_a6_authenticated_http_probe,
             )
     finally:
         engine.dispose()

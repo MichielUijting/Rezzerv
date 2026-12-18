@@ -248,11 +248,12 @@ def test_receipt_list_error_is_explicitly_preimport(monkeypatch, tmp_path):
         def list_receipts(self, *_args, **_kwargs):
             raise OSError("retailer unavailable")
 
-    with pytest.raises(sync_service.AHPreImportFailure):
+    with pytest.raises(sync_service.AHPreImportFailure) as failure:
         sync_service.sync_ah_receipts(
             None, tmp_path, household_id="household-a", client=UnavailableClient(),
             classify_preimport_failures=True,
         )
+    assert failure.value.diagnostic_code == "sync_list_transport_failed"
     with pytest.raises(OSError, match="retailer unavailable"):
         sync_service.sync_ah_receipts(None, tmp_path, household_id="household-a", client=UnavailableClient())
 
@@ -261,21 +262,23 @@ def test_missing_or_unreadable_ah_session_is_preimport(monkeypatch, tmp_path):
     monkeypatch.setattr(sync_service, "get_ah_session", lambda *_args, **_kwargs: None)
     with pytest.raises(ValueError, match="niet gekoppeld"):
         sync_service.sync_ah_receipts(None, tmp_path, household_id="household-a", client=object())
-    with pytest.raises(sync_service.AHPreImportFailure):
+    with pytest.raises(sync_service.AHPreImportFailure) as failure:
         sync_service.sync_ah_receipts(
             None, tmp_path, household_id="household-a", client=object(),
             classify_preimport_failures=True,
         )
+    assert failure.value.diagnostic_code == "sync_session_missing"
 
     def unreadable(*_args):
         raise ValueError("invalid session material")
 
     monkeypatch.setattr(sync_service, "get_ah_session", unreadable)
-    with pytest.raises(sync_service.AHPreImportFailure):
+    with pytest.raises(sync_service.AHPreImportFailure) as failure:
         sync_service.sync_ah_receipts(
             None, tmp_path, household_id="household-a", client=object(),
             classify_preimport_failures=True,
         )
+    assert failure.value.diagnostic_code == "sync_session_read_failed"
 
 
 def test_immediate_onboarding_sync_is_household_scoped(monkeypatch, tmp_path):
@@ -391,3 +394,25 @@ def test_partial_onboarding_retries_full_history_only_after_completion(monkeypat
     engine.ah_proofs[("home", "invitee")] = "true"
     assert worker.sync_due_ah_households(engine, tmp_path)["completed"] == 1
     assert calls[-1] == {"user_id": "invitee"}
+
+
+def test_safe_preimport_category_is_saved_for_exact_owner(monkeypatch, tmp_path):
+    import httpx
+    def unavailable(*_args, **_kwargs):
+        raise sync_service.AHPreImportFailure("private source detail", diagnostic_code="sync_list_timeout")
+    monkeypatch.setattr(sync_service, "sync_ah_receipts", unavailable)
+    outcomes = []
+    monkeypatch.setattr(worker, "try_save_ah_outcome",
+                        lambda _e, h, u, **kw: outcomes.append((h, u, kw)))
+    assert worker._admitted_ah_sync.__wrapped__(None, tmp_path, "household-a", user_id="member-a") is False
+    assert outcomes == [("household-a", "member-a", {"failure": "sync_unavailable",
+                                                    "sync_diagnostic": "sync_list_timeout"})]
+    request = httpx.Request("GET", "https://example.test/never-requested")
+    for status, code in [(401, "sync_list_auth_rejected"), (403, "sync_list_auth_rejected"),
+                         (429, "sync_list_rate_limited"), (503, "sync_list_server_error"),
+                         (400, "sync_list_http_rejected")]:
+        exc = httpx.HTTPStatusError("private message", request=request,
+                                    response=httpx.Response(status, request=request))
+        assert sync_service._safe_ah_list_failure_code(exc) == code
+    assert sync_service._safe_ah_list_failure_code(httpx.ReadTimeout("private")) == "sync_list_timeout"
+    assert sync_service._safe_ah_list_failure_code(ValueError("private")) == "sync_list_response_unverified"

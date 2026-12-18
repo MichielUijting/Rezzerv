@@ -96,10 +96,11 @@ def _admitted_ah_sync(engine: Engine, receipt_root: Path, household_id: str, *, 
             **({"full_history": True} if full_history else {}),
             **({'user_id': user_id} if user_id is not None else {}),
         )
-    except AHPreImportFailure:
-        # No receipt import was attempted. Record only the safe failure
+    except AHPreImportFailure as exc:
+        # No receipt import was attempted. Record only the allowlisted phase
         # category within this writer admission, then finish the admission.
-        try_save_ah_outcome(engine, household_id, user_id, failure="sync_unavailable")
+        diagnostic = {"sync_diagnostic": exc.diagnostic_code} if exc.diagnostic_code is not None else {}
+        try_save_ah_outcome(engine, household_id, user_id, failure="sync_unavailable", **diagnostic)
         return False
     # Unknown/interrupted imports deliberately escape the handler above and
     # leave their existing maintenance admission unresolved.

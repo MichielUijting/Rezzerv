@@ -301,3 +301,29 @@ def test_verification_checkpoint_is_allowlisted_and_never_double_counts_failures
     outcome = read_ah_outcome(db, "house-a", "user-a")
     assert sum(item["count"] for item in outcome["reasons"]) == 3
     assert outcome["source_diagnostics"] == [{"code": "ah_pdf_fallback_parser_blocking", "count": 1}]
+
+def test_preimport_diagnostic_is_separate_and_allowlisted():
+    db = FakeDB()
+    save_ah_outcome(FakeEngine(db), "house-a", "user-a", failure="sync_unavailable",
+                    sync_diagnostic="sync_list_timeout")
+    db.row = {**db.calls[0][1], "checked_at": datetime(2026, 12, 8, tzinfo=timezone.utc)}
+    outcome = read_ah_outcome(db, "house-a", "user-a")
+    assert outcome["reasons"] == [{"code": "sync_unavailable", "count": 1}]
+    assert outcome["source_diagnostics"] == [{"code": "sync_list_timeout", "count": 1}]
+    assert _reasons({}, "sync_unavailable", sync_diagnostic="private-token") == [
+        {"code": "sync_unavailable", "count": 1},
+    ]
+
+
+def test_empty_scan_must_be_accounted_for_before_recovery():
+    from app.services.ah_import_outcomes import _verified_empty_scan
+    counts = dict(receipts_new=0, receipts_processed=0, receipts_failed=0)
+    clean = dict(receipts_found=5, receipts_skipped_known=5,
+                 receipts_skipped_household_known=1, receipts=[], errors=[])
+    assert _verified_empty_scan(clean, counts)
+    assert not _verified_empty_scan({**clean, "receipts_skipped_known": 4}, counts)
+    assert not _verified_empty_scan({**clean, "receipts_found": True}, counts)
+    assert not _verified_empty_scan({**clean, "errors": [{}]}, counts)
+    assert not _verified_empty_scan({**clean, "receipts": [{}]}, counts)
+    assert not _verified_empty_scan(clean, {**counts, "receipts_failed": 1})
+    assert not _verified_empty_scan({}, counts)

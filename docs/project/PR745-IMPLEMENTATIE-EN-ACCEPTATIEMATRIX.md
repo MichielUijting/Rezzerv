@@ -665,3 +665,37 @@ van bonfeiten, actuele/onbevestigde referentieveto's en idempotentie. De
 lokale diagnose bewijst de bronselectieblokkade, niet dat alle vervolgguards
 zullen slagen. Geen lokale gebruikersdata in Git. Versie 1.12.548;
 TEST_LEVEL_PROVISIONAL: L. PostgreSQL- en lokale praktijkacceptatie nog open.
+
+
+### AH — statusherstel na afgeronde lege synchronisatie en A6 HTTP/browsertoets
+
+Een praktijkcontrole toont een eerdere `sync_unavailable` met een latere
+credential-`last_sync_at` voor beide persoonlijke koppelingen. De reguliere
+sync raakt deze laatste tijd pas aan in de afronding (touch/mark), niet bij de
+bronlijst of tokenopslag. De bestaande outcome-upsert behoudt opzettelijk een
+eerdere betekenisvolle importuitslag bij een lege scan, maar behield daardoor
+ook een eerdere uitsluitend pre-importfout. De initiële externe oorzaak is
+niet bewaard en wordt niet achteraf ingevuld. Verwijder uitsluitend deze
+verouderde foutstatus na een volledig verantwoorde, afgeronde lege scan met
+nul nieuwe/verwerkte/mislukte bonnen, gelijke gevonden/bekende aantallen en
+lege resultaat-/foutlijsten. Bescherm de bestaande persoonlijke scope,
+laat partial/bonfouten, onbekende fouten en eerdere backfill-evidence intact;
+geen wijzigingen aan de synchronisatie, bronbonnen, sessieherstel, voorraad
+of schema. Nieuwe achtergrondfouten verkrijgen naast de bestaande veilige
+foutcategorie een allowlisted sessie-/lijstfase en transportcategorie, nooit
+providertekst, URL, credentials of persoonsgegevens. Werkelijke
+PostgreSQL-proef behoudt betekenisvolle partial-uitslagen en andere eigenaars.
+
+A6: voeg aan de reeds geïsoleerde PR732 CI-service een afzonderlijke positieve
+HTTP-proef toe met synthetische bronbon, echte PostgreSQL-verbindingen,
+bestaande tokenresolver (fixture gebruikerscache), canonieke DB-lidmaatschappen,
+echte read-only detailroute en beide Kassa-lijsten. Viewer, onbevoegd en andere
+huishoudens blokkeren; lid handelt af, admin herhaalt idempotent; overige
+domeinrijen en bronbestanden blijven gelijk. De parsergrens blijft synthetisch.
+Voeg aan de bestaande Kassa-browserregressies de daadwerkelijke desktop- en
+mobiele afhandelingsactie en read-only raadpleegdetail toe met API-fixture.
+Geen productiewijziging, geen echte winkelbron of daadwerkelijke PO-acceptatie
+geclaimd. Werkelijke financiële afhandeling van een geschikte actuele bon
+in de PO-runtime is nog onbewezen; uitsluitend historische verzilveringsbonnen
+mogen niet worden heropend om deze proef te forceren. Versie 1.12.549; CI-bewijs
+op de kandidaat volgt. TEST_LEVEL_PROVISIONAL: L blijft gelden.

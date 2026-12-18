@@ -8,6 +8,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
+import httpx
 from sqlalchemy.engine import Engine
 
 from app.integrations.retailer_accounts import AHReceiptClient
@@ -38,6 +39,30 @@ class AHPreImportFailure(Exception):
     The background scheduler may safely finish its maintenance admission for
     this failure only; failures after this boundary remain unresolved.
     """
+
+    def __init__(self, message, *, diagnostic_code=None):
+        super().__init__(message)
+        self.diagnostic_code = diagnostic_code
+
+
+def _safe_ah_list_failure_code(exc):
+    # Never retain exception text, URLs, response content or account identifiers.
+    if isinstance(exc, httpx.HTTPStatusError):
+        status = exc.response.status_code
+        if status in {401, 403}:
+            return "sync_list_auth_rejected"
+        if status == 429:
+            return "sync_list_rate_limited"
+        if 500 <= status <= 599:
+            return "sync_list_server_error"
+        return "sync_list_http_rejected"
+    if isinstance(exc, httpx.TimeoutException):
+        return "sync_list_timeout"
+    if isinstance(exc, (httpx.RequestError, OSError)):
+        return "sync_list_transport_failed"
+    if isinstance(exc, ValueError):
+        return "sync_list_response_unverified"
+    return "sync_list_unclassified"
 
 
 def connect_ah_account(
@@ -343,12 +368,16 @@ def sync_ah_receipts(
 ) -> dict[str, Any]:
     try:
         session = get_ah_session(engine, household_id, **({"user_id": user_id} if user_id is not None else {}))
-        if session is None:
-            raise ValueError("Albert Heijn-account is niet gekoppeld")
     except Exception as exc:
         if classify_preimport_failures:
-            raise AHPreImportFailure("AH-synchronisatie gestopt voor de importfase") from exc
+            raise AHPreImportFailure("AH-synchronisatie gestopt voor de importfase",
+                                     diagnostic_code="sync_session_read_failed") from exc
         raise
+    if session is None:
+        if classify_preimport_failures:
+            raise AHPreImportFailure("AH-account is niet gekoppeld",
+                                     diagnostic_code="sync_session_missing")
+        raise ValueError("Albert Heijn-account is niet gekoppeld")
 
     owns_client = client is None
     active_client = client or AHReceiptClient()
@@ -370,7 +399,8 @@ def sync_ah_receipts(
                 session, summaries = active_client.list_receipts(session, limit=limit)
         except Exception as exc:
             if classify_preimport_failures:
-                raise AHPreImportFailure("AH-bonnenlijst niet beschikbaar; geen import begonnen") from exc
+                raise AHPreImportFailure("AH-bonnenlijst niet beschikbaar; geen import begonnen",
+                                         diagnostic_code=_safe_ah_list_failure_code(exc)) from exc
             raise
         save_ah_session(engine, household_id, session, **({'user_id': user_id} if user_id is not None else {}))
 
