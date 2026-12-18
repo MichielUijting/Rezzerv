@@ -53,8 +53,10 @@ export function buildJumboImportEnvelope(payload) {
     // computing the derived header totals. Word boundaries avoid e.g.
     // 'statiegeldvrije fles'. Do not infer a discount from the amount or P flag.
     const isDeposit = item.isDeposit === true || /(?:^|[^a-z0-9])(?:statiegeld|emballage|fust)(?=$|[^a-z0-9])/i.test(name)
+    // Jumbo explicitly names its mix-and-match promotions Kies & Mix. Only
+    // a signed credit with that initial complete label is treated as korting.
     const isDiscount = !isDeposit && (/^(?:korting|actievoordeel|bonus)\b/i.test(name) ||
-      (lineCents < 0 && /^(?:prijsvoordeel|jouw voordeel|uw voordeel|in prijs verlaagd|prijs verlaagd|prijsverlaging|afgeprijsd)\b/i.test(name)))
+      (lineCents < 0 && /^(?:prijsvoordeel|jouw voordeel|uw voordeel|in prijs verlaagd|prijs verlaagd|prijsverlaging|afgeprijsd|kies\s*&\s*mix)\b/i.test(name)))
     if (!isDeposit && !isDiscount && (lineCents < 0 || unitCents < 0)) {
       // Only the active user sees this source evidence; no server write or
       // receipt/account identifier is needed to diagnose an unknown credit.

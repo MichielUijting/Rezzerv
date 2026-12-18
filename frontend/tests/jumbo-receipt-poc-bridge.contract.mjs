@@ -228,16 +228,16 @@ assert.equal(envelope.receipt.grandTotal, 7.12)
 assert.deepEqual(Object.keys(envelope).sort(), ['external_receipt_id', 'provider', 'receipt', 'schema_version'])
 // Browser layout only marks literal STATIEGELD; signed alternatives must be
 // classified consistently with the canonical financial line classifier.
-const signedLayout = (label, amount) => JSON.stringify({ documents: [{ documents: [{
+const signedLayout = (label, amount, total = '2,50', promo = 'P') => JSON.stringify({ documents: [{ documents: [{
   printSections: [{ textObjects: [{ textLines: [
     { texts: [{ text: 'OMSCHRIJVING' }, { text: 'BEDRAG' }] },
     { texts: [{ text: 'BROOD' }, { text: '3,00' }] },
-    { texts: [{ text: label }, { text: 'P' }, { text: amount }] },
-    { texts: [{ text: 'Totaal' }, { text: '2,50' }] },
+    { texts: [{ text: label }, { text: promo }, { text: amount }] },
+    { texts: [{ text: 'Totaal' }, { text: total }] },
   ] }] }],
 }] }] })
-const signedObservation = label => ({ ...observation, first_detail: {
-  ...observation.first_detail, parsed: parseJumboReceiptLayout(signedLayout(label, '-0,50')),
+const signedObservation = (label, promo = 'P') => ({ ...observation, first_detail: {
+  ...observation.first_detail, parsed: parseJumboReceiptLayout(signedLayout(label, '-0,50', '2,50', promo)),
 } })
 for (const label of ['Statiegeld retour', 'Emballage', 'Fust retour', '6pak Ger. statiegeld']) {
   const signed = buildJumboImportEnvelope(signedObservation(label))
@@ -248,16 +248,27 @@ for (const label of ['Statiegeld retour', 'Emballage', 'Fust retour', '6pak Ger.
   assert.equal(signed.receipt.discountTotal, 0)
   assert.equal(signed.receipt.grandTotal, 2.5)
 }
-for (const label of ['Korting brood', 'Prijsvoordeel', 'In prijs verlaagd']) {
-  const signed = buildJumboImportEnvelope(signedObservation(label))
+for (const label of ['Korting brood', 'Prijsvoordeel', 'In prijs verlaagd',
+  'KIES&MIX BROODJES', 'Kies & Mix fruit', 'Kies& Mix toetjes']) {
+  // The documented promotion prefix, not a P flag or amount alone, is evidence.
+  const signed = buildJumboImportEnvelope(signedObservation(label, ''))
   assert.equal(signed.receipt.items[1].lineType, 'discount', label)
   assert.equal(signed.receipt.items[1].lineTotal, -0.5)
   assert.equal(signed.receipt.discountTotal, 0.5)
   assert.equal(signed.receipt.depositTotal, 0)
+  assert.equal(signed.receipt.grandTotal, 2.5)
+  assert.equal(signed.receipt.items[0].lineType, 'product')
 }
-for (const label of ['BROOD RETOUR', 'Statiegeldvrije fles', 'Onbekende P-regel']) {
+for (const label of ['BROOD RETOUR', 'Statiegeldvrije fles', 'Onbekende P-regel', 'KIES&MIXER', 'BROOD KIES&MIX']) {
   assert.throws(() => buildJumboImportEnvelope(signedObservation(label)), /Onbekende negatieve Jumbo-regel/)
 }
+// A positive priced article must not be retyped solely from the action prefix.
+const positiveMix = buildJumboImportEnvelope({ ...observation, first_detail: {
+  ...observation.first_detail, parsed: parseJumboReceiptLayout(signedLayout('KIES&MIX BROODJES', '0,50', '3,50', '')),
+} })
+assert.equal(positiveMix.receipt.items[1].lineType, 'product')
+assert.equal(positiveMix.receipt.discountTotal, 0)
+assert.equal(positiveMix.receipt.grandTotal, 3.5)
 let signedWrites = 0
 await assert.rejects(() => stageJumboBatch({ ...observation, details: [
   observation.first_detail, { ...signedObservation('BROOD RETOUR').first_detail, transactionId: 'TXN-SIGNED-02' },

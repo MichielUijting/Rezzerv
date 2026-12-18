@@ -720,3 +720,22 @@ controleren financiële aansluiting, negatieve bronbedragen, voorraadeligible,
 misclassificatie en batch-veto. Werkelijke bronregel en succesvolle Jumbo-import
 in hetzelfde huishouden moeten nog in een praktijkproef worden vastgesteld.
 Versie 1.12.551.
+
+### Jumbo — Kies & Mix actiekorting
+
+De praktijkproef op 1.12.551 levert met de nieuwe diagnose een negatief
+bronlabel van een Kies & Mix-combinatieactie. De openbare
+Jumbo-actiepagina https://www.jumbo.com/acties/kies-en-mix benoemt deze
+combinatieaanbiedingen expliciet, ook broodjes. Breid uitsluitend de bestaande
+Jumbo-kortingstypering voor negatieve bedragen uit met het complete
+Kies & Mix-beginlabel, inclusief de schrijfwijze zonder spaties. Geen
+bonnummer, aankoopdatum, bedrag of afzonderlijke artikelnaam hardcoded.
+Positieve artikelen blijven ongewijzigd; onbekende negatieve regels en
+lookalikes blijven fail-closed. De bestaande servercontrole, centenreconciliatie
+en canonieke financiële verwerking blijven ongewijzigd. De browserproef
+reproduceert eerst de oorspronkelijke fout, en test na reparatie ook
+andere Kies & Mix-categorieën zonder P-vlag, positieve bedragen en veto's.
+De gerichte backendproef toetst het negatieve kortingsbedrag, correcte
+totalen en uitsluiting van fysieke voorraad. AH, Lidl, database en native verpakking
+blijven ongemoeid. Volledige praktijkimport nog te verifiëren.
+Versie 1.12.552; TEST_LEVEL_PROVISIONAL: L blijft gelden.
