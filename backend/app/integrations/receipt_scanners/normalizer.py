@@ -4,6 +4,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
+from app.integrations.retailer_receipts.contracts import JUMBO_SIGNED_MODEL_VERSION
 from app.receipt_ingestion.parser_diagnostics import summarize_lines_parser_diagnostics
 from app.receipt_ingestion.service_parts.receipt_result_helpers import ReceiptParseResult
 
@@ -122,13 +123,15 @@ def canonical_to_receipt_parse_result(value: CanonicalReceiptV1) -> ReceiptParse
         parser_diagnostics = dict(parser_diagnostics or summarize_lines_parser_diagnostics(lines))
         parser_diagnostics["lidl_net_amounts_source"] = True
         parser_diagnostics["lidl_financial_review"] = bool(value.quality is None or value.quality.requires_review)
-    if value.provider is not None and value.provider.code == "retailer-jumbo" and any(
-        line.line_type == "unknown" for line in receipt.lines
-    ):
-        parser_diagnostics = dict(parser_diagnostics or summarize_lines_parser_diagnostics(lines))
-        parser_diagnostics["jumbo_unresolved_negative_lines"] = sum(
-            line.line_type == "unknown" for line in receipt.lines
-        )
+    if value.provider is not None and value.provider.code == "retailer-jumbo":
+        unresolved = sum(line.line_type == "unknown" for line in receipt.lines)
+        if value.provider.model_version == JUMBO_SIGNED_MODEL_VERSION or unresolved:
+            parser_diagnostics = dict(parser_diagnostics or summarize_lines_parser_diagnostics(lines))
+            if value.provider.model_version == JUMBO_SIGNED_MODEL_VERSION:
+                parser_diagnostics["jumbo_signed_amounts_source"] = True
+                parser_diagnostics["jumbo_financial_review"] = bool(value.quality is None or value.quality.requires_review)
+            if unresolved:
+                parser_diagnostics["jumbo_unresolved_negative_lines"] = unresolved
     canonical_parse_status = "review_needed"
     if value.quality is not None and value.quality.requires_review is False:
         canonical_parse_status = "approved"

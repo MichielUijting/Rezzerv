@@ -45,6 +45,8 @@ def build_import_quality(parsed, provider):
         issues.add("parser_review")
     diff = _receipt_result_total_diff(parsed)
     financial = "not_proven"
+    approved_net_source_required = (provider == "lidl" or
+        (provider == "jumbo" and diagnostics.get("jumbo_signed_amounts_source") is True))
     if provider == "ah":
         for reason in diagnostics.get("ah_review_reasons", []):
             issues.add(reason if isinstance(reason,str) and reason in AH_REASONS else "OTHER_REVIEW")
@@ -57,7 +59,7 @@ def build_import_quality(parsed, provider):
             financial = "canonical_ah_reconciled"
         else:
             issues.add("financial_reconciliation_not_proven")
-    elif (provider != "lidl" or status == "approved") and diff is not None and diff <= Decimal("0.02") and not issues.intersection(
+    elif (not approved_net_source_required or status == "approved") and diff is not None and diff <= Decimal("0.02") and not issues.intersection(
             {"line_amount_missing","receipt_total_missing","untyped_line"}):
         # Only the existing parser's arithmetic, not independent source proof.
         financial = "conditional_arithmetic_match"

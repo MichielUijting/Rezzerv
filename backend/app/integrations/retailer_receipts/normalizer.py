@@ -32,7 +32,7 @@ from app.integrations.receipt_scanners.schemas.canonical_receipt_v1 import (
     TotalsV1,
     TransactionV1,
 )
-from app.integrations.retailer_receipts.contracts import RetailerReceiptEnvelope
+from app.integrations.retailer_receipts.contracts import JUMBO_SIGNED_MODEL_VERSION, RetailerReceiptEnvelope
 from app.receipt_ingestion.line_classifier import receipt_financial_candidate_line_type
 from app.receipt_ingestion.spaarzegels_terms import matches_spaarzegels_value_label
 from app.receipt_ingestion.receipt_exclusion_rules import (
@@ -575,6 +575,22 @@ def normalize_retailer_receipt(
     discount_evidence=None,
 ) -> CanonicalReceiptV1:
     payload = envelope.receipt
+    # The supported browser/native Jumbo contract has explicitly signed line
+    # amounts and separate positive discount metadata. Do not infer this
+    # convention for older, differently shaped provider envelopes.
+    jumbo_signed_source = envelope.provider == "jumbo" and all(
+        key in payload for key in ("transactionId", "purchaseDateTime", "items")
+    )
+    jumbo_source_valid = False
+    if jumbo_signed_source:
+        from app.services.jumbo_receipt_validation import validate_jumbo_receipt_for_import
+        try:
+            validate_jumbo_receipt_for_import(envelope)
+            jumbo_source_valid = True
+        except (ValueError, TypeError, ArithmeticError):
+            # Import/staging already fail closed. Direct canonical replay must
+            # also never turn an invalid signed envelope into an approved bon.
+            pass
     exclusion_rules = seed_receipt_exclusions() if exclusion_rules is None else tuple(exclusion_rules)
     purchase_value = _nested_first(
         payload,
@@ -700,6 +716,26 @@ def normalize_retailer_receipt(
 
     missing_line_totals = sum(1 for line in lines if line.line_total is None)
     warnings: list[dict[str, Any]] = []
+    if jumbo_signed_source:
+        source_items = payload.get("items")
+        # A normalization which changes the validated source facts cannot
+        # inherit its financial proof (e.g. ambiguous extra wrapper or types).
+        canonical_agrees = (
+            jumbo_source_valid and isinstance(source_items, list)
+            and len(lines) == len(source_items)
+            and grand_total == _decimal(payload.get("grandTotal"))
+            and discount_total == _decimal(payload.get("discountTotal"))
+            and deposit_total == _decimal(payload.get("depositTotal"))
+            and all(line.line_type == item["lineType"]
+                    and line.quantity == _decimal(item["quantity"])
+                    and line.unit_price == _decimal(item["unitPrice"])
+                    and line.line_total == _decimal(item["lineTotal"])
+                    and line.discount_amount in (None, Decimal(0))
+                    for line, item in zip(lines, source_items))
+        )
+        if not canonical_agrees:
+            warnings.append({"code": "JUMBO_SIGNED_SOURCE_REVIEW_REQUIRED",
+                             "message": "De getekende bronbedragen zijn niet volledig bevestigd."})
     if envelope.provider == "jumbo":
         unresolved = sum(line.line_type == "unknown" for line in lines)
         if unresolved:
@@ -907,7 +943,7 @@ def normalize_retailer_receipt(
         provider=ProviderInfoV1(
             code=f"retailer-{envelope.provider}",
             result_id=envelope.external_receipt_id,
-            model_version="retailer-receipt-v1",
+            model_version=JUMBO_SIGNED_MODEL_VERSION if jumbo_signed_source else "retailer-receipt-v1",
         ),
         status="completed",
         document=CanonicalDocumentV1(

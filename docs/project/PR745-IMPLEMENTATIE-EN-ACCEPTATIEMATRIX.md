@@ -769,3 +769,44 @@ onbekende credits, expliciete actie, statiegeld, behoud bronbewijs,
 voorraaduitsluiting, reviewstatus, ongewijzigde positieve producten en veto's.
 Praktijkimport op hetzelfde huishouden en de CI-gates blijven vereist;
 ontvangst van een bon is niet hetzelfde als bevestiging van elke bonregel.
+
+
+### Jumbo — sluitende financiële eindcontrole en bronbewezen statusherstel
+
+TEST_LEVEL_PROVISIONAL: L blijft gelden. Versie 1.12.554.
+De read-only praktijkmeting op 1.12.553 bevestigt de generieke verwerking
+van onbekende signed regels zonder voorraadboeking. Drie andere bonnen
+met herkende korting hebben een sluitende signed regelsom, maar de
+legacy financiële eindcontrole telt het positieve kortingsheadertotaal
+weer bij de nettoprijzen. De bronreplay en synthetische contractproef
+reproduceren de onterechte reviewstatus.
+
+Gebruik bij de bestaande canonieke normalisatie uitsluitend de door
+de bestaande Jumbo-servervalidator toegelaten signed bronconventie,
+met een expliciete bronmodelversie en gelijkheid tussen gevalideerde
+bronbedragen/typen en canonieke bedragen/typen. De bestaande
+statusautoriteit gebruikt voor die conventie de algebraïsche regelsom;
+kortings- en statiegeldheaders zijn metadata en worden niet opnieuw
+verrekend. Ontbrekend bewijs, onbekende regels en canonieke warnings
+blijven review, ook bij een toevallig sluitend totaal. De oudere
+providerformaten, AH, Lidl en native verpakking behouden hun routes.
+
+De bestaande expliciete operator-maintenance aanpak (read-only preview,
+digestgebonden apply in een PostgreSQL-transactie) krijgt een smalle
+Jumbo-statusreparatie. Alleen historische actieve bonnen van het gekozen
+huishouden, zonder expliciete beoordeling, correcties, gewone
+aankoopbatch of verwijdering, zijn kandidaat. Originele bronhash,
+bronvalidator, exacte line-facts, opgeslagen header, oorspronkelijke
+importkwaliteit en gereproduceerde oude review moeten overeenkomen.
+De enige DML is parserstatus plus updated_at van bewezen bonnen; geen
+approved_at, raw status, bronbestanden, oorspronkelijke importkwaliteit,
+regels, artikelen, voorraad, importqueue of worker aanroepen/wijzigingen.
+Het oorspronkelijke importbewijs blijft bewust onveranderd; actuele
+herbeoordeling wordt onderscheiden van de oorspronkelijke fout. Een
+gewijzigde preview of onbewijsbare bon blijft fail-closed. Geen
+herimport en geen herstart van de voorraadopbouw nodig.
+Gerichte pure contractproeven en afzonderlijke geïsoleerde PostgreSQL-
+proef controleren herbeoordeling, onveranderde AH/Lidl en andere
+huishoudens, onbekende credits, gewijzigde bron, expliciete gates,
+rollback en herhaalbaarheid. De lokale echte herbeoordeling en
+verificatie van de drie bonnen zijn nog vereist; geen merge/deployment.

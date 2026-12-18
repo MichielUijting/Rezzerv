@@ -119,6 +119,10 @@ def _receipt_result_line_discount_sum(lines: list[dict[str, Any]] | None) -> Dec
 
 
 def _receipt_result_net_sum(parse_result: ReceiptParseResult) -> Decimal:
+    if (parse_result.parser_diagnostics or {}).get("jumbo_signed_amounts_source") is True:
+        # Validated Jumbo line totals already include signed discount and
+        # deposit rows. The positive discount header is reporting metadata.
+        return _receipt_result_line_sum(parse_result.lines)
     if (parse_result.parser_diagnostics or {}).get("lidl_net_amounts_source") is True:
         # Structured Lidl line totals are already net; discount metadata is
         # retained for reporting, never added or deducted again.
@@ -250,6 +254,13 @@ def determine_final_parse_status(parse_result: ReceiptParseResult) -> str:
         return 'review_needed'
 
     total_diff = _receipt_result_total_diff(parse_result)
+    if (parse_result.parser_diagnostics or {}).get('jumbo_signed_amounts_source') is True:
+        if (parse_result.parser_diagnostics or {}).get('jumbo_financial_review') is not False:
+            return 'review_needed'
+        if any(line.get('line_total') is None for line in lines):
+            return 'review_needed'
+        return 'approved' if total_diff is not None and total_diff <= Decimal('0.01') else 'review_needed'
+
     if (parse_result.parser_diagnostics or {}).get('ah_financial_source') is True:
         if (parse_result.parser_diagnostics or {}).get('ah_financial_review') is not False:
             return 'review_needed'
