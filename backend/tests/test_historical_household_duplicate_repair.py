@@ -225,6 +225,7 @@ def test_confirmed_tuple_can_establish_missing_household_anchor():
 def test_catalog_repair_considers_exact_numberless_proof_not_numbered_fallback(monkeypatch):
     from app.services import historical_household_duplicate_repair as repair
     from app.services import receipt_stock_review_service as review
+    from app.services.historical_household_stock_source import _HISTORICAL_ARTICLE_SOURCE_SQL
 
     base = {"matched_article_id": "private", "line_id": "line",
             "source_type": "retailer_api", "source_provider": "lidl",
@@ -239,7 +240,10 @@ def test_catalog_repair_considers_exact_numberless_proof_not_numbered_fallback(m
     class Conn:
         def execute(self, stmt, params):
             assert params["household_id"] == "home"
-            return Rows(["line"] if "SELECT rtl.id FROM" in str(stmt) else [base])
+            if "SELECT rtl.id FROM" in str(stmt):
+                return Rows(["line"])
+            assert str(stmt) == _HISTORICAL_ARTICLE_SOURCE_SQL
+            return Rows([base])
     originals = [make_record(id="private", global_product_id=None)]
     seen = []
     def exact(conn, **kw):

@@ -1365,6 +1365,126 @@ def _prove_pr745_older_receipt_identity_calendar(conn):
     print("PR745_OLDER_DIGITAL_IDENTITY_CALENDAR_NO_STOCK_GREEN")
 
 
+
+def _prove_pr745_older_confirmed_catalog_merge(conn):
+    """Late exact confirmation merges old-only identity without importing old stock."""
+    from app.services.global_product_service import get_or_create_global_product
+    from app.services.historical_household_stock_writer import refresh_automatic_historical_stock
+    from app.services.historical_household_duplicate_repair import _confirmed_catalog_candidates
+    from app.services.historical_household_purchase_cadence import read_historical_household_purchase_cadence
+    from app.services.receipt_historical_import_policy import historical_history_start_date
+    from app.services.external_article_product_link_service import normalize_external_link_receipt_text
+
+    home = _seed_household(conn)
+    assert activate_cutover_for_new_onboarding(conn, household_id=home)
+    cutoff = read_household_cutover(conn, home)
+    start = historical_history_start_date(cutoff)
+    provider, connection = _seed_provider_and_connection(conn, home)
+    sku = _id()
+    old_label = "CI archived variant " + _id()
+    recent_label = "CI current variant " + _id()
+
+    def receipt(day, label, qty):
+        rid, _ = _seed_receipt(conn, household_id=home, provider_id=provider,
+            connection_id=connection, store="Albert Heijn", purchase_date=day,
+            approved=False, with_line=True)
+        conn.execute(text("""
+            UPDATE receipt_sources rs SET source_path='ah'
+            FROM raw_receipts rr JOIN receipt_tables rt ON rt.raw_receipt_id=rr.id
+            WHERE rt.id=:rid AND rs.id=rr.source_id AND rr.household_id=:home AND rs.household_id=:home
+        """), {"rid": rid, "home": home})
+        conn.execute(text("""
+            UPDATE receipt_table_lines SET raw_label=:label, normalized_label=:normalized,
+                quantity=:qty, external_article_code=:sku, line_role='product', inventory_eligible=1
+            WHERE receipt_table_id=:rid
+        """), {"rid": rid, "label": label, "normalized": normalize_external_link_receipt_text(label),
+               "qty": qty, "sku": sku})
+        return rid
+
+    def line(rid):
+        return dict(conn.execute(text("""
+            SELECT matched_article_id, matched_global_product_id, raw_label, quantity,
+                   line_total, external_article_code
+            FROM receipt_table_lines WHERE receipt_table_id=:rid
+        """), {"rid": rid}).mappings().one())
+
+    def stock():
+        return tuple(conn.execute(text("""
+            SELECT (SELECT COALESCE(SUM(aantal),0) FROM inventory WHERE household_id=:home),
+                   (SELECT COUNT(*) FROM inventory_events WHERE household_id=:home),
+                   (SELECT COUNT(*) FROM household_historical_auto_stock_baselines WHERE household_id=:home)
+        """), {"home": home}).one())
+
+    old = receipt(start-timedelta(days=1), old_label, 99)
+    first = refresh_automatic_historical_stock(conn, household_id=home)
+    old_before = line(old)
+    old_id = old_before["matched_article_id"]
+    assert old_id and old_before["matched_global_product_id"] is None, first
+    assert stock() == (0, 0, 0)
+
+    product = get_or_create_global_product(conn, gtin=None, name=recent_label, source="ci")
+
+    def confirm(label):
+        conn.execute(text("""
+            INSERT INTO ed2_receipt_family_links
+                (retailer_code,receipt_text_normalized,external_article_code,
+                 global_product_id,match_mode,confirmed_by,confirmed_at)
+            VALUES ('ah',:label,:sku,:product,'same_product','ci',CURRENT_TIMESTAMP)
+        """), {"label": normalize_external_link_receipt_text(label), "sku": sku, "product": product})
+
+    confirm(recent_label)
+    recent = receipt(start, recent_label, 2)
+    second = refresh_automatic_historical_stock(conn, household_id=home)
+    recent_before = line(recent)
+    anchor = recent_before["matched_article_id"]
+    assert anchor and anchor != old_id and recent_before["matched_global_product_id"] == product, second
+    assert line(old) == old_before and stock() == (2, 1, 1)
+    confirm(old_label)
+
+    def candidates():
+        articles = conn.execute(text("""
+            SELECT * FROM household_articles WHERE household_id=:home
+              AND COALESCE(status,'active')='active'
+        """), {"home": home}).mappings().all()
+        return _confirmed_catalog_candidates(conn, home, cutoff, articles)
+
+    # Every reference still needs exact evidence. An additional current
+    # reference or an unconfirmed older label must veto historical remapping.
+    with conn.begin_nested() as sp:
+        current = receipt(cutoff, old_label, 1)
+        conn.execute(text("""
+            UPDATE receipt_table_lines SET matched_article_id=:article, article_match_status='matched'
+            WHERE receipt_table_id=:rid
+        """), {"article": old_id, "rid": current})
+        assert candidates() == []
+        sp.rollback()
+    with conn.begin_nested() as sp:
+        conn.execute(text("UPDATE receipt_table_lines SET raw_label='CI unconfirmed variant' WHERE receipt_table_id=:rid"),
+                     {"rid": old})
+        assert candidates() == []
+        sp.rollback()
+    proposed = candidates()
+    assert len(proposed) == 1, proposed
+    assert [str(row["id"]) for row in proposed[0][0]] == [str(anchor), str(old_id)], proposed
+    assert proposed[0][1:] == ("confirmed_catalog_tuple", str(product)), proposed
+
+    repaired = refresh_automatic_historical_stock(conn, household_id=home)
+    assert repaired["canonical_repair"]["merged"] == 1, repaired
+    assert repaired["canonical_repair"]["rebound_receipt_lines"] == 1, repaired
+    old_after = {**old_before, "matched_article_id": anchor, "matched_global_product_id": product}
+    assert line(old) == old_after and line(recent) == recent_before
+    assert stock() == (2, 1, 1), repaired
+    assert conn.execute(text("""
+        SELECT status FROM household_articles WHERE id=:article AND household_id=:home
+    """), {"article": old_id, "home": home}).scalar_one() == "inactive"
+    cadence = read_historical_household_purchase_cadence(conn, household_id=home, household_article_id=anchor)
+    assert cadence["purchase_day_count"] == 2 and cadence["average_repurchase_interval_days"] == 1, cadence
+    again = refresh_automatic_historical_stock(conn, household_id=home)
+    assert again["canonical_repair"]["merged"] == 0 and again["cadences_written"] == 0, again
+    assert line(old) == old_after and line(recent) == recent_before and stock() == (2, 1, 1)
+    print("PR745_OLDER_CONFIRMED_CATALOG_MERGE_NO_STOCK_GREEN")
+
+
 def _prove_pr745_lidl_multipack_bootstrap(conn):
     """Prove the existing historical writer links, counts and reuses a bundle."""
     from app.services.historical_household_stock_writer import (
@@ -2720,6 +2840,7 @@ def main() -> None:
                     campaign_savepoint.rollback()
                 with conn.begin_nested() as archive_savepoint:
                     _prove_pr745_older_receipt_identity_calendar(conn)
+                    _prove_pr745_older_confirmed_catalog_merge(conn)
                     archive_savepoint.rollback()
                 with conn.begin_nested() as multipack_savepoint:
                     _prove_pr745_lidl_multipack_bootstrap(conn)

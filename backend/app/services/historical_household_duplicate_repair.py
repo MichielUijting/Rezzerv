@@ -238,7 +238,7 @@ def _rewrite_verified_references(conn, owner, old_id, winner_id):
 def _confirmed_catalog_candidates(conn, owner, cutoff, originals):
     """Every receipt reference of a retiring unlinked owner needs exact proof."""
     from app.services.historical_household_stock_source import (
-        _HISTORICAL_AUTO_SOURCE_SQL, _is_digital_purchase, _stock_units,
+        _HISTORICAL_ARTICLE_SOURCE_SQL, _is_digital_purchase, _stock_units,
         MAX_HISTORICAL_PURCHASE_LINES,
     )
     from app.services.receipt_historical_import_policy import historical_history_start_date
@@ -251,7 +251,10 @@ def _confirmed_catalog_candidates(conn, owner, cutoff, originals):
             anchors[str(row["global_product_id"])].append(dict(row))
     if not unlinked:
         return []
-    rows = conn.execute(text(_HISTORICAL_AUTO_SOURCE_SQL), {
+    # Identity and purchase-calendar evidence includes older digital receipts;
+    # only opening-stock replay is limited to the stock reference window.
+    # All-reference coverage and exact-confirmation vetoes remain unchanged.
+    rows = conn.execute(text(_HISTORICAL_ARTICLE_SOURCE_SQL), {
         "household_id": owner, "earliest_date": historical_history_start_date(cutoff),
         "row_limit": MAX_HISTORICAL_PURCHASE_LINES + 1,
     }).mappings().all()

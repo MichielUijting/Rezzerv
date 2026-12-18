@@ -646,3 +646,22 @@ van de actiebalk, interne scroll, legenda en Meer. Geen wijziging aan
 native bridge, router, database of voorraad. Versie 1.12.547.
 STYLEGUIDE_REASON: behoud bestaande vaste balken en standaard icoonhoogte;
 Meer ongekaderd zoals vastgelegd. Werkelijke Android-acceptatie blijft open.
+
+### A4 — oudere digitale bonregels bij bewezen huishoudartikelherstel (18 december)
+
+De lokale read-only diagnose bewijst een bevestigde exacte centrale identiteit
+voor twee bonlabels, maar de oudere verwijzingen vallen buiten de initiële
+voorraadreferentieperiode. De bestaande kandidaatselectie gebruikte daarvoor
+`_HISTORICAL_AUTO_SOURCE_SQL`, terwijl artikelhistorie en koopritme bewust
+`_HISTORICAL_ARTICLE_SOURCE_SQL` gebruiken. Hergebruik de laatste ook in de
+exacte tuple-kandidaatselectie. Behoud alle exacte bron-, hoeveelheids-,
+all-reference-, instellingen-, onbekende referentie-, event- en baselineveto's.
+Actuele, ongedateerde, verwijderde en onbewezen verwijzingen blijven blokkeren.
+Geen verruiming van de voorraadperiode, geen extra writer, geen schemawijziging.
+De bestaande synthetische PostgreSQL-proef controleert een oudere aankoop van
+99 stuks en een recente aankoop van 2 stuks: na latere bevestiging één actief
+huishoudanker, twee aankoopdagen, uitsluitend 2 stuks beginvoorraad, behoud
+van bonfeiten, actuele/onbevestigde referentieveto's en idempotentie. De
+lokale diagnose bewijst de bronselectieblokkade, niet dat alle vervolgguards
+zullen slagen. Geen lokale gebruikersdata in Git. Versie 1.12.548;
+TEST_LEVEL_PROVISIONAL: L. PostgreSQL- en lokale praktijkacceptatie nog open.
