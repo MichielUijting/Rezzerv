@@ -56,7 +56,7 @@ def _seed(conn, root, owner, *, provider="jumbo", unknown=False, current=False, 
         source_id = str(existing)
     conn.execute(text("""INSERT INTO raw_receipts
         (id,household_id,source_id,original_filename,mime_type,storage_path,sha256_hash,raw_status)
-        VALUES (:id,:owner,:source,:name,:mime,:path,:hash,'approved')
+        VALUES (:id,:owner,:source,:name,:mime,:path,:hash,'imported')
     """), {"id":raw_id,"owner":owner,"source":source_id,"name":path.name,
            "mime":RETAILER_RECEIPT_MIME,"path":str(path),"hash":h})
     conn.execute(text("""INSERT INTO receipt_tables
@@ -86,9 +86,9 @@ def _seed(conn, root, owner, *, provider="jumbo", unknown=False, current=False, 
 @pytest.mark.skipif(os.getenv("INHUIS_JUMBO_STATUS_REPAIR_PG_CI") != "1",
                     reason="explicit isolated migrated PostgreSQL CI only")
 def test_historical_jumbo_status_repair_only_updates_proven_parser_status(tmp_path):
-    from sqlalchemy import create_engine, text
+    from sqlalchemy import text
+    from app.db import engine
     from app.services.receipt_historical_import_policy import activate_cutover_for_new_onboarding
-    engine = create_engine(os.environ["DATABASE_URL"])
     assert engine.dialect.name == "postgresql"
     with engine.connect() as conn:
         transaction=conn.begin()
