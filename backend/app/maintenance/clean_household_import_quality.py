@@ -1547,7 +1547,8 @@ def summarize_current_financial_evidence(observations):
 def identity_workqueue_route_evidence(details, overview_rows):
     """Observe actual ED2 rows for only the already reported local tuples.
 
-    Exact normalized source keys and original store numbers are required.
+    Follow the ED2 presentation tuple (chain, exact displayed text, original
+    number), not the separate normalized central matching key.
     Never export platform source IDs, product IDs, other household names,
     barcodes or the platform-wide list. Route evidence is not a match decision.
     """
@@ -1555,26 +1556,42 @@ def identity_workqueue_route_evidence(details, overview_rows):
     from app.services.external_article_product_link_service import normalize_external_link_receipt_text
 
     def key(store, label, number):
-        return (canonical_catalog_retailer(store), normalize_external_link_receipt_text(label),
-                str(number or "").strip())
+        # ED2 intentionally presents literal source variants separately,
+        # even if they share the normalized central lookup key.
+        return (canonical_catalog_retailer(store), str(label or ""), str(number or ""))
+
+    def normalized_key(identity):
+        store, label, number = identity
+        return (store, normalize_external_link_receipt_text(label), number)
 
     wanted = {key(group["retailer"], variant["receipt_label"], group["retailer_article_number"])
               for group in details for variant in group.get("variants", ())}
+    wanted_normalized = {normalized_key(identity) for identity in wanted}
+    normalized_visible = set()
     rows_by_key = {}
     for item in overview_rows:
         identity = key(item.get("retailer_code"), item.get("receipt_line_text"),
                        item.get("receipt_article_number"))
         if identity in wanted:
             rows_by_key.setdefault(identity, []).append(item)
+        normalized = normalized_key(identity)
+        if normalized in wanted_normalized:
+            normalized_visible.add(normalized)
     counts = Counter()
     groups = []
     for group in details:
         variants = []
         for variant in group.get("variants", ()):
-            rows = rows_by_key.get(key(group["retailer"], variant["receipt_label"],
-                                      group["retailer_article_number"]), ())
-            if len(rows) != 1:
-                route = "not_visible" if not rows else "ambiguous_source_projection"
+            identity = key(group["retailer"], variant["receipt_label"],
+                           group["retailer_article_number"])
+            rows = rows_by_key.get(identity, ())
+            if not rows:
+                # A merely normalized equivalent is not proof of the requested
+                # row or its route. Do not select or merge another variant.
+                route = ("normalized_only_projection" if normalized_key(identity) in normalized_visible
+                         else "not_visible")
+            elif len(rows) != 1:
+                route = "ambiguous_source_projection"
             else:
                 item = rows[0]
                 status = item.get("identity_status")
@@ -1601,6 +1618,7 @@ def identity_workqueue_route_evidence(details, overview_rows):
     return {"groups": groups, "route_counts": dict(sorted(counts.items())),
             "writes_database": False, "matching_authorized": False,
             "limitations": ["Observed platform read projection, not browser or human confirmation.",
+                            "A normalized-only match is not exact presentation-route evidence.",
                             "No Catalogus or household link has been changed."]}
 
 

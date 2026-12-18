@@ -1133,6 +1133,43 @@ def test_identity_workqueue_evidence_observes_only_requested_exact_tuples():
     assert "private" not in repr(result).lower()
     assert result["writes_database"] is False and result["matching_authorized"] is False
 
+
+def test_identity_workqueue_evidence_distinguishes_literal_presentation_variants():
+    from app.maintenance.clean_household_import_quality import identity_workqueue_route_evidence
+
+    labels = ["Synthetic herbs", "Synthetic herbs.", "SYNTHETIC HERBS",
+              "Synthetic herbs!", "Other code", "Duplicate exact"]
+    details = [{"retailer": "lidl", "retailer_article_number": "00042",
+                "variants": [{"receipt_label": label, "stored_catalog_link": False}
+                             for label in labels]}]
+
+    def row(label, **kwargs):
+        return {"retailer_code": "Lidl", "receipt_line_text": label,
+                "receipt_article_number": "00042", "identity_status": "not_identified",
+                **kwargs}
+
+    result = identity_workqueue_route_evidence(details, [
+        row("Synthetic herbs", identity_status="catalog_linked", catalog_product_id="private-id"),
+        row("Synthetic herbs.", automatic_match_review_reason="private reason"),
+        row("SYNTHETIC HERBS"),
+        row("Other code", receipt_article_number="42"),
+        row("Duplicate exact"), row("Duplicate exact"),
+    ])
+    variants = result["groups"][0]["variants"]
+    assert {v["receipt_label"]: v["observed_articlebeheer_route"] for v in variants} == {
+        "Synthetic herbs": "catalog_link_visible",
+        "Synthetic herbs.": "manual_matching",
+        "SYNTHETIC HERBS": "identification",
+        "Synthetic herbs!": "normalized_only_projection",
+        "Other code": "not_visible",
+        "Duplicate exact": "ambiguous_source_projection",
+    }
+    assert sum(result["route_counts"].values()) == len(labels)
+    assert "private" not in repr(result).lower()
+    assert result["writes_database"] is False
+    assert result["matching_authorized"] is False
+
+
 @pytest.mark.parametrize("scope,proof,changed,existing,expected", [
     ("current", True, False, False, 200),
     ("current", True, False, True, 200),

@@ -859,3 +859,69 @@ af zonder een oudere meetreeks te reconstrueren of te labelen als
 volledige nieuwe-huishoudenproef. Controleer scope, actuele base/head,
 normale/preflightchecks en functionele PO-acceptatie voordat native en
 exact-candidate-F7 worden vrijgegeven. Geen productieactie.
+
+### Verificatie van de integrale eindmeting — 18 december 2026
+
+TEST_LEVEL_PROVISIONAL: L blijft gelden voor de volledige PR. De read-only
+praktijkmeting op 1.12.556 (9ca1c27c) heeft de rapport- en snapshotdigest,
+hetzelfde logische database-/schema- en huishoudanker, 22 gecontroleerde
+draaiende backendbestanden en de volgende uitkomsten. Geen nieuwe
+gebruikersdata, bronregels, bronlabels of identifiers worden opgeslagen in Git.
+
+- De zeven opgeslagen AH-productregels zonder huishoudreferentie zijn
+  alle zeven actueel, actief, technisch parsed/approved, zonder expliciete
+  bonbeoordeling of bon-goedkeuring, zonder voorraad-event en conditioneel
+  bronreconciliabel. Zij vallen buiten de historische voorraadwriter.
+  Dit is geen aangetoonde ontbrekende historische koppeling. Geen reparatie,
+  automatische goedkeuring, herimport of voorraadboeking uitvoeren.
+- De onafhankelijke historische voorraadcontrole herhaalt dezelfde uitkomst:
+  4819 fysieke bronregels, nul ongekoppeld; 1667 voorraadvergelijkingen,
+  130 kalender-only nulvoorraadvergelijkingen, 776 aankoopritmes, nul
+  gemeten afwijkingen. Alle 529 bonbronhashes bevestigd. Alle zes
+  voorraadcomponenthashes zijn exact gelijk aan de hashes direct na de
+  vorige begrensde Jumbo-statusreparatie, inclusief huishoudartikelen.
+  Daarmee is behoud sinds die reparatie aantoonbaar; de oudere
+  vóór-reparatieverandering blijft niet retrospectief verklaarbaar.
+- Actueel financieel replaybewijs: AH 428 direct sluitend, één eerdere
+  waarschuwing inmiddels conditioneel sluitend en acht bewezen historische
+  financiële afwikkelingen met behouden technische review. Jumbo zes
+  direct sluitend, drie eerdere waarschuwingen nu conditioneel sluitend,
+  drie onbekende negatieve regels blijven onder review. Alle drie zijn
+  opslaggetrouw, niet voorraadwaardig en zonder huishoudartikel,
+  Catalogusreferentie of voorraadevent. Geen negatieve productregels
+  en geen onbewezen korting/herkomst invullen. Lidl 80/80 conditioneel
+  sluitend. Oorspronkelijke kwaliteitswaarschuwingen behouden.
+- 54 gemengde opgeslagen SKU-identiteiten met bewezen gemeenschappelijk
+  Catalogusanker; nul gemeten blokkades binnen de historische reparatieaudit.
+  Vijf gemengde groepen wachten nog op bronbewezen Catalogusbeoordeling:
+  12 lokale varianten, zes met zichtbare Cataloguskoppeling, drie
+  identificatieroutes, één handmatige matchingroute en twee
+  rapportage-ambiguïteiten. De hoofdidentiteit- en werkvoorraadservices
+  blijven ongewijzigd. De diagnose gebruikte voor de vergelijking van
+  de werkvoorraadroutes ten onrechte de genormaliseerde centrale
+  bonnaamsleutel, terwijl ED2 de exacte presentatie-tuple (winkel,
+  letterlijke bontekst en origineel artikelnummer) afzonderlijk toont.
+  De synthetische regressie faalt vóór en slaagt na de correctie:
+  leest nu exact de gevraagde presentatierij; een uitsluitend genormaliseerd
+  alternatief wordt apart als onbewezen gerapporteerd. Meerdere werkelijk
+  identieke presentatierijen blijven ambigu. Dit is alleen een
+  read-only diagnosecorrectie, geen wijziging in ED2, centrale
+  matchingautoriteit, identiteit of voorraad. De specifieke twee
+  eerdere route-uitkomsten op echte gegevens worden pas na een
+  nieuwe exacte observatie bevestigd, niet uit de namen afgeleid.
+- 904 bekende verbruiksartikelen, 16 bekende niet-verbruiksartikelen
+  en 877 onbekend wegens onvoldoende taxonomiebewijs; geen geforceerde
+  classificatie. 715 conditionele voorspellingen, niet als geauthenticeerde
+  live/visuele Bijna op-acceptatie geregistreerd.
+
+Versie 1.12.556 blijft ongewijzigd: deze laatste correctie betreft uitsluitend
+de operator-read-only rapportage, synthetische test en documentatie, geen
+functionele writer, UI, schema, releaseconfiguratie of native code. De nieuwe
+head vereist eigen toepasselijke technische checks en lokale bewijsvoering
+waar relevant; niet als finale F7-proof overnemen. Het echte
+M0–M4-pad, de automatische drie-winkelovergang voor beheerder/genodigde,
+actuele aankoopketen, gecontroleerde hersynchronisatie en live Bijna op
+blijven conform oorspronkelijke acceptatiecriteria afzonderlijke gaten.
+Geen geforceerde gegevenswijziging, nieuwe huishoudopbouw of herimport
+voor de bovenstaande diagnoses. PR blijft Draft; geen F7, merge of
+productieactie zonder toepasselijke gates en PO-besluit.
