@@ -122,6 +122,13 @@ def canonical_to_receipt_parse_result(value: CanonicalReceiptV1) -> ReceiptParse
         parser_diagnostics = dict(parser_diagnostics or summarize_lines_parser_diagnostics(lines))
         parser_diagnostics["lidl_net_amounts_source"] = True
         parser_diagnostics["lidl_financial_review"] = bool(value.quality is None or value.quality.requires_review)
+    if value.provider is not None and value.provider.code == "retailer-jumbo" and any(
+        line.line_type == "unknown" for line in receipt.lines
+    ):
+        parser_diagnostics = dict(parser_diagnostics or summarize_lines_parser_diagnostics(lines))
+        parser_diagnostics["jumbo_unresolved_negative_lines"] = sum(
+            line.line_type == "unknown" for line in receipt.lines
+        )
     canonical_parse_status = "review_needed"
     if value.quality is not None and value.quality.requires_review is False:
         canonical_parse_status = "approved"

@@ -739,3 +739,33 @@ De gerichte backendproef toetst het negatieve kortingsbedrag, correcte
 totalen en uitsluiting van fysieke voorraad. AH, Lidl, database en native verpakking
 blijven ongemoeid. Volledige praktijkimport nog te verifiëren.
 Versie 1.12.552; TEST_LEVEL_PROVISIONAL: L blijft gelden.
+
+
+### Jumbo — generieke verwerking van signed bronregels
+
+TEST_LEVEL_PROVISIONAL: L blijft gelden. Versie 1.12.553 vervangt de
+batchbrede afwijzing uit 1.12.551/552 bij onbekende negatieve regels.
+Een expliciet financieel beginlabel (bijvoorbeeld ACTIE met een negatief
+bedrag) benoemt een krediet; een onbekende negatieve regel is geen bewezen
+korting, retour of fysiek artikel. Bewaar daarom de oorspronkelijke regel
+met signed regel- en stukprijs als bestaand canoniek type unknown, en zet
+de bestaande beoordelingsstatus op review_needed; geen voorraadtoelating
+voor die regel. De server accepteert unknown alleen met twee negatieve
+bedragen en bestaande aantal-, centen- en headerreconciliatie. Het
+kortingstotaal telt alleen herkende kortingstypen, het statiegeldtotaal
+alleen statiegeld en het bontotaal behoudt alle signed regels.
+Positieve bewezen productregels blijven kandidaat voor de bestaande
+historische voorraadbron, ook bij review_needed; de voorwaarden voor
+bronbewijs, koppeling, datum en hoeveelheid blijven onveranderd.
+Andere geldige bonnen in dezelfde batch kunnen duurzaam worden aangeboden;
+de bestaande queue-, hervattings- en duplicaatroutes blijven leidend.
+Geen nieuwe lijst met productnamen, tweede classificatiemotor, database-
+migratie, wijziging aan AH/Lidl, of wijziging aan native verpakking.
+Ongeldige bedragen, niet-sluitende bronregels, ontbrekende identiteit en
+de bestaande grenzen (onder meer bon zonder product of negatief bontotaal)
+blijven een veto: deze wijziging introduceert geen onbewezen retourbonroute.
+Synthetische browserbatchproef en pure backendcontracten toetsen willekeurige
+onbekende credits, expliciete actie, statiegeld, behoud bronbewijs,
+voorraaduitsluiting, reviewstatus, ongewijzigde positieve producten en veto's.
+Praktijkimport op hetzelfde huishouden en de CI-gates blijven vereist;
+ontvangst van een bon is niet hetzelfde als bevestiging van elke bonregel.

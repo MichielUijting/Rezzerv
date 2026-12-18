@@ -249,7 +249,7 @@ for (const label of ['Statiegeld retour', 'Emballage', 'Fust retour', '6pak Ger.
   assert.equal(signed.receipt.grandTotal, 2.5)
 }
 for (const label of ['Korting brood', 'Prijsvoordeel', 'In prijs verlaagd',
-  'KIES&MIX BROODJES', 'Kies & Mix fruit', 'Kies& Mix toetjes']) {
+  'KIES&MIX BROODJES', 'Kies & Mix fruit', 'Kies& Mix toetjes', 'ACTIE TESTPRODUCT A', 'Actie willekeurige combinatie']) {
   // The documented promotion prefix, not a P flag or amount alone, is evidence.
   const signed = buildJumboImportEnvelope(signedObservation(label, ''))
   assert.equal(signed.receipt.items[1].lineType, 'discount', label)
@@ -260,7 +260,13 @@ for (const label of ['Korting brood', 'Prijsvoordeel', 'In prijs verlaagd',
   assert.equal(signed.receipt.items[0].lineType, 'product')
 }
 for (const label of ['BROOD RETOUR', 'Statiegeldvrije fles', 'Onbekende P-regel', 'KIES&MIXER', 'BROOD KIES&MIX']) {
-  assert.throws(() => buildJumboImportEnvelope(signedObservation(label)), /Onbekende negatieve Jumbo-regel/)
+  const signed = buildJumboImportEnvelope(signedObservation(label))
+  assert.equal(signed.receipt.items[1].lineType, 'unknown', label)
+  assert.equal(signed.receipt.items[1].lineTotal, -0.5)
+  assert.equal(signed.receipt.items[1].unitPrice, -0.5)
+  assert.equal(signed.receipt.discountTotal, 0)
+  assert.equal(signed.receipt.depositTotal, 0)
+  assert.equal(signed.receipt.grandTotal, 2.5)
 }
 // A positive priced article must not be retyped solely from the action prefix.
 const positiveMix = buildJumboImportEnvelope({ ...observation, first_detail: {
@@ -269,11 +275,32 @@ const positiveMix = buildJumboImportEnvelope({ ...observation, first_detail: {
 assert.equal(positiveMix.receipt.items[1].lineType, 'product')
 assert.equal(positiveMix.receipt.discountTotal, 0)
 assert.equal(positiveMix.receipt.grandTotal, 3.5)
+// Unknown signed credits must not prevent the durable staging of other receipts.
 let signedWrites = 0
+const unknownDetail = { ...signedObservation('WILLEKEURIGE ONBEKENDE BRONREGEL').first_detail, transactionId: 'TXN-SIGNED-02' }
+const promotionDetail = { ...signedObservation('ACTIE TESTPRODUCT B').first_detail, transactionId: 'TXN-SIGNED-03' }
+const signedStaged = await stageJumboBatch({ ...observation, details: [
+  observation.first_detail, unknownDetail, promotionDetail,
+] }, async (envelopes) => {
+  signedWrites++
+  assert.equal(envelopes.length, 3)
+  assert.equal(envelopes[1].receipt.items[1].lineType, 'unknown')
+  assert.equal(envelopes[2].receipt.items[1].lineType, 'discount')
+  return { received: 3, import_completed: false, items: envelopes.map((_, i) => ({
+    queue_id: '00000000-0000-4000-8000-00000000000' + (i + 1), status: 'pending',
+  })) }
+}, buildJumboImportEnvelope)
+assert.equal(signedStaged.length, 3)
+assert.equal(signedWrites, 1)
+const invalidDetail = { ...unknownDetail, parsed: { ...unknownDetail.parsed, total: 99 } }
 await assert.rejects(() => stageJumboBatch({ ...observation, details: [
-  observation.first_detail, { ...signedObservation('BROOD RETOUR').first_detail, transactionId: 'TXN-SIGNED-02' },
-] }, async () => { signedWrites++; throw new Error('Unexpected write') }, buildJumboImportEnvelope), /Onbekende negatieve Jumbo-regel/)
-assert.equal(signedWrites, 0)
+  observation.first_detail, invalidDetail,
+] }, async () => { signedWrites++; throw new Error('Unexpected write') }, buildJumboImportEnvelope), /bontotaal/)
+assert.equal(signedWrites, 1)
+const inconsistentSign = { ...unknownDetail, parsed: { ...unknownDetail.parsed,
+  items: unknownDetail.parsed.items.map((item, i) => i === 1 ? { ...item, unitPrice: 0.5 } : item),
+} }
+assert.throws(() => buildJumboImportEnvelope({ ...observation, first_detail: inconsistentSign }), /Artikelbedrag|ongeldig/)
 
 const rejected = (obj) => assert.throws(() => buildJumboImportEnvelope(obj), Error)
 rejected({ ...observation, source_origin: 'https://jumbo.com' })

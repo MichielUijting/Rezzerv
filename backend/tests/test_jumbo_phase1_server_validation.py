@@ -115,3 +115,25 @@ def test_jumbo_server_rejects_tampered_receipts(mutation):
     mutation(receipt)
     with pytest.raises(ValueError):
         validate_jumbo_receipt_for_import(envelope(receipt))
+
+
+@pytest.mark.parametrize("label", ["UNKNOWN CREDIT ABC", "RETRO CORRECTION XYZ", "ACTIEACHTIG PRODUCT"])
+def test_jumbo_accepts_unknown_signed_line_only_with_reconciled_source(label):
+    receipt = deepcopy(GOOD_RECEIPT)
+    receipt["items"].append({"description": label, "quantity": 2, "unitPrice": -0.3,
+                             "lineTotal": -0.6, "lineType": "unknown"})
+    receipt["grandTotal"] = 6.52
+    validate_jumbo_receipt_for_import(envelope(receipt))
+    for mutation in (
+        lambda r: r["items"][-1].update(lineType="product"),
+        lambda r: r["items"][-1].update(lineType="deposit"),
+        lambda r: r["items"][-1].update(unitPrice=0.3),
+        lambda r: r["items"][-1].update(lineTotal=-0.7),
+        lambda r: r["items"][-1].update(unitPrice=0, lineTotal=0),
+        lambda r: r.update(grandTotal=7.12),
+        lambda r: r.update(discountTotal=1.6),
+    ):
+        invalid = deepcopy(receipt)
+        mutation(invalid)
+        with pytest.raises(ValueError):
+            validate_jumbo_receipt_for_import(envelope(invalid))

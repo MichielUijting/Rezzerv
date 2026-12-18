@@ -244,6 +244,11 @@ def determine_final_parse_status(parse_result: ReceiptParseResult) -> str:
     if _has_blocking_parser_diagnostic(parse_result):
         return 'review_needed'
 
+    # A reconciled amount proves the signed sum, not whether an unresolved
+    # Jumbo credit represents a discount, return or other financial entry.
+    if (parse_result.parser_diagnostics or {}).get('jumbo_unresolved_negative_lines'):
+        return 'review_needed'
+
     total_diff = _receipt_result_total_diff(parse_result)
     if (parse_result.parser_diagnostics or {}).get('ah_financial_source') is True:
         if (parse_result.parser_diagnostics or {}).get('ah_financial_review') is not False:

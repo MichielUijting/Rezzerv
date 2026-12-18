@@ -354,6 +354,8 @@ def _line_type(item: dict[str, Any], *, provider: str = "", exclusion_rules=(), 
     if item.get('_inhuis_unresolved_weight_detail'):
         return 'unknown'
     raw = str(_first(item, "line_type", "lineType", "type", "kind") or "").strip().lower()
+    if provider == "jumbo" and raw == "unknown":
+        return "unknown"
     # A retailer may mark every priced entry as a generic product. At this
     # source-normalization boundary, recognize explicit financial labels before
     # the business routing persists inventory_eligible. Financial components
@@ -698,6 +700,11 @@ def normalize_retailer_receipt(
 
     missing_line_totals = sum(1 for line in lines if line.line_total is None)
     warnings: list[dict[str, Any]] = []
+    if envelope.provider == "jumbo":
+        unresolved = sum(line.line_type == "unknown" for line in lines)
+        if unresolved:
+            warnings.append({"code": "JUMBO_UNRESOLVED_NEGATIVE_LINE", "count": unresolved,
+                             "message": "Negatieve Jumbo-bonregels waarvan de bronsoort nog niet is bevestigd."})
     if ah_missing_product_fields:
         warnings.append({"code": "AH_PRODUCT_FIELDS_MISSING", "count": ah_missing_product_fields,
                          "message": "AH-artikelnaam of hoeveelheid ontbreekt in de bron."})

@@ -53,17 +53,14 @@ export function buildJumboImportEnvelope(payload) {
     // computing the derived header totals. Word boundaries avoid e.g.
     // 'statiegeldvrije fles'. Do not infer a discount from the amount or P flag.
     const isDeposit = item.isDeposit === true || /(?:^|[^a-z0-9])(?:statiegeld|emballage|fust)(?=$|[^a-z0-9])/i.test(name)
-    // Jumbo explicitly names its mix-and-match promotions Kies & Mix. Only
-    // a signed credit with that initial complete label is treated as korting.
+    // Explicit, complete financial/promotion labels are evidence for a credit.
+    // Unknown signed adjustments are preserved for review, never guessed to be
+    // discounts or products, and do not veto an otherwise reconciled batch.
     const isDiscount = !isDeposit && (/^(?:korting|actievoordeel|bonus)\b/i.test(name) ||
-      (lineCents < 0 && /^(?:prijsvoordeel|jouw voordeel|uw voordeel|in prijs verlaagd|prijs verlaagd|prijsverlaging|afgeprijsd|kies\s*&\s*mix)\b/i.test(name)))
-    if (!isDeposit && !isDiscount && (lineCents < 0 || unitCents < 0)) {
-      // Only the active user sees this source evidence; no server write or
-      // receipt/account identifier is needed to diagnose an unknown credit.
-      const safeLabel = name.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 100)
-      throw new Error('Onbekende negatieve Jumbo-regel op ' + jumboDay(detail.purchaseEndOn) +
-        ': ' + safeLabel + ' (' + (lineCents / 100).toFixed(2) + ' euro). ' +
-        'Deze importpoging is niet opgeslagen; de bronsoort moet worden gecontroleerd.')
+      (lineCents < 0 && /^(?:actie|prijsvoordeel|jouw voordeel|uw voordeel|in prijs verlaagd|prijs verlaagd|prijsverlaging|afgeprijsd|kies\s*&\s*mix)\b/i.test(name)))
+    const isUnknownCredit = !isDeposit && !isDiscount && (lineCents < 0 || unitCents < 0)
+    if (isUnknownCredit && (lineCents >= 0 || unitCents >= 0)) {
+      throw new Error('Jumbo-bon bevat een ongeldig teken bij het artikelbedrag.')
     }
     if (!isDiscount && Math.abs(unitCents * quantity - lineCents) > 1) {
       throw new Error('Artikelbedrag en aantal sluiten niet op elkaar aan.')
@@ -79,7 +76,7 @@ export function buildJumboImportEnvelope(payload) {
       quantity,
       unitPrice: unitCents / 100,
       lineTotal: lineCents / 100,
-      lineType: isDeposit ? 'deposit' : isDiscount ? 'discount' : 'product',
+      lineType: isDeposit ? 'deposit' : isDiscount ? 'discount' : isUnknownCredit ? 'unknown' : 'product',
     })
   }
   const grandTotal = moneyCents(parsed.total)
