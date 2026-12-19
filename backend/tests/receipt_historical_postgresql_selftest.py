@@ -1418,8 +1418,14 @@ def _prove_pr745_older_receipt_identity_calendar(conn):
 
 
 
-def _prove_pr745_older_confirmed_catalog_merge(conn):
-    """Late exact confirmation merges old-only identity without importing old stock."""
+def _prove_pr745_older_confirmed_catalog_merge(conn, *, manual_variant=False):
+    """Late exact confirmation merges old-only identity without importing old stock.
+
+    The additional manual-variant case uses the real Artikelbeheer read
+    projection and confirmation service, not a seeded link for the source.
+    The existing historical writer is the same one used by the background
+    recognition worker. Everything remains in the CI rollback transaction.
+    """
     from app.services.global_product_service import get_or_create_global_product
     from app.services.historical_household_stock_writer import refresh_automatic_historical_stock
     from app.services.historical_household_duplicate_repair import _confirmed_catalog_candidates
@@ -1433,18 +1439,25 @@ def _prove_pr745_older_confirmed_catalog_merge(conn):
     start = historical_history_start_date(cutoff)
     provider, connection = _seed_provider_and_connection(conn, home)
     sku = _id()
-    old_label = "CI archived variant " + _id()
-    recent_label = "CI current variant " + _id()
+    retailer, store = ("lidl", "Lidl") if manual_variant else ("ah", "Albert Heijn")
+    if manual_variant:
+        # A unique, synthetically proven truncation variant with the same SKU.
+        prefix = "CI " + _id()
+        old_label = prefix + " proefartike"
+        recent_label = prefix + " proefartikel"
+    else:
+        old_label = "CI archived variant " + _id()
+        recent_label = "CI current variant " + _id()
 
     def receipt(day, label, qty):
         rid, _ = _seed_receipt(conn, household_id=home, provider_id=provider,
-            connection_id=connection, store="Albert Heijn", purchase_date=day,
+            connection_id=connection, store=store, purchase_date=day,
             approved=False, with_line=True)
         conn.execute(text("""
-            UPDATE receipt_sources rs SET source_path='ah'
+            UPDATE receipt_sources rs SET source_path=:retailer
             FROM raw_receipts rr JOIN receipt_tables rt ON rt.raw_receipt_id=rr.id
             WHERE rt.id=:rid AND rs.id=rr.source_id AND rr.household_id=:home AND rs.household_id=:home
-        """), {"rid": rid, "home": home})
+        """), {"rid": rid, "home": home, "retailer": retailer})
         conn.execute(text("""
             UPDATE receipt_table_lines SET raw_label=:label, normalized_label=:normalized,
                 quantity=:qty, external_article_code=:sku, line_role='product', inventory_eligible=1
@@ -1481,8 +1494,9 @@ def _prove_pr745_older_confirmed_catalog_merge(conn):
             INSERT INTO ed2_receipt_family_links
                 (retailer_code,receipt_text_normalized,external_article_code,
                  global_product_id,match_mode,confirmed_by,confirmed_at)
-            VALUES ('ah',:label,:sku,:product,'same_product','ci',CURRENT_TIMESTAMP)
-        """), {"label": normalize_external_link_receipt_text(label), "sku": sku, "product": product})
+            VALUES (:retailer,:label,:sku,:product,'same_product','ci',CURRENT_TIMESTAMP)
+        """), {"retailer": retailer, "label": normalize_external_link_receipt_text(label),
+               "sku": sku, "product": product})
 
     confirm(recent_label)
     recent = receipt(start, recent_label, 2)
@@ -1491,7 +1505,88 @@ def _prove_pr745_older_confirmed_catalog_merge(conn):
     anchor = recent_before["matched_article_id"]
     assert anchor and anchor != old_id and recent_before["matched_global_product_id"] == product, second
     assert line(old) == old_before and stock() == (2, 1, 1)
-    confirm(old_label)
+    if manual_variant:
+        from app.services.external_unlinked_articles_service import list_all_external_articles
+        from app.services.proven_exact_receipt_name_service import (
+            manually_match_confirmed_receipt,
+        )
+        from app.services.catalog_identity_resolution_service import resolve_strict_confirmed_receipt_identity
+
+        def overview():
+            return [row for row in list_all_external_articles(conn=conn)["items"]
+                    if row["retailer_code"] == retailer
+                    and row["receipt_article_number"] == sku]
+
+        # The real read projection, actual stored receipt sources and
+        # deliberately created confirmed target are the only evidence.
+        rows = overview()
+        assert len(rows) == 2, rows
+        source, target = (
+            next(row for row in rows
+                 if row["receipt_line_text"] == normalize_external_link_receipt_text(label))
+            for label in (old_label, recent_label)
+        )
+        assert source["identity_status"] == "not_identified", source
+        assert source["automatic_match_review_reason"], source
+        assert not source["article_code"] and not source["identity_catalog_product_id"], source
+        assert target["identity_status"] == "catalog_linked", target
+        assert target["identity_catalog_product_id"] == str(product), target
+        assert resolve_strict_confirmed_receipt_identity(
+            conn, retailer_code=retailer, external_article_code=sku,
+            receipt_text=old_label) is None
+        before_match_stock = stock()
+        # The test actor chooses the known synthetic target through the
+        # existing production Matchen service. Never execute this against
+        # a real household or use it to automatically infer equivalence.
+        result = manually_match_confirmed_receipt(
+            conn, source_receipt_item_id=source["id"],
+            target_receipt_item_id=target["id"], actor_id="ci-variant-reviewer",
+        )
+        assert result == {"ok": True, "linked": 1, "barcode_written": False,
+                          "catalog_product_id": str(product)}, result
+        assert line(old) == old_before and line(recent) == recent_before
+        assert stock() == before_match_stock
+        assert resolve_strict_confirmed_receipt_identity(
+            conn, retailer_code=retailer, external_article_code=sku,
+            receipt_text=old_label) == str(product)
+        assert resolve_strict_confirmed_receipt_identity(
+            conn, retailer_code=retailer, external_article_code=sku,
+            receipt_text=recent_label) == str(product)
+        confirmed_rows = overview()
+        assert len(confirmed_rows) == 2
+        assert all(row["identity_status"] == "catalog_linked"
+                   and row["identity_catalog_product_id"] == str(product)
+                   for row in confirmed_rows), confirmed_rows
+        assert conn.execute(text("""
+            SELECT COUNT(*) FROM auth_audit_log
+            WHERE actor_user_id='ci-variant-reviewer'
+              AND action='catalog.ed2.manual_receipt_match.confirmed'
+              AND reason='explicit_same_sku_label_variant_v1'
+        """)).scalar_one() == 1
+        # A second confirmation must fail closed at the source status;
+        # it cannot make a second central link or audit record.
+        try:
+            manually_match_confirmed_receipt(
+                conn, source_receipt_item_id=source["id"],
+                target_receipt_item_id=target["id"], actor_id="ci-variant-reviewer",
+            )
+        except ValueError as error:
+            assert "niet meer ongeïdentificeerd" in str(error), error
+        else:
+            raise AssertionError("Already matched source accepted a second confirmation")
+        assert conn.execute(text("""
+            SELECT COUNT(*) FROM ed2_receipt_family_links
+            WHERE retailer_code=:retailer AND external_article_code=:sku
+              AND global_product_id=:product
+        """), {"retailer": retailer, "sku": sku, "product": product}).scalar_one() == 2
+        assert conn.execute(text("""
+            SELECT COUNT(*) FROM auth_audit_log
+            WHERE actor_user_id='ci-variant-reviewer'
+              AND action='catalog.ed2.manual_receipt_match.confirmed'
+              AND reason='explicit_same_sku_label_variant_v1'
+        """)).scalar_one() == 1
+    else:
+        confirm(old_label)
 
     def candidates():
         articles = conn.execute(text("""
@@ -1534,7 +1629,10 @@ def _prove_pr745_older_confirmed_catalog_merge(conn):
     again = refresh_automatic_historical_stock(conn, household_id=home)
     assert again["canonical_repair"]["merged"] == 0 and again["cadences_written"] == 0, again
     assert line(old) == old_after and line(recent) == recent_before and stock() == (2, 1, 1)
-    print("PR745_OLDER_CONFIRMED_CATALOG_MERGE_NO_STOCK_GREEN")
+    if manual_variant:
+        print("PR745_ARTIKELBEHEER_MANUAL_VARIANT_HISTORICAL_STOCK_CADENCE_GREEN")
+    else:
+        print("PR745_OLDER_CONFIRMED_CATALOG_MERGE_NO_STOCK_GREEN")
 
 
 def _prove_pr745_lidl_multipack_bootstrap(conn):
@@ -2895,6 +2993,9 @@ def main() -> None:
                     _prove_pr745_older_receipt_identity_calendar(conn)
                     _prove_pr745_older_confirmed_catalog_merge(conn)
                     archive_savepoint.rollback()
+                with conn.begin_nested() as manual_variant_savepoint:
+                    _prove_pr745_older_confirmed_catalog_merge(conn, manual_variant=True)
+                    manual_variant_savepoint.rollback()
                 with conn.begin_nested() as multipack_savepoint:
                     _prove_pr745_lidl_multipack_bootstrap(conn)
                     multipack_savepoint.rollback()
