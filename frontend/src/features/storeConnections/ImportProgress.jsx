@@ -5,6 +5,7 @@ export default function ImportProgress({ store, phase, message, processed, total
   const hasTotal = Number.isSafeInteger(total) && total >= 0
   const hasProcessed = Number.isSafeInteger(processed) && processed >= 0
   const fraction = hasTotal && total > 0 && hasProcessed ? Math.min(1, processed / total) : null
+  const active = ['waiting', 'fetching', 'validating', 'importing', 'queued'].includes(phase)
   const headings = {
     waiting: 'Wachten op verbinding',
     fetching: 'Bonnen ophalen',
@@ -23,7 +24,7 @@ export default function ImportProgress({ store, phase, message, processed, total
       ) : hasProcessed ? (
         <div data-testid={testId + '-counter'}>{processed} {counterUnit} {counterLabel} (totaal nog onbekend)</div>
       ) : null}
-      {fraction !== null ? (
+      {active && fraction !== null ? (
         <progress value={processed} max={total} aria-label={store + ': ' + counterUnit + ' ' + counterLabel} style={{ width: '100%', accentColor: 'var(--color-ui-primary)' }} />
       ) : ['fetching', 'validating', 'importing', 'queued'].includes(phase) ? (
         <progress aria-label={store + ': bonnen ophalen'} style={{ width: '100%', accentColor: 'var(--color-ui-primary)' }} />

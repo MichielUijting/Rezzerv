@@ -2241,3 +2241,24 @@ Tijdens het lezen van de AH-bonnenlijst toont de bestaande voortgangscomponent h
 
 ### Artikeldetails — laadstatus (15 december 2026)
 Bij het openen van Voorraadartikeldetails op desktop en mobiel vervangt een onbepaalde native voortgangsbalk de toelichtende laadtekst over live- en demo-informatie. Gebruik de centrale primaire kleurtoken, een toegankelijk label en geen fictief percentage. De indicator volgt de bestaande laadstatus; foutmeldingen, detailinhoud, autorisatie en gegevensafhandeling blijven ongewijzigd.
+
+
+### Winkelkoppelingen — voortgang en afronding (19 december 2026, PR745)
+
+Bij het openen van Winkelkoppelingen en terugkeer uit de winkelbrowser staat
+de gebruiker bovenaan het scherm, zowel op desktop als mobiel. De gedeelde
+voortgangskaart voor AH, Jumbo en Lidl staat bovenaan; de historische
+aankopen blijven als afzonderlijk overzicht beschikbaar buiten actieve
+import. In de onderste winkelgegevens staat tijdens de import geen tweede
+voortgangs- of statusuitleg. De bestaande acties voor een expliciete
+winkelkeuze, eventuele desktopperiode en handmatige preview blijven behouden.
+Ook bij een volledig gevulde voortgangsbalk is een ontvangstbewijs nog geen
+bevestiging van Kassa-verwerking. Alleen na de bestaande bevestigde afronding
+verdwijnt de voortgangskaart en verschijnt de centrale tijdelijke
+succesmelding met het resultaat en dat de gebruiker verder kan. Bij een
+verborgen browsertab wordt de melding pas bij terugkeer getoond. Bij
+onboarding blijft de automatische vervolgwinkel ongewijzigd; pas nadat alle
+geselecteerde winkels en de beginvoorraad volgens het bestaande contract
+zijn bevestigd verschijnt een afrondingsmelding bij het Dashboard.
+Gedeeltelijke resultaten, pauzes, fouten en onbevestigde verwerking blijven
+onderscheiden; geen succes op alleen een volledige teller.

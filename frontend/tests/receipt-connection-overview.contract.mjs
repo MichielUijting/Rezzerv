@@ -239,3 +239,17 @@ assert.match(account, /actieve Inhuis-sessie/)
 console.log('RECEIPT_CONNECTION_OVERVIEW_GREEN')
 
 assert.match(page, /<AhImportOutcome refreshKey=\{ahConnection\} showEmpty/)
+
+// PO: one upper progress presentation and an explicit, server-confirmed completion.
+const headerStart = page.indexOf('<div ref={pageRef}')
+const tableStart = page.indexOf('data-testid="receipt-connections-overview"', headerStart)
+for (const [phase, store] of [['ahPhase', 'Albert Heijn'], ['jumboPhase', 'Jumbo'], ['lidlPhase', 'Lidl']]) {
+  assert.equal(page.split('<ImportProgress store="' + store + '"').length, 2)
+  assert.ok(page.indexOf('<ImportProgress store="' + store + '"', headerStart) < tableStart)
+  assert.ok(page.includes(phase + " !== 'completed'"))
+}
+assert.match(page, /hidden=\{importInProgress\}/)
+assert.match(page, /window\.addEventListener\('focus', resume\)/)
+assert.match(page, /document\.addEventListener\('visibilitychange', resume\)/)
+assert.match(page, /await awaitPersonalHistoryCompletion[\s\S]*?setPhase\('completed'\)[\s\S]*?showImportCompletionFeedback/)
+assert.match(retailerPanel, /isMobileViewport && !importInProgress/)

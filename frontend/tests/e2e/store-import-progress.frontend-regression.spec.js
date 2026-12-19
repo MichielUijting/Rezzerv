@@ -182,11 +182,14 @@ for (const width of [1280, 390]) {
     await expect(status).toContainText('1 van 2 bonnen verwerkt')
     await expect(status).not.toContainText('Afgerond')
     await expect(status).not.toContainText('onderhoud')
+    await expect(page.getByTestId('historical-import-progress')).not.toBeVisible()
     await expect(preview).toHaveCount(0)
     expect(calls).toBe(1)
     processed = true
-    await expect(status).toContainText('Afgerond')
-    await expect(status).toContainText('2 van 2 bonnen verwerkt in Kassa')
+    await expect(status).toHaveCount(0)
+    await expect(page.getByTestId('app-feedback-success-overlay')).toContainText('2 van 2 bonnen verwerkt in Kassa. Je kunt verder.')
+    await expect(page.getByTestId('jumbo-receipt-poc')).toHaveCount(0)
+    await expect(page.getByTestId('historical-import-progress')).toBeVisible()
     expect(progressReads).toBeGreaterThanOrEqual(2)
     expect(calls).toBe(1)
   })
@@ -230,8 +233,9 @@ test('AH shows waiting status without an invented progress total', async ({ page
   await expect(page.getByTestId('ah-sync-progress-counter')).toHaveCount(0)
   await expect.poll(() => typeof release).toBe('function')
   release()
-  await expect(status).toContainText('Afgerond')
-  await expect(status).toContainText('2 nieuw · 1 bekend · 0 bijgewerkt · 0 mislukt')
+  await expect(status).toHaveCount(0)
+  await expect(page.getByTestId('app-feedback-success-overlay')).toContainText('AH-synchronisatie afgerond')
+  await expect(page.getByTestId('app-feedback-success-overlay')).toContainText('2 nieuw verwerkt · 1 al bekend · 0 mislukt')
 })
 
 const lidlTestPeriod = { from_date: '2026-10-21', to_date: '2026-10-31' }
@@ -732,6 +736,80 @@ async function expectAutomaticOnboardingStart(page, provider) {
   expect(await page.evaluate(() => window.__onboardingManualPopups)).toBe(0)
 }
 
+
+test('Native regular Lidl returns to the top and publishes success only after confirmed processing', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await mockStorePage(page)
+  await installAutomaticOnboardingBridge(page)
+  const queueId = '00000000-0000-4000-8000-000000000123'
+  let completed = false
+  let confirmations = 0
+  await page.route('**/api/receipts/retailers/lidl/history/begin', route =>
+    route.fulfill({ json: { ...lidlTestPeriod, run_id: lidlTestRunId } }))
+  await page.route('**/api/receipts/retailers/import-queue', route =>
+    route.fulfill({ json: { received: 1, import_completed: false,
+      items: [{ queue_id: queueId, status: 'pending' }] } }))
+  await page.route('**/api/receipts/retailers/lidl/history/complete', route => {
+    confirmations++
+    expect(route.request().postDataJSON().queue_ids).toEqual([queueId])
+    return route.fulfill({ json: { scan_complete: true, staged_receipts: 1 } })
+  })
+  await page.route('**/api/receipts/retailers/personal-history/progress?provider=lidl', route =>
+    route.fulfill({ json: { run_id: lidlTestRunId, scan_complete: true, total: 1, processed: 1,
+      queue_completed: completed, review_required: 0, auto_import_enabled: true } }))
+  await page.goto('/instellingen/winkelkoppelingen')
+  await page.getByTestId('receipt-connection-action-lidl').click()
+  await page.getByTestId('lidl-web-open-history').click()
+  await expectAutomaticOnboardingStart(page, 'lidl')
+  const [command] = await nativeOnboardingStarts(page)
+  const requestId = '00000000-0000-4000-8000-000000000124'
+  const relay = data => page.evaluate(({ command, requestId, data }) => {
+    window.dispatchEvent(new CustomEvent('inhuis-native-lidl-event', {
+      detail: { channel: command.channel, nonce: command.nonce, kind: 'inhuis-native-lidl-relay',
+        data: { ...data, request_id: requestId } },
+    }))
+  }, { command, requestId, data })
+  // Guarantee a tall mobile page, just like an extensive historical overview,
+  // and reproduce a browser restoring the previous scroll position.
+  await page.addStyleTag({ content: '[data-testid="store-connections-page"] { min-height: 1800px; }' })
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
+  expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0)
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0)
+  await relay({ type: 'inhuis:lidl-handshake', bookmarklet_version: 2 })
+  await expect.poll(() => page.evaluate(() => window.__onboardingNativeCommands.some(command =>
+    command.data?.type === 'inhuis:lidl-script'))).toBe(true)
+  await expect(page.getByTestId('historical-import-progress')).not.toBeVisible()
+  await expect(page.getByTestId('lidl-digital-receipts').getByRole('status')).toHaveCount(0)
+  await relay({ type: 'inhuis:lidl-receipt', receipt: { id: '123456789012',
+    products: [{ name: 'KOFFIE', quantity: 1, price: 2 }] } })
+  await expect.poll(() => page.evaluate(() => window.__onboardingNativeCommands.some(command =>
+    command.data?.type === 'inhuis:lidl-ack' && command.data.ok === true))).toBe(true)
+  await relay({ type: 'inhuis:lidl-complete', mode: 'history', count: 1, ...lidlTestPeriod })
+  const status = page.getByTestId('lidl-web-progress')
+  await expect(status).toContainText('1 van 1 bonnen verwerkt in Kassa')
+  await expect(status).toContainText('Bonnen verwerken')
+  await expect(status).toContainText('Inhuis controleert nog de afronding.')
+  await expect(page.getByTestId('app-feedback-success-overlay')).toHaveCount(0)
+  // Even a full counter is not a completion proof; the backend must confirm it.
+  await page.evaluate(() => Object.defineProperty(document, 'visibilityState', {
+    configurable: true, value: 'hidden',
+  }))
+  completed = true
+  await expect(status).toHaveCount(0)
+  await expect(page.getByTestId('app-feedback-success-overlay')).toHaveCount(0)
+  await page.evaluate(() => {
+    delete document.visibilityState
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await expect(page.getByTestId('app-feedback-success-overlay')).toContainText('Lidl-bonnen verwerkt')
+  await expect(page.getByTestId('app-feedback-success-overlay')).toContainText('Je kunt verder.')
+  await expect(page.getByTestId('lidl-digital-receipts')).toHaveCount(0)
+  await expect(page.getByTestId('historical-import-progress')).toBeVisible()
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0)
+  expect(confirmations).toBe(1)
+})
+
 test('Android onboarding AH callback advances to Jumbo and ignores stale Lidl handshake', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await mockStorePage(page)
@@ -922,6 +1000,7 @@ test('Personal onboarding waits for the final Lidl queue and confirms once befor
     releaseResult()
   }
   await expect(page).toHaveURL(/\/home$/)
+  await expect(page.getByTestId('app-feedback-success-overlay')).toContainText('Bonnen inlezen afgerond')
   await expect(page.getByText('Winkelonboarding', { exact: true })).toHaveCount(0)
   await expect(page.getByText('Lidl-import onvolledig', { exact: true })).toHaveCount(0)
   expect(resultWrites).toBe(1)
