@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
 import Button from '../../ui/Button.jsx'
+import { nativeJumboShell } from '../storeConnections/nativeJumboTransport.js'
+import { detectMobileRetailerEnvironment } from '../storeConnections/retailerMobileEnvironment.js'
 
 // Capture before React mounts or the invitation preview finishes loading.
 let deferredInstallPrompt = null
@@ -19,7 +21,9 @@ export default function InvitationInstallOptions({ encodedToken }) {
   const [installPending, setInstallPending] = useState(false)
   const [prepared, setPrepared] = useState(false)
   const [prepareError, setPrepareError] = useState(false)
-  const [nativeShell, setNativeShell] = useState(() => Boolean(window.__inhuisNativeShell))
+  const isAndroid = detectMobileRetailerEnvironment().device === 'android'
+  const hasNativeShell = () => isAndroid ? Boolean(nativeJumboShell()) : Boolean(window.__inhuisNativeShell)
+  const [nativeShell, setNativeShell] = useState(hasNativeShell)
   const isAppleMobile = /iPad|iPhone|iPod/.test(window.navigator.userAgent)
 
   useEffect(() => {
@@ -31,7 +35,8 @@ export default function InvitationInstallOptions({ encodedToken }) {
       setInstalled(true)
       setInstallPrompt(null)
     }
-    const onNativeShell = () => setNativeShell(true)
+    const onNativeShell = () => setNativeShell(hasNativeShell())
+    onNativeShell()
     window.addEventListener('inhuis-native-shell-ready', onNativeShell)
     window.addEventListener('beforeinstallprompt', onPrompt)
     window.addEventListener('appinstalled', onInstalled)
@@ -74,8 +79,11 @@ export default function InvitationInstallOptions({ encodedToken }) {
 
   return (
     <section data-testid="invitation-install-options" aria-label="Inhuis installeren" style={{ display: 'grid', gap: 8, marginBottom: 12 }}>
+      {isAndroid && !nativeShell ? (
+        <p data-testid="invitation-android-native-hint" style={{ margin: 0 }}>Gebruik voor automatisch koppelen de native Inhuis Android-app. Heb je die al? Open daarin de uitnodigingslink via het beveiligde startscherm. Een webapp op je beginscherm is niet de native app.</p>
+      ) : null}
       {installed || nativeShell ? (
-        <p data-testid="invitation-already-installed" style={{ margin: 0 }}>Je gebruikt de geïnstalleerde Inhuis-app.</p>
+        <p data-testid="invitation-already-installed" style={{ margin: 0 }}>{isAndroid && !nativeShell ? 'Je gebruikt de Inhuis-webapp.' : 'Je gebruikt de geïnstalleerde Inhuis-app.'}</p>
       ) : !window.isSecureContext ? (
         <p data-testid="invitation-install-insecure" style={{ margin: 0 }}>
           Installeren vereist de beveiligde Inhuis-link. Je kunt hier verder in de browser.
@@ -85,7 +93,7 @@ export default function InvitationInstallOptions({ encodedToken }) {
           {!prepared ? (
             <>
               <Button type="button" onClick={prepareInstallation} disabled={installPending} data-testid="invitation-prepare-install">
-                {installPending ? 'Bezig…' : 'Inhuis installeren'}
+                {installPending ? 'Bezig…' : isAndroid ? 'Webapp installeren' : 'Inhuis installeren'}
               </Button>
               <p style={{ margin: 0 }}>Of ga hieronder direct verder in de browser.</p>
             </>

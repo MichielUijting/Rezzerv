@@ -1,5 +1,7 @@
 # PR #732 / Artikelbeheer / Catalogus — één functionele autoriteit
 
+**Normatieve aanvulling (9 december 2026):** [PR #745 PO-besluiten](../project/PR745-KASSABON-ARTIKEL-VOORRAAD-PO-BESLUITEN.md) preciseren huishoudartikelidentiteit, expliciet bevestigde Catalogus-verbruiksvoorrang (13B) en gerichte Frontteam-Matchen-bevoegdheid (23A). Deze aanvulling vervangt alleen tegenstrijdige historische beperkingen; behoud dezelfde functionele autoriteiten en canonieke schrijfroutes.
+
 Status: architectuur- en code-reviewcontract voor Draft PR #732, 29 november 2026.
 TEST_LEVEL_PROVISIONAL: L
 Dit document verduidelijkt de bestaande bindende identiteit-/huishoudcontracten; het verleent geen nieuwe rechten en keurt geen dataherstel goed.
@@ -17,7 +19,7 @@ Een functionaliteit heeft één autoritatieve **beslissing** en één canonieke 
 | Bonregel naar huishoudartikel | `receipt_stock_review_service.resolve_stock_household_article`, de bestaande canonieke `household_articles.id`-schrijfroute | Roept dezelfde resolver aan voor historische én actuele regels |
 | Catalogus-product-synoniemen | `article_synonym_service`, aantoonbaar bevestigde relaties; huishoudaggregatie via `synonym_auto_consume_identity` en `synonym_auto_consume_service` | Leest bevestigde relaties/verpakkingsfactoren; maakt geen synoniem |
 | Productclassificatie | Bestaande GS1 GPC-/CBS-authorities in Artikelbeheer/Catalogus | Wijzigt geen GS1-/CBS-classificaties; de producttaxonomie is uitsluitend een conservatieve verbruiks-*hint* |
-| Huishoudspecifieke `consumable` en instellingen | `household_consumable_review`, `temporary_consumable_automation_policy`, `product_day_auto_consume_service` | Hergebruikt de huishoudbeslissing en overschrijft geen expliciete of onbekende legacy-keuze |
+| Huishoudspecifieke `consumable` en instellingen | `household_consumable_review`, `temporary_consumable_automation_policy`, `product_day_auto_consume_service` | Hergebruikt de huishoudbeslissing; PR #745/13B geeft uitsluitend een bevestigde Catalogus-verbruiksclassificatie voorrang op een afwijkende huishoudwaarde, met bewijs en audit |
 | Historische fysieke bonregels en inleesperiode | Bestaande receipt-/queue-/statusautoriteiten, geen zichtbare fictieve Kassa-goedkeuring | Alleen PR #732-specifieke orchestratie en historiedatum; bronbon blijft onveranderd |
 | Historische automatische voorraad en aankoopcadans | `historical_household_stock_source` + `historical_household_stock_replay` + `historical_household_stock_writer` | Eén idempotente huishoudgebonden onderhoudstransactie, geen parallelle voorraadwriter |
 | Bewezen oude huishoudartikel-doublures | `historical_household_duplicate_repair` in de bestaande onderhoudstransactie | Alleen aantoonbaar veilige gevallen, zonder enige centrale Catalogusmutatie |
@@ -27,7 +29,7 @@ Een functionaliteit heeft één autoritatieve **beslissing** en één canonieke 
 1. `catalog_identity_live_repair_service` koppelt een **centraal product** aan een huishoudartikel; de nieuwe historische doublure-reparatie richt zich op **twee reeds bestaande huishoudartikelen** met verwijzingen, handmatige instellingen en voorraad. Dat zijn verschillende schrijftaken. Zij mogen uitsluitend gedeelde bewijs- en lock-/veiligheidsprimitieven hergebruiken, niet één generieke willekeurige merge.
 2. `receipt_stock_review_service._confirmed_catalog_product_for_receipt` is uitsluitend nog een compatibiliteitsadapter naar **`catalog_identity_resolution_service.resolve_strict_confirmed_receipt_identity`**. Die vereist de bestaande exacte **winkel + bontekst + code**-bevestiging en barcodeconsistentie. `resolve_catalog_identity` ondersteunt aanvullend bepaalde **code-only** of GTIN-routes. Beide beslissingen zijn nu in dezelfde Catalogusservice gehuisvest, maar worden **niet** ten onrechte één ruimere kassabonroute. Gerichte negatieve tests borgen dit onderscheid.
 3. Bonnaamalias, winkeltaxonomiesynoniem en **bevestigd Catalogus-productsynoniem** zijn verschillende typen kennis. Geen daarvan mag op naam alleen een Catalogusproduct of huishoudartikel afdwingen.
-4. `consumable` (huishoudelijke verbruikseigenschap) is geen GS1 GPC- of CBS-classificatie; ontbrekende herkomst van een vroegere `false` mag nooit door taxonomie worden overschreven.
+4. `consumable` (huishoudelijke verbruikseigenschap) is geen GS1 GPC- of CBS-classificatie. Taxonomie-hints overschrijven nooit een bekende huishoudclassificatie; alleen een **afzonderlijk bevestigde** Catalogus-verbruiksclassificatie heeft volgens PR #745/13B voorrang. Ontbrekend bewijs wist niets en alle andere huishoudinstellingen blijven staan.
 5. Een bronqueue-ACK, ontvangen bon, bevestigde productmatch en voltooide voorraadmutatie zijn afzonderlijke bewijzen; een eerder stadium mag geen later stadium simuleren.
 
 ## PR- en code-reviewregels
@@ -257,3 +259,60 @@ en zonder historische onboarding. De correctie verandert geen bestaande
 `global_products`, `household_articles` of voorraadrecords; bestaand
 onjuiste database-identiteiten vereisen een afzonderlijk bewijsgericht
 datacorrectieproces en mogen niet blind worden samengevoegd.
+
+
+**PR745, 12 december 2026:** het aanvullende PO-besluit 1B/4A/26A laat een afzonderlijke private huishoudidentiteit toe voor betrouwbare fysieke aankopen met een nog niet bewezen gelijkwaardige naamvariant bij dezelfde SKU. De bestaande `receipt_stock_review_service` blijft de enige autoriteit: exacte of beperkt aantoonbaar equivalente private labels, unieke doelselectie, barcodecontrole en dezelfde huishouden/SKU-lock; verschillende namen zonder gelijkwaardigheidsbewijs worden niet geforceerd gekoppeld. De bestaande strikte Catalogusautoriteit blijft ongewijzigd. Geen tweede herkenner of Werkvoorraad.
+
+
+### Verwijderde Catalogusproducten en synoniemgroepen (PR #745)
+
+Een expliciet soft-verwijderd centraal product (status `deleted`) neemt niet deel aan de actieve synoniemgraaf. Bestaande bevestigde relaties met zo'n product blijven als historische gegevens behouden maar worden logisch uitgesloten, zowel in de centrale graaf als in de huishoudelijke voorraad-/cadansresolver en de onafhankelijke audit. Er ontstaat nooit een nieuwe verbinding via een verwijderd product. Andere inactieve of ontbrekende producten, dubbele huishoudrepresentaties en te grote groepen blijven fail-closed. Het bestaande historische voorraad-/cadansonderhoud blijft de enige schrijver. De Catalogus-bulkverwijderroute weigert een selectie met nog bevestigde relaties naar niet-verwijderde producten, atomair onder dezelfde lock als bevestigen/ontkoppelen. Eerst expliciet ontkoppelen; geen impliciete verwijdering van bevestigde relaties of historische gegevens. Heractivering van dezelfde centrale identiteit behoudt de oorspronkelijke bevestigde relaties; er wordt geen nieuwe relatie afgeleid.
+
+
+### AH koopzegelbetaling met retour PIN (PR #745)
+
+Een positieve retourbetaling wordt alleen als wisselgeld bij koopzegelverzilvering herkend wanneer de originele, hash-gebonden PDF een exclusief en eenduidig betaalblok bevat: BETAALD MET / KOOPZEGELS / TERUG / RETOUR PIN. PDF-totaal, API-totaal, retourbedrag en betaald bedrag moeten exact aansluiten; geen negatieve fysieke regels, andere betaalwijzen of overige parserwaarschuwingen. De bestaande canonieke parser behandelt de verzilvering als afzonderlijke betaalregel, niet als aankoop, korting, fysieke retour of extra koopzegelaankoop. Dezelfde bestaande import-/historische route kan een onbeoordeelde bon met ongewijzigde, exact vergelijkbare bronregels financieel aanvullen nadat het originele PDF duurzaam beschikbaar is. Geen vervanging van bestaande bonregels, geen voorraadboeking, geen wijziging van de originele importkwaliteitsobservatie of bronbestanden. Herhaling is idempotent. De bestaande rapportage van gekochte zegels blijft een aankoopoverzicht; deze wijziging introduceert geen berekend actueel spaartegoedsaldo.
+
+
+### PR745 3D — beperkte positieve verbruiksclassificatie
+
+De bestaande exacte levensmiddelenlijst in `product_taxonomy_store.infer_food_consumable_from_seed` is aangevuld met eenduidige voedselnamen die eerder buiten de dekking vielen. Alleen exacte normalisatie, geen nieuwe substring- of merkheuristiek. De bestaande `fill_unknown_catalog_consumables`-route behoudt haar NULL-, herkomst-, historie-, actieve-Catalogus- en huishoudguards; de bestaande expliciet bevestigde Catalogusbeslissing behoudt voorrang (13B). Niet-herkende, afgekorte generieke of ambigue namen worden niet als Nee of Ja ingevuld. Onbekend blijft de bestaande huishoudautomatisering volgen (14A). Er ontstaat geen nieuwe classificatie-, match- of voorraadschrijver. De bestaande taxonomie- en herkomsttests dekken de uitbreiding en de ongewijzigde schrijfbescherming. Geen productidentiteit afleiden uit deze namen.
+
+
+### PR745 3D — dekking exacte voedseltermen
+
+De bestaande positieve taxonomie-authority krijgt aanvullende algemene, exact genormaliseerde levensmiddelentermen. De bestaande voorrang van actieve bevestigde Catalogusbeslissingen, herkomstbescherming en huishoudscope blijven onveranderd; er wordt geen tweede matcher of writer toegevoegd. Conform besluit 12B blijft automatische naamclassificatie beperkt tot herkenbaar voedsel. Niet-eetbare verbruiksartikelen en expliciete Nee vereisen een bevestigde beslissing; een onbekende naam wordt niet automatisch Nee. Testen dekken positieve en dubbelzinnige termen, en de bestaande historische NULL-only route. Geen lokale praktijkgegevens, identifiers of bonnen opgenomen.
+
+
+### PR745 3D — uitgebreid PO-besluit 12B (15 december 2026)
+
+De canonieke taxonomie biedt infer_consumable_classification (Ja/Nee/NULL); de oude food-hint blijft voor voedselgerichte diagnostiek en de boolean-adapter voor bestaande presentaties. Exacte niet-eetbare verbruiks- en duurzame namen worden alleen als attribuut herkend. De bestaande automatische herkomstroute onderscheidt automatic_positive en automatic_negative. De centrale persist_unknown_consumable-helper wordt door live en historische NULL-reparatie gebruikt, met behoud van huishouden, actieve identiteit, herkomst/historie en bevestigde Catalogusbeslissingen. Nieuwe artikelen krijgen dezelfde tri-state-classificatie en herkomst. Historische read-only replay gebruikt de opgeslagen classificatie; onbekend blijft huishoudbeleid volgen, en de bestaande writer synchroniseert en herrekent in dezelfde transactie. Geen aparte naam- of voorraadschrijver. De bestaande testmodules voor taxonomie, herkomst, historische reparatie en Catalogusvoorrang bewaken deze uitbreiding. Eerdere voedsel-only beperking hierboven is hiermee vervangen; overige contracten blijven gelden.
+
+
+### PR745 4F — exacte historische voorspelgrens
+
+TEST_LEVEL_PROVISIONAL: L. De ongemuteerde historische baselineprojectie vergelijkt interval-geschaalde hoeveelheden exact vóór conversie naar float. Een voorspelde voorraad precies op de minimumgrens signaleert; werkelijk positieve restvoorraad boven de grens wordt niet met een willekeurige epsilon weggepoetst. De onafhankelijke audit gebruikt kruisvermenigvuldiging vanuit de oorspronkelijke aankoopkalender. Dezelfde bestaande helper bedient individuele en bewezen groepsprojecties; geen nieuwe voorraadschrijver of wijziging van de actuele voorraad. Synthetische tests voor onder/op/boven de grens en groepsprojectie. Praktijkbewijs voor de volledige API/UI en actuele aankopen blijft afzonderlijk vereist.
+
+
+### PR745 4F — AH-PDF-verificatiebewijs
+
+TEST_LEVEL_PROVISIONAL: L. De bestaande geauthenticeerde PDF-terugval geeft bij de bestaande onverifieerbare controles een vaste checkpointcode mee. Alleen negen allowlisted codes worden via de reeds bestaande persoonsgebonden AH-importuitkomst als aanvullend bewijs geteld. De primaire foutcategorie, gedeeltelijke-historiebewijsvoering, retry, bron-, parser-, identiteit- en financiële afwijzingsvoorwaarden blijven ongewijzigd. Geen extra mislukte bon tellen, geen ruwe fouttekst, PDF-inhoud, bonidentiteit of credentials opslaan in de diagnose. Geen broncontrole versoepelen zonder concreet bewijs. Het volgende normale herhaalresultaat moet de werkelijke blokkade bevestigen; oudere uitkomsten hebben geen checkpointbewijs.
+
+
+### PR745 4F — exclusieve AH-koopzegeluitbetaling zonder artikelen
+
+TEST_LEVEL_PROVISIONAL: L. Broncontrole bevestigt een aparte bestaande documentvorm: expliciet nul artikelen en nul subtotaal/totaal, uitsluitend koopzegeltender met hetzelfde positieve retour-PIN-bedrag. Breid de bestaande AH-betaalblokautoriteit en geauthenticeerde PDF-terugval uit; alleen met exact leeg aankoopblok, consistent nulbedrag in de API en PDF, en zonder conflicterend artikel- of financieel bewijs. Een aanwezige API-retourbetaling moet overeenkomen; een ontbrekende observatie wordt niet als API-feit aangevuld. De bewezen tender en retourbetaling zijn twee niet-additieve financiële betaalregels, geen gekochte zegels of fysieke artikelen. De bestaande PDF-fallback blijft review-only, met originele bronbytes en digest, persoonlijke identiteit, opslag- en duplicaatguards. Geen automatisch goedkeuren, geen nieuwe saldoberekening, geen voorraadschrijver of wijzigingen aan gewone productbonnen. Synthetische tests voor nulbon, ontbrekende versus conflicterende API-retour, gratis fysieke regels, andere betaalwijzen, onbetrouwbare injectie en financiële regelrol. PostgreSQL- en lokale praktijkacceptatie blijven vereist.
+
+
+### PR745 4F — canonieke acceptatie exclusieve uitbetaling
+
+TEST_LEVEL_PROVISIONAL: L. De praktijkproef 1.12.510 toont nog acht geweigerde bonnen met de algemene validatiefout. De bestaande canonieke body vereist een productachtige regel en weigerde de uitsluitend financiële betaalregels. Behoud die eis voor overige scannerresultaten; alleen de expliciete AH-nulbonvorm (twee overeenstemmende positieve betaalregels, nul charges, retailer-PDF-reviewcontext, geen productidentiteit) krijgt een structurele uitzondering. De geauthenticeerde broncontrole en PDF-integriteit blijven aan de bestaande AH-fallback/import gebonden; geen automatische goedkeuring. De reeds bestaande PostgreSQL-authority voert nu ook de AH-fallbacktestmodule daadwerkelijk uit. De rollback-only proef gebruikt de bestaande volledige import-, scanner-, opslag- en duplicaatroutes, echte advisory lock en de bestaande spaarzegelprojectie; controleert geen voorraadartikelen, events of gekochte zegels. Praktijkacceptatie vereist opnieuw de echte acht bronbonnen. Geen algemene acceptatie van willekeurige payment-only scanneroutput.
+
+
+### PR745 5K — eerste gecontroleerde promotie-uitsluiting
+
+TEST_LEVEL_PROVISIONAL: L. Hergebruik de bestaande AH-nulwaardecampagne-authority (`receipt_spaarzegels_terms.json`, `is_ah_zero_value_campaign_label`, `_ah_missing_code_line_type`) voor de door de PO bevestigde gratis MINI-regel. Geen prijs- of naamheuristiek buiten de bestaande voorwaarden. De historische writer voert dezelfde bronreplay uit met digest-, correctie-, identiteits- en voorraadbescherming. De bestaande PostgreSQL-proef wordt voor MINI herhaald, inclusief geweigerde tampering en handmatige validatie, baseline-expiratie en idempotentie. Het generieke, Superuser-only bewerkbare register en scherm zijn een volgende implementatie-eenheid; geen tweede runtime-authority introduceren.
+
+### Stap 5K — centraal uitsluitingsregister
+
+De actuele uitsluitingsbeslissing komt uit `receipt_exclusion_rule_versions` (laatste versie per regel). De bestaande digitale bonnormalisatie ontvangt een expliciete snapshot; een lege snapshot is geen terugval naar de oude seed. Exacte winkel, genormaliseerde bonnaam, winkelartikelnummer, nulbedrag, ontbrekende barcode en eventuele aankoopdatumgrenzen zijn vereist. Betaalde regels blijven ongewijzigd. Bestaande bronbonnen worden nooit gewijzigd. Historisch herstel blijft begrensd tot het bestaande bewezen AH-nulcodeherstel; deactiveren herstelt niet automatisch eerder gecorrigeerde historie.

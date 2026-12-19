@@ -8,7 +8,7 @@ import json
 from sqlalchemy import text
 
 STATUSES = frozenset({"pending", "processed", "conflict", "failed", "review_required"})
-SYSTEMS = frozenset({"GPC", "CBS"})
+SYSTEMS = frozenset({"GPC", "CBS", "CON"})
 
 
 def record_sync_event(conn, *, source_id, target_id, system, code,
@@ -102,7 +102,7 @@ def retry_sync_exception(conn, *, event_id, expected_decision_version,
     """), {"id": event_id}).mappings().first()
     if not event:
         raise HTTPException(404, "Synchronisatie-uitzondering niet gevonden.")
-    if event["status"] == "conflict":
+    if event["status"] == "conflict" or event["classification_system"] == "CON":
         raise HTTPException(409, "Kies de prevalerende classificatie via Artikel-synoniemen.")
     if event["status"] not in ("review_required", "failed"):
         raise HTTPException(409, "Alleen een echte uitzondering kan opnieuw worden verwerkt.")

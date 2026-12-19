@@ -7,14 +7,14 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from app.integrations.retailer_receipts import RetailerReceiptEnvelope
+from app.receipt_ingestion.line_classifier import receipt_financial_candidate_line_type
 
 
 def validate_jumbo_receipt_for_import(envelope: RetailerReceiptEnvelope) -> None:
     """Fail closed before any Kassa/receipt-source write.
 
     Browser-side validation and source_origin are not authorities. The server
-    must independently reconcile a structured Jumbo envelope. Unrecognized
-    discounts/weight layouts await explicit review instead of guessing.
+    must independently reconcile a structured Jumbo envelope. Unresolved signed credits are retained for review, never treated as products.
     """
     if envelope.provider != "jumbo":
         return
@@ -53,12 +53,12 @@ def validate_jumbo_receipt_for_import(envelope: RetailerReceiptEnvelope) -> None
     deposits = 0
     discounts = 0
     products = 0
-    for line in lines:
+    for line_number, line in enumerate(lines, start=1):
         if not isinstance(line, dict):
             raise ValueError("Ongeldige Jumbo-bonregel")
         label = str(line.get("description") or "").strip()
         kind = line.get("lineType")
-        if not label or len(label) > 240 or kind not in {"product", "deposit", "discount"}:
+        if not label or len(label) > 240 or kind not in {"product", "deposit", "discount", "unknown"}:
             raise ValueError("Onherkenbaar Jumbo-regeltype")
         qty = line.get("quantity")
         if isinstance(qty, bool) or not isinstance(qty, int) or not 1 <= qty <= 10000:
@@ -68,8 +68,14 @@ def validate_jumbo_receipt_for_import(envelope: RetailerReceiptEnvelope) -> None
         if kind == "product":
             products += 1
             if amount < 0 or unit < 0:
-                raise ValueError("Negatieve Jumbo-productprijs")
+                raise ValueError(f"Negatieve Jumbo-productprijs zonder bevestigde financiële bronsoort (regel {line_number})")
+        if kind == "unknown" and (amount >= 0 or unit >= 0):
+            raise ValueError("Onbekende Jumbo-regel moet een consistent negatief bedrag bevatten")
         if kind == "deposit":
+            # Independently verify negative deposit evidence. Merely changing
+            # an unknown negative product's browser lineType is not proof.
+            if (amount < 0 or unit < 0) and receipt_financial_candidate_line_type(label) != "deposit":
+                raise ValueError(f"Negatieve Jumbo-statiegeldregel zonder herkenbare bronsoort (regel {line_number})")
             deposits += amount
         if kind == "discount":
             if amount > 0:
@@ -87,5 +93,3 @@ def validate_jumbo_receipt_for_import(envelope: RetailerReceiptEnvelope) -> None
         raise ValueError("Jumbo-statiegeldtotaal sluit niet aan")
     if cents(receipt.get("discountTotal")) != abs(discounts):
         raise ValueError("Jumbo-kortingstotaal sluit niet aan")
-
-

@@ -65,9 +65,11 @@ from app.services.day_article_batch_processing_service import (
     resolve_effective_line_inventory_handling,
 )
 from app.services.canonical_inventory_identity_service import (
+    bind_receipt_purchase_event,
     apply_inventory_purchase_by_identity,
     get_inventory_total_by_household_article,
 )
+from app.services.product_taxonomy_store import infer_consumable_classification
 from app.services.product_day_auto_consume_service import (
     compute_product_day_auto_deduction,
     KNOWN_CONSUMABLE_ARTICLE_NAMES,
@@ -84,6 +86,7 @@ from app.services.synonym_auto_consume_service import (
 from app.testing.almost_out_self_test import run_almost_out_backend_self_test
 from app.services.receipt_service import dedupe_receipts_for_household, ensure_default_receipt_sources, ensure_share_receipt_source, ingest_receipt, parse_receipt_content, repair_receipts_for_household, reparse_receipt, scan_receipt_source, serialize_receipt_row
 from app.services.receipt_inventory_lifecycle_service import (
+    DIRECT_RECEIPT_INVENTORY_PENDING_SQL,
     remove_receipt_inventory_events,
     retime_receipt_inventory_events,
 )
@@ -1661,6 +1664,14 @@ def apply_enrichment_defaults_to_linked_household_articles(conn, global_product_
         apply_household_article_defaults_from_enrichment(conn, household_article_id, enrichment)
 
 
+def _apply_owned_catalog_consumable(conn, household_id, article_id):
+    """The runtime is PostgreSQL; legacy SQLite migration paths do not write review history."""
+    owner = str(household_id or '').strip()
+    if owner and owner != '0' and getattr(getattr(conn, 'dialect', None), 'name', None) == 'postgresql':
+        from app.services.household_consumable_review import apply_confirmed_catalog_consumable
+        apply_confirmed_catalog_consumable(conn, household_id=owner, article_id=str(article_id))
+
+
 def set_household_article_global_product_id(conn, household_article_id: str | None, global_product_id: str | None) -> str | None:
     normalized_article_id = str(household_article_id or '').strip()
     normalized_global_product_id = str(global_product_id or '').strip()
@@ -1671,6 +1682,7 @@ def set_household_article_global_product_id(conn, household_article_id: str | No
         return None
     current_global_product_id = str(existing.get('global_product_id') or '').strip()
     if current_global_product_id == normalized_global_product_id:
+        _apply_owned_catalog_consumable(conn, existing.get('household_id'), normalized_article_id)
         return normalized_global_product_id
     # All automatic writers share the household + Catalogus identity lock,
     # not only the barcode purchase path. This closes concurrent creation
@@ -1704,6 +1716,7 @@ def set_household_article_global_product_id(conn, household_article_id: str | No
         WHERE id = :household_article_id
         """
     ), {'global_product_id': normalized_global_product_id, 'household_article_id': normalized_article_id})
+    _apply_owned_catalog_consumable(conn, existing.get('household_id'), normalized_article_id)
     return normalized_global_product_id
 
 
@@ -1967,14 +1980,27 @@ def get_article_consumable_state(conn, household_id: str, article_id: str | None
     # different items may legitimately have the same label.
     row = None
     if normalized_article_id and not alias:
+        # SQLite exists only for the legacy compatibility contract. Keep the
+        # PostgreSQL row lock in the operational datastore.
+        lock = " FOR UPDATE OF ha" if getattr(getattr(conn, 'dialect', None), 'name', None) == 'postgresql' else ""
         row = conn.execute(
             text("""
-                SELECT id, consumable, naam
-                FROM household_articles
-                WHERE household_id = :household_id AND id = :article_id
-                  AND COALESCE(status, 'active') = 'active'
+                SELECT ha.id, ha.consumable, ha.naam, ha.global_product_id,
+                       gp.id AS active_product_id, gp.name AS product_name,
+                       EXISTS (SELECT 1 FROM household_article_settings hs
+                               WHERE hs.household_article_id = ha.id
+                               AND hs.setting_key IN ('consumable_origin', 'consumable_review_history'))
+                           AS protected_classification,
+                       EXISTS (SELECT 1 FROM global_product_consumable_decisions d
+                               WHERE d.global_product_id = ha.global_product_id)
+                           AS confirmed_classification
+                FROM household_articles ha
+                LEFT JOIN global_products gp ON gp.id = ha.global_product_id
+                  AND LOWER(COALESCE(gp.status, 'active')) = 'active'
+                WHERE ha.household_id = :household_id AND ha.id = :article_id
+                  AND COALESCE(ha.status, 'active') = 'active'
                 LIMIT 1
-            """),
+            """ + lock),
             {"household_id": str(household_id), "article_id": normalized_article_id},
         ).mappings().first()
         if not row:
@@ -2001,27 +2027,24 @@ def get_article_consumable_state(conn, household_id: str, article_id: str | None
             return False
     if row and row.get("consumable") is not None:
         return bool(row["consumable"])
-    inferred = infer_consumable_from_name(row.get("naam") if row else normalized_name)
-    # Only positive automatic evidence may fill an unknown value. A NULL must
-    # never become False; an explicit True/False must never be overwritten.
-    # Persist by the *exact owned article ID*, never by its display name.
-    if row and normalized_article_id and not alias and inferred:
-        updated = conn.execute(
-            text("""
-                UPDATE household_articles
-                SET consumable = 1, updated_at = CURRENT_TIMESTAMP
-                WHERE household_id = :household_id AND id = :article_id
-                  AND consumable IS NULL
-            """),
-            {"household_id": str(household_id), "article_id": normalized_article_id},
-        )
-        if getattr(updated, "rowcount", 0) == 1:
-            from app.services.household_consumable_review import record_classification_origin
-            record_classification_origin(
-                conn, household_id=household_id, article_id=normalized_article_id,
-                kind="automatic_positive",
-            )
-    return inferred
+    # The canonical owned row, not a supplied label, supplies the evidence.
+    # Linked articles use the active Catalogus name; unresolved links and
+    # protected history are never inferred from a private fallback name.
+    if not row or not normalized_article_id or alias:
+        return None
+    if row.get("protected_classification") or row.get("confirmed_classification"):
+        return None
+    if row.get("global_product_id") and not row.get("active_product_id"):
+        return None
+    name = row.get("product_name") if row.get("global_product_id") else row.get("naam")
+    inferred = infer_consumable_classification(name)
+    if inferred is None:
+        return None
+    from app.services.household_consumable_review import persist_unknown_consumable
+    return inferred if persist_unknown_consumable(
+        conn, household_id=household_id, article_id=normalized_article_id,
+        decision=inferred,
+    ) else None
 
 
 def find_existing_household_article_name(conn, household_id: str, article_name: str) -> str | None:
@@ -2114,19 +2137,26 @@ def _adopt_synthetic_household_article_identity(conn, household_id: str, synthet
     return canonical_article_id
 
 
-def ensure_household_article(conn, household_id: str, article_name: str, consumable: bool | None = None) -> str:
+def ensure_household_article(
+    conn, household_id: str, article_name: str, consumable: bool | None = None,
+    *, force_distinct_identity: bool = False,
+) -> str:
     normalized = normalize_household_article_name(article_name)
     if not normalized:
         raise HTTPException(status_code=400, detail="Artikelnaam is verplicht")
 
-    existing_name = find_existing_household_article_name(conn, household_id, normalized)
+    # Only an explicitly verified receipt/Catalogus identity may bypass the
+    # legacy name-based lookup. Other callers preserve their original behavior.
+    existing_name = (
+        None if force_distinct_identity
+        else find_existing_household_article_name(conn, household_id, normalized)
+    )
     final_name = existing_name or normalized
     # Tristate provenance: an unrecognized auto-created item is unknown,
     # never a persisted, falsely explicit non-consumable user decision.
     # A caller-provided False is a deliberate value and must remain False.
-    inferred_consumable = infer_consumable_from_name(final_name)
     resolved_consumable = (
-        (True if inferred_consumable else None)
+        infer_consumable_classification(final_name)
         if consumable is None else bool(consumable)
     )
     if not existing_name:
@@ -2141,24 +2171,43 @@ def ensure_household_article(conn, household_id: str, article_name: str, consuma
             {"id": article_id, "household_id": str(household_id), "naam": normalized, "consumable": None if resolved_consumable is None else int(resolved_consumable)},
         )
     else:
+        # Legacy name-based callers are only unambiguous when exactly one
+        # canonical household article owns the label. With multiple products
+        # sharing a name (PO 2B), updating by name would mutate *both* rows.
+        candidates = conn.execute(
+            text("""
+                SELECT id FROM household_articles
+                WHERE household_id = :household_id
+                  AND lower(trim(naam)) = lower(trim(:naam))
+                ORDER BY created_at ASC, id ASC
+                LIMIT 2
+            """),
+            {"household_id": str(household_id), "naam": final_name},
+        ).scalars().all()
+        if len(candidates) != 1:
+            raise HTTPException(
+                status_code=409,
+                detail="Artikelnaam is niet uniek of bestaat niet; selecteer het huishoudartikel op ID",
+            )
+        article_id = str(candidates[0])
         conn.execute(
             text(
                 """
                 UPDATE household_articles
                 SET consumable = COALESCE(consumable, :consumable), updated_at = CURRENT_TIMESTAMP
-                WHERE household_id = :household_id AND lower(trim(naam)) = lower(trim(:naam))
+                WHERE household_id = :household_id AND id = :article_id
                 """
             ),
-            {"household_id": str(household_id), "naam": final_name, "consumable": None if resolved_consumable is None else int(resolved_consumable)},
+            {"household_id": str(household_id), "article_id": article_id,
+             "consumable": None if consumable is None else int(bool(consumable))},
         )
-        existing_row = get_household_article_row_by_name(conn, household_id, final_name)
-        article_id = str(existing_row.get('id')) if existing_row and existing_row.get('id') else None
     if article_id:
         if not existing_name and resolved_consumable is not None:
             from app.services.household_consumable_review import record_classification_origin
             record_classification_origin(
                 conn, household_id=household_id, article_id=article_id,
-                kind=("automatic_positive" if consumable is None else "caller_supplied"),
+                kind=("caller_supplied" if consumable is not None else
+                      "automatic_positive" if resolved_consumable else "automatic_negative"),
             )
         if str(article_id).startswith("live::"):
             article_id = _adopt_synthetic_household_article_identity(conn, household_id, str(article_id))
@@ -2222,7 +2271,7 @@ def get_household_article_row_by_name(conn, household_id: str, article_name: str
     normalized_name = normalize_household_article_name(article_name)
     if not normalized_name:
         return None
-    return conn.execute(
+    rows = conn.execute(
         text(
             """
             SELECT id, household_id, naam, consumable, barcode, article_number, external_source, custom_name, article_type, category,
@@ -2230,11 +2279,15 @@ def get_household_article_row_by_name(conn, household_id: str, article_name: str
                    created_at, updated_at, global_product_id
             FROM household_articles
             WHERE household_id = :household_id AND lower(trim(naam)) = lower(trim(:naam))
-            LIMIT 1
+            ORDER BY id
+            LIMIT 2
             """
         ),
         {'household_id': str(household_id), 'naam': normalized_name},
-    ).mappings().first()
+    ).mappings().all()
+    if len(rows) > 1:
+        raise HTTPException(status_code=409, detail='Meerdere artikelen hebben deze naam; selecteer het juiste artikel op ID')
+    return rows[0] if rows else None
 
 
 def get_household_article_row_by_id(conn, household_id: str, article_id: str | None):
@@ -2323,8 +2376,8 @@ def resolve_household_article_reference(conn, household_id: str, article_id: str
                     return row
             # Uiterste fallback: maak een minimale artikelregel direct aan zodat detailschermen niet stuklopen.
             direct_id = str(uuid.uuid4())
-            resolved_consumable = infer_consumable_from_name(normalized_name)
-            conn.execute(
+            resolved_consumable = infer_consumable_classification(normalized_name)
+            created = conn.execute(
                 text(
                     """
                     INSERT INTO household_articles (id, household_id, naam, consumable, created_at, updated_at)
@@ -2336,9 +2389,15 @@ def resolve_household_article_reference(conn, household_id: str, article_id: str
                     'id': direct_id,
                     'household_id': str(household_id),
                     'naam': normalized_name,
-                    'consumable': 1 if resolved_consumable else None,
+                    'consumable': None if resolved_consumable is None else int(resolved_consumable),
                 },
             )
+            if getattr(created, "rowcount", 0) == 1 and resolved_consumable is not None:
+                from app.services.household_consumable_review import record_classification_origin
+                record_classification_origin(
+                    conn, household_id=household_id, article_id=direct_id,
+                    kind="automatic_positive" if resolved_consumable else "automatic_negative",
+                )
             row = get_household_article_row_by_name(conn, household_id, normalized_name)
             if row:
                 return row
@@ -4173,13 +4232,13 @@ def get_household_product_inventory_rows(conn, household_id: str, household_arti
             household_article_ids.append(article_id)
         if article_name:
             article_names.append(article_name)
-    if not article_names:
+    if not household_article_ids:
         return []
     rows = conn.execute(
         text(
             """
             SELECT
-              i.id,
+              i.id, i.household_article_id,
               i.naam AS article_name,
               i.aantal AS quantity,
               i.household_id,
@@ -4192,23 +4251,23 @@ def get_household_product_inventory_rows(conn, household_id: str, household_arti
             LEFT JOIN spaces s ON s.id = i.space_id
             LEFT JOIN sublocations sl ON sl.id = i.sublocation_id
             WHERE i.household_id = :household_id
-              AND lower(trim(i.naam)) IN :article_names
+              AND i.household_article_id IN :article_ids
               AND COALESCE(i.status, 'active') = 'active'
               AND COALESCE(i.aantal, 0) > 0
             ORDER BY COALESCE(i.updated_at, i.created_at) DESC, i.id ASC
             """
-        ).bindparams(bindparam('article_names', expanding=True)),
+        ).bindparams(bindparam('article_ids', expanding=True)),
         {
             'household_id': str(household_id),
-            'article_names': [name.strip().lower() for name in article_names if name.strip()],
+            'article_ids': household_article_ids,
         },
     ).mappings().all()
     primary_article_id = household_article_ids[0] if household_article_ids else str(household_article_id or '').strip()
     return [
         {
             'id': row['id'],
-            'household_article_id': primary_article_id,
-            'article_id': primary_article_id,
+            'household_article_id': str(row['household_article_id']),
+            'article_id': str(row['household_article_id']),
             'product_scope_article_ids': household_article_ids,
             'article_name': row['article_name'],
             'quantity': float(row['quantity']) if row.get('quantity') is not None else 0,
@@ -4261,23 +4320,20 @@ def get_household_product_event_rows(conn, household_id: str, household_article_
               price,
               currency,
               article_number,
-              barcode
+              barcode, source_reference, source_line_id
             FROM inventory_events
             WHERE household_id = :household_id
               AND (
-                article_id IN :article_ids
-                OR lower(trim(article_name)) IN :article_names
+                COALESCE(NULLIF(household_article_id, ''), article_id) IN :article_ids
               )
             ORDER BY created_at DESC NULLS LAST, id DESC
             """
         ).bindparams(
             bindparam('article_ids', expanding=True),
-            bindparam('article_names', expanding=True),
         ),
         {
             'household_id': str(household_id),
             'article_ids': household_article_ids or [''],
-            'article_names': [name.strip().lower() for name in article_names if name.strip()] or [''],
         },
     ).mappings().all()
     return [dict(row) for row in rows]
@@ -4288,7 +4344,7 @@ def compute_household_product_prediction(conn, household_id: str, household_arti
     member_rows = get_household_product_member_article_rows(conn, household_id, household_article_id, global_product_id)
     article_ids = [str(row.get('id') or '').strip() for row in member_rows if str(row.get('id') or '').strip()]
     article_names = [str(row.get('naam') or '').strip() for row in member_rows if str(row.get('naam') or '').strip()]
-    if not article_ids and not article_names:
+    if not article_ids:
         return None
 
     purchase_rows = conn.execute(
@@ -4300,19 +4356,16 @@ def compute_household_product_prediction(conn, household_id: str, household_arti
               AND COALESCE(quantity, 0) > 0
               AND event_type IN ('purchase', 'auto_repurchase')
               AND (
-                    article_id IN :article_ids
-                    OR lower(trim(article_name)) IN :article_names
+                    COALESCE(NULLIF(household_article_id, ''), article_id) IN :article_ids
                   )
             ORDER BY COALESCE(CAST(purchase_date AS TIMESTAMPTZ), created_at) ASC, created_at ASC, id ASC
             """
         ).bindparams(
             bindparam('article_ids', expanding=True),
-            bindparam('article_names', expanding=True),
         ),
         {
             'household_id': str(household_id),
             'article_ids': article_ids or [''],
-            'article_names': [name.strip().lower() for name in article_names if name.strip()] or [''],
         },
     ).mappings().all()
 
@@ -4508,7 +4561,10 @@ def evaluate_household_article_almost_out(conn, household_id: str, article_row: 
     if trigger_type == 'predicted' and prediction_payload is not None:
         target_stock = float(prediction_payload['predicted_quantity_at_horizon'])
     amount_to_buy = max(fallback_ideal_stock - target_stock, 0.0)
-    package_step = 1 if group_projection else packaging_quantity
+    # Stock is counted in native purchase units (or proven group reference
+    # packages). Honor an explicitly configured positive package step; when
+    # absent, advise whole purchase units instead of fractional packages.
+    package_step = 1 if group_projection or packaging_quantity is None or packaging_quantity <= 0 else packaging_quantity
     amount_to_buy = round_up_quantity_to_packaging(amount_to_buy, package_step)
     if include_item and amount_to_buy <= 0:
         # A signal at a minimum equal to the ideal still requires at least
@@ -4619,7 +4675,7 @@ def evaluate_household_article_almost_out(conn, household_id: str, article_row: 
     return item_payload
 
 
-def build_almost_out_items(conn, household_id: str) -> list[dict]:
+def build_almost_out_items(conn, household_id: str, *, evaluation_observer=None) -> list[dict]:
     # Each stage measures its own cost; logging contains only timings/counts,
     # never inventory content, auth state or household identifiers.
     phase_started = perf_counter()
@@ -4762,6 +4818,11 @@ def build_almost_out_items(conn, household_id: str) -> list[dict]:
                     for member in members
                 ),
             )
+            # The opt-in local quality audit observes the actual evaluation
+            # before filtering, including negative forecasts. The normal
+            # endpoint has no observer and its projection is unchanged.
+            if evaluation_observer is not None:
+                evaluation_observer(evaluation, grouped)
             if evaluation.get('include_in_almost_out'):
                 items.append(evaluation)
 
@@ -4831,7 +4892,7 @@ def update_household_article_external_link(conn, household_id: str, article_name
     normalized_name = normalize_household_article_name(article_name)
     if not normalized_name:
         raise HTTPException(status_code=400, detail='Artikelnaam is verplicht')
-    ensure_household_article(conn, household_id, normalized_name)
+    article_id = ensure_household_article(conn, household_id, normalized_name)
     normalized_barcode = None
     if barcode is not None and str(barcode).strip() != '':
         normalized_barcode = normalize_barcode_value(barcode)
@@ -4839,7 +4900,7 @@ def update_household_article_external_link(conn, household_id: str, article_name
     normalized_source = normalize_optional_text_field(source) or ('manual' if (normalized_barcode or normalized_article_number) else None)
     if normalized_barcode:
         existing_barcode_row = get_household_article_by_barcode(conn, household_id, normalized_barcode)
-        if existing_barcode_row and str(existing_barcode_row.get('naam') or '').strip().lower() != normalized_name.lower():
+        if existing_barcode_row and str(existing_barcode_row.get('id') or '') != article_id:
             raise HTTPException(status_code=409, detail='Barcode is al gekoppeld aan een ander artikel')
     conn.execute(
         text(
@@ -4849,7 +4910,7 @@ def update_household_article_external_link(conn, household_id: str, article_name
                 article_number = :article_number,
                 external_source = :external_source,
                 updated_at = CURRENT_TIMESTAMP
-            WHERE household_id = :household_id AND lower(trim(naam)) = lower(trim(:naam))
+            WHERE household_id = :household_id AND id = :article_id
             """
         ),
         {
@@ -4857,10 +4918,10 @@ def update_household_article_external_link(conn, household_id: str, article_name
             'article_number': normalized_article_number,
             'external_source': normalized_source,
             'household_id': str(household_id),
-            'naam': normalized_name,
+            'article_id': article_id,
         },
     )
-    row = get_household_article_row_by_name(conn, household_id, normalized_name)
+    row = get_household_article_row_by_id(conn, household_id, article_id)
     if row:
         if normalized_barcode:
             upsert_product_identity(conn, str(row.get('id')), 'gtin', normalized_barcode, normalized_source or 'manual', confidence_score=1.0, is_primary=True)
@@ -4868,7 +4929,7 @@ def update_household_article_external_link(conn, household_id: str, article_name
             ensure_article_product_enrichment(conn, str(row.get('id')), normalized_barcode, force_refresh=True)
         else:
             ensure_household_article_global_product_link(conn, str(row.get('id')))
-    return get_household_article_details(conn, household_id, normalized_name)
+    return get_household_article_details(conn, household_id, article_id=article_id)
 
 
 def update_household_article_details_by_id(conn, household_id: str, household_article_id: str, payload: ArticleHouseholdDetailsUpdateRequest) -> dict:
@@ -4885,7 +4946,7 @@ def update_household_article_details_by_id(conn, household_id: str, household_ar
         names = ', '.join(sorted(unsupported_fields))
         raise HTTPException(status_code=400, detail=f'Veld(en) niet muteerbaar via huishoud-artikeldetails: {names}')
     if not provided_fields:
-        return get_household_article_details(conn, household_id, str(article_row.get('naam') or '').strip())
+        return get_household_article_details(conn, household_id, article_id=resolved_article_id)
 
     custom_name = normalize_optional_text_field(payload.custom_name) if 'custom_name' in provided_fields else None
     article_type = normalize_optional_text_field(payload.article_type) if 'article_type' in provided_fields else None
@@ -5743,6 +5804,7 @@ def ensure_household_article_for_global_product(conn, household_id: str, global_
             if (not catalog_gtin or source_gtin != catalog_gtin
                     or (existing_gtin and source_gtin != existing_gtin)):
                 raise HTTPException(status_code=409, detail="Bonbarcode wijkt af van de bestaande Catalogusidentiteit")
+        _apply_owned_catalog_consumable(conn, normalized_household_id, existing.get('id'))
         return str(existing.get('id'))
     product_row = conn.execute(
         text(
@@ -5768,20 +5830,12 @@ def ensure_household_article_for_global_product(conn, household_id: str, global_
         raise HTTPException(status_code=409, detail="Bonbarcode komt niet overeen met het Catalogusproduct")
     normalized_barcode = requested_gtin or product_gtin
 
-    # A matching article name is not proof that it is the same product.
-    # Never overwrite a different Catalogus link or barcode based on text.
-    name_row = get_household_article_row_by_name(conn, normalized_household_id, product_name)
-    if name_row:
-        old_product = str(name_row.get('global_product_id') or '').strip()
-        old_barcode = normalize_barcode_value(name_row.get('barcode')) if name_row.get('barcode') else None
-        if old_product and old_product != normalized_global_product_id:
-            raise HTTPException(status_code=409, detail="Artikelnaam hoort al bij een ander Catalogusproduct")
-        if old_barcode and normalized_barcode and old_barcode != normalized_barcode:
-            raise HTTPException(status_code=409, detail="Artikel heeft al een andere barcode")
-
+    # The Catalogus ID is the proof; name equality cannot select or block an
+    # unrelated household article. The advisory lock above prevents duplicate
+    # creation for this exact household+Catalogus ID in PostgreSQL.
     option_id = ensure_household_article(
         conn, normalized_household_id, product_name,
-        consumable=(True if infer_consumable_from_name(product_name) else None),
+        force_distinct_identity=True,
     )
     article_row = get_household_article_row_by_id(conn, normalized_household_id, option_id)
     if not article_row:
@@ -6348,7 +6402,16 @@ def get_household_article_price_history(conn, household_id: str, household_artic
         history.append({
             "event_id": str(row.get("id") or "").strip(),
             "event_type": event_type,
+            # price remains the booked amount; comparisons use a separate
+            # price per purchased stock unit for exact receipt purchase events.
             "price": float(price_value) if price_value is not None else None,
+            "unit_price": (
+                float(price_value) / quantity_value
+                if price_value is not None and quantity_value > 0
+                and str(row.get("source_reference") or "").startswith("receipt:")
+                and row.get("source_line_id") and row.get("source") == "store_import"
+                else float(price_value) if price_value is not None else None
+            ),
             "currency": normalize_optional_text_field(row.get("currency")) or "EUR",
             "store_name": normalize_optional_text_field(row.get("supplier_name")),
             "purchase_date": normalize_datetime(recorded_at),
@@ -6363,16 +6426,16 @@ def get_household_article_price_history(conn, household_id: str, household_artic
 
 def build_household_article_price_summary(conn, household_id: str, household_article_id: str, global_product_id: str | None = None) -> dict[str, Any]:
     price_history = get_household_article_price_history(conn, household_id, household_article_id, global_product_id)
-    priced_entries = [entry for entry in price_history if entry.get("price") is not None]
+    priced_entries = [entry for entry in price_history if entry.get("unit_price") is not None]
     latest_entry = priced_entries[-1] if priced_entries else (price_history[-1] if price_history else None)
     average_price = None
     if priced_entries:
-        average_price = round(sum(float(entry["price"]) for entry in priced_entries) / len(priced_entries), 4)
+        average_price = round(sum(float(entry["unit_price"]) for entry in priced_entries) / len(priced_entries), 4)
     return {
         "history_count": len(price_history),
         "priced_history_count": len(priced_entries),
         "average_price": average_price,
-        "latest_price": float(latest_entry["price"]) if latest_entry and latest_entry.get("price") is not None else None,
+        "latest_price": float(latest_entry["unit_price"]) if latest_entry and latest_entry.get("unit_price") is not None else None,
         "latest_store": latest_entry.get("store_name") if latest_entry else None,
         "latest_purchase_date": latest_entry.get("purchase_date") if latest_entry else None,
         "currency": latest_entry.get("currency") if latest_entry else ("EUR" if priced_entries else None),
@@ -8576,7 +8639,7 @@ def resolve_or_create_inventory_household_article(
     household_article_id = str(uuid.uuid4())
     # A new article created as a side-effect of a stock event is not a
     # deliberate user decision that the product is non-consumable.
-    inferred_consumable = infer_consumable_from_name(normalized_article_name)
+    inferred_consumable = infer_consumable_classification(normalized_article_name)
     conn.execute(
         text(
             """
@@ -8592,15 +8655,15 @@ def resolve_or_create_inventory_household_article(
             "id": household_article_id,
             "household_id": normalized_household_id,
             "naam": normalized_article_name,
-            "consumable": 1 if inferred_consumable else None,
+            "consumable": None if inferred_consumable is None else int(inferred_consumable),
             "source": str(source or "inventory").strip() or "inventory",
         },
     )
-    if inferred_consumable:
+    if inferred_consumable is not None:
         from app.services.household_consumable_review import record_classification_origin
         record_classification_origin(
             conn, household_id=normalized_household_id, article_id=household_article_id,
-            kind="automatic_positive",
+            kind="automatic_positive" if inferred_consumable else "automatic_negative",
         )
     return household_article_id
 
@@ -9123,8 +9186,8 @@ def determine_auto_consume_decision(
     )
     requested_deduction_quantity = int(product_day_decision["requested_deduction_quantity"])
     should_auto_consume = requested_deduction_quantity > 0
-    if not consumable:
-        decision_reason = 'article not consumable'
+    if consumable is False and effective_mode == ARTICLE_AUTO_CONSUME_NONE:
+        decision_reason = 'article explicitly not consumable'
     elif pre_purchase_total <= 0:
         decision_reason = 'existing stock missing'
     elif article_override == ARTICLE_AUTO_CONSUME_NONE:
@@ -9414,6 +9477,18 @@ def sync_unpack_batch_lines_for_receipt(conn, batch_id: str, receipt, *, refresh
         {'receipt_table_id': receipt_table_id},
     ).mappings().all()
 
+    from app.receipt_ingestion.parsing.financial_helpers import receipt_paid_line_amounts
+    # Callers often pass a lightweight header without financial fields.
+    # Always use the household-scoped persisted amounts, not caller metadata.
+    financial_header = conn.execute(text("""
+        SELECT total_amount, discount_total FROM receipt_tables
+        WHERE id = :receipt_id AND household_id = :household_id
+    """), {'receipt_id': receipt_table_id,
+           'household_id': str((receipt or {}).get('household_id') or '')}).mappings().first()
+    paid_line_amounts = receipt_paid_line_amounts(
+        line_rows, total_amount=(financial_header or {}).get('total_amount'),
+        receipt_discount=(financial_header or {}).get('discount_total'))
+
     source_refs = {
         f"receipt-line:{line.get('id')}"
         for line in line_rows
@@ -9455,6 +9530,9 @@ def sync_unpack_batch_lines_for_receipt(conn, batch_id: str, receipt, *, refresh
                 )
         external_line_ref = f"receipt-line:{line.get('id') or offset}"
         existing_line = existing_refs.get(external_line_ref)
+        if existing_line and existing_line.get('processed_event_id'):
+            # Preserve the already booked purchase even when a receipt is resumed.
+            continue
         semantics = derive_receipt_line_semantics(
             dict(line),
             store_name=str((receipt or {}).get('store_name') or '').strip() or None,
@@ -9498,7 +9576,10 @@ def sync_unpack_batch_lines_for_receipt(conn, batch_id: str, receipt, *, refresh
         if not math.isfinite(quantity_value):
             quantity_value = 0
         try:
-            line_price_value = float(line.get('line_total')) if line.get('line_total') is not None else None
+            # Use net paid amounts only when the complete signed receipt
+            # representation reconciles. Already-net Lidl amounts are unchanged.
+            paid = paid_line_amounts.get(str(line.get('id')))
+            line_price_value = float(paid if paid is not None else line.get('line_total')) if line.get('line_total') is not None else None
         except Exception:
             line_price_value = None
 
@@ -9528,6 +9609,9 @@ def sync_unpack_batch_lines_for_receipt(conn, batch_id: str, receipt, *, refresh
                 matched_household_article_id = str(owned_article)
 
         if existing_line:
+            # An already booked purchase is immutable on projection replay.
+            if existing_line.get('processed_event_id'):
+                continue
             conn.execute(
                 text("""
                 UPDATE purchase_import_lines
@@ -12393,7 +12477,7 @@ def list_receipts(householdId: str = Query(...), authorization: Optional[str] = 
     with engine.begin() as conn:
         rows = conn.execute(
             text(
-                """
+                f"""
                 SELECT
                     rt.id AS receipt_table_id,
                     rt.raw_receipt_id,
@@ -12407,6 +12491,7 @@ def list_receipts(householdId: str = Query(...), authorization: Optional[str] = 
                     rt.reference,
                     rt.notes,
                     rt.approved_at,
+                    {DIRECT_RECEIPT_INVENTORY_PENDING_SQL} AS direct_inventory_pending,
                     rt.approved_by_user_email,
                     rt.currency,
                     rt.parse_status,
@@ -12450,7 +12535,7 @@ def list_receipts(householdId: str = Query(...), authorization: Optional[str] = 
                 LEFT JOIN household_receipt_history_cutovers hrc
                   ON hrc.household_id = rt.household_id
                 WHERE rt.household_id = :household_id
-                  AND rt.approved_at IS NULL
+                  AND (rt.approved_at IS NULL OR {DIRECT_RECEIPT_INVENTORY_PENDING_SQL})
                   AND rt.deleted_at IS NULL
                   AND rr.deleted_at IS NULL
                   -- Historical receipts remain in canonical storage, but are
@@ -12467,6 +12552,8 @@ def list_receipts(householdId: str = Query(...), authorization: Optional[str] = 
             ),
             {"household_id": effective_household_id},
         ).mappings().all()
+        from app.services.receipt_lifecycle_foundation_service import partition_financial_receipt_rows
+        rows = partition_financial_receipt_rows(conn, rows, household_id=effective_household_id)
 
     query_done = perf_counter()
 
@@ -12514,11 +12601,15 @@ def list_receipts(householdId: str = Query(...), authorization: Optional[str] = 
 
 @app.get("/api/receipts/{receipt_table_id}")
 def get_receipt_detail(receipt_table_id: str, authorization: Optional[str] = Header(None)):
-    with engine.begin() as conn:
-        require_entity_household_access(conn, "receipt_tables", receipt_table_id, authorization, admin_only=False)
+    from app.maintenance.clean_household_import_quality import quality_read_connection
+
+    financial_only_action = None
+    financial_disposition = None
+    with quality_read_connection(engine) as conn:
+        context = require_entity_household_access(conn, "receipt_tables", receipt_table_id, authorization, admin_only=False)
         header = conn.execute(
             text(
-                """
+                f"""
                 SELECT
                     rt.id,
                     rt.raw_receipt_id,
@@ -12530,6 +12621,7 @@ def get_receipt_detail(receipt_table_id: str, authorization: Optional[str] = Hea
                     rt.reference,
                     rt.notes,
                     rt.approved_at,
+                    {DIRECT_RECEIPT_INVENTORY_PENDING_SQL} AS direct_inventory_pending,
                     (
                         SELECT pib.import_status
                         FROM purchase_import_batches pib
@@ -12632,9 +12724,38 @@ def get_receipt_detail(receipt_table_id: str, authorization: Optional[str] = Hea
             ),
             {"receipt_table_id": receipt_table_id},
         ).mappings().all()
+        # No status inference from a label or zero total. Only eligible
+        # two-line receipts are sent through the existing exact source audit.
+        from app.maintenance.clean_household_import_quality import (
+            is_financial_action_candidate, read_verified_ah_financial_action,
+        )
+        if is_financial_action_candidate(header):
+            roots = (Path("/app/data"), Path(os.getenv("RETAILER_RECEIPT_STORAGE_ROOT", "/app/data/retailer-receipts/raw")))
+            financial_only_action = read_verified_ah_financial_action(
+                conn, household_id=context["active_household_id"],
+                receipt_id=receipt_table_id, roots=roots,
+            )
+            if financial_only_action is not None:
+                from app.services.receipt_lifecycle_foundation_service import read_financial_receipt_dispositions
+                from app.services.receipt_historical_import_policy import classify_receipt_for_household
+                owner = context["active_household_id"]
+                financial_disposition = read_financial_receipt_dispositions(
+                    conn, household_id=owner, receipt_id=receipt_table_id, roots=roots,
+                ).get(receipt_table_id)
+                financial_only_action["can_handle"] = (
+                    financial_disposition is None
+                    and str(context.get("display_role") or "").lower() in {"admin", "lid"}
+                    and classify_receipt_for_household(
+                        conn, household_id=owner, receipt_table_id=receipt_table_id,
+                    ) == "current"
+                )
     from app.services.receipt_ssot_status import apply_po_norm_status
     payload = apply_po_norm_status(serialize_receipt_row(dict(header)))
     payload["lines"] = [serialize_receipt_row(dict(line)) for line in lines]
+    if financial_only_action is not None:
+        payload["financial_only_action"] = financial_only_action
+    if financial_disposition is not None:
+        payload.update(serialize_receipt_row(financial_disposition))
     return payload
 
 
@@ -13102,11 +13223,39 @@ def _approve_receipt_table_in_transaction(
     allow_totals_override: bool,
 ):
     header = conn.execute(
-        text("SELECT id, store_name, purchase_at, total_amount FROM receipt_tables WHERE id = :id LIMIT 1"),
+        text("""SELECT id, household_id, store_name, purchase_at, total_amount, parse_status, line_count
+                FROM receipt_tables WHERE id = :id LIMIT 1"""),
         {'id': receipt_table_id},
     ).mappings().first()
     if not header:
         raise HTTPException(status_code=404, detail='Bon niet gevonden')
+
+    # The canonical approval writer must never convert exact, verified
+    # zero-purchase settlements into product approvals. The approval-date
+    # trigger would otherwise restore parse_status=approved and permit a
+    # purchase batch. Keep the original technical review and all source data.
+    from app.maintenance.clean_household_import_quality import (
+        is_financial_action_candidate, read_verified_ah_financial_action,
+    )
+    if is_financial_action_candidate(header):
+        owner = str(header.get("household_id") or "")
+        if owner and owner != "0":
+            # The direct path already holds this lock; the historical/manual
+            # path takes it here. Reprove the exact source after acquiring it.
+            conn.execute(text("""
+                SELECT id FROM receipt_tables
+                WHERE id=:rid AND household_id=:owner AND deleted_at IS NULL
+                FOR UPDATE
+            """), {"rid": receipt_table_id, "owner": owner}).scalar_one_or_none()
+            roots = (Path("/app/data"), Path(os.getenv("RETAILER_RECEIPT_STORAGE_ROOT", "/app/data/retailer-receipts/raw")))
+            if read_verified_ah_financial_action(
+                conn, household_id=owner, receipt_id=receipt_table_id, roots=roots,
+            ) is not None:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Deze verzilveringsbon is financieel verklaard. "
+                           "Geen goedkeuring voor Uitpakken of voorraadboeking nodig.",
+                )
 
     store_name = str(header.get('store_name') or '').strip()
     purchase_at = str(header.get('purchase_at') or '').strip()
@@ -13143,6 +13292,17 @@ def _approve_receipt_table_in_transaction(
             totals_match = abs(float(total_amount) - (float(line_total_sum or 0) + float(discount_total or 0))) < 0.01
         except Exception:
             totals_match = False
+        if not totals_match:
+            from app.receipt_ingestion.parsing.financial_helpers import receipt_signed_totals_match
+            signed_rows = conn.execute(text("""
+                SELECT COALESCE(corrected_line_total, line_total) AS line_total, discount_amount
+                FROM receipt_table_lines
+                WHERE receipt_table_id = :receipt_table_id
+                  AND COALESCE(is_deleted, FALSE) = FALSE
+            """), {'receipt_table_id': receipt_table_id}).mappings().all()
+            totals_match = receipt_signed_totals_match(
+                signed_rows, total_amount=total_amount, receipt_discount=discount_total,
+            )
 
     if not totals_match and not allow_totals_override:
         raise HTTPException(status_code=409, detail='Totaalbedrag wijkt af; automatische goedkeuring is gestopt')
@@ -13204,45 +13364,27 @@ def _approve_receipt_table_in_transaction(
 
 
 def auto_approve_receipt_if_enabled(receipt_table_id: str | None, household_id: str) -> dict[str, Any]:
+    """Server-owned automatic approval; the manual destination writer is shared."""
     normalized_receipt_id = str(receipt_table_id or '').strip()
     normalized_household_id = str(household_id or '').strip()
-    if not normalized_receipt_id or not normalized_household_id:
+    if not normalized_receipt_id or not normalized_household_id or normalized_household_id == "0":
         return {'enabled': False, 'approved': False, 'reason': 'missing_receipt_or_household'}
-
     with engine.begin() as conn:
         if not get_household_receipt_auto_approve(conn, normalized_household_id):
             return {'enabled': False, 'approved': False, 'reason': 'disabled'}
-
-        row = conn.execute(
-            text("""
-            SELECT household_id, approved_at, store_name_source, purchase_at_source
-            FROM receipt_tables
-            WHERE id = :id AND deleted_at IS NULL
-            LIMIT 1
-            """),
-            {'id': normalized_receipt_id},
-        ).mappings().first()
-        if not row or str(row.get('household_id') or '') != normalized_household_id:
-            return {'enabled': True, 'approved': False, 'reason': 'receipt_not_available'}
-        if row.get('approved_at') is not None:
-            return {'enabled': True, 'approved': True, 'reason': 'already_approved'}
-        if str(row.get('store_name_source') or '').strip().lower() == 'user_required':
-            return {'enabled': True, 'approved': False, 'reason': 'store_requires_review'}
-        if str(row.get('purchase_at_source') or '').strip().lower() == 'import_default':
-            return {'enabled': True, 'approved': False, 'reason': 'purchase_date_requires_review'}
-
-        try:
-            result = _approve_receipt_table_in_transaction(
-                conn,
-                normalized_receipt_id,
-                user_email='inhuis-auto-approval',
-                allow_totals_override=False,
-            )
-        except HTTPException as exc:
-            if exc.status_code in {400, 409}:
-                return {'enabled': True, 'approved': False, 'reason': str(exc.detail or 'review_required')}
-            raise
-        return {'enabled': True, 'approved': True, 'reason': 'approved', **result}
+    try:
+        # The installed private entry point is not an HTTP endpoint. It
+        # revalidates the persisted household setting under the receipt lock.
+        result = _approve_receipt_with_direct_inventory(
+            normalized_receipt_id, None, auto_household_id=normalized_household_id,
+            allow_totals_override=False,
+        )
+    except HTTPException as exc:
+        if exc.status_code >= 500:
+            logger.exception("Automatische kassabonverwerking niet voltooid voor %s", normalized_receipt_id)
+            return {'enabled': True, 'approved': False, 'reason': 'inventory_processing_not_completed'}
+        return {'enabled': True, 'approved': False, 'reason': str(exc.detail or 'review_required')}
+    return {'enabled': True, 'approved': True, 'reason': 'approved', **result}
 
 
 def _auto_approve_pending_receipts_for_household(household_id: str) -> None:
@@ -13255,13 +13397,16 @@ def _auto_approve_pending_receipts_for_household(household_id: str) -> None:
         receipt_ids = [
             str(row[0])
             for row in conn.execute(
-                text("""
-                SELECT id
-                FROM receipt_tables
-                WHERE household_id = :household_id
-                  AND approved_at IS NULL
-                  AND deleted_at IS NULL
-                ORDER BY COALESCE(purchase_at, created_at) ASC, created_at ASC, id ASC
+                text(f"""
+                SELECT rt.id
+                FROM receipt_tables rt
+                WHERE rt.household_id = :household_id
+                  AND rt.deleted_at IS NULL
+                  AND COALESCE(rt.workflow_state, 'active') = 'active'
+                  AND ((rt.approved_at IS NULL AND rt.parse_status = 'parsed')
+                       OR (rt.approved_by_user_email = 'inhuis-auto-approval'
+                           AND {DIRECT_RECEIPT_INVENTORY_PENDING_SQL}))
+                ORDER BY COALESCE(rt.purchase_at, rt.created_at) ASC, rt.created_at ASC, rt.id ASC
                 """),
                 {'household_id': normalized_household_id},
             ).fetchall()
@@ -13269,6 +13414,20 @@ def _auto_approve_pending_receipts_for_household(household_id: str) -> None:
         ]
     for current_receipt_id in receipt_ids:
         auto_approve_receipt_if_enabled(current_receipt_id, normalized_household_id)
+
+
+@app.post("/api/receipts/{receipt_table_id}/financial-disposition")
+def handle_financial_receipt(receipt_table_id: str, authorization: Optional[str] = Header(None)):
+    from app.services.receipt_lifecycle_foundation_service import (
+        financial_receipt_roots, record_financial_receipt_disposition,
+    )
+    with engine.begin() as conn:
+        context = require_receipt_write_context(conn, receipt_table_id, authorization)
+        result = record_financial_receipt_disposition(
+            conn, household_id=context["active_household_id"], receipt_id=receipt_table_id,
+            actor_id=context.get("user_id"), roots=financial_receipt_roots(),
+        )
+    return {"receipt_table_id": receipt_table_id, **result}
 
 
 @app.post("/api/receipts/{receipt_table_id}/approve")
@@ -14169,6 +14328,27 @@ def get_household_almost_out_endpoint(household_id: str, authorization: Optional
             'items': items,
             'count': len(items),
         }
+
+
+@app.get("/api/households/{household_id}/almost-out/quality-projection")
+def get_household_almost_out_quality_projection(household_id: str, authorization: Optional[str] = Header(None)):
+    # Existing server-side household-admin authority; never accept an
+    # arbitrary household from the audit or bypass the ordinary session.
+    context = require_household_admin_context(authorization, str(household_id or "").strip())
+    owner = str(context["active_household_id"])
+    from app.maintenance.clean_household_import_quality import (
+        quality_read_connection, read_live_almost_out_projection,
+    )
+    roots = (Path("/app/data"), Path(os.getenv("RETAILER_RECEIPT_STORAGE_ROOT", "/app/data/retailer-receipts/raw")))
+    try:
+        with quality_read_connection(engine) as conn:
+            conn.exec_driver_sql("SET LOCAL statement_timeout = '60s'")
+            return read_live_almost_out_projection(
+                conn, household_id=owner, roots=roots,
+                projection_builder=build_almost_out_items,
+            )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail="Kwaliteitsmeting niet aantoonbaar beschikbaar.") from exc
 
 
 @app.get("/api/household-articles/{household_article_id}/automation-override")
@@ -18379,15 +18559,17 @@ def create_article_from_purchase_import_line(line_id: str, payload: CreateArticl
         else:
             product_id = str(line.get("matched_global_product_id") or "").strip()
             if product_id:
-                existing = find_household_article_for_global_product(conn, household_id, product_id)
-                if existing and existing.get("id"):
-                    article_option_id = str(existing["id"])
+                article_option_id = ensure_household_article_for_global_product(
+                    conn, household_id, product_id, article_name_hint=payload.article_name,
+                )
+                if not article_option_id:
+                    raise HTTPException(status_code=409, detail="Bevestigd Catalogusartikel niet beschikbaar")
         if not article_option_id:
             # Explicit user creation remains available when no canonical
             # identity is known; name-only input is never a product proof.
             article_option_id = ensure_household_article(
                 conn, household_id, payload.article_name,
-                consumable=infer_consumable_from_name(payload.article_name),
+                force_distinct_identity=bool(source_info and source_info.get('source_type') == 'receipt'),
             )
         conn.execute(
             text(
@@ -18834,7 +19016,10 @@ def process_purchase_import_batch(batch_id: str, payload: ProcessBatchRequest, a
             ).mappings().first()
             if not batch:
                 raise HTTPException(status_code=404, detail="Onbekende purchase import batch")
-            context = require_household_context(authorization, str(batch["household_id"]))
+            from app.services.receipt_direct_inventory_approval_patch import require_receipt_batch_processing_context
+            context = require_receipt_batch_processing_context(
+                sys.modules[__name__], conn, authorization, batch_id, str(batch["household_id"]),
+            )
             if str(context.get("display_role") or "").strip().lower() == "viewer":
                 raise HTTPException(status_code=403, detail="Kijkers mogen kassabonnen wel opvoeren, maar niet naar voorraad verwerken")
 
@@ -18853,7 +19038,7 @@ def process_purchase_import_batch(batch_id: str, payload: ProcessBatchRequest, a
             lines = conn.execute(
                 text(
                     """
-                    SELECT id, external_line_ref, article_name_raw, brand_raw, external_article_code, quantity_raw, unit_raw, review_decision, matched_household_article_id,
+                    SELECT id, external_line_ref, article_name_raw, brand_raw, external_article_code, quantity_raw, unit_raw, line_price_raw, review_decision, matched_household_article_id,
                            matched_global_product_id,
                            COALESCE(
                                selected_article_group_id,
@@ -19106,10 +19291,11 @@ def process_purchase_import_batch(batch_id: str, payload: ProcessBatchRequest, a
                         article_number=line.get("external_article_code"),
                         barcode=line.get("barcode") or None,
                     )
-                    direct_actor_context = require_household_context(
-                        authorization,
-                        str(batch["household_id"]),
+                    bind_receipt_purchase_event(
+                        conn, household_id=str(batch["household_id"]),
+                        batch_id=batch_id, line_id=str(line_id), event_id=direct_purchase_event_id,
                     )
+                    direct_actor_context = context
                     direct_result = process_direct_purchase_import_line(
                         conn,
                         household_id=str(batch["household_id"]),
@@ -19198,9 +19384,12 @@ def process_purchase_import_batch(batch_id: str, payload: ProcessBatchRequest, a
                 requested_deduction_quantity = auto_consume_decision["requested_deduction_quantity"]
 
                 synonym_plan = None
-                if household_mode != ARTICLE_AUTO_CONSUME_NONE and purchase_weight is None and source_mass is None:
-                    # A variable-size purchased party is never a fixed-size
-                    # Catalogus synonym package conversion factor.
+                if household_mode != ARTICLE_AUTO_CONSUME_NONE and (
+                    effective_mode == ARTICLE_AUTO_CONSUME_ALL_EXISTING
+                    or (purchase_weight is None and source_mass is None)
+                ):
+                    # Full replacement needs no conversion. Partial deduction
+                    # must not treat a variable-weight party as a fixed pack.
                     def _synonym_member_mode(member_id, member_name):
                         member_override = get_household_article_auto_consume_override(
                             conn, str(batch["household_id"]), str(member_id)
@@ -19250,6 +19439,10 @@ def process_purchase_import_batch(batch_id: str, payload: ProcessBatchRequest, a
                         purchase_date=purchase_date,
                         article_number=line.get("external_article_code"),
                         barcode=line.get("barcode") or None,
+                    )
+                    bind_receipt_purchase_event(
+                        conn, household_id=str(batch["household_id"]),
+                        batch_id=batch_id, line_id=str(line_id), event_id=event_id,
                     )
                     purchase_inventory_id = apply_inventory_purchase_by_identity(
                     conn,

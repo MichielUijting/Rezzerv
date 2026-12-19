@@ -11,6 +11,8 @@ from sqlalchemy import text
 from app.services.household_product_configuration_service import (
     resolve_household_product_configuration,
 )
+from app.services.unpacking_household_object_guard import acquire_purchase_import_processing_lock
+from app.services.canonical_inventory_identity_service import bind_receipt_purchase_event
 from app.services.inventory_location_policy_service import (
     LOCATION_NONE,
     resolve_inventory_target_location,
@@ -192,6 +194,9 @@ def _process_locationless_ready_only_batch(
 
     try:
         with m.engine.begin() as conn:
+            acquire_purchase_import_processing_lock(
+                conn, "POST", f"/api/purchase-import-batches/{batch_id}/process",
+            )
             batch = conn.execute(
                 text(
                     """
@@ -213,7 +218,10 @@ def _process_locationless_ready_only_batch(
             if not batch:
                 raise HTTPException(status_code=404, detail="Onbekende purchase import batch")
 
-            context = m.require_household_context(authorization, str(batch["household_id"]))
+            from app.services.receipt_direct_inventory_approval_patch import require_receipt_batch_processing_context
+            context = require_receipt_batch_processing_context(
+                m, conn, authorization, batch_id, str(batch["household_id"]),
+            )
             if str(context.get("display_role") or "").strip().lower() == "viewer":
                 raise HTTPException(
                     status_code=403,
@@ -243,7 +251,7 @@ def _process_locationless_ready_only_batch(
                 text(
                     """
                     SELECT id, external_line_ref, article_name_raw, brand_raw,
-                           external_article_code, quantity_raw, unit_raw,
+                           external_article_code, quantity_raw, unit_raw, line_price_raw,
                            review_decision, article_override_mode,
                            matched_household_article_id, matched_global_product_id,
                            COALESCE(
@@ -388,7 +396,9 @@ def _process_locationless_ready_only_batch(
                         str(batch["household_id"]),
                         matched_global_product_id,
                         article_name_hint=line.get("article_name_raw"),
-                        barcode=line.get("external_article_code"),
+                        # The confirmed Catalogus ID is the authority here.
+                        # The projected retailer SKU is not a physical EAN.
+                        barcode=None,
                         brand=line.get("brand_raw"),
                     )
                     if article_id:
@@ -659,10 +669,11 @@ def _process_locationless_ready_only_batch(
                         article_number=line.get("external_article_code"),
                         barcode=line.get("barcode") or None,
                     )
-                    direct_actor_context = m.require_household_context(
-                        authorization,
-                        str(batch["household_id"]),
+                    bind_receipt_purchase_event(
+                        conn, household_id=str(batch["household_id"]),
+                        batch_id=batch_id, line_id=str(line_id), event_id=direct_purchase_event_id,
                     )
+                    direct_actor_context = context
                     direct_result = m.process_direct_purchase_import_line(
                         conn,
                         household_id=str(batch["household_id"]),
@@ -763,7 +774,12 @@ def _process_locationless_ready_only_batch(
                 ]
 
                 synonym_plan = None
-                if household_mode != m.ARTICLE_AUTO_CONSUME_NONE:
+                if household_mode != m.ARTICLE_AUTO_CONSUME_NONE and (
+                    effective_mode == m.ARTICLE_AUTO_CONSUME_ALL_EXISTING
+                    or (m.original_weight_label(line.get("quantity_raw"), line.get("unit_raw")) is None
+                        and m.source_mass_description(line.get("quantity_raw"), line.get("unit_raw")) is None)
+                ):
+                    # Same full/partial conversion guard as the location-aware route.
                     def _synonym_member_mode(member_id, member_name):
                         override = m.get_household_article_auto_consume_override(
                             conn, str(batch["household_id"]), str(member_id)
@@ -823,6 +839,10 @@ def _process_locationless_ready_only_batch(
                         purchase_date=purchase_date,
                         article_number=line.get("external_article_code"),
                         barcode=line.get("barcode") or None,
+                    )
+                    bind_receipt_purchase_event(
+                        conn, household_id=str(batch["household_id"]),
+                        batch_id=batch_id, line_id=str(line_id), event_id=event_id,
                     )
                     purchase_inventory_id = m.apply_inventory_purchase_by_identity(
                         conn,

@@ -13,6 +13,7 @@ from sqlalchemy import bindparam, inspect, text
 
 from app.api.catalog_gpc_routes import router as catalog_gpc_router
 from app.api.catalog_shopify_review_routes import router as shopify_review_router
+from app.api.receipt_exclusion_routes import router as receipt_exclusion_router
 from app.db import engine
 from app.services.barcode_identity_service import validate_barcode
 from app.services.ed2_confirmed_barcode_service import materialize_saved_ed2_barcode
@@ -60,6 +61,7 @@ from app.services.session_request_context import (
 router = APIRouter(prefix="/api/catalog", tags=["catalog"])
 router.include_router(catalog_gpc_router)
 router.include_router(shopify_review_router)
+router.include_router(receipt_exclusion_router)
 
 CATALOG_IMAGE_UPDATE_PERMISSION = "platform.catalog.update"
 CATALOG_IMAGE_MAX_BYTES = 350_000
@@ -864,29 +866,49 @@ class Ed2BonnaamAliasConfirmation(BaseModel):
 class Ed2ManualReceiptMatchRequest(BaseModel):
     source_receipt_item_id: str = Field(min_length=1, max_length=200)
     target_receipt_item_id: str = Field(min_length=1, max_length=200)
+    defer_recognition: bool = False
 
 
-def _require_authorized_bonnaam_actor():
+def _require_authorized_bonnaam_actor(*, superuser_only: bool = False):
+    """Matchen is for authorized Frontteam/Superuser; barcode repair stays privileged."""
     actor = require_platform_permission_from_session("platform.external_products.link_existing")
-    if not actor.is_platform_superuser:
+    if not actor.is_platform_superuser and (
+        superuser_only or not actor.is_frontteam
+    ):
         raise HTTPException(status_code=403, detail=(
-            "Matchen is uitsluitend beschikbaar voor platform-Superusers."))
+            "Deze actie vereist een bevoegde Superuser"
+            if superuser_only else "Matchen vereist een bevoegde Superuser of Frontteamlid."))
     return actor
 
 
 @router.post("/ed2/manual-receipt-match/confirm")
 def confirm_ed2_manual_receipt_match(payload: Ed2ManualReceiptMatchRequest):
-    """Explicit Superuser selection of a source and a proven target receipt."""
+    """Explicit authorized Matchen selection of a source and a proven target."""
     actor = _require_authorized_bonnaam_actor()
     with engine.begin() as conn:
         try:
-            return manually_match_confirmed_receipt(
+            result = manually_match_confirmed_receipt(
                 conn, source_receipt_item_id=payload.source_receipt_item_id,
                 target_receipt_item_id=payload.target_receipt_item_id,
                 actor_id=actor.user_id,
             )
         except ValueError as error:
             raise HTTPException(status_code=409, detail=str(error)) from error
+    # The committed exact tuple is new evidence for the existing historical
+    # stock/cadence worker. Do not repair a household inside this platform API.
+    if result.get("linked", 0) and not payload.defer_recognition:
+        from app.services.article_recognition_background_worker import signal_receipt_committed
+        signal_receipt_committed()
+    return result
+
+
+@router.post("/ed2/manual-receipt-match/finish")
+def finish_ed2_manual_receipt_matching():
+    """Wake the existing worker once after an authorized matching workspace."""
+    _require_authorized_bonnaam_actor()
+    from app.services.article_recognition_background_worker import signal_receipt_committed
+    signal_receipt_committed()
+    return {"ok": True}
 
 
 @router.post("/ed2/bonnamen-matchen/auto")
@@ -914,14 +936,14 @@ def auto_ed2_bonnamen_matchen():
         "limit_reached": bool(family.get("limit_reached") or general.get("limit_reached")),
     }
     # Expose a zero-write proof snapshot only to the already authorized
-    # Superuser route. A pass with writes is never a final workspace snapshot.
+    # Matchen route. A pass with writes is never a final workspace snapshot.
     if general.get("matching_overview") is not None:
         result["matching_overview"] = general["matching_overview"]
     return result
 
 
 def _background_match_pass(conn, actor_id, progress_callback):
-    # Use the same authorities as the existing Superuser-only automatic POST.
+    # Use the same central identity authorities as the authorized Matchen POST.
     family = automatically_match_curated_receipts(
         conn, actor_id=actor_id, progress_callback=progress_callback)
     general = automatically_match_proven_exact_names(
@@ -966,9 +988,7 @@ def auto_ed2_proven_exact_names():
     Only an explicit operator action writes centrally; never on page read.
     This does not create barcodes, household articles or synonym edges.
     """
-    actor = require_platform_permission_from_session("platform.external_products.link_existing")
-    if not actor.is_platform_superuser:
-        raise HTTPException(status_code=403, detail="Alleen Superusers mogen bonnamen matchen.")
+    actor = _require_authorized_bonnaam_actor()
     with engine.begin() as conn:
         try:
             return automatically_match_proven_exact_names(conn, actor_id=actor.user_id)
@@ -979,9 +999,7 @@ def auto_ed2_proven_exact_names():
 @router.post("/ed2/curated-matching-batch/auto")
 def auto_ed2_curated_matching_batch():
     """Auto-apply only unambiguous, independently sourced approved family matches."""
-    actor = require_platform_permission_from_session("platform.external_products.link_existing")
-    if not actor.is_platform_superuser:
-        raise HTTPException(status_code=403, detail="Alleen Superusers mogen centrale productmatches vastleggen.")
+    actor = _require_authorized_bonnaam_actor()
     with engine.begin() as conn:
         try:
             return automatically_match_curated_receipts(conn, actor_id=actor.user_id)
@@ -1004,9 +1022,7 @@ def preview_ed2_curated_matching_batch(
 
 @router.post("/ed2/curated-matching-batch/confirm")
 def confirm_ed2_curated_matching_batch(payload: Ed2CuratedMatchingBatchConfirmation):
-    actor = require_platform_permission_from_session("platform.external_products.link_existing")
-    if not actor.is_platform_superuser:
-        raise HTTPException(status_code=403, detail="Alleen Superusers mogen centrale matches vastleggen.")
+    actor = _require_authorized_bonnaam_actor()
     if not re.fullmatch(r"[0-9a-f]{64}", payload.fingerprint):
         raise HTTPException(status_code=422, detail="De vooraf beoordeelde matchinglijst ontbreekt.")
     with engine.begin() as conn:
@@ -1034,9 +1050,7 @@ def ed2_courgette_family_options(receipt_item_id: str = Query(..., min_length=1,
 
 @router.post("/ed2/courgette-family/confirm")
 def confirm_ed2_courgette_family(payload: Ed2CourgetteFamilyConfirmation):
-    actor = require_platform_permission_from_session("platform.external_products.link_existing")
-    if not actor.is_platform_superuser:
-        raise HTTPException(status_code=403, detail="Alleen Superusers mogen centrale matches bevestigen.")
+    actor = _require_authorized_bonnaam_actor()
     if not re.fullmatch(r"[0-9a-f]{64}", payload.fingerprint):
         raise HTTPException(status_code=422, detail="De kandidaatgegevens zijn onjuist.")
     if payload.match_mode not in {"same_product", "synonym_variant"}:
@@ -1072,7 +1086,7 @@ def list_ed2_manual_barcodes():
 @router.post("/ed2/manual-barcodes/conflicts/preview")
 def preview_ed2_barcode_conflict_resolution(payload: Ed2BarcodeConflictPreviewRequest):
     """Read-only Superuser preview for one exact retail receipt identity."""
-    _require_authorized_bonnaam_actor()
+    _require_authorized_bonnaam_actor(superuser_only=True)
     _ed2_barcode_tables_ready()
     if not {"product_identities", "auth_audit_log"}.issubset(_tables()):
         raise HTTPException(status_code=503, detail="Barcodecorrectie en audit zijn niet beschikbaar.")
@@ -1090,7 +1104,7 @@ def preview_ed2_barcode_conflict_resolution(payload: Ed2BarcodeConflictPreviewRe
 @router.post("/ed2/manual-barcodes/conflicts/confirm")
 def confirm_ed2_barcode_conflict_resolution(payload: Ed2BarcodeConflictConfirmRequest):
     """Exact preview fingerprint and database locks required for a mutation."""
-    actor = _require_authorized_bonnaam_actor()
+    actor = _require_authorized_bonnaam_actor(superuser_only=True)
     _ed2_barcode_tables_ready()
     if not {"product_identities", "auth_audit_log"}.issubset(_tables()):
         raise HTTPException(status_code=503, detail="Barcodecorrectie en audit zijn niet beschikbaar.")
@@ -1810,7 +1824,12 @@ def bulk_delete_catalog_products(payload: CatalogBulkDeleteRequest):
     not_found_ids: list[str] = []
     updated_at_sql = ", updated_at = CURRENT_TIMESTAMP" if "updated_at" in product_columns else ""
 
+    has_synonym_links = "article_synonym_links" in _tables()
     with engine.begin() as conn:
+        # Same transaction lock as confirm_pairs/unlink_pairs. A concurrent
+        # confirmation must not create a new live edge during soft deletion.
+        if has_synonym_links and conn.dialect.name == "postgresql":
+            conn.execute(text("SELECT pg_advisory_xact_lock(639643644)"))
         for product_id in payload.global_product_ids:
             row = conn.execute(
                 text("""
@@ -1827,6 +1846,30 @@ def bulk_delete_catalog_products(payload: CatalogBulkDeleteRequest):
             if str(row.get("status") or "").strip().lower() == "deleted":
                 already_deleted_ids.append(product_id)
                 continue
+            if has_synonym_links:
+                # The existing ED2 deletion rule also protects confirmed
+                # synonyms: explicitly unlink live relationships first.
+                # Historical edges to an already deleted peer do not count.
+                linked = conn.execute(text("""
+                    SELECT 1 AS linked
+                    FROM article_synonym_links sl
+                    LEFT JOIN global_products peer ON peer.id = CASE
+                        WHEN sl.left_product_id = :global_product_id
+                        THEN sl.right_product_id ELSE sl.left_product_id END
+                    WHERE (sl.left_product_id = :global_product_id
+                           OR sl.right_product_id = :global_product_id)
+                      AND TRIM(sl.confirmed_by) <> ''
+                      AND COALESCE(peer.status, '') <> 'deleted'
+                    LIMIT 1
+                """), {"global_product_id": product_id}).mappings().first()
+                if linked:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Ontkoppel eerst de bevestigde artikelsynoniemen. Er zijn geen artikelen verwijderd.",
+                    )
+            deleted_ids.append(product_id)
+        # All selections must pass before any product is changed.
+        for product_id in deleted_ids:
             conn.execute(
                 text(f"""
                     UPDATE global_products
@@ -1835,7 +1878,6 @@ def bulk_delete_catalog_products(payload: CatalogBulkDeleteRequest):
                 """),
                 {"global_product_id": product_id},
             )
-            deleted_ids.append(product_id)
 
     return {
         "deleted_count": len(deleted_ids),

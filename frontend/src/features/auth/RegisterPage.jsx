@@ -11,7 +11,7 @@ import { useAppFeedback } from '../../ui/AppFeedbackProvider.jsx'
 export default function RegisterPage({ onRegistered }) {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
-  const [householdName, setHouseholdName] = useState('Mijn huishouden')
+  const [householdName, setHouseholdName] = useState('')
   const [loading, setLoading] = useState(false)
   const { showFeedback } = useAppFeedback()
 
@@ -75,6 +75,8 @@ export default function RegisterPage({ onRegistered }) {
               />
               <Input
                 label="Huishouden"
+                fieldClassName="rz-registration-household-field"
+                placeholder="Mijn huishouden"
                 value={householdName}
                 onChange={(event) => setHouseholdName(event.target.value)}
                 maxLength={120}

@@ -212,11 +212,241 @@ def test_catalog_food_fills_unknown_only(monkeypatch):
             return Result()
 
     origin = []
-    monkeypatch.setattr(review, "infer_food_consumable_from_seed",
+    monkeypatch.setattr(review, "infer_consumable_classification",
                         lambda name: True if name == "Halfvolle melk" else None)
     monkeypatch.setattr(review, "record_classification_origin",
                         lambda conn, **kw: origin.append(kw))
     conn = Conn()
     assert review.fill_unknown_catalog_consumables(conn, household_id="home") == 1
-    assert conn.writes == [{"household_id": "home", "article_id": "food"}]
+    assert conn.writes == [{"household_id": "home", "article_id": "food", "consumable": 1}]
     assert origin[0]["kind"] == "automatic_positive"
+
+
+def test_catalog_linked_unknowns_are_prioritized_with_catalog_food_hints(monkeypatch):
+    from app.services import household_consumable_review as review
+
+    class PreviewConn:
+        def execute(self, statement, params):
+            sql = str(statement)
+            assert "ha.household_id = :household_id" in sql
+            assert "LEFT JOIN global_products gp" in sql
+            assert "gp.id = ha.global_product_id" in sql
+            assert "gp.status, 'active'" in sql
+            if "COUNT(*)" in sql:
+                return _Rows(scalar=2)
+            assert "CASE WHEN gp.id IS NOT NULL THEN 0 ELSE 1 END" in sql
+            return _Rows(many=[
+                {
+                    "id": "linked", "naam": "Oude prive naam",
+                    "consumable": False, "catalog_product_id": "gp-1",
+                    "catalog_product_name": "Halfvolle melk",
+                },
+                {
+                    "id": "unknown", "naam": "Onzekere omschrijving",
+                    "consumable": None, "catalog_product_id": None,
+                    "catalog_product_name": None,
+                },
+            ])
+
+    monkeypatch.setattr(
+        review, "infer_food_consumable_from_seed",
+        lambda name: True if name == "Halfvolle melk" else None,
+    )
+    result = review.list_consumable_review_candidates(
+        PreviewConn(), household_id="home-1", limit=10,
+    )
+    assert result["total"] == 2
+    assert result["items"][0]["id"] == "linked"
+    assert result["items"][0]["consumable"] is False
+    assert result["items"][0]["catalog_linked"] is True
+    assert result["items"][0]["food_hint"] is True
+    assert result["items"][1]["catalog_linked"] is False
+    assert result["items"][1]["food_hint"] is False
+    assert result["items"][1]["consumable"] is None
+
+
+def test_historical_repair_classifies_only_unknown_proven_food_in_one_household(monkeypatch):
+    from app.services import household_consumable_review as review
+
+    candidates = [
+        {"id": "catalog-food", "global_product_id": "gp-food",
+         "active_product_id": "gp-food", "article_name": "Legacy label",
+         "product_name": "Kaneel"},
+        {"id": "private-food", "global_product_id": None,
+         "active_product_id": None, "article_name": "Leverworst",
+         "product_name": None},
+        {"id": "kitchen-tool", "global_product_id": None,
+         "active_product_id": None, "article_name": "Melkopschuimer",
+         "product_name": None},
+        {"id": "ambiguous", "global_product_id": None,
+         "active_product_id": None, "article_name": "AH MINI",
+         "product_name": None},
+        {"id": "not-exact", "global_product_id": None,
+         "active_product_id": None, "article_name": "Fusilli bewaarpot",
+         "product_name": None},
+        {"id": "inactive-catalog", "global_product_id": "gp-retired",
+         "active_product_id": None, "article_name": "Halfvolle melk",
+         "product_name": None},
+    ]
+    class Results:
+        def __init__(self, rows=(), count=1):
+            self.rows = rows
+            self.rowcount = count
+        def mappings(self):
+            return self
+        def all(self):
+            return self.rows
+
+    class Conn:
+        def __init__(self):
+            self.writes = []
+            self.read_sql = ""
+        def execute(self, query, params):
+            sql = str(query)
+            assert params["household_id"] == "home-1"
+            if "SELECT ha.id" in sql:
+                self.read_sql = sql
+                return Results(candidates)
+            assert "UPDATE household_articles" in sql
+            assert "consumable IS NULL" in sql
+            self.writes.append(params["article_id"])
+            return Results()
+
+    recorded = []
+    monkeypatch.setattr(
+        review, "record_classification_origin",
+        lambda conn, **kw: recorded.append(kw),
+    )
+    conn = Conn()
+    assert review.fill_unknown_catalog_consumables(conn, household_id="home-1") == 3
+    assert conn.writes == ["catalog-food", "private-food", "kitchen-tool"]
+    assert {item["article_id"]: item["kind"] for item in recorded} == {
+        "catalog-food": "automatic_positive", "private-food": "automatic_positive",
+        "kitchen-tool": "automatic_negative",
+    }
+    assert "LEFT JOIN global_products gp" in conn.read_sql
+    assert "ha.consumable IS NULL" in conn.read_sql
+    assert "consumable_origin" in conn.read_sql
+    assert "consumable_review_history" in conn.read_sql
+    assert "FOR UPDATE OF ha" in conn.read_sql
+
+
+def test_confirmed_catalog_reuses_locked_article_without_redundant_read():
+    from app.services.household_consumable_review import apply_confirmed_catalog_consumable
+
+    class CatalogConn(_ReviewConn):
+        def __init__(self):
+            super().__init__({"a": {"id": "a", "consumable": False}})
+            self.version = 1
+            self.decision = True
+
+        def execute(self, query, params):
+            sql = str(query)
+            if "JOIN global_product_consumable_decisions d" in sql:
+                self.calls.append((sql, dict(params)))
+                assert "FOR UPDATE OF ha" in sql
+                assert params["household_id"] == "home-1"
+                assert params["article_id"] == "a"
+                return _Rows(one={
+                    **self.articles["a"], "household_id": "home-1",
+                    "product_id": "p", "version": self.version,
+                    "consumable": self.articles["a"]["consumable"],
+                    # The central decision is selected separately from the
+                    # household article's own current value.
+                    "catalog_consumable": self.decision,
+                    "confirmed_by": "reviewer", "confirmed_at": "2026-12-01",
+                })
+            return super().execute(query, params)
+
+    conn = CatalogConn()
+    assert apply_confirmed_catalog_consumable(conn, household_id="home-1", article_id="a")
+    assert conn.articles["a"]["consumable"] == 1
+    assert not apply_confirmed_catalog_consumable(conn, household_id="home-1", article_id="a")
+    assert len(json.loads(conn.settings[("a", HISTORY_KEY)])) == 1
+    assert len([sql for sql, _ in conn.calls if "FROM household_articles" in sql and "FOR UPDATE" in sql]) == 2
+    conn.version = 2
+    conn.decision = False
+    assert apply_confirmed_catalog_consumable(conn, household_id="home-1", article_id="a")
+    assert conn.articles["a"]["consumable"] == 0
+    assert len(json.loads(conn.settings[("a", HISTORY_KEY)])) == 2
+
+
+def test_automatic_negative_writer_is_guarded_and_idempotent(monkeypatch):
+    from app.services import household_consumable_review as review
+    class Conn:
+        def __init__(self):
+            self.params = []
+        def execute(self, query, params):
+            sql = str(query)
+            assert "consumable IS NULL" in sql
+            assert "consumable_review_history" in sql
+            assert "global_product_consumable_decisions" in sql
+            assert "household_id = :household_id AND id = :article_id" in sql
+            self.params.append(params)
+            return _Rows(rowcount=int(len(self.params) == 1))
+    recorded = []
+    monkeypatch.setattr(review, "record_classification_origin", lambda conn, **kw: recorded.append(kw))
+    conn = Conn()
+    assert review.persist_unknown_consumable(conn, household_id="home-1", article_id="a", decision=False)
+    assert not review.persist_unknown_consumable(conn, household_id="home-1", article_id="a", decision=False)
+    assert conn.params[0]["consumable"] == 0
+    assert recorded == [{"household_id": "home-1", "article_id": "a", "kind": "automatic_negative"}]
+
+
+def test_integral_consumable_quality_separates_safe_candidates_from_review(monkeypatch):
+    from app.services import household_consumable_review as review
+
+    base = {"consumable": None, "article_name": "UNKNOWN", "global_product_id": None,
+            "active_product_id": None, "product_name": None, "catalog_version": None,
+            "origin_present": False, "history_present": False}
+    catalog = {"global_product_id": "private-product", "active_product_id": "private-product",
+               "catalog_version": 2, "catalog_consumable": 1,
+               "catalog_confirmed_by": "private-actor", "catalog_confirmed_at": "date"}
+    matching_origin = {"kind": "confirmed_catalog", "global_product_id": "private-product",
+                       "catalog_version": 2, "catalog_confirmed_at": "date"}
+    rows = [
+        dict(base, article_name="SOAP"),
+        dict(base, article_name="TOOL"),
+        dict(base),
+        dict(base, article_name="SOAP", history_present=True),
+        dict(base, article_name="SOAP", global_product_id="inactive"),
+        dict(base, **catalog),
+        dict(base, **catalog, consumable=0),
+        dict(base, **catalog, consumable=1),
+        dict(base, **catalog, consumable=1, origin_present=True, origin_value=json.dumps(matching_origin)),
+        dict(base, consumable=0, origin_present=True, origin_value='{"kind":"explicit_user"}'),
+        dict(base, consumable=1, origin_present=True, origin_value='{"kind":"automatic_positive"}'),
+        dict(base, consumable=0, origin_present=True, origin_value='{"kind":"automatic_positive"}'),
+        dict(base, consumable=1),
+        dict(base, origin_present=True, origin_value="invalid"),
+    ]
+
+    class Conn:
+        def execute(self, query, params):
+            sql = str(query).strip()
+            assert sql.startswith("SELECT")
+            assert "ha.household_id = :household_id" in sql
+            assert "MAX(v.version)" in sql
+            assert "FOR UPDATE" not in sql
+            assert params["household_id"] == "home"
+            return _Rows(many=rows)
+
+    monkeypatch.setattr(review, "infer_consumable_classification",
+                        lambda name: {"SOAP": True, "TOOL": False}.get(name))
+    result = review.read_consumable_quality_evidence(Conn(), household_id="home")
+    assert result["active_articles_examined"] == len(rows)
+    assert sum(result["evidence_outcome_counts"].values()) == len(rows)
+    assert result["classification_counts"] == {"unknown": 7, "yes": 4, "no": 3}
+    assert result["evidence_outcome_counts"] == {
+        "unknown_safe_automatic_yes": 1, "unknown_safe_automatic_no": 1,
+        "unknown_insufficient_taxonomy_evidence": 1, "unknown_protected_history_review": 1,
+        "inactive_or_missing_catalog_review": 1, "confirmed_catalog_value_sync_needed": 2,
+        "confirmed_catalog_provenance_sync_needed": 1,
+        "confirmed_catalog_value_and_origin_match": 1,
+        "known_explicit_or_supplied_value_retained": 1, "known_automatic_value_retained": 1,
+        "automatic_origin_value_disagreement_review": 1, "known_legacy_origin_unproven": 1,
+        "invalid_origin_review": 1,
+    }
+    assert not result["writes_database"]
+    assert "private-product" not in str(result) and "private-actor" not in str(result)
+    assert "SOAP" not in str(result)

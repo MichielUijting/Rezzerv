@@ -8,6 +8,7 @@ a prediction can influence Bijna op.
 from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta, timezone
+from fractions import Fraction
 import json
 import math
 
@@ -246,7 +247,27 @@ def prediction_from_untouched_historical_baseline(
     rate = last_replacement / interval
     elapsed = (today - last).days
     remaining = max((stock - minimum) / rate - elapsed, 0.0)
-    predicted = stock - rate * (elapsed + horizon)
+    # Historical consumption can exhaust opening stock, never create a debt
+    # to buy back today. Only demand inside the future horizon may make the
+    # projected quantity negative (an unmet future need, not actual stock).
+    # Compare in interval-scaled purchase units before dividing. Fractions
+    # preserve the decimal inputs at the exact threshold without an arbitrary
+    # epsilon that would also include genuinely above-minimum stock.
+    interval_exact = Fraction(str(interval))
+    stock_exact = Fraction(str(stock))
+    volume_exact = Fraction(str(last_replacement))
+    minimum_exact = Fraction(str(minimum))
+    remaining_scaled = max(0, stock_exact * interval_exact - volume_exact * elapsed)
+    horizon_scaled = remaining_scaled - volume_exact * horizon
+    threshold_scaled = minimum_exact * interval_exact
+    triggered = horizon_scaled <= threshold_scaled
+    predicted = float(horizon_scaled / interval_exact)
+    # The outer evaluator also compares the displayed float to the minimum.
+    # Preserve the exact comparison when conversion rounds onto the boundary.
+    if horizon_scaled == threshold_scaled:
+        predicted = minimum
+    elif not triggered and predicted <= minimum:
+        predicted = math.nextafter(minimum, math.inf)
     if not all(math.isfinite(value) for value in (remaining, predicted)):
         return None
     try:
@@ -267,6 +288,6 @@ def prediction_from_untouched_historical_baseline(
         "predicted_depletion_date": depletion.date().isoformat(),
         "predicted_depletion_at": depletion.isoformat(),
         "prediction_threshold_days": horizon,
-        "prediction_triggered": predicted <= minimum,
+        "prediction_triggered": triggered,
         "purchase_event_count": count,
     }

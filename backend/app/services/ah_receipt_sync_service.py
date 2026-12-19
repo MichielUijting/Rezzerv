@@ -8,10 +8,14 @@ import logging
 from pathlib import Path
 from typing import Any
 
+import httpx
 from sqlalchemy.engine import Engine
 
 from app.integrations.retailer_accounts import AHReceiptClient
-from app.services.ah_pdf_fallback import prepare_authenticated_ah_pdf_fallback
+from app.services.ah_pdf_fallback import (
+    AHPdfTotalConflict, AHPdfVerificationFailure, prepare_authenticated_ah_pdf_fallback,
+)
+from app.services.import_activity_service import measure_import_step, log_import_timing
 from app.services.retailer_account_secure_store import (
     ah_session_status,
     delete_ah_session,
@@ -35,6 +39,30 @@ class AHPreImportFailure(Exception):
     The background scheduler may safely finish its maintenance admission for
     this failure only; failures after this boundary remain unresolved.
     """
+
+    def __init__(self, message, *, diagnostic_code=None):
+        super().__init__(message)
+        self.diagnostic_code = diagnostic_code
+
+
+def _safe_ah_list_failure_code(exc):
+    # Never retain exception text, URLs, response content or account identifiers.
+    if isinstance(exc, httpx.HTTPStatusError):
+        status = exc.response.status_code
+        if status in {401, 403}:
+            return "sync_list_auth_rejected"
+        if status == 429:
+            return "sync_list_rate_limited"
+        if 500 <= status <= 599:
+            return "sync_list_server_error"
+        return "sync_list_http_rejected"
+    if isinstance(exc, httpx.TimeoutException):
+        return "sync_list_timeout"
+    if isinstance(exc, (httpx.RequestError, OSError)):
+        return "sync_list_transport_failed"
+    if isinstance(exc, ValueError):
+        return "sync_list_response_unverified"
+    return "sync_list_unclassified"
 
 
 def connect_ah_account(
@@ -139,11 +167,35 @@ def _safe_ah_import_failure_reason(exc: Exception, stage: str) -> str:
     return "other_validation_failure"
 
 
+# A fully enumerated scan can be partly successful for strictly receipt-local
+# source/financial errors. Identity, authentication, transport, ambiguous
+# duplicate or unexpected errors must still fail closed.
+_PARTIAL_AH_RECEIPT_ERRORS = frozenset({
+    "missing_article_lines", "missing_total_amount", "receipt_not_recognized",
+    "ah_pdf_unavailable", "ah_pdf_storage_failed", "ah_pdf_total_conflict",
+    "ah_pdf_unverifiable",
+})
+
+
+def _initial_ah_history_proof(summaries, pending, completed_ids, errors):
+    pending_ids = {row.receipt_id for row in pending}
+    failed_ids = {row["external_receipt_id"] for row in errors}
+    if (len(failed_ids) != len(errors) or completed_ids & failed_ids
+            or completed_ids | failed_ids != pending_ids):
+        return None
+    if not errors:
+        return {"status": "success"}
+    if (len(summaries) <= len(errors)
+            or any(row["reason_code"] not in _PARTIAL_AH_RECEIPT_ERRORS for row in errors)):
+        return None
+    return {"status": "partial", "found": len(summaries), "failed": len(errors)}
+
+
 AH_INITIAL_HISTORY_MAX_RECEIPTS = 5000
 AH_INITIAL_HISTORY_PAGE_SIZE = 100
 
 
-def _list_complete_ah_history(client, session, *, on_page=None):
+def _list_complete_ah_history(client, session, *, on_page=None, progress_callback=None):
     """Read every AH receipt page before declaring personal onboarding complete.
 
     Never turn a truncated or unstable provider response into a success proof.
@@ -166,6 +218,8 @@ def _list_complete_ah_history(client, session, *, on_page=None):
                 raise ValueError("AH-bonnenpagina's overlappen; historie niet als volledig gemarkeerd")
             seen_ids.add(item.receipt_id)
         summaries.extend(page)
+        if progress_callback is not None:
+            progress_callback("listing", len(summaries))
         if len(page) < AH_INITIAL_HISTORY_PAGE_SIZE:
             return session, summaries
     raise ValueError("AH-historie kon niet volledig worden gelezen")
@@ -207,7 +261,8 @@ def _pdf_backfill_key(external_id: str) -> str:
 
 
 def _run_ah_pdf_backfill(engine, root, *, household_id, user_id, client, session,
-                         summaries, known_ids, full_history, recent_limit):
+                         summaries, known_ids, full_history, recent_limit,
+                         retrieval_observations=None):
     counts = {"stored": 0, "unavailable": 0, "storage_failed": 0}
     candidates = [item for item in summaries if item.receipt_id in known_ids] if full_history else []
     if full_history and not candidates:
@@ -256,7 +311,14 @@ def _run_ah_pdf_backfill(engine, root, *, household_id, user_id, client, session
                 if target is None:
                     # Present, ambiguous or absent local identity: no download.
                     continue
-                document = client.get_original_receipt_pdf(session, summary.receipt_id)
+                observe = getattr(client, "get_original_receipt_pdf_observation", None)
+                if callable(observe):
+                    document, observation = observe(session, summary.receipt_id)
+                    if retrieval_observations is not None and isinstance(observation, str):
+                        retrieval_observations[observation] = retrieval_observations.get(observation, 0) + 1
+                else:
+                    # Compatibility for older/injected clients: no invented transport reason.
+                    document = client.get_original_receipt_pdf(session, summary.receipt_id)
             except Exception:
                 status = "storage_failed"
             else:
@@ -302,19 +364,27 @@ def sync_ah_receipts(
     classify_preimport_failures: bool = False,
     full_history: bool = False,
     repair_history_pdf: bool = False,
+    progress_callback=None,
 ) -> dict[str, Any]:
     try:
         session = get_ah_session(engine, household_id, **({"user_id": user_id} if user_id is not None else {}))
-        if session is None:
-            raise ValueError("Albert Heijn-account is niet gekoppeld")
     except Exception as exc:
         if classify_preimport_failures:
-            raise AHPreImportFailure("AH-synchronisatie gestopt voor de importfase") from exc
+            raise AHPreImportFailure("AH-synchronisatie gestopt voor de importfase",
+                                     diagnostic_code="sync_session_read_failed") from exc
         raise
+    if session is None:
+        if classify_preimport_failures:
+            raise AHPreImportFailure("AH-account is niet gekoppeld",
+                                     diagnostic_code="sync_session_missing")
+        raise ValueError("Albert Heijn-account is niet gekoppeld")
 
     owns_client = client is None
     active_client = client or AHReceiptClient()
+    timings = {}
     try:
+        if progress_callback is not None:
+            progress_callback("listing", 0)
         try:
             if full_history:
                 session, summaries = _list_complete_ah_history(
@@ -323,12 +393,14 @@ def sync_ah_receipts(
                         engine, household_id, active,
                         **({'user_id': user_id} if user_id is not None else {}),
                     ),
+                    **({"progress_callback": progress_callback} if progress_callback is not None else {}),
                 )
             else:
                 session, summaries = active_client.list_receipts(session, limit=limit)
         except Exception as exc:
             if classify_preimport_failures:
-                raise AHPreImportFailure("AH-bonnenlijst niet beschikbaar; geen import begonnen") from exc
+                raise AHPreImportFailure("AH-bonnenlijst niet beschikbaar; geen import begonnen",
+                                         diagnostic_code=_safe_ah_list_failure_code(exc)) from exc
             raise
         save_ah_session(engine, household_id, session, **({'user_id': user_id} if user_id is not None else {}))
 
@@ -340,7 +412,10 @@ def sync_ah_receipts(
         completed_ids: set[str] = set()
         household_known_ids: set[str] = set()
 
-        for summary in pending:
+        known_count = len(summaries) - len(pending)
+        if progress_callback is not None:
+            progress_callback("receipts", known_count, len(summaries))
+        for checked, summary in enumerate(pending, start=1):
             stage = "import"
             envelope = None
             try:
@@ -364,7 +439,8 @@ def sync_ah_receipts(
                     )
                     if target is None:
                         raise
-                    document = active_client.get_original_receipt_pdf(session, summary.receipt_id)
+                    with measure_import_step(timings, "details"):
+                        document = active_client.get_original_receipt_pdf(session, summary.receipt_id)
                     if attach_existing_ah_pdf(
                         engine, receipt_storage_root, household_id=household_id,
                         external_receipt_id=summary.receipt_id, pdf_data_url=document,
@@ -379,22 +455,25 @@ def sync_ah_receipts(
                     completed_ids.add(summary.receipt_id)
                     continue
                 stage = "details"
-                session, envelope = active_client.get_receipt_envelope(session, summary)
+                with measure_import_step(timings, "details"):
+                    session, envelope = active_client.get_receipt_envelope(session, summary)
                 save_ah_session(engine, household_id, session, **({'user_id': user_id} if user_id is not None else {}))
                 stage = "import"
+                pdf_observation = envelope.receipt.get("_ah_pdf_retrieval_observation")
                 needs_pdf = not (
                     isinstance(envelope.receipt.get("products"), list)
                     and any(isinstance(item, dict) for item in envelope.receipt["products"])
                 )
-                if needs_pdf:
-                    envelope = prepare_authenticated_ah_pdf_fallback(envelope, summary)
-                result = import_retailer_receipt(
-                    engine,
-                    receipt_storage_root,
-                    household_id=household_id,
-                    envelope=envelope,
-                    **({"trusted_ah_pdf_fallback": True} if needs_pdf else {}),
-                )
+                with measure_import_step(timings, "ingestion"):
+                    if needs_pdf:
+                        envelope = prepare_authenticated_ah_pdf_fallback(envelope, summary)
+                    result = import_retailer_receipt(
+                        engine,
+                        receipt_storage_root,
+                        household_id=household_id,
+                        envelope=envelope,
+                        **({"trusted_ah_pdf_fallback": True} if needs_pdf else {}),
+                    )
                 completed_ids.add(envelope.external_receipt_id)
                 if result.get("duplicate_reason") == "exact_ah_external_identity":
                     household_known_ids.add(summary.receipt_id)
@@ -405,6 +484,7 @@ def sync_ah_receipts(
                         "date_time": summary.date_time,
                         "total_amount": summary.total_amount,
                         "ingest": result,
+                        "pdf_retrieval_observation": pdf_observation,
                     }
                 )
             except Exception as exc:
@@ -415,8 +495,16 @@ def sync_ah_receipts(
                         "transaction_type": None,  # AH does not supply a verified type in the current contract.
                         "error": str(exc),
                         "stage": stage,
+                        "pdf_retrieval_observation": (
+                            envelope.receipt.get("_ah_pdf_retrieval_observation")
+                            if envelope is not None else None
+                        ),
                         "error_type": type(exc).__name__,
                         "reason_code": _safe_ah_import_failure_reason(exc, stage),
+                        "pdf_total_evidence": exc.evidence_code if isinstance(exc, AHPdfTotalConflict) else None,
+                        "pdf_verification_evidence": (
+                            exc.evidence_code if isinstance(exc, AHPdfVerificationFailure) else None
+                        ),
                         "structure_diagnostic": (
                             envelope.receipt.get("_ah_structure_diagnostic")
                             if stage == "import"
@@ -430,26 +518,45 @@ def sync_ah_receipts(
                     }
                 )
 
+            finally:
+                if progress_callback is not None:
+                    progress_callback("receipts", known_count + checked, len(summaries))
+
         # Original-document recovery only; no reparse, stock or approval writes.
         pdf_backfill = {"stored": 0, "unavailable": 0, "storage_failed": 0}
         pdf_backfill_deferred = False
+        pdf_backfill_observations = {}
         if full_history or repair_history_pdf:
+            if progress_callback is not None:
+                progress_callback("documents")
             pdf_backfill, pdf_backfill_deferred = _run_ah_pdf_backfill(
                 engine, receipt_storage_root, household_id=household_id, user_id=user_id,
                 client=active_client, session=session, summaries=summaries,
                 known_ids=known_ids | household_known_ids, full_history=full_history,
-                recent_limit=limit,
+                recent_limit=limit, retrieval_observations=pdf_backfill_observations,
             )
 
+        if progress_callback is not None:
+            progress_callback("finalizing")
         if completed_ids:
             mark_ah_receipts_synced(engine, household_id, completed_ids, **({'user_id': user_id} if user_id is not None else {}))
         else:
             touch_ah_sync(engine, household_id, **({"user_id": user_id} if user_id is not None else {}))
 
-        if user_id is not None and full_history and not errors and len(completed_ids) == len(pending):
-            from app.services.store_onboarding_progress_service import confirm_personal_ah_sync
-            with engine.begin() as conn:
-                confirm_personal_ah_sync(conn, household_id, user_id)
+        if user_id is not None and full_history:
+            proof = _initial_ah_history_proof(summaries, pending, completed_ids, errors)
+            if proof is not None:
+                from app.services.store_onboarding_progress_service import confirm_personal_ah_sync
+                with engine.begin() as conn:
+                    if proof["status"] == "success":
+                        confirm_personal_ah_sync(conn, household_id, user_id)
+                    else:
+                        confirm_personal_ah_sync(
+                            conn, household_id, user_id,
+                            partial_counts=(proof["found"], proof["failed"]),
+                        )
+                from app.services.article_recognition_background_worker import signal_receipt_committed
+                signal_receipt_committed()
 
         return {
             "provider": "ah",
@@ -462,10 +569,13 @@ def sync_ah_receipts(
             "receipts": imported,
             "source_pdf_backfill": pdf_backfill,
             "source_pdf_backfill_deferred": pdf_backfill_deferred,
+            "source_pdf_backfill_observations": pdf_backfill_observations,
             "errors": errors,
             "persistence": "encrypted_database",
             "last_sync_at": ah_session_status(engine, household_id, **({"user_id": user_id} if user_id is not None else {})).get("last_sync_at"),
         }
     finally:
+        for phase, (seconds, count) in timings.items():
+            log_import_timing("ah", phase, seconds, count, "observed")
         if owns_client:
             active_client.close()

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import Button from '../../ui/Button'
-import { detectMobileRetailerEnvironment, retailerBrowserHandoff } from './retailerMobileEnvironment.js'
+import { detectMobileRetailerEnvironment } from './retailerMobileEnvironment.js'
 import { copyRetailerBookmarklet, hasMobileBookmarkletSetup, rememberMobileBookmarkletSetup } from './universalRetailerBookmarklet.js'
 
 /**
@@ -11,8 +11,7 @@ import { copyRetailerBookmarklet, hasMobileBookmarkletSetup, rememberMobileBookm
  */
 export default function RetailerBookmarkletHelp({
   provider, retailer, open, onClose, bookmarklet, valid = true,
-  instructions, onOpenStore, onSkip, universalBookmarklet, setupKeys, preparedCopy, browserUrl,
-  onboardingMode = false,
+  instructions, onOpenStore, universalBookmarklet, setupKeys,
 }) {
   const dialogRef = useRef(null)
   const manualRef = useRef(null)
@@ -27,8 +26,6 @@ export default function RetailerBookmarkletHelp({
   const supported = !mobile || environment.browser === 'safari' || environment.browser === 'chrome'
   const standalone = mobile && (window.matchMedia?.('(display-mode: standalone)')?.matches || navigator.standalone === true)
   const needsBrowser = mobile && (standalone || !supported)
-  const handoff = retailerBrowserHandoff(browserUrl, environment.device, window.location.origin)
-  const [addressCopied, setAddressCopied] = useState(false)
 
   useEffect(() => {
     if (!open) return undefined
@@ -68,19 +65,13 @@ export default function RetailerBookmarkletHelp({
 
   useEffect(() => {
     if (!open || !mobile) return undefined
-    const sequence = ++copySequence.current
+    ++copySequence.current
     const alreadyPrepared = hasMobileBookmarkletSetup(setupKey)
     setReuse(alreadyPrepared)
     setManualCopy(false)
     setCopyState('idle')
-    if (!alreadyPrepared && preparedCopy?.value === mobileBookmarklet) {
-      setCopyState('copying')
-      preparedCopy.promise.then(ok => {
-        if (sequence === copySequence.current) setCopyState(ok ? 'copied' : 'idle')
-      })
-    }
     return () => { ++copySequence.current }
-  }, [open, mobile, setupKey, mobileBookmarklet, preparedCopy])
+  }, [open, mobile, setupKey, mobileBookmarklet])
 
   async function copyScript() {
     if (!valid || !mobileBookmarklet) return
@@ -105,7 +96,6 @@ export default function RetailerBookmarkletHelp({
   const titleId = provider + '-bookmarklet-help-title'
   const linkTestId = provider === 'jumbo' ? 'jumbo-poc-bookmarklet' : 'lidl-web-bookmarklet'
   const savedName = universalBookmarklet ? 'Inhuis' : 'Inhuis ' + retailer + '-bonnen'
-  const desktopBookmarklet = onboardingMode ? universalBookmarklet : bookmarklet
   return createPortal(
     <div data-testid={provider + '-bookmarklet-help'} className="rz-retailer-help-backdrop">
       <div ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={titleId}
@@ -117,19 +107,7 @@ export default function RetailerBookmarkletHelp({
           <section className="rz-retailer-mobile-setup" data-testid={provider + '-mobile-setup'}
             data-device={environment.device} data-browser={environment.browser}>
             {needsBrowser ? (
-              <>
-                <p>Ga verder in {environment.device === 'iphone' ? 'Safari' : 'Chrome'} om je bladwijzer te gebruiken. Je eerdere winkelkeuzes blijven bewaard.</p>
-                {handoff ? <a href={handoff} className="rz-button-primary" role="button"
-                  data-testid={provider + '-open-chrome'}>Open in Chrome</a> : null}
-                {browserUrl ? <>
-                  <Button type="button" variant="secondary" onClick={async () => {
-                    setAddressCopied(await copyRetailerBookmarklet(browserUrl))
-                  }}>Kopieer Inhuis-adres</Button>
-                  <p role="status">{addressCopied ? 'Adres gekopieerd. ' : ''}Open {environment.device === 'iphone' ? 'Safari' : 'Chrome'} zelf en plak het adres in de adresbalk als het openen niet lukt.</p>
-                  <input className="rz-retailer-handoff-address" aria-label="Inhuis-adres" readOnly
-                    value={browserUrl} onFocus={event => event.currentTarget.select()} />
-                </> : null}
-              </>
+              <p role="status">Handmatige bonimport is in deze browser niet beschikbaar.</p>
             ) : reuse ? (
               <div className="rz-retailer-mobile-step">
                 <p>Log zo nodig in bij {retailer}. Kies daarna de bladwijzer <strong>{savedName}</strong>.</p>
@@ -166,29 +144,20 @@ export default function RetailerBookmarkletHelp({
               </div>
             )}
             <div className="rz-retailer-help-actions">
-              {onSkip ? <Button type="button" variant="secondary" onClick={onSkip}
-                data-testid={provider + '-mobile-skip'}>Winkel overslaan</Button> : null}
               <Button type="button" variant="secondary" onClick={onClose}
                 data-testid={provider + '-help-ok'}>Sluiten</Button>
             </div>
           </section>
         ) : (
           <>
-            <p style={{ margin: 0 }}>{onboardingMode
-              ? 'Sleep Inhuis één keer naar je favorietenbalk. Dezelfde bladwijzer werkt voor Jumbo én Lidl, ook bij volgende imports.'
-              : 'Sleep de knop hieronder naar de favorietenbalk van je browser. Heb je al een oude favoriet? Vervang die eerst.'}</p>
-            <a href={valid ? desktopBookmarklet : undefined} data-testid={linkTestId}
+            <p style={{ margin: 0 }}>Sleep de knop hieronder naar de favorietenbalk van je browser. Heb je al een oude favoriet? Vervang die eerst.</p>
+            <a href={valid ? bookmarklet : undefined} data-testid={linkTestId}
               draggable={valid} aria-disabled={!valid} className="rz-retailer-desktop-bookmarklet"
-              onClick={event => event.preventDefault()}>{onboardingMode ? 'Inhuis' : retailer + '-bonnen ophalen'}</a>
-            <p style={{ margin: 0 }}>{onboardingMode
-              ? <>Klik op <strong>Open {retailer}</strong>, meld je eventueel aan bij de winkel en kies daar de bladwijzer <strong>Inhuis</strong>.</>
-              : <>Klik op <strong>OK</strong> nadat je de favoriet hebt opgeslagen. {instructions}</>}</p>
+              onClick={event => event.preventDefault()}>{retailer + '-bonnen ophalen'}</a>
+            <p style={{ margin: 0 }}>Klik op <strong>OK</strong> nadat je de favoriet hebt opgeslagen. {instructions}</p>
             <div className="rz-retailer-help-actions">
-              {onboardingMode ? <Button type="button" onClick={openStore}
-                data-testid={provider + '-desktop-open-store'}>Open {retailer}</Button> : null}
-              {onSkip ? <Button type="button" variant="secondary" onClick={onSkip}>Winkel overslaan</Button> : null}
               <Button type="button" variant="secondary" onClick={onClose}
-                data-testid={provider + '-help-ok'}>{onboardingMode ? 'Sluiten' : 'OK'}</Button>
+                data-testid={provider + '-help-ok'}>OK</Button>
             </div>
           </>
         )}

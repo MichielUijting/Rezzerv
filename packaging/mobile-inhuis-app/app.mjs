@@ -1,18 +1,20 @@
 import { Capacitor } from '@capacitor/core'
-import { InAppBrowser } from '@capgo/capacitor-inappbrowser'
+import { InAppBrowser, ToolBarType } from '@capgo/capacitor-inappbrowser'
 import {
   stores, isHistoryUrl, probeScript, acceptEvidence, canBeginLidlImport, jumboStateScript,
   acceptJumboState, jumboTransition, jumboOpenLoginScript, acceptJumboAction,
 } from './probe.mjs'
 import {
   secureInhuisUrl, secureInvitationUrl, validShellMessage, jumboNativeEventAllowed, lidlNativeEventAllowed,
-  validNativeAhLaunch, nativeAhReturn,
+  validNativeAhLaunch, nativeAhReturn, nativeBridgeAdvertisementScript,
 } from './app-contract.mjs'
 
 const form = document.getElementById('connect')
 const input = document.getElementById('inhuis-url')
 const status = document.getElementById('status')
 const button = form.querySelector('button')
+button.disabled = true // Register all native listeners before accepting a launch.
+let initialized = false
 const store = stores.jumbo
 const lidlStore = stores.lidl
 let inhuis = null
@@ -71,14 +73,7 @@ async function transmitToInhuis(run, data) {
 async function advertiseInhuisBridge() {
   if (!inhuis?.id) return
   const { id, origin, channel } = inhuis
-  const code = `(() => {
-    if (window.top !== window || location.origin !== ${JSON.stringify(origin)} ||
-        typeof window.mobileApp?.postMessage !== 'function') return;
-    window.__inhuisNativeShell = Object.freeze({
-      version: 1, channel: ${JSON.stringify(channel)},
-    });
-    window.dispatchEvent(new Event('inhuis-native-shell-ready'));
-  })()`
+  const code = nativeBridgeAdvertisementScript(origin, channel)
   try { await InAppBrowser.executeScript({ id, code }) }
   catch { say('Inhuis kon de native browserkoppeling nog niet voorbereiden. Open het scherm opnieuw.') }
 }
@@ -133,23 +128,92 @@ async function installOpenerAndScript(run, script) {
 // password/session cookie or a Jumbo token. All browsing data must be cleared
 // before a different Inhuis identity can reuse persistent Jumbo login state.
 const JUMBO_OWNER_KEY = 'inhuis-jumbo-owner-sha256'
+// The shell status is underneath the active Inhuis WebView. Returning
+// false alone strands the frontend in its busy state. After clearing the
+// process-wide cookies/storage, close the stale authenticated view so the
+// existing Open Inhuis button and reauthentication message become visible.
+async function returnToInhuisLogin(shell, message, cleared) {
+  if (inhuis !== shell) {
+    if (!inhuis) say(message)
+    return
+  }
+  try {
+    await InAppBrowser.close({ id: shell.id })
+    // The close event can arrive before or after this promise resolves.
+    if (inhuis === shell) inhuis = null
+    say(message)
+  } catch {
+    // If native close fails, do not start a store anyway. On the exact
+    // trusted view inform the user; after successful clearing only, navigate
+    // to the canonical origin for a fresh server-authenticated page.
+    say(message)
+    const code = `(() => {
+      if (window.top !== window || location.origin !== ${JSON.stringify(shell.origin)} ||
+          window.__inhuisNativeShell?.channel !== ${JSON.stringify(shell.channel)}) return;
+      window.alert(${JSON.stringify(message)});
+      if (${cleared === true}) location.replace(${JSON.stringify(shell.origin + '/')});
+    })()`
+    try { await InAppBrowser.executeScript({ id: shell.id, code }) }
+    catch { /* No retailer is opened; a manual app restart remains safe. */ }
+  }
+}
+
+// A regular login is the safe moment to clear process-wide retailer data:
+// the new Inhuis session cookie has not yet been issued. Do not retain or
+// replay a retailer request, and keep the later owner guard as a safety net.
+async function handleNativeLoginPrepare(shell, nonce) {
+  if (!shell?.id || inhuis !== shell) return
+  let ok = false
+  if (!ah && !jumbo && !lidl && !opening) {
+    opening = true
+    try {
+      if (localStorage.getItem(JUMBO_OWNER_KEY)) {
+        await InAppBrowser.clearAllBrowsingData()
+        if (inhuis !== shell) return
+        localStorage.removeItem(JUMBO_OWNER_KEY)
+      }
+      ok = inhuis === shell
+    } catch { /* Leave the owner marker and block this preparation. */ }
+    finally { opening = false }
+  }
+  if (inhuis !== shell) return
+  const detail = JSON.stringify({ channel: shell.channel, nonce, ok })
+  const code = `(() => {
+    if (window.top !== window || location.origin !== ${JSON.stringify(shell.origin)} ||
+        location.pathname !== '/login' ||
+        window.__inhuisNativeShell?.channel !== ${JSON.stringify(shell.channel)}) return;
+    window.dispatchEvent(new CustomEvent('inhuis-native-login-prepared', { detail: ${detail} }));
+  })()`
+  try { await InAppBrowser.executeScript({ id: shell.id, code }) }
+  catch { /* Frontend times out without submitting credentials. */ }
+}
+
 async function safeJumboOwner(binding) {
-  if (!binding || !/^[^\\s]{1,128}$/.test(String(binding.userId || '')) ||
-      !/^[^\\s]{1,128}$/.test(String(binding.householdId || '')) ||
+  const shell = inhuis
+  if (!shell?.id || !binding || !/^[^\s]{1,128}$/.test(String(binding.userId || '')) ||
+      !/^[^\s]{1,128}$/.test(String(binding.householdId || '')) ||
       String(binding.householdId) === '0') return false
   const bytes = new TextEncoder().encode(JSON.stringify([
-    inhuis?.origin, binding.userId, binding.householdId,
+    shell.origin, binding.userId, binding.householdId,
   ]))
   const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))]
     .map(byte => byte.toString(16).padStart(2, '0')).join('')
+  if (inhuis !== shell) return false
   const old = localStorage.getItem(JUMBO_OWNER_KEY)
   if (old && old !== digest) {
     // CookieManager/WebStorage are process-wide on Android. Selectively
-    // clearing one WebView cannot prove an old Jumbo OAuth session is gone.
+    // clearing one WebView cannot prove an old retailer session is gone.
     // Clear and refuse this run; the user signs into Inhuis afresh.
-    await InAppBrowser.clearAllBrowsingData()
+    try {
+      await InAppBrowser.clearAllBrowsingData()
+    } catch {
+      await returnToInhuisLogin(shell,
+        'De oude winkelsessies konden niet veilig worden gewist. Open Inhuis opnieuw en probeer het nog eens.', false)
+      return false
+    }
     localStorage.setItem(JUMBO_OWNER_KEY, digest)
-    say('Andere Inhuis-gebruiker of ander huishouden. Bewaarde winkelsessies zijn gewist. Meld je opnieuw aan bij Inhuis en probeer Jumbo opnieuw.')
+    await returnToInhuisLogin(shell,
+      'Andere Inhuis-gebruiker of ander huishouden: oude winkelsessies zijn gewist. Open Inhuis en meld je opnieuw aan met je eigen account. Je winkelkeuze is bewaard.', true)
     return false
   }
   localStorage.setItem(JUMBO_OWNER_KEY, digest)
@@ -198,6 +262,10 @@ async function handleInhuisMessage(event) {
   const runShell = inhuis
   const d = event?.detail
   if (!runShell || !validShellMessage(event, runShell.id, runShell.channel, runShell.origin, d)) return
+  if (d.kind === 'inhuis-native-login-prepare') {
+    await handleNativeLoginPrepare(runShell, d.nonce)
+    return
+  }
   if (d.kind === 'inhuis-native-ah-start') {
     await handleInhuisAhStart(d)
     return
@@ -551,7 +619,8 @@ async function handleLidlMessage(event) {
   if (lidlNativeEventAllowed(event, run, d)) {
     if (!run.scriptInjected || run.failed) return
     try {
-      if (JSON.stringify(d.data).length > 950000) throw Error('Lidl-bonbericht is te groot')
+      // transmitLidlToInhuis enforces the stricter complete relay size limit.
+      // Avoid serializing the same large source image twice per receipt.
       if (d.data.type === 'inhuis:lidl-progress' && d.data.stage === 'receipts' && !run.receiptPhase && !run.completing) {
         run.receiptPhase = true
         armLidlWatchdog(run, 'Binnen 60 seconden geen volgende Lidl-bon bevestigd. De periode blijft hervatbaar.')
@@ -567,22 +636,25 @@ async function handleLidlMessage(event) {
       }
       if (d.data.type === 'inhuis:lidl-progress' && d.data.stage === 'known-receipt-check') {
         run.pendingReceiptId = String(d.data.receipt_id || '')
-        armLidlWatchdog(run, 'Inhuis controleert eerder ontvangen Lidl-bon niet.', 30000)
+        armLidlWatchdog(run, 'Inhuis controleert eerder ontvangen Lidl-bon niet.', 90000)
       }
       if (d.data.type === 'inhuis:lidl-receipt') {
         run.pendingReceiptId = String(d.data.receipt?.id || '')
         // Receipt delivery ends the load phase; server confirmation is separate.
-        armLidlWatchdog(run, 'Inhuis bevestigt de ontvangen Lidl-bon niet.', 30000)
+        armLidlWatchdog(run, 'Inhuis bevestigt de ontvangen Lidl-bon niet.', 90000)
       }
       if (d.data.type === 'inhuis:lidl-complete') {
         run.receiptPhase = false
         run.completing = true
         armLidlWatchdog(run, 'Inhuis bevestigt de volledige Lidl-import niet.', 90000)
       }
-      if (d.data.type === 'inhuis:lidl-progress' && !run.hidden && run.recoveries === 0) {
-        // Keep the authenticated retailer WebView alive; restore the existing Inhuis view.
-        await InAppBrowser.hide({ id: run.id })
-        run.hidden = true
+      if (d.data.type === 'inhuis:lidl-progress' && !run.hidden && !run.hiding && run.recoveries === 0) {
+        // One hide operation per transition, even if progress events overlap.
+        run.hiding = true
+        try {
+          await InAppBrowser.hide({ id: run.id })
+          run.hidden = true
+        } finally { run.hiding = false }
       }
       await transmitLidlToInhuis(run, d.data)
       if (d.data.type === 'inhuis:lidl-error') await closeLidl()
@@ -601,6 +673,7 @@ async function handleLidlMessage(event) {
   if (!canBeginLidlImport(run, evidence)) return
   run.historyReached = true
   run.handshakeSent = true
+  clearInterval(run.interval)
   armLidlWatchdog(run, 'Inhuis bevestigt de Lidl-importperiode niet. Probeer opnieuw.', 90000)
   try {
     await transmitLidlToInhuis(run, {
@@ -614,7 +687,7 @@ async function handleLidlMessage(event) {
 }
 
 async function startInhuis(url) {
-  if (opening || inhuis) return
+  if (!initialized || opening || inhuis) return
   const stored = secureInhuisUrl(localStorage.getItem('inhuis-secure-origin'))
   const invitation = secureInvitationUrl(url, stored)
   const origin = invitation?.origin || secureInhuisUrl(url)
@@ -628,6 +701,7 @@ async function startInhuis(url) {
       url: invitation?.url || origin, javascriptBridgeOrigins: [origin],
       allowScreenshotsFromWebPage: false, preventDeeplink: true,
       persistWebViewData: true, visibleTitle: false,
+      toolbarType: ToolBarType.BLANK, enabledSafeTopMargin: true, useTopInset: true,
       openBlankTargetInWebView: true,
     })
     if (typeof view.id !== 'string' || !view.id) throw Error('Missing Inhuis WebView')
@@ -696,6 +770,8 @@ async function initialize() {
       say('Inhuis is gesloten. Je kunt Inhuis opnieuw openen.')
     }
   }))
+  initialized = true
+  button.disabled = false
 }
 form.addEventListener('submit', event => {
   event.preventDefault()

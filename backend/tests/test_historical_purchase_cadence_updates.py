@@ -2,6 +2,7 @@
 
 No inventory mutations in these mocked storage-contract tests.
 """
+import json
 from unittest.mock import patch
 
 from app.services.historical_household_stock_writer import (
@@ -36,8 +37,11 @@ class _CadenceOnlyConn:
             assert values["household_id"] == "home1"
             return _Rows(self.events)
         if "INSERT INTO household_historical_purchase_cadences" in sql:
-            self.upserts.append(values)
-            return _Rows(count=1)
+            assert "jsonb_to_recordset" in sql
+            assert values["household_id"] == "home1"
+            batch = json.loads(values["batch"])
+            self.upserts.extend({**item, "fingerprint": values["fingerprint"]} for item in batch)
+            return _Rows(count=len(batch))
         if "DELETE FROM household_historical_purchase_cadences" in sql:
             return _Rows(count=0)
         raise AssertionError("Unexpected SQL: " + sql)
@@ -206,3 +210,65 @@ def test_direct_calendar_does_not_reuse_dates_after_synonym_unlink():
                side_effect=lambda conn, owner, article_id: (article_id,)):
         _sync_historical_purchase_cadences(conn, owner="home1", calculated=projection)
     assert conn.upserts == []
+
+
+def test_cadence_upsert_batches_574_articles_in_three_statements():
+    conn = _CadenceOnlyConn()
+    projection = _projection([])
+    projection["purchase_days_by_article"] = {
+        f"ha-{i:04d}": ["2026-11-01", "2026-11-02"]
+        for i in range(574)
+    }
+    report = _sync_historical_purchase_cadences(conn, owner="home1", calculated=projection)
+    writes = [params for sql, params in conn.commands
+              if "INSERT INTO household_historical_purchase_cadences" in sql]
+    assert [len(json.loads(params["batch"])) for params in writes] == [250, 250, 74]
+    assert report == {"cadences_written": 574, "cadences_expired": 0}
+    assert len({item["article_id"] for item in conn.upserts}) == 574
+    assert all(item["interval"] == 1 and item["day_count"] == 2 for item in conn.upserts)
+    assert all(params["household_id"] == "home1" for params in writes)
+
+
+
+def test_history_guard_checks_events_and_stock_in_one_fresh_scoped_statement():
+    from app.services.historical_household_stock_writer import _block_existing_business_history
+
+    class GuardConnection:
+        def __init__(self):
+            self.commands = []
+            self.result = False
+
+        def execute(self, query, values):
+            self.commands.append((str(query), values))
+            return self
+
+        def scalar_one(self):
+            return self.result
+
+    conn = GuardConnection()
+    assert not _block_existing_business_history(conn, "home1", ("ha-1", "ha-2"))
+    assert len(conn.commands) == 1
+    sql, params = conn.commands[0]
+    assert params == {"household_id": "home1", "article_ids": ["ha-1", "ha-2"]}
+    assert "e.household_id = :household_id" in sql
+    assert "i.household_id = :household_id" in sql
+    assert "OR e.article_id = ANY(:article_ids)" in sql
+    assert "b.inventory_event_id IS NULL" in sql
+    assert "b.inventory_id IS NULL" in sql
+    assert sql.count("EXISTS (") == 2
+    # A previous negative result never authorizes a later write.
+    conn.result = True
+    assert _block_existing_business_history(conn, "home1", ("ha-1", "ha-2"))
+    assert len(conn.commands) == 2
+
+
+def test_pre_reference_window_purchase_dates_only_change_cadence():
+    conn = _CadenceOnlyConn()
+    projection = _projection(["2026-11-01"])
+    projection["older_history_purchase_days"] = {"ha-1": ["2024-11-01"]}
+    projection["older_history_cadence_proof"] = [("2024-11-01", "ha-1", "r", "l", "sha")]
+    result = _sync_historical_purchase_cadences(conn, owner="home1", calculated=projection)
+    assert result["cadences_written"] == 1
+    assert conn.upserts[0]["day_count"] == 2
+    assert conn.upserts[0]["interval"] == 730
+    assert conn.upserts[0]["fingerprint"] != projection["source_fingerprint"]

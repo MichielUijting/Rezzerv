@@ -447,8 +447,8 @@ def _put_away_counts(conn: Connection, household_id: str) -> tuple[int, int]:
     if {"raw_receipts", "receipt_sources", "receipt_email_messages",
         "household_receipt_history_cutovers"}.issubset(_tables(conn)):
         # Same unfiltered and deduplicated inbox as desktop/mobile Kassa.
-        from app.api.kassa_pagination_routes import _KASSA_SUMMARIES_SQL, _deduped_receipts
-        rows = conn.execute(text(_KASSA_SUMMARIES_SQL), {"household_id": household_id}).mappings().all()
+        from app.api.kassa_pagination_routes import read_kassa_summary_rows, _deduped_receipts
+        rows = read_kassa_summary_rows(conn, household_id)
         kassa_receipt_ids = {str(row["receipt_table_id"]) for row in _deduped_receipts(rows)}
     else:
         # Compatibility for lightweight legacy schema projections.

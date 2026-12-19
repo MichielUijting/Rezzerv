@@ -4,7 +4,7 @@ import AppShell from '../../app/AppShell'
 import ScreenCard from '../../ui/ScreenCard'
 import DataTable from '../../ui/DataTable'
 import Button from '../../ui/Button'
-import { fetchJsonWithAuth, readStoredAuthContext } from '../../lib/authSession'
+import { fetchJsonWithAuth, readStoredAuthContext, canCurrentUserPerform } from '../../lib/authSession'
 import { useAppFeedback } from '../../ui/AppFeedbackProvider.jsx'
 import { useMobileAppViewport } from '../../app/mobileViewport'
 import OffCandidatePanel from './OffCandidatePanel'
@@ -15,6 +15,7 @@ import { displayEd2Gtin, ed2BarcodeIdentityState } from './ed2BarcodeIdentity.js
 import Ed2MatchPage from './Ed2MatchPage'
 import ArticleManagementWorkQueue from './ArticleManagementWorkQueue'
 import ClassificationWorkMonitor from './ClassificationWorkMonitor'
+import ReceiptExclusions from './ReceiptExclusions'
 import CombinedClassificationWorkspace from './CombinedClassificationWorkspace'
 import ArticleSynonymsPage from '../articleSynonyms/ArticleSynonymsPage'
 import ArticleRelationshipOverview from './ArticleRelationshipOverview'
@@ -96,7 +97,12 @@ export default function ExternalDatabases2Page() {
   const location = useLocation()
   const navigate = useNavigate()
   const { showFeedback } = useAppFeedback()
-  const isPlatformSuperuser = Boolean(readStoredAuthContext()?.is_platform_superuser)
+  const actor = readStoredAuthContext()
+  const isPlatformSuperuser = Boolean(actor?.is_platform_superuser)
+  const canMatch = Boolean(isPlatformSuperuser || actor?.is_frontteam)
+    && canCurrentUserPerform('platform.external_products.link_existing', actor)
+  const canManageExclusions = isPlatformSuperuser && actor?.context_type === 'system'
+    && canCurrentUserPerform('platform.external_products.link_existing', actor)
   const restored = location.state?.ed2TableState
   const [items, setItems] = useState([])
   const [previewItems, setPreviewItems] = useState([])
@@ -106,8 +112,9 @@ export default function ExternalDatabases2Page() {
     // MobileAppChrome remounts its children when the breakpoint changes.
     // Keep the operator's selected workspace in route state, not component state.
     const savedArea = location.state?.ed2ActiveArea
-    if (['identity', 'matching', 'classify', 'synonyms', 'workqueue', 'overview'].includes(savedArea)
-        && (savedArea !== 'matching' || isPlatformSuperuser)) return savedArea
+    if (['identity', 'matching', 'classify', 'synonyms', 'workqueue', 'overview', 'exclusions'].includes(savedArea)
+        && (savedArea !== 'matching' || canMatch)
+        && (savedArea !== 'exclusions' || canManageExclusions)) return savedArea
     return location.state?.ed2TableState || location.state?.selectedItemId ? 'identity' : null
   })
   const [counts, setCounts] = useState({ unlinked: 0, classification_pending: 0, linked: 0 })
@@ -140,7 +147,8 @@ export default function ExternalDatabases2Page() {
   const returnState = { filters, activeStatusCounter, sort: tableSort, page: tablePage }
 
   function chooseArea(area) {
-    if (area === 'matching' && !isPlatformSuperuser) return
+    if (area === 'matching' && !canMatch) return
+    if (area === 'exclusions' && !canManageExclusions) return
     // An explicit choice starts a fresh check, unlike a breakpoint remount.
     setFreshMatchingSelection(area === 'matching' && activeArea !== 'matching')
     setActiveArea(area)
@@ -487,10 +495,10 @@ export default function ExternalDatabases2Page() {
       <ScreenCard fullWidth>
         <h2>Artikelbeheer</h2>
         <ClassificationWorkMonitor activeArea={activeArea} onAreaChange={chooseArea}
-          isPlatformSuperuser={isPlatformSuperuser} />
-        {activeArea === 'workqueue' ? <ArticleManagementWorkQueue isPlatformSuperuser={isPlatformSuperuser}
+          canMatch={canMatch} canManageExclusions={canManageExclusions} />
+        {activeArea === 'workqueue' ? <ArticleManagementWorkQueue canMatch={canMatch}
           onOpenTask={(task) => {
-            if (task.area === 'matching' && !isPlatformSuperuser) return
+            if (task.area === 'matching' && !canMatch) return
             setQueueTaskFocus(task)
             if (task.area === 'identity') {
               setSelectedItem(null)
@@ -507,7 +515,7 @@ export default function ExternalDatabases2Page() {
             }
             chooseArea(task.area)
           }} /> : null}
-        {activeArea === 'matching' && isPlatformSuperuser
+        {activeArea === 'matching' && canMatch
           ? <Ed2MatchPage forceNewCheckOnEntry={freshMatchingSelection}
             initialReceiptItemId={queueTaskFocus?.area === 'matching' ? queueTaskFocus.sourceId : ''} /> : null}
         {activeArea === "classify" ? <CombinedClassificationWorkspace
@@ -517,6 +525,7 @@ export default function ExternalDatabases2Page() {
           key={queueTaskFocus?.area === 'synonyms' ? queueTaskFocus.productId : 'synonyms'}
           embedded initialArticleId={queueTaskFocus?.area === 'synonyms' ? queueTaskFocus.productId : ''} /> : null}
         {activeArea === "overview" ? <ArticleRelationshipOverview /> : null}
+        {activeArea === "exclusions" && canManageExclusions ? <ReceiptExclusions /> : null}
         {activeArea === 'identity' ? <div id="ed2-work-table" className="rz-external-receipt-overview">
         <div className="rz-external-ed2-counters" aria-label="Artikelstatussen">
           {Object.entries(STATUSES).map(([status, label]) => <Button

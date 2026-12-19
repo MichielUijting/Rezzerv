@@ -169,3 +169,62 @@ def test_expiring_historical_member_preserves_stock_when_confirmed_synonym_has_c
     expire.assert_not_called()
     assert report["skipped"] == 1
     assert report["expired"] == 0
+
+
+@pytest.mark.parametrize("quantity", [0, 3])
+def test_opening_stock_event_and_baseline_are_one_dependent_statement(quantity):
+    class CreationConn:
+        def __init__(self):
+            self.calls = []
+        def execute(self, query, params):
+            self.calls.append((str(query), params))
+            return self
+        def scalar_one(self):
+            return self.calls[-1][1]["event_id"]
+
+    conn = CreationConn()
+    with patch.object(writer, "apply_inventory_purchase_by_identity", return_value="inv-1") as purchase:
+        writer._create_baseline(
+            conn, owner="home-1", article_id="ha-1", article_name="Melk",
+            qty=quantity, fingerprint="a" * 64, cutoff=date(2026, 11, 20),
+        )
+    assert len(conn.calls) == 1
+    sql, params = conn.calls[0]
+    assert "WITH inserted_event AS (" in sql
+    assert "INSERT INTO inventory_events" in sql
+    assert "INSERT INTO household_historical_auto_stock_baselines" in sql
+    assert "FROM inserted_event" in sql
+    assert "RETURNING inventory_event_id" in sql
+    assert params["household_id"] == "home-1"
+    assert params["article_id"] == "ha-1"
+    assert params["quantity"] == quantity
+    assert params["source"] == writer.SOURCE
+    assert params["inventory_id"] == ("inv-1" if quantity else None)
+    if quantity:
+        purchase.assert_called_once_with(conn, household_id="home-1",
+            household_article_id="ha-1", quantity=quantity, space_id=None, sublocation_id=None)
+    else:
+        purchase.assert_not_called()
+
+
+def test_synonym_component_locks_owned_active_articles_in_one_ordered_read():
+    class LockConn:
+        def __init__(self):
+            self.calls = []
+        def execute(self, query, params):
+            self.calls.append((str(query), params))
+            return self
+        def mappings(self):
+            return self
+        def all(self):
+            return [{"id": "a", "naam": "Melk"}]
+
+    conn = LockConn()
+    result = writer._lock_owned_articles(conn, "home-1", ("b", "a"))
+    assert set(result) == {"a"}  # the writer must skip an incomplete component
+    assert len(conn.calls) == 1
+    sql, params = conn.calls[0]
+    assert "household_id = :household_id" in sql
+    assert "COALESCE(status, 'active') = 'active'" in sql
+    assert "ORDER BY id" in sql and "FOR UPDATE" in sql
+    assert params == {"household_id": "home-1", "article_ids": ["a", "b"]}

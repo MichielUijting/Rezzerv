@@ -215,3 +215,94 @@ def test_confirmed_bonnaam_alias_persists_once_and_matches_all_store_codes(monke
         conn.rollback()
         conn.close()
         engine.dispose()
+
+
+def test_explicit_same_sku_variant_preserves_existing_exact_anchor_and_rejects_conflict():
+    from app.services.catalog_identity_resolution_service import resolve_strict_confirmed_receipt_identity
+    engine, conn = _isolated_connection()
+    try:
+        conn.execute(text("""
+            CREATE TEMP TABLE global_products (
+                id TEXT PRIMARY KEY, status TEXT NOT NULL, name TEXT, primary_gtin TEXT
+            )
+        """))
+        # The strict Catalogus resolver also queries GTIN identity evidence
+        # when checking a numbered source. Mirror the isolated schema used
+        # by test_catalog_identity_resolution_service; no production tables.
+        conn.execute(text("""
+            CREATE TEMP TABLE product_identities (
+                id TEXT, global_product_id TEXT, identity_type TEXT, identity_value TEXT
+            )
+        """))
+        conn.execute(text("""
+            CREATE TEMP TABLE ed2_receipt_family_links (
+                retailer_code TEXT NOT NULL, receipt_text_normalized TEXT NOT NULL,
+                external_article_code TEXT NOT NULL, global_product_id TEXT NOT NULL,
+                match_mode TEXT NOT NULL, confirmed_by TEXT NOT NULL,
+                confirmed_at TIMESTAMP NOT NULL,
+                PRIMARY KEY (retailer_code, receipt_text_normalized, external_article_code)
+            )
+        """))
+        conn.execute(text("""
+            CREATE TEMP TABLE ed2_manual_barcodes (
+                retailer_code TEXT, receipt_text_normalized TEXT, external_article_code TEXT,
+                gtin TEXT, barcode_scope TEXT, global_product_id TEXT, confirmed_by TEXT,
+                confirmed_at TIMESTAMP
+            )
+        """))
+        conn.execute(text("""
+            CREATE TEMP TABLE external_article_product_links (
+                retailer_code TEXT, receipt_text_normalized TEXT, external_article_code TEXT,
+                global_product_id TEXT, status TEXT, confirmed_by TEXT, id TEXT,
+                confirmed_at TIMESTAMP, source_candidate_id TEXT, created_at TIMESTAMP,
+                updated_at TIMESTAMP
+            )
+        """))
+        conn.execute(text("""
+            CREATE TEMP TABLE auth_audit_log (
+                id TEXT, actor_user_id TEXT, actor_type TEXT, household_id TEXT,
+                support_session_id TEXT, action TEXT, object_type TEXT,
+                object_id TEXT, old_value TEXT, new_value TEXT, reason TEXT,
+                ticket_reference TEXT, created_at TEXT
+            )
+        """))
+        conn.execute(text("INSERT INTO global_products VALUES ('p','active','Appel extra zoet',NULL), ('q','active','Andere appel',NULL)"))
+        conn.execute(text("""
+            INSERT INTO ed2_manual_barcodes VALUES
+            ('lidl','appel extra zoet','0005','8712345678906','global_candidate','p','reviewer',CURRENT_TIMESTAMP)
+        """))
+        target = ("lidl", "appel extra zoet", "0005")
+        source = ("lidl", "appel ex zoet", "0005")
+        args = dict(source_key=source, product_id="p", actor_id="frontteam",
+                    witness={"retailer": "lidl", "receipt_article_number": "0005"})
+        assert resolve_strict_confirmed_receipt_identity(
+            conn, retailer_code="lidl", external_article_code="0005",
+            receipt_text="appel extra zoet") == "p"
+        with pytest.raises(ValueError, match="bewaarde barcode"):
+            _persist_exact_name_match(conn, **args)
+        with pytest.raises(ValueError, match="expliciete"):
+            _persist_exact_name_match(conn, confirmed_variant_target=target, **args)
+        explicit = dict(confirmed_variant_target=target,
+                        audit_action="catalog.ed2.manual_receipt_match.confirmed",
+                        audit_reason="explicit_same_sku_label_variant_v1")
+        assert _persist_exact_name_match(conn, **args, **explicit) is True
+        assert _persist_exact_name_match(conn, **args, **explicit) is False
+        assert resolve_strict_confirmed_receipt_identity(
+            conn, retailer_code="lidl", external_article_code="0005",
+            receipt_text="appel ex zoet") == "p"
+        assert conn.execute(text("SELECT count(*) FROM ed2_manual_barcodes")).scalar_one() == 1
+        assert conn.execute(text("SELECT count(*) FROM global_products")).scalar_one() == 2
+        assert conn.execute(text("SELECT count(*) FROM auth_audit_log")).scalar_one() == 1
+        conn.execute(text("""
+            INSERT INTO external_article_product_links
+                (retailer_code,receipt_text_normalized,external_article_code,global_product_id,status,confirmed_by)
+            VALUES ('lidl','andere appel','0005','q','classification_pending','reviewer')
+        """))
+        with pytest.raises(ValueError, match="tegenstrijdige"):
+            _persist_exact_name_match(conn, **{**args, "source_key": ("lidl", "appel extra zoe", "0005")}, **explicit)
+        assert conn.execute(text("SELECT count(*) FROM ed2_receipt_family_links")).scalar_one() == 1
+        assert conn.execute(text("SELECT count(*) FROM auth_audit_log")).scalar_one() == 1
+    finally:
+        conn.rollback()
+        conn.close()
+        engine.dispose()

@@ -81,3 +81,8 @@ assert.ok(tailscaleDiscovery.includes("Write-Output ('https://"))
 assert.ok(!tailscaleDiscovery.includes("Write-Output ('http://"))
 assert.match(startup, /resolve_invitation_base_url\.ps1/)
 console.log('INVITATION_LINK_INSTALL_ONBOARDING_CONTRACT_GREEN')
+
+assert.match(installer, /invitation-android-native-hint/)
+assert.match(installer, /isAndroid && !nativeShell/)
+assert.match(installer, /nativeJumboShell\(\)/)
+assert.match(installer, /Webapp installeren/)

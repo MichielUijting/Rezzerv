@@ -193,6 +193,28 @@ def _central_link_keys(conn):
     return codes, labels
 
 
+def _pending_review_claims(conn):
+    """Expose staged claims for review, not as operational identity evidence."""
+    if not inspect(conn).has_table("external_article_product_links"):
+        return {}, set()
+    rows = conn.execute(text("""
+        SELECT l.id, l.retailer_code, l.receipt_text_normalized,
+               l.external_article_code, l.global_product_id, l.confirmed_by,
+               gp.name AS global_product_name, gp.primary_gtin
+        FROM external_article_product_links l
+        LEFT JOIN global_products gp ON gp.id = l.global_product_id
+        WHERE l.status = 'classification_pending'
+    """)).mappings()
+    exact, numbers = {}, set()
+    for row in rows:
+        key = _ed2_manual_barcode_identity(
+            row["retailer_code"], row["receipt_text_normalized"], row["external_article_code"])
+        exact.setdefault(key, []).append(dict(row))
+        if key[2]:
+            numbers.add((key[0], key[2]))
+    return exact, numbers
+
+
 def _requires_central_resolution(source, keys) -> bool:
     """Keep the authoritative resolver for any possible link or GTIN fallback."""
     if keys is None:
@@ -369,6 +391,7 @@ def list_all_external_articles(*, conn=None, source_rows=None, on_progress=None)
         saved_evidence = _saved_ed2_catalog_evidence(conn)
         family_evidence = _confirmed_barcode_free_family_lookup(conn)
         central_keys = _central_link_keys(conn)
+        pending_claims, pending_numbers = _pending_review_claims(conn)
         setup_done = perf_counter()
         removed_keys = _removed_ed2_keys(conn)
         source_iterator = _source_articles(conn) if source_rows is None else source_rows
@@ -409,6 +432,30 @@ def list_all_external_articles(*, conn=None, source_rows=None, on_progress=None)
             else:
                 skipped += 1
                 projected = {}
+            exact_key = _ed2_manual_barcode_identity(
+                source.get("retailer_code"), receipt_text, article_number)
+            evidence = saved_evidence.get(exact_key, {})
+            family = family_evidence.get(exact_key, {})
+            projected_link = projected.get("central_external_article_product_link") or {}
+            # The operational lookup may return a confirmed store-number
+            # link belonging to another original receipt label. That is not
+            # exact source confirmation for this digital receipt in ED2.
+            # Do not change the shared operational resolver or suppress an
+            # existing exact saved-barcode/family claim or staged review.
+            unconfirmed_tuple = bool(
+                source.get("receipt_item_type") == "receipt_table_line"
+                and retailer in {"ah", "jumbo", "lidl"} and exact_key[2]
+                and projected.get("central_link_active") is True
+                and projected_link.get("status") == "confirmed"
+                and projected_link.get("external_article_code") == exact_key[2]
+                and "receipt_text_normalized" in projected_link
+                and projected_link["receipt_text_normalized"] != exact_key[1]
+                and not evidence and not family
+            )
+            if unconfirmed_tuple:
+                # The other label's product, barcode and unlink ID belong
+                # only to that other source. Keep this source visible.
+                projected = {}
             if projected.get("central_link_active") is True:
                 central_link = projected.get("central_external_article_product_link") or {}
                 # Identity can be proven while the independent GS1/CBS
@@ -430,14 +477,17 @@ def list_all_external_articles(*, conn=None, source_rows=None, on_progress=None)
                 pending_gtin = str((pending or {}).get("primary_gtin") or "")
                 article_code = pending_gtin if is_valid_gtin(pending_gtin) else ""
                 central_link = pending or {}
-            evidence = saved_evidence.get(_ed2_manual_barcode_identity(
-                source.get("retailer_code"), receipt_text, article_number,
-            ), {})
-            family = family_evidence.get(_ed2_manual_barcode_identity(
-                source.get("retailer_code"), receipt_text, article_number,
-            ), {})
+            raw_pending = pending_claims.get(exact_key, [])
+            # The operational resolver can omit incomplete or contradictory
+            # staged products. The explicit OFF review/unlink route must still
+            # see a uniquely stored pending relation for this exact source.
+            hidden_pending = status == "unlinked" and len(raw_pending) == 1
+            if hidden_pending:
+                central_link = {**raw_pending[0], "status": "classification_pending"}
+                status = "classification_pending"
+                # Raw staging data is not a validated barcode or match witness.
             identity_status = evidence.get("state") or (
-                "catalog_linked" if status in ("linked", "classification_pending")
+                "catalog_linked" if status == "linked"
                 and central_link.get("global_product_id") else "not_identified"
             )
             if family:
@@ -446,8 +496,19 @@ def list_all_external_articles(*, conn=None, source_rows=None, on_progress=None)
                     identity_status = "review"
                 elif identity_status == "not_identified":
                     identity_status = "catalog_linked"
-            if identity_status == "saved_only" and status != "unlinked":
+            if identity_status == "saved_only" and status == "linked":
                 identity_status = "catalog_linked"
+            # A staged central link can be projected to other receipt labels
+            # sharing a store number. It is not exact receipt confirmation.
+            # Preserve the product, GTIN and classification action, but never
+            # offer the pending link as a confirmed receipt matching witness.
+            pending_review = status == "classification_pending"
+            hidden_number_claim = (identity_status == "not_identified"
+                                   and (exact_key[0], exact_key[2]) in pending_numbers)
+            pending_conflict_review = bool(raw_pending and not pending_review) or hidden_number_claim
+            source_barcode_requires_review = bool(unconfirmed_tuple and source.get("gtin"))
+            if pending_review or pending_conflict_review or source_barcode_requires_review:
+                identity_status = "review"
             identity_labels = {
                 "not_identified": "Nog identificeren",
                 "saved_only": "Barcode bewaard - Catalogus herstellen",
@@ -464,7 +525,7 @@ def list_all_external_articles(*, conn=None, source_rows=None, on_progress=None)
                 "quantity_label": str(source.get("quantity_label") or ""),
                 # Only the server-resolved confirmed/staged/fallback identity is
                 # eligible for coordinated Catalogus soft-deletion.
-                "catalog_product_id": str(
+                "catalog_product_id": "" if hidden_pending else str(
                     central_link.get("global_product_id")
                     or projected.get("central_global_product_id") or ""
                 ),
@@ -487,12 +548,25 @@ def list_all_external_articles(*, conn=None, source_rows=None, on_progress=None)
                 "link_status": status,
                 "identity_status": identity_status,
                 "identity_status_label": identity_labels[identity_status],
+                **({"same_sku_unconfirmed_tuple": True} if unconfirmed_tuple else {}),
+                "workqueue_review_reason": (
+                    "De bronbarcode moet afzonderlijk worden gecontroleerd; het winkelartikelnummer "
+                    "is alleen voor een andere bonnaam bevestigd."
+                    if source_barcode_requires_review else
+                    "Er bestaat een wachtende koppeling voor dit bonartikel of winkelartikelnummer. "
+                    "Controleer de bestaande registratie voordat je matcht."
+                    if hidden_pending or pending_conflict_review else (
+                        "De Cataloguskoppeling wacht op classificatie; deze bonartikelidentiteit "
+                        "is nog niet definitief bevestigd voor Matchen."
+                        if pending_review else ""
+                    )
+                ),
                 "identity_repairable": identity_status == "saved_only",
                 "identity_catalog_product_id": evidence.get("catalog_product_id")
                     or (family.get("product_id") if identity_status == "catalog_linked" else "") or "",
                 "is_generic_catalog_link": bool(projected.get("is_generic_catalog_link")),
                 "pending_global_product_id": str(central_link.get("global_product_id") or "")
-                if status == "classification_pending" and str(central_link.get("confirmed_by") or "")
+                if status == "classification_pending" and not hidden_pending and str(central_link.get("confirmed_by") or "")
                 in {"external_databases_off_pending_gpc", "external_databases_off_pending_gpc_brand_override"} else "",
                 # Alleen expliciete OFF-koppelingen mogen vanuit ED2 worden
                 # ontkoppeld. Een GTIN-fallback of generieke Cataloguskoppeling
@@ -511,11 +585,23 @@ def list_all_external_articles(*, conn=None, source_rows=None, on_progress=None)
     # A stable read-only explanation on each affected article. Keep the
     # normal overview path authoritative and avoid a second database scan.
     from app.services.proven_exact_receipt_name_service import (
-        confirmed_product_variant_review_reasons,
+        confirmed_product_variant_review_reasons, same_sku_variant_review_reasons,
     )
     review_reasons = confirmed_product_variant_review_reasons(items)
+    variant_matches, variant_identification = same_sku_variant_review_reasons(items)
     for item in items:
-        item["automatic_match_review_reason"] = review_reasons.get(str(item["id"]), "")
+        item_id = str(item["id"])
+        if item.get("same_sku_unconfirmed_tuple"):
+            # A broader name-based suggestion must not bypass the exact
+            # same-number variant review and its selected-target guard.
+            item["automatic_match_review_reason"] = variant_matches.get(item_id, "")
+            item["same_sku_variant_review_reason"] = variant_identification.get(item_id, "") or (
+                "Winkelartikelnummer is voor een andere bonnaam bevestigd; controleer de exacte bronidentiteit."
+                if not item["automatic_match_review_reason"] else ""
+            )
+        else:
+            item["automatic_match_review_reason"] = review_reasons.get(item_id) or variant_matches.get(item_id, "")
+            item["same_sku_variant_review_reason"] = variant_identification.get(item_id, "")
 
     elapsed_ms = (perf_counter() - started) * 1000
     if elapsed_ms >= 250:

@@ -14,6 +14,10 @@ ROLE_FINANCIAL = 'financial'
 ROLE_METADATA = 'metadata'
 ROLE_UNKNOWN = 'unknown'
 
+# AH's structured receipt reconciliation counts these charge components.
+# Discounts, payment and summary rows are separate observations, not charges.
+AH_TOTAL_COMPONENT_LINE_TYPES = frozenset({"product", "deposit", "loyalty", "fee"})
+
 _CANONICAL_TO_BUSINESS_ROLE: dict[str, tuple[str, bool]] = {
     'product': (ROLE_PRODUCT, True),
     'loyalty': (ROLE_LOYALTY, False),

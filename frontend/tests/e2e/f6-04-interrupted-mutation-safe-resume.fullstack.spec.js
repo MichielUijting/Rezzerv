@@ -13,6 +13,10 @@ async function register(page, email, password, expectedStatus = 201) {
   await expect(page.getByTestId('register-password-repeat')).toHaveCount(0)
   await page.getByTestId('register-email').fill(email)
   await page.getByTestId('register-password').fill(password)
+  const household = page.getByTestId('register-household-name')
+  await expect(household).toHaveValue('')
+  await expect(household).toHaveAttribute('placeholder', 'Mijn huishouden')
+  await household.fill('F6-04 testhuishouden')
   const responsePromise = page.waitForResponse((response) => (
     new URL(response.url()).pathname === '/api/auth/register'
     && response.request().method() === 'POST'

@@ -44,7 +44,7 @@ export function validShellMessage(event, id, channel, origin, data) {
     [
       'inhuis-native-jumbo-start','inhuis-native-jumbo-command','inhuis-native-jumbo-cancel',
       'inhuis-native-lidl-start','inhuis-native-lidl-command','inhuis-native-lidl-cancel',
-      'inhuis-native-ah-start',
+      'inhuis-native-ah-start', 'inhuis-native-login-prepare',
     ].includes(data.kind) &&
     /^[0-9a-f-]{36}$/i.test(String(data.nonce || '')) &&
     origin && secureInhuisUrl(origin) === origin)
@@ -75,4 +75,34 @@ export function secureInvitationUrl(value, trustedOrigin = null) {
         (trustedOrigin && origin !== trustedOrigin)) return null
     return { origin, url: origin + url.pathname }
   } catch { return null }
+}
+
+// A page-load event can precede installation of the plugin's JS interface.
+// Retry inside the exact trusted document, without creating a retailer run.
+export function nativeBridgeAdvertisementScript(origin, channel) {
+  if (secureInhuisUrl(origin) !== origin || !/^[0-9a-f-]{36}$/i.test(channel)) {
+    throw Error('Ongeldige native Inhuis-brug')
+  }
+  return `(() => {
+    const expectedOrigin = ${JSON.stringify(origin)};
+    const channel = ${JSON.stringify(channel)};
+    const trusted = () => window.top === window && location.origin === expectedOrigin;
+    if (!trusted()) return;
+    if (window.__inhuisNativeBridgeWait === channel) return;
+    window.__inhuisNativeBridgeWait = channel;
+    let attempts = 0;
+    const advertise = () => {
+      if (!trusted() || window.__inhuisNativeBridgeWait !== channel) return;
+      if (typeof window.mobileApp?.postMessage === 'function') {
+        window.__inhuisNativeShell = Object.freeze({version: 1, channel, prepareLogin: true});
+        delete window.__inhuisNativeBridgeWait;
+        window.dispatchEvent(new Event('inhuis-native-shell-ready'));
+      } else if (++attempts < 40) {
+        setTimeout(advertise, 250);
+      } else {
+        delete window.__inhuisNativeBridgeWait;
+      }
+    };
+    advertise();
+  })()`;
 }

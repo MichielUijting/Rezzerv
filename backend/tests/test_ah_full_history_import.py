@@ -223,3 +223,55 @@ def test_pdf_recovery_stops_when_checkpoint_changes(monkeypatch, tmp_path):
     assert deferred is True
     assert fetched == ["a"]
     assert counts["unavailable"] == 1
+
+
+def test_known_receipt_pdf_recovery_records_transport_reason_without_reimport(monkeypatch, tmp_path):
+    from app.services import ah_receipt_sync_service as sync
+    from types import SimpleNamespace
+    class Client:
+        def list_receipts(self, session, *, limit, offset=0):
+            return session, [SimpleNamespace(receipt_id="known")]
+        def get_original_receipt_pdf_observation(self, session, receipt_id):
+            assert receipt_id == "known"
+            return None, "query_graphql_rejected"
+    monkeypatch.setattr(sync, "get_ah_session", lambda *a, **k: "session")
+    monkeypatch.setattr(sync, "save_ah_session", lambda *a, **k: None)
+    monkeypatch.setattr(sync, "get_known_ah_receipt_ids", lambda *a, **k: {"known"})
+    monkeypatch.setattr(sync, "touch_ah_sync", lambda *a, **k: None)
+    monkeypatch.setattr(sync, "ah_session_status", lambda *a, **k: {})
+    monkeypatch.setattr(sync, "find_existing_ah_pdf_target", lambda *a, **k: {"raw_receipt_id": "raw"})
+    monkeypatch.setattr(sync, "load_ah_pdf_backfill_checkpoint", lambda *a, **k: ("{}", "opaque"))
+    monkeypatch.setattr(sync, "save_ah_pdf_backfill_checkpoint", lambda *a, **k: None)
+    monkeypatch.setattr(sync, "attach_existing_ah_pdf", lambda *a, **k: "unavailable")
+    monkeypatch.setattr(sync, "import_retailer_receipt", lambda *a, **k: pytest.fail("known receipt must not be reimported"))
+    result = sync.sync_ah_receipts(object(), tmp_path, household_id="home", client=Client(), full_history=True)
+    assert result["source_pdf_backfill_observations"] == {"query_graphql_rejected": 1}
+    assert result["source_pdf_backfill"] == {"stored": 0, "unavailable": 1, "storage_failed": 0}
+    assert result["receipts_processed"] == 0
+
+
+def test_partial_history_proof_never_promotes_identity_or_missing_scan_evidence():
+    from types import SimpleNamespace
+    from app.services.ah_receipt_sync_service import _initial_ah_history_proof
+    summaries = [SimpleNamespace(receipt_id=str(i)) for i in range(3)]
+    def error(code, receipt="2"):
+        return {"external_receipt_id": receipt, "reason_code": code}
+    assert _initial_ah_history_proof(summaries, summaries[1:], {"1"},
+        [error("ah_pdf_total_conflict")]) == {"status": "partial", "found": 3, "failed": 1}
+    assert _initial_ah_history_proof(summaries, summaries[2:], set(),
+        [error("ah_pdf_total_conflict")]) == {"status": "partial", "found": 3, "failed": 1}
+    for code in ("ah_member_identity_conflict", "ah_receipt_identity_conflict",
+                 "ah_pdf_source_conflict", "detail_request_failed", "other_import_failure"):
+        assert _initial_ah_history_proof(summaries, summaries[1:], {"1"}, [error(code)]) is None
+    assert _initial_ah_history_proof(summaries, summaries, set(), [
+        error("ah_pdf_total_conflict", str(i)) for i in range(3)]) is None
+    assert _initial_ah_history_proof(summaries, summaries, {"1"}, [error("ah_pdf_total_conflict")]) is None
+    assert _initial_ah_history_proof(summaries, summaries, {"0", "1", "2"}, []) == {"status": "success"}
+
+
+def test_history_listing_reports_actual_seen_count_without_invented_total():
+    progress = []
+    _, receipts = _list_complete_ah_history(
+        _PagedClient(431), "session", progress_callback=lambda *args: progress.append(args))
+    assert len(receipts) == 431
+    assert progress == [("listing", n) for n in (100, 200, 300, 400, 431)]

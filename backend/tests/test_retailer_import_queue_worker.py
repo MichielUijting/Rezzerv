@@ -79,7 +79,9 @@ def test_manual_platform_pause_leaves_pending_receipts_untouched(monkeypatch, tm
     assert engine.updated == []
 
 
-def test_success_records_result_and_closes_same_transaction(monkeypatch, tmp_path):
+def test_success_records_result_and_closes_same_transaction(monkeypatch, tmp_path, caplog):
+    import logging
+    caplog.set_level(logging.INFO, logger="uvicorn.error")
     engine = _Engine()
     monkeypatch.setattr(worker, "_claim_one", lambda *_: _claim())
     monkeypatch.setattr(worker, "_decode_claim", lambda *_: SimpleNamespace(provider="lidl"))
@@ -92,6 +94,9 @@ def test_success_records_result_and_closes_same_transaction(monkeypatch, tmp_pat
     assert engine.updated[0][1]["receipt_id"] == "raw-one"
     assert closed[0][1] == "operation-1"
     assert worker._operation.get() is None
+    assert "kind=lidl phase=queue_processing" in caplog.text
+    assert "count=1 outcome=returned" in caplog.text
+    assert all(value not in caplog.text for value in ("house-1", "12345678", "raw-one", "operation-1"))
 
 
 def test_unknown_post_ingest_failure_preserves_admission(monkeypatch, tmp_path):

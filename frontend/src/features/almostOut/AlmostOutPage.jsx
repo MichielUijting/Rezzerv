@@ -104,6 +104,38 @@ export default function AlmostOutPage({ locationTrackingEnabled = false }) {
   const { showFeedback } = useAppFeedback()
   const [selectedIds, setSelectedIds] = useState([])
   const [bulkBusy, setBulkBusy] = useState(false)
+  const [qualityBusy, setQualityBusy] = useState(false)
+  const qualityContext = readStoredAuthContext()
+  // Explicit local PO diagnostic, not an ordinary navigation or bulk action.
+  const showQualityExport = typeof window !== 'undefined'
+    && ['localhost', '127.0.0.1'].includes(window.location.hostname)
+    && new URLSearchParams(window.location.search).get('kwaliteitsmeting') === '1'
+    && qualityContext?.context_type === 'regular'
+    && String(qualityContext?.display_role || '').toLowerCase() === 'admin'
+
+  async function downloadQualityProjection() {
+    setQualityBusy(true)
+    try {
+      const householdId = await resolveHouseholdId()
+      const response = await fetchJsonWithAuth(`/api/households/${encodeURIComponent(householdId)}/almost-out/quality-projection`, { method: 'GET', cache: 'no-store' })
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok || data?.writes_database !== false || !data?.status) {
+        throw new Error(data?.detail || 'Kwaliteitsmeting niet voltooid.')
+      }
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json;charset=utf-8' })
+      const url = window.URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `Inhuis_PR745_R4_BijnaOp_${new Date().toISOString().replace(/[:.]/g, '-')}.json`
+      document.body.appendChild(link)
+      try { link.click() } finally { link.remove(); window.URL.revokeObjectURL(url) }
+      showFeedback({ variant: 'success', message: 'Bijna op-meetrapport gedownload.' })
+    } catch (error) {
+      showFeedback({ variant: 'error', message: String(error?.message || 'Kwaliteitsmeting niet voltooid.') })
+    } finally {
+      setQualityBusy(false)
+    }
+  }
   const [filters, setFilters] = useState({
     householdName: '',
     productName: '',
@@ -277,6 +309,11 @@ export default function AlmostOutPage({ locationTrackingEnabled = false }) {
       <div style={{ display: 'grid', gap: '16px' }} data-testid="almost-out-page">
         <ScreenCard>
           <AlmostOutPredictionTerm onSaved={() => setRefreshTick((tick) => tick + 1)} />
+          {showQualityExport ? (
+            <Button type="button" variant="secondary" disabled={qualityBusy} onClick={downloadQualityProjection}>
+              {qualityBusy ? 'Kwaliteitsmeting wordt uitgevoerd…' : 'Download kwaliteitsmeting Bijna op'}
+            </Button>
+          ) : null}
           <details className="rz-almost-out-filters">
             <summary>Meer filters en sortering</summary>
             {Object.entries({ productName: 'Productnaam', gpc: 'GPC', currentQuantity: 'Huidig', minStock: 'Minimum', idealStock: 'Streef', amountToBuy: 'Te kopen', packaging: 'Verpakking', location: 'Locatie' }).map(([key, label]) => (

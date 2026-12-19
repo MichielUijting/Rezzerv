@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import DataTable from '../../ui/DataTable'
 import Button from '../../ui/Button'
-import { fetchJsonWithAuth, readStoredAuthContext } from '../../lib/authSession'
+import { fetchJsonWithAuth, readStoredAuthContext, canCurrentUserPerform } from '../../lib/authSession'
 import { useAppFeedback } from '../../ui/AppFeedbackProvider.jsx'
 import Ed2CuratedMatchingBatch from './Ed2CuratedMatchingBatch'
 import Ed2CourgetteFamilyPanel from './Ed2CourgetteFamilyPanel'
 import { readMatchingOverview } from './ed2MatchingOverview.js'
-import { matchingEntryAction } from './ed2MatchingProgressEntry.js'
+import { matchingEntryAction, enterMatchingWorkspace, noteMatchingWorkspaceChange,
+  matchingWorkspaceHasChanges, finishMatchingWorkspaceOnPageHide } from './ed2MatchingProgressEntry.js'
 import '../articleSynonyms/synonymAnalysis.css'
 
 const RETAILERS = {
@@ -60,7 +61,9 @@ function needsManualMatching(item) {
 
 export default function Ed2MatchPage({ initialReceiptItemId = '', forceNewCheckOnEntry = false }) {
   const { showFeedback } = useAppFeedback()
-  const isSuperuser = Boolean(readStoredAuthContext()?.is_platform_superuser)
+  const actor = readStoredAuthContext()
+  const canMatch = Boolean(actor?.is_platform_superuser || actor?.is_frontteam)
+    && canCurrentUserPerform('platform.external_products.link_existing', actor)
   const mountedRef = useRef(false)
   const inFlightRef = useRef(false)
   const [items, setItems] = useState([])
@@ -93,7 +96,7 @@ export default function Ed2MatchPage({ initialReceiptItemId = '', forceNewCheckO
   }, [initialReceiptItemId])
 
   const runAutomaticCheck = useCallback(async (forceNewCheck = false) => {
-    if (!isSuperuser || !mountedRef.current || inFlightRef.current) return false
+    if (!canMatch || !mountedRef.current || inFlightRef.current) return false
     inFlightRef.current = true
     setLoading(true)
     setAutoPhase('checking')
@@ -196,18 +199,52 @@ export default function Ed2MatchPage({ initialReceiptItemId = '', forceNewCheckO
       inFlightRef.current = false
       if (mountedRef.current) setLoading(false)
     }
-  }, [isSuperuser, showFeedback, reload, initialReceiptItemId])
+  }, [canMatch, showFeedback, reload, initialReceiptItemId])
 
   useEffect(() => {
-    if (!isSuperuser) return undefined
+    if (!canMatch) return undefined
+    const leave = enterMatchingWorkspace(() => fetchJsonWithAuth(
+      '/api/catalog/ed2/manual-receipt-match/finish', { method: 'POST', keepalive: true }))
+    window.addEventListener('pagehide', finishMatchingWorkspaceOnPageHide)
+    return () => {
+      window.removeEventListener('pagehide', finishMatchingWorkspaceOnPageHide)
+      leave()
+    }
+  }, [canMatch])
+
+  const refreshAfterConfirmation = useCallback(async () => {
+    setLoading(true)
+    try {
+      await reload()
+      if (mountedRef.current) {
+        setLeftId('')
+        setRightId('')
+        setAutoPhase('ready')
+      }
+    } catch (error) {
+      if (mountedRef.current) {
+        setAutoPhase('error')
+        showFeedback({ variant: 'error', title: 'Overzicht niet vernieuwd',
+          message: error.message || 'De bevestiging blijft bewaard.' })
+      }
+    } finally {
+      if (mountedRef.current) setLoading(false)
+    }
+  }, [reload, showFeedback])
+
+  useEffect(() => {
+    if (!canMatch) return undefined
     mountedRef.current = true
-    // Delay one task to avoid duplicate POSTs in React StrictMode effect replay.
-    const task = window.setTimeout(() => { void runAutomaticCheck(forceNewCheckOnEntry) }, 0)
+    // Reattach after viewport changes without launching a new matching scan.
+    const task = window.setTimeout(() => {
+      if (matchingWorkspaceHasChanges()) void refreshAfterConfirmation()
+      else void runAutomaticCheck(forceNewCheckOnEntry)
+    }, 0)
     return () => {
       mountedRef.current = false
       window.clearTimeout(task)
      }
-  }, [isSuperuser, runAutomaticCheck, forceNewCheckOnEntry])
+  }, [canMatch, runAutomaticCheck, forceNewCheckOnEntry, refreshAfterConfirmation])
 
   const leftRows = useMemo(() => items.filter(needsManualMatching), [items])
   const rightRows = useMemo(() => items.filter(confirmedTarget), [items])
@@ -220,7 +257,7 @@ export default function Ed2MatchPage({ initialReceiptItemId = '', forceNewCheckO
       variant: 'warning', title: 'Bonartikelen matchen?',
       message: left.receipt_line_text + ' (' + left.retailer + ') koppelen aan hetzelfde Catalogusproduct als '
         + right.receipt_line_text + ' (' + right.retailer + ')?',
-      detail: 'Inhuis controleert beide bonartikelidentiteiten opnieuw. Er wordt geen barcode overgenomen, geen Catalogusproduct aangemaakt en geen voorraad gewijzigd. Alleen deze specifieke bonartikelcombinatie wordt gekoppeld.',
+      detail: 'Inhuis controleert beide bonartikelidentiteiten opnieuw en bewaart de specifieke koppeling. De automatische controle en het historische voorraadherstel worden na het verlaten van Matchen gestart.',
       primaryActionLabel: 'Match bevestigen', secondaryActionLabel: 'Annuleren',
       testId: 'ed2-manual-match-confirm',
       onPrimaryAction: async () => {
@@ -230,6 +267,7 @@ export default function Ed2MatchPage({ initialReceiptItemId = '', forceNewCheckO
             method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               source_receipt_item_id: left.id, target_receipt_item_id: right.id,
+              defer_recognition: true,
             }),
           })
           const payload = await response.json().catch(() => ({}))
@@ -237,11 +275,15 @@ export default function Ed2MatchPage({ initialReceiptItemId = '', forceNewCheckO
             throw new Error(typeof payload.detail === 'string' ? payload.detail
               : 'De match is niet bevestigd.')
           }
-          // A new human-confirmed product can unlock further automatic proofs.
-          const ready = await runAutomaticCheck(true)
-          if (ready && mountedRef.current) {
+          // Commit is complete. Keep the existing table usable; no automatic
+          // matching cycle or complete overview reload per individual match.
+          if (payload.linked > 0) noteMatchingWorkspaceChange()
+          if (mountedRef.current) {
+            setItems((previous) => previous.filter((item) => item.id !== left.id))
+            setLeftId('')
+            setRightId('')
             showFeedback({ variant: 'success', title: 'Bonartikel gematcht',
-              message: 'De Catalogusidentiteit is gekoppeld en de automatische controle is bijgewerkt. Er is geen barcode overgenomen.' })
+              message: 'De koppeling is bewaard. Automatische controle volgt bij het verlaten van Matchen.' })
           }
         } catch (error) {
           showFeedback({ variant: 'error', title: 'Matching niet verwerkt',
@@ -290,7 +332,7 @@ export default function Ed2MatchPage({ initialReceiptItemId = '', forceNewCheckO
       </tr>} />
   }
 
-  if (!isSuperuser) return <p>Matchen is uitsluitend beschikbaar voor de Superuser.</p>
+  if (!canMatch) return <p>Matchen is beschikbaar voor bevoegde Superusers en Frontteamleden.</p>
 
   return <section aria-label="Bonartikelen matchen" data-testid="ed2-match-workspace">
     <h2>Matchen</h2>
@@ -343,10 +385,16 @@ export default function Ed2MatchPage({ initialReceiptItemId = '', forceNewCheckO
         Artikelen zonder geschikte bewezen match blijven onder Identificeren beschikbaar.
       </p>
       {left && !left.article_code && !left.manual_barcode && curatedCourgette(left.receipt_line_text)
-        ? <Ed2CourgetteFamilyPanel item={left} onConfirmed={() => { void runAutomaticCheck(true) }} /> : null}
+        ? <Ed2CourgetteFamilyPanel item={left} onConfirmed={() => {
+          noteMatchingWorkspaceChange()
+          void refreshAfterConfirmation()
+        }} /> : null}
       <details className="rz-match-tools">
         <summary>Bonnaamregels en familie-uitzonderingen</summary>
-        <Ed2CuratedMatchingBatch autoOnEntryMode onConfirmed={() => { void runAutomaticCheck(true) }} />
+        <Ed2CuratedMatchingBatch autoOnEntryMode onConfirmed={() => {
+          noteMatchingWorkspaceChange()
+          void refreshAfterConfirmation()
+        }} />
       </details>
     </> : null}
   </section>

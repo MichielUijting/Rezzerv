@@ -112,7 +112,9 @@ const storeConnectionsSource = fs.readFileSync(
   'utf8',
 )
 assert.match(storeConnectionsSource, /JUMBO_POC_FRAGMENT_PREFIX/)
-assert.match(storeConnectionsSource, /decodeURIComponent\(encoded\)/)
+assert.doesNotMatch(storeConnectionsSource, /decodeURIComponent\(encoded\)/)
+assert.match(storeConnectionsSource, /inhuis:jumbo-preview/)
+assert.match(storeConnectionsSource, /verifyJumboImportContext\(run.expectedContext/)
 assert.match(storeConnectionsSource, /window\.history\.replaceState/)
 assert.match(storeConnectionsSource, /retailer="Jumbo"/)
 const sharedPanel = fs.readFileSync(new URL('../src/features/storeConnections/RetailerReceiptPanel.jsx', import.meta.url), 'utf8')
@@ -138,7 +140,8 @@ assert.doesNotMatch(storeConnectionsSource, /sampleReceipt/)
 assert.doesNotMatch(storeConnectionsSource, /v4-knop/)
 assert.match(storeConnectionsSource, /event\.origin !== JUMBO_WEB_ORIGIN/)
 assert.match(storeConnectionsSource, /event\.source !== expectedJumboWindowRef\.current/)
-assert.match(storeConnectionsSource, /openHref={mobileRetailer \|\| onboardingMode \? undefined : JUMBO_ORDERS_URL}/)
+assert.doesNotMatch(storeConnectionsSource, /openHref=.*JUMBO_ORDERS_URL/)
+assert.match(storeConnectionsSource, /jumboBrowserLaunchRef.current = \{ window: tab, expectedContext, manualPeriod \}/)
 assert.match(storeConnectionsSource, /hideDates={mobileRetailer \|\| onboardingMode}/)
 assert.match(storeConnectionsSource, /openTestId="jumbo-poc-open"/)
 const jumboLaunch = sharedPanel.slice(
@@ -223,6 +226,82 @@ assert.equal(envelope.receipt.items[0].lineTotal, 1.88)
 assert.equal(envelope.receipt.items[2].lineType, 'deposit')
 assert.equal(envelope.receipt.grandTotal, 7.12)
 assert.deepEqual(Object.keys(envelope).sort(), ['external_receipt_id', 'provider', 'receipt', 'schema_version'])
+// Browser layout only marks literal STATIEGELD; signed alternatives must be
+// classified consistently with the canonical financial line classifier.
+const signedLayout = (label, amount, total = '2,50', promo = 'P') => JSON.stringify({ documents: [{ documents: [{
+  printSections: [{ textObjects: [{ textLines: [
+    { texts: [{ text: 'OMSCHRIJVING' }, { text: 'BEDRAG' }] },
+    { texts: [{ text: 'BROOD' }, { text: '3,00' }] },
+    { texts: [{ text: label }, { text: promo }, { text: amount }] },
+    { texts: [{ text: 'Totaal' }, { text: total }] },
+  ] }] }],
+}] }] })
+const signedObservation = (label, promo = 'P') => ({ ...observation, first_detail: {
+  ...observation.first_detail, parsed: parseJumboReceiptLayout(signedLayout(label, '-0,50', '2,50', promo)),
+} })
+for (const label of ['Statiegeld retour', 'Emballage', 'Fust retour', '6pak Ger. statiegeld']) {
+  const signed = buildJumboImportEnvelope(signedObservation(label))
+  assert.equal(signed.receipt.items[1].lineType, 'deposit', label)
+  assert.equal(signed.receipt.items[1].lineTotal, -0.5)
+  assert.equal(signed.receipt.items[1].unitPrice, -0.5)
+  assert.equal(signed.receipt.depositTotal, -0.5)
+  assert.equal(signed.receipt.discountTotal, 0)
+  assert.equal(signed.receipt.grandTotal, 2.5)
+}
+for (const label of ['Korting brood', 'Prijsvoordeel', 'In prijs verlaagd',
+  'KIES&MIX BROODJES', 'Kies & Mix fruit', 'Kies& Mix toetjes', 'ACTIE TESTPRODUCT A', 'Actie willekeurige combinatie']) {
+  // The documented promotion prefix, not a P flag or amount alone, is evidence.
+  const signed = buildJumboImportEnvelope(signedObservation(label, ''))
+  assert.equal(signed.receipt.items[1].lineType, 'discount', label)
+  assert.equal(signed.receipt.items[1].lineTotal, -0.5)
+  assert.equal(signed.receipt.discountTotal, 0.5)
+  assert.equal(signed.receipt.depositTotal, 0)
+  assert.equal(signed.receipt.grandTotal, 2.5)
+  assert.equal(signed.receipt.items[0].lineType, 'product')
+}
+for (const label of ['BROOD RETOUR', 'Statiegeldvrije fles', 'Onbekende P-regel', 'KIES&MIXER', 'BROOD KIES&MIX']) {
+  const signed = buildJumboImportEnvelope(signedObservation(label))
+  assert.equal(signed.receipt.items[1].lineType, 'unknown', label)
+  assert.equal(signed.receipt.items[1].lineTotal, -0.5)
+  assert.equal(signed.receipt.items[1].unitPrice, -0.5)
+  assert.equal(signed.receipt.discountTotal, 0)
+  assert.equal(signed.receipt.depositTotal, 0)
+  assert.equal(signed.receipt.grandTotal, 2.5)
+}
+// A positive priced article must not be retyped solely from the action prefix.
+const positiveMix = buildJumboImportEnvelope({ ...observation, first_detail: {
+  ...observation.first_detail, parsed: parseJumboReceiptLayout(signedLayout('KIES&MIX BROODJES', '0,50', '3,50', '')),
+} })
+assert.equal(positiveMix.receipt.items[1].lineType, 'product')
+assert.equal(positiveMix.receipt.discountTotal, 0)
+assert.equal(positiveMix.receipt.grandTotal, 3.5)
+// Unknown signed credits must not prevent the durable staging of other receipts.
+let signedWrites = 0
+const unknownDetail = { ...signedObservation('WILLEKEURIGE ONBEKENDE BRONREGEL').first_detail, transactionId: 'TXN-SIGNED-02' }
+const promotionDetail = { ...signedObservation('ACTIE TESTPRODUCT B').first_detail, transactionId: 'TXN-SIGNED-03' }
+const signedStaged = await stageJumboBatch({ ...observation, details: [
+  observation.first_detail, unknownDetail, promotionDetail,
+] }, async (envelopes) => {
+  signedWrites++
+  assert.equal(envelopes.length, 3)
+  assert.equal(envelopes[1].receipt.items[1].lineType, 'unknown')
+  assert.equal(envelopes[2].receipt.items[1].lineType, 'discount')
+  return { received: 3, import_completed: false, items: envelopes.map((_, i) => ({
+    queue_id: '00000000-0000-4000-8000-00000000000' + (i + 1), status: 'pending',
+  })) }
+}, buildJumboImportEnvelope)
+assert.equal(signedStaged.length, 3)
+assert.equal(signedWrites, 1)
+const invalidDetail = { ...unknownDetail, parsed: { ...unknownDetail.parsed, total: 99 } }
+await assert.rejects(() => stageJumboBatch({ ...observation, details: [
+  observation.first_detail, invalidDetail,
+] }, async () => { signedWrites++; throw new Error('Unexpected write') }, buildJumboImportEnvelope), /bontotaal/)
+assert.equal(signedWrites, 1)
+const inconsistentSign = { ...unknownDetail, parsed: { ...unknownDetail.parsed,
+  items: unknownDetail.parsed.items.map((item, i) => i === 1 ? { ...item, unitPrice: 0.5 } : item),
+} }
+assert.throws(() => buildJumboImportEnvelope({ ...observation, first_detail: inconsistentSign }), /Artikelbedrag|ongeldig/)
+
 const rejected = (obj) => assert.throws(() => buildJumboImportEnvelope(obj), Error)
 rejected({ ...observation, source_origin: 'https://jumbo.com' })
 rejected({ ...observation, source_origin: 'https://evil.example' })

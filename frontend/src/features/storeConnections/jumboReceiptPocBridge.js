@@ -487,7 +487,8 @@ for(let index=0;index<batches.length;index++){
   show("Jumbo "+group.month+": deel "+String(index+1)+"/"+String(batches.length)+
     " ("+String(imported)+"/"+String(total)+" bonnen)");
   const details=[];
-  for(const row of group.receipts){
+  // At most two read-only requests at a time; no overlapping batch writes.
+  async function readDetail(row){
     const transactionId=String(row.transactionId||"");
     const detailData=await gql("GetDigitalReceipt",detailQuery,{transactionId});
     const receipt=detailData.receipt;
@@ -497,9 +498,18 @@ for(let index=0;index<batches.length;index++){
     const image=receipt.receiptImage||{};
     const parsed=parseReceipt(image.image);
     if(parsed.parseError)throw new Error("Jumbo-bonlayout kon niet worden ontleed.");
-    details.push({transactionId,purchaseEndOn:receipt.purchaseEndOn,
+    return {transactionId,purchaseEndOn:receipt.purchaseEndOn,
       receiptSource:receipt.receiptSource||null,storeName:receipt.store?.name||null,
-      receiptImageType:image.type||null,parsed});
+      receiptImageType:image.type||null,parsed};
+  }
+  for(let offset=0;offset<group.receipts.length;offset+=2){
+    // Drain both reads on error before reporting failure. Never submit an
+    // incomplete batch or start the next pair after a failed validation.
+    const pair=await Promise.allSettled(group.receipts.slice(offset,offset+2).map(readDetail));
+    for(const result of pair){
+      if(result.status!=="fulfilled")throw result.reason;
+      details.push(result.value);
+    }
   }
   await sendBatch(details,index);
   imported+=details.length;
@@ -526,10 +536,11 @@ export function buildJumboPocBookmarklet(inhuisCallbackUrl, dateRange, options =
   })()
   const checkedRange = jumboDateWindow(range.from_date, range.to_date)
   const automatic = options.automatic === true
+  const manualBridge = !automatic && options.manualBridge === true
   const nativeBridge = automatic && options.nativeBridge === true
   const requestId = String(options.requestId || '')
   const openerOrigin = String(options.inhuisOrigin || '')
-  if (automatic && (!/^[A-Za-z0-9-]{15,72}$/.test(requestId) ||
+  if ((automatic || manualBridge) && (!/^[A-Za-z0-9-]{15,72}$/.test(requestId) ||
       !/^https?:\/\/[^/]+$/.test(openerOrigin) ||
       !callbackUrl.startsWith(openerOrigin + '/'))) {
     throw new Error('Jumbo-automatisering mist een geldige Inhuis-handshake.')
@@ -537,7 +548,9 @@ export function buildJumboPocBookmarklet(inhuisCallbackUrl, dateRange, options =
 
   const retSource = automatic
     ? 'const ret=o=>{const opener=NATIVE?window.__inhuisNativeJumboOpener:window.opener;if(opener)opener.postMessage({type:"inhuis:jumbo-error",request_id:Q,version:V,source_origin:location.origin,error:String(o.error||"Jumbo-import afgebroken.")},O);};'
-    : 'const ret=o=>{show("Resultaat gereed; terug naar Inhuis…");if(encodeURIComponent(JSON.stringify(o)).length>48000)o={version:V,ok:false,source_origin:location.origin,error:"Te veel bongegevens voor veilige overdracht. Kies een kortere Jumbo-periode."};location.href=C+P+encodeURIComponent(JSON.stringify(o));};'
+    : manualBridge
+      ? 'const ret=o=>{show("Resultaat gereed; keer terug naar Inhuis.");if(window.opener)window.opener.postMessage({...o,type:"inhuis:jumbo-preview",request_id:Q},O);};'
+      : 'const ret=o=>{show("Resultaat gereed; terug naar Inhuis…");if(encodeURIComponent(JSON.stringify(o)).length>48000)o={version:V,ok:false,source_origin:location.origin,error:"Te veel bongegevens voor veilige overdracht. Kies een kortere Jumbo-periode."};location.href=C+P+encodeURIComponent(JSON.stringify(o));};'
 
   const bookmarkletSource = (
     '(async()=>{' +

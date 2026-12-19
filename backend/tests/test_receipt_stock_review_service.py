@@ -35,10 +35,11 @@ class Rows:
 
 
 class FakeConn:
-    def __init__(self, *, memory=None, existing=False, receipt_lines=None):
+    def __init__(self, *, memory=None, existing=False, receipt_lines=None, mixed=False):
         self.memory = memory
         self.existing = existing
         self.receipt_lines = receipt_lines or []
+        self.mixed = mixed
         self.queries = []
 
     def execute(self, statement, params):
@@ -53,8 +54,10 @@ class FakeConn:
             return Rows([{"id": "existing"}] if self.existing else [])
         if "FROM receipt_tables" in sql:
             return Rows([{"store_name": "Winkel"}])
+        if "pg_advisory_xact_lock" in sql:
+            return Rows()
         if "FROM receipt_table_lines" in sql:
-            return Rows(self.receipt_lines)
+            return Rows([{**row, "mixed_identity": self.mixed} for row in self.receipt_lines])
         raise AssertionError("unexpected SQL: " + sql)
 
 
@@ -169,6 +172,174 @@ def test_unconfirmed_same_name_is_not_silently_joined_to_existing_article():
     module.ensure_household_article.assert_not_called()
 
 
+def test_pr745_numbered_receipt_must_not_reuse_name_only_store_memory(monkeypatch):
+    # A store/name/brand choice is not proof of this *different* retailer SKU.
+    monkeypatch.setattr(
+        "app.services.receipt_stock_review_service._confirmed_catalog_product_for_receipt",
+        lambda *args, **kwargs: None,
+    )
+    conn = FakeConn(memory={
+        "article_id": "unrelated-sku", "preferred_location_id": None,
+        "times_confirmed": 5,
+    }, existing=True)
+    module = main()
+    for code_field in ("retailer_sku", "external_article_code"):
+        resolved = resolve_stock_household_article(
+            conn, main_module=module, household_id="house-1",
+            line={"article_name_raw": "MELK", code_field: "sku-2"},
+            store_provider_code="lidl", allow_historical_bootstrap=False,
+        )
+        assert resolved is None
+    assert not any("FROM store_import_memory" in sql for sql, _ in conn.queries)
+    module.ensure_household_article.assert_not_called()
+
+
+@pytest.mark.parametrize("historical", [True, False])
+def test_pr745_numberless_identity_reuses_only_exact_store_label(monkeypatch, historical):
+    monkeypatch.setattr("app.services.receipt_stock_review_service._confirmed_catalog_product_for_receipt",
+                        lambda *args, **kwargs: None)
+    conn = FakeConn(existing=True, memory={"article_id": "unrelated-sku"}, receipt_lines=[
+        {"matched_article_id": "numberless-1", "raw_label": "Verse   melk 0,99 B",
+         "barcode": None, "global_product_id": None},
+    ])
+    module = main()
+    assert resolve_stock_household_article(
+        conn, main_module=module, household_id="house-1",
+        line={"article_name_raw": "VERSE melk"}, store_provider_code="lidl",
+        allow_new_receipt_article=not historical, allow_historical_bootstrap=historical,
+    ) == "numberless-1"
+    sql, args = next((sql, args) for sql, args in conn.queries if "GROUP BY rtl.matched_article_id" in sql)
+    assert "COALESCE(TRIM(rtl.external_article_code), '') = ''" in sql
+    assert args["store"] == "lidl" and args["label_key"] == "verse melk"
+    assert "other_line.matched_article_id=rtl.matched_article_id" in sql
+    assert "other_receipt.household_id=:household_id" in sql
+    assert "AS mixed_identity" in sql
+    assert len(conn.queries) == 1
+    assert not any("FROM store_import_memory" in sql for sql, _ in conn.queries)
+    module.ensure_household_article.assert_not_called()
+
+
+def test_pr745_new_numberless_identity_does_not_reuse_same_name_or_numbered_memory(monkeypatch):
+    monkeypatch.setattr("app.services.receipt_stock_review_service._confirmed_catalog_product_for_receipt",
+                        lambda *args, **kwargs: None)
+    conn = FakeConn(existing=True, memory={"article_id": "numbered-or-other-shop"})
+    module = main()
+    cache = {}
+    for value in ("Melk", "  MELK   "):
+        assert resolve_stock_household_article(
+            conn, main_module=module, household_id="house-1",
+            line={"article_name_raw": value}, store_provider_code="ah",
+            allow_new_receipt_article=True, transaction_receipt_identities=cache,
+        ) == "article-new"
+    module.ensure_household_article.assert_called_once_with(
+        conn, "house-1", "Melk", force_distinct_identity=True)
+    assert not any("FROM store_import_memory" in sql for sql, _ in conn.queries)
+    # A different retailer never uses this transaction's AH identity.
+    assert resolve_stock_household_article(
+        conn, main_module=module, household_id="house-1",
+        line={"article_name_raw": "Melk"}, store_provider_code="jumbo",
+        allow_new_receipt_article=True, transaction_receipt_identities=cache,
+    ) == "article-new"
+    assert module.ensure_household_article.call_count == 2
+
+
+def test_pr745_numberless_mixed_legacy_source_requires_review(monkeypatch):
+    monkeypatch.setattr("app.services.receipt_stock_review_service._confirmed_catalog_product_for_receipt",
+                        lambda *args, **kwargs: None)
+    conn = FakeConn(existing=True, mixed=True, receipt_lines=[
+        {"matched_article_id": "mixed", "raw_label": "Melk", "barcode": None},
+    ])
+    module = main()
+    assert resolve_stock_household_article(
+        conn, main_module=module, household_id="house-1",
+        line={"article_name_raw": "Melk"}, store_provider_code="ah",
+        allow_historical_bootstrap=True,
+    ) is None
+    module.ensure_household_article.assert_not_called()
+
+
+def test_pr745_new_sku_creates_distinct_article_even_if_name_exists(monkeypatch):
+    monkeypatch.setattr(
+        "app.services.receipt_stock_review_service._confirmed_catalog_product_for_receipt",
+        lambda *args, **kwargs: None,
+    )
+    conn = FakeConn(existing=True)
+    module = main()
+    result = resolve_stock_household_article(
+        conn, main_module=module, household_id="house-1",
+        line={"article_name_raw": "MELK", "retailer_sku": "new-article-123"},
+        store_provider_code="lidl", allow_historical_bootstrap=True,
+    )
+    assert result == "article-new"
+    module.ensure_household_article.assert_called_once_with(
+        conn, "house-1", "MELK", force_distinct_identity=True,
+    )
+
+
+def test_pr745_conflicting_exact_sku_gtin_never_creates_name_duplicate(monkeypatch):
+    monkeypatch.setattr(
+        "app.services.receipt_stock_review_service._confirmed_catalog_product_for_receipt",
+        lambda *args, **kwargs: None,
+    )
+    conn = FakeConn(existing=True, receipt_lines=[
+        {"matched_article_id": "unrelated", "raw_label": "MELK",
+         "barcode": "8712345678906", "global_product_id": None},
+    ])
+    module = main()
+    assert resolve_stock_household_article(
+        conn, main_module=module, household_id="house-1",
+        line={"article_name_raw": "MELK", "external_article_code": "old-article-123",
+              "barcode": "8712345678913"},
+        store_provider_code="lidl", allow_historical_bootstrap=True,
+    ) is None
+    module.ensure_household_article.assert_not_called()
+
+
+@pytest.mark.parametrize("historical", [True, False])
+def test_pr745_numbered_private_variants_book_separately_and_reuse(monkeypatch, historical):
+    monkeypatch.setattr("app.services.receipt_stock_review_service._confirmed_catalog_product_for_receipt",
+                        lambda *args, **kwargs: None)
+    conn = FakeConn(receipt_lines=[
+        {"matched_article_id": "other", "raw_label": "CI kruiden mix",
+         "barcode": None, "global_product_id": None},
+    ])
+    module = main()
+    cache = {}
+    def resolve(label):
+        return resolve_stock_household_article(
+            conn, main_module=module, household_id="house-1",
+            line={"article_name_raw": label, "retailer_sku": "ci-variant-sku"},
+            store_provider_code="lidl", allow_new_receipt_article=not historical,
+            allow_historical_bootstrap=historical, transaction_receipt_identities=cache,
+        )
+    assert resolve("CI kruiden") == "article-new"
+    assert resolve("CI kruiden") == "article-new"
+    module.ensure_household_article.assert_called_once_with(
+        conn, "house-1", "CI kruiden", force_distinct_identity=True)
+    conn.receipt_lines.append(
+        {"matched_article_id": "article-new", "raw_label": "CI kruiden",
+         "barcode": None, "global_product_id": None})
+    assert resolve("CI kruiden") == "article-new"
+    assert resolve("CI kruiden mix") == "other"
+    assert module.ensure_household_article.call_count == 1
+
+
+@pytest.mark.parametrize("catalog_id,expected", [(None, "private"), ("catalog-1", None)])
+def test_pr745_bio_word_order_only_reuses_private_identity(catalog_id, expected):
+    conn = FakeConn(receipt_lines=[
+        {"matched_article_id": "private", "raw_label": "Bio basilicum",
+         "barcode": None, "global_product_id": catalog_id},
+    ])
+    assert find_proven_store_sku_household_article_id(
+        conn, household_id="house-1", store_provider_code="lidl",
+        retailer_sku="ci-bio", article_name="Basilicum bio",
+    ) == expected
+    assert find_proven_store_sku_household_article_id(
+        conn, household_id="house-1", store_provider_code="lidl",
+        retailer_sku="ci-bio", article_name="Basilicum",
+    ) is None
+
+
 def test_genuinely_new_kassa_article_gets_canonical_id():
     conn = FakeConn(existing=False)
     module = main()
@@ -205,7 +376,7 @@ def test_confirmed_global_product_reuses_canonical_global_resolver():
     module.ensure_household_article_for_global_product.assert_not_called()
 
 
-def test_catalog_link_cannot_overwrite_existing_same_name_household_article():
+def test_catalog_link_creates_distinct_article_without_overwriting_equal_name():
     conn = FakeConn(existing=True)
     module = main()
     module.find_household_article_for_global_product.return_value = None
@@ -213,8 +384,9 @@ def test_catalog_link_cannot_overwrite_existing_same_name_household_article():
         conn, main_module=module, household_id="house-1",
         line={"matched_global_product_id": "global-1", "article_name_raw": "Melk"},
         store_provider_code="retailer",
-    ) is None
-    module.ensure_household_article_for_global_product.assert_not_called()
+    ) == "article-catalog"
+    module.ensure_household_article_for_global_product.assert_called_once()
+    module.ensure_household_article.assert_not_called()
 
 
 def test_financial_lines_are_excluded_but_missing_stock_quantity_blocks_kassa():
@@ -468,3 +640,205 @@ def test_explicit_source_mass_description_is_not_unproven_fixed_party():
     assert source_mass_description(1, "1 kg") is None
     assert source_mass_description(1, "onbekend") is None
     assert original_weight_label(1, "1,224 kg") is None
+
+
+def test_historical_exact_catalog_proofs_are_reused_only_for_exact_source_tuple(monkeypatch):
+    from app.services import receipt_stock_review_service as service
+    calls = []
+    def lookup(conn, *, store, sku, name, barcode):
+        calls.append((store, sku, name, barcode))
+        return "product" if name == "MILK" and not barcode else None
+    monkeypatch.setattr(service, "_confirmed_catalog_product_for_receipt", lookup)
+    proofs = {}
+    def read(name="MILK", sku="123", barcode=None, store="ah", cache=proofs):
+        return service._transaction_catalog_product(
+            object(), store=store, sku=sku, name=name, barcode=barcode, proofs=cache)
+    for _ in range(3770):
+        assert read() == "product"
+    assert len(calls) == 1
+    assert read(name="OTHER") is None
+    assert read(name="OTHER") is None
+    assert read(barcode="12345678") is None
+    assert read(store="lidl") == "product"
+    assert read(sku="124") == "product"
+    assert len(calls) == 5
+    assert read(cache={}) == "product"
+    assert read(cache=None) == "product"
+    assert len(calls) == 7
+
+
+def test_historical_lock_reuse_never_reuses_identity_evidence(monkeypatch):
+    monkeypatch.setattr("app.services.receipt_stock_review_service._confirmed_catalog_product_for_receipt",
+                        lambda *args, **kwargs: None)
+    classify = Mock(return_value=False)
+    monkeypatch.setattr("app.services.household_consumable_review.apply_confirmed_catalog_consumable", classify)
+    conn = FakeConn(receipt_lines=[
+        {"matched_article_id": "milk", "raw_label": "Melk", "barcode": None, "global_product_id": None},
+    ])
+    conn.dialect = SimpleNamespace(name="postgresql")
+    module = main()
+    locks = set()
+
+    def resolve(owner="house-1", sku="sku-1", store="ah", held=locks, historical=True):
+        return resolve_stock_household_article(
+            conn, main_module=module, household_id=owner, store_provider_code=store,
+            line={"article_name_raw": "Melk", "retailer_sku": sku},
+            allow_historical_bootstrap=historical, allow_new_receipt_article=not historical,
+            transaction_identity_locks=held,
+        )
+
+    assert resolve() == "milk"
+    assert resolve() == "milk"
+    assert sum("pg_advisory_xact_lock" in sql for sql, _ in conn.queries) == 1
+    assert sum("GROUP BY rtl.matched_article_id" in sql for sql, _ in conn.queries) == 2
+    assert classify.call_count == 2
+    # Changed evidence still blocks reuse inside the same locked pass.
+    conn.receipt_lines.append({"matched_article_id": "conflict", "raw_label": "Melk"})
+    assert resolve() is None
+    module.ensure_household_article.assert_not_called()
+    conn.receipt_lines.pop()
+    assert resolve(owner="house-2") == "milk"
+    assert resolve(sku="sku-2") == "milk"
+    assert resolve(store="jumbo") == "milk"
+    assert resolve(held=set()) == "milk"
+    assert resolve(historical=False) == "milk"
+    assert sum("pg_advisory_xact_lock" in sql for sql, _ in conn.queries) == 6
+
+
+def test_catalog_cache_reuses_only_equivalent_central_tuple_keys(monkeypatch):
+    from app.services import receipt_stock_review_service as service
+
+    lookup = Mock(return_value="central-product")
+    monkeypatch.setattr(service, "_confirmed_catalog_product_for_receipt", lookup)
+    proofs = {}
+    conn = object()
+    def read(name, sku, *, store="ah", barcode=None):
+        return service._transaction_catalog_product(
+            conn, store=store, sku=sku, name=name, barcode=barcode, proofs=proofs)
+
+    assert read("Verse melk", "AB12") == "central-product"
+    assert read(" VERSE   MELK ", " ab 12 ") == "central-product"
+    assert lookup.call_count == 1
+    assert read("Verse melk 2", "AB12") == "central-product"
+    assert read("Verse melk", "AB13") == "central-product"
+    assert read("Verse melk", "AB12", store="jumbo") == "central-product"
+    assert read("Verse melk", "AB12", barcode="4006381333931") == "central-product"
+    assert lookup.call_count == 5
+    proofs.clear()
+    assert read("Verse melk", "AB12") == "central-product"
+    assert lookup.call_count == 6
+
+
+@pytest.mark.parametrize("retailer", ["ah", "jumbo", "lidl", "manual_upload"])
+def test_direct_receipt_uses_persisted_retailer_not_generic_batch(monkeypatch, retailer):
+    from app.services import receipt_direct_inventory_approval_patch as direct
+    from app.services.purchase_import_store_identity import read_receipt_batch_retailer
+
+    digital = retailer != "manual_upload"
+    class Conn:
+        def __init__(self):
+            self.queries = []
+        def execute(self, statement, params):
+            sql = " ".join(str(statement).split())
+            self.queries.append((sql, params))
+            if "SELECT rs.type AS source_type" in sql:
+                assert params == {"batch_id": "batch", "household_id": "house-1"}
+                assert "rs.household_id = rr.household_id" in sql
+                return Rows([{"source_type": "retailer_api" if digital else retailer,
+                              "source_path": retailer}])
+            if "SELECT pil.id" in sql:
+                return Rows([{
+                    "id": "line", "article_name_raw": "Product",
+                    "quantity_raw": 1, "unit_raw": "", "external_article_code": "123",
+                    "matched_household_article_id": "unproved-prefill",
+                    "receipt_line_id": "receipt-line-id", "receipt_sku": "123",
+                    "receipt_line_role": "product", "receipt_inventory_eligible": True,
+                    "receipt_barcode": None, "article_override_mode": "auto",
+                }])
+            return Rows()
+
+    conn = Conn()
+    assert read_receipt_batch_retailer(conn, household_id="house-1", batch_id="batch") == (retailer if digital else "")
+    resolver = Mock(return_value="canonical")
+    monkeypatch.setattr(direct, "resolve_stock_household_article", resolver)
+    m = SimpleNamespace(update_batch_status=Mock())
+    assert direct._prepare_receipt_batch_for_direct_inventory(
+        m, conn, batch_id="batch", household_id="house-1",
+        configuration=SimpleNamespace(location_tracking_level="none"),
+        store_provider_code="receipt",
+    ) == 1
+    args = resolver.call_args.kwargs
+    assert args["store_provider_code"] == (retailer if digital else "receipt")
+    assert args["allow_new_receipt_article"] is True
+    assert args["line"]["matched_household_article_id"] == (None if digital else "unproved-prefill")
+    assert any("UPDATE receipt_table_lines" in sql for sql, _ in conn.queries) == digital
+
+
+def test_direct_receipt_resume_never_resolves_or_rewrites_booked_event(monkeypatch):
+    from app.services import receipt_direct_inventory_approval_patch as direct
+    class Conn:
+        def execute(self, statement, params):
+            sql = str(statement)
+            if "SELECT rs.type" in sql:
+                return Rows([{"source_type": "retailer_api", "source_path": "ah"}])
+            if "SELECT pil.id" in sql:
+                return Rows([{"id": "line", "processing_status": "processed", "processed_event_id": "event", "booked_event_id": "event"}])
+            raise AssertionError("Previously booked line was changed")
+    resolver = Mock(side_effect=AssertionError("Already booked line was resolved again"))
+    monkeypatch.setattr(direct, "resolve_stock_household_article", resolver)
+    assert direct._prepare_receipt_batch_for_direct_inventory(
+        SimpleNamespace(update_batch_status=Mock()), Conn(), batch_id="batch",
+        household_id="house-1", configuration=SimpleNamespace(location_tracking_level="none"),
+        store_provider_code="receipt",
+    ) == 1
+    resolver.assert_not_called()
+
+
+def test_direct_receipt_resume_refuses_unproven_existing_event(monkeypatch):
+    from app.services import receipt_direct_inventory_approval_patch as direct
+    class Conn:
+        def execute(self, statement, params):
+            sql = str(statement)
+            if "SELECT rs.type" in sql:
+                return Rows([{"source_type": "retailer_api", "source_path": "ah"}])
+            if "SELECT pil.id" in sql:
+                return Rows([{"id": "line", "article_name_raw": "Product",
+                              "processing_status": "processed",
+                              "processed_event_id": "missing", "booked_event_id": None}])
+            raise AssertionError("An inconsistent event must not be changed")
+    resolver = Mock(side_effect=AssertionError("Must not rebook an inconsistent event"))
+    monkeypatch.setattr(direct, "resolve_stock_household_article", resolver)
+    with pytest.raises(HTTPException) as exc:
+        direct._prepare_receipt_batch_for_direct_inventory(
+            SimpleNamespace(update_batch_status=Mock()), Conn(), batch_id="batch",
+            household_id="house-1", configuration=SimpleNamespace(location_tracking_level="none"),
+            store_provider_code="receipt",
+        )
+    assert exc.value.status_code == 409
+    resolver.assert_not_called()
+
+
+def test_numbered_mixed_legacy_source_is_not_private_identity_proof():
+    conn = FakeConn(mixed=True, receipt_lines=[
+        {"matched_article_id": "shared", "raw_label": "Product",
+         "barcode": None, "global_product_id": None},
+    ])
+    assert find_proven_store_sku_household_article_id(
+        conn, household_id="house-1", store_provider_code="ah",
+        retailer_sku="code-a", article_name="Product",
+    ) is None
+    assert "other_line.external_article_code" in conn.queries[0][0]
+
+
+def test_mixed_identity_repair_is_read_only():
+    from app.services.receipt_stock_review_service import read_mixed_receipt_article_repair_candidates
+    class Conn:
+        def execute(self, statement, params):
+            if str(statement).lstrip().startswith("WITH source_identities"):
+                assert params == {"household_id": "house-1"}
+                return Rows([{"article_id": "shared", "distinct_store_sku_count": 2,
+                              "event_count": 3, "other_event_count": 1}])
+            assert params == {"household_id": "house-1", "article_id": "shared"}
+            return Rows()
+    result = read_mixed_receipt_article_repair_candidates(Conn(), household_id="house-1")
+    assert result[0]["repair_status"] == "allocation_review_required"

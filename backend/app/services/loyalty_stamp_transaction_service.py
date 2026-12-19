@@ -121,6 +121,11 @@ def _spaarzegels_transaction_rows(conn, receipt_table_id: str) -> list[dict[str,
         row_data = dict(row)
         line_total_text = _amount_text(row_data.get("line_total"))
         unit_price_text = _amount_text(row_data.get("unit_price"))
+        # An explicitly classified free campaign/unknown line must not
+        # become a monetary stamp transaction via the legacy text fallback.
+        # Keep that fallback for historical schemas without a persisted role.
+        if row_data.get("line_role") in {"metadata", "unknown", "financial"}:
+            continue
         if row_data.get("line_role") != "loyalty" and not is_spaarzegels_flow_excluded({
             "receipt_line_text": row_data.get("raw_label") or row_data.get("normalized_label"),
             "raw_label": row_data.get("raw_label"),

@@ -26,7 +26,7 @@ function bootstrap(route, rows, manualRows, onSave) {
   if (path === '/api/session') return route.fulfill({ json: {
     user_id: 'test-ed2-keeper', active_household_id: '0', context_type: 'system',
     role: 'owner', is_platform_superuser: true,
-    permissions: { 'platform.system_household.access': true },
+    permissions: { 'platform.system_household.access': true, 'platform.external_products.link_existing': true },
   } })
   if (path === '/api/maintenance/status') return route.fulfill({ json: { state: 'normal' } })
   if (path === '/api/onboarding') return route.fulfill({ json: { onboarding_status: 'completed' } })
@@ -94,6 +94,49 @@ test('ED2 toont alleen drie statustellers bij actieve tabel- en statusfilters', 
   await expect(counters.locator('button')).toHaveCount(3)
   await expect(page.getByRole('textbox', { name: 'Filter op Artikel' })).toHaveValue('Scharrelei')
   await expect(page.getByTestId('external-databases-2-table')).toContainText('Scharrelei M/L')
+})
+
+test('ED2 bewaart een vroeg globaal filter totdat ook artikelen buiten de preview beschikbaar zijn', async ({ page }) => {
+  const rows = Array.from({ length: 11 }, (_, i) => ({
+    id: 'receipt-table-line:preview-' + (i + 1),
+    receipt_line_text: i === 10 ? 'Zeldzaam artikel' : 'Artikel ' + String(i + 1).padStart(2, '0'),
+    retailer_code: 'jumbo', receipt_article_number: String(100 + i),
+    article_code: '', link_status: 'unlinked',
+  }))
+  let releaseOverview
+  const overviewGate = new Promise((resolve) => { releaseOverview = resolve })
+  const writes = []
+  await page.route('**/api/**', async (route) => {
+    const path = new URL(route.request().url()).pathname
+    if (route.request().method() !== 'GET' && path !== '/api/session/heartbeat') writes.push(path)
+    if (path === '/api/external-databases/articles-preview') return route.fulfill({ json: {
+      items: rows.slice(0, 10), total: rows.length, first_page_ready: true, all_articles_ready: false,
+    } })
+    if (path === '/api/external-databases/articles-overview') await overviewGate
+    return bootstrap(route, rows, [], (request) => request.fulfill({ json: {} }))
+  })
+  try {
+    await page.goto('/externe-databases-2')
+    await page.getByTestId('classification-work-monitor').getByRole('button', { name: 'Identificeren' }).click()
+    const table = page.getByTestId('external-databases-2-table')
+    await expect(table).toContainText('Artikel 01')
+    await expect(table).not.toContainText('Zeldzaam artikel')
+    await expect(page.getByRole('button', { name: 'Niet gekoppeld: ...', exact: true })).toBeVisible()
+    await page.getByRole('textbox', { name: 'Filter op Artikel' }).fill('Zeldzaam')
+    const notice = page.getByTestId('ed2-global-filter-wait')
+    await expect(notice).toBeVisible()
+    await expect(notice).toContainText('De hele tabel wordt geladen')
+    await notice.getByRole('button', { name: 'OK' }).click()
+    await expect(table).not.toContainText('Zeldzaam artikel')
+    releaseOverview()
+    await expect(page.getByRole('button', { name: 'Niet gekoppeld: 11', exact: true })).toBeVisible()
+    await expect(page.getByRole('textbox', { name: 'Filter op Artikel' })).toHaveValue('Zeldzaam')
+    await expect(table.locator('tbody tr')).toHaveCount(1)
+    await expect(table).toContainText('Zeldzaam artikel')
+    expect(writes).toEqual([])
+  } finally {
+    releaseOverview()
+  }
 })
 
 test('ED2 houdt een camerafout zichtbaar en biedt fotoherkenning alleen als reserveoptie', async ({ page }) => {
@@ -228,6 +271,8 @@ test('Catalogusidentificatie blijft bij OFF-storing mogelijk en behoudt het best
   await page.goto('/externe-databases-2')
   await page.getByTestId('classification-work-monitor').getByRole('button', { name: 'Identificeren' }).click()
   const table = page.getByTestId('external-databases-2-table')
+  // Global filtering must wait for the full overview in these interaction tests.
+  await expect(page.getByRole('button', { name: 'Niet gekoppeld: 1', exact: true })).toBeVisible()
   await page.getByRole('textbox', { name: 'Filter op Artikel' }).fill('SIMON')
   await table.locator('tbody tr', { hasText: 'SIMON LEVELT' }).dblclick()
   await page.getByTestId('ed2-manual-barcode-input').fill('8711138357776')
@@ -255,6 +300,8 @@ test('ED2 keert van handmatig OFF zoeken terug naar dezelfde gefilterde pagina',
   await page.goto('/externe-databases-2')
   await page.getByTestId('classification-work-monitor').getByRole('button', { name: 'Identificeren' }).click()
   const table = page.getByTestId('external-databases-2-table')
+  // Global filtering must wait for the full overview in these interaction tests.
+  await expect(page.getByRole('button', { name: 'Niet gekoppeld: 12', exact: true })).toBeVisible()
   await page.getByRole('textbox', { name: 'Filter op Artikel' }).fill('Melk')
   await page.getByRole('navigation', { name: 'Paginering' }).getByRole('button', { name: '+' }).click()
   await expect(page.getByLabel('Pagina 2 van 2')).toBeVisible()
@@ -773,6 +820,8 @@ test('AH HV MELK: geblokkeerde varianten hebben per bonartikel een blijvende uit
   await page.getByTestId('classification-work-monitor')
     .getByRole('button', { name: 'Identificeren', exact: true }).click()
   const table = page.getByTestId('external-databases-2-table')
+  // Global filtering must wait for the full overview in these interaction tests.
+  await expect(page.getByRole('button', { name: 'Niet gekoppeld: 4', exact: true })).toBeVisible()
   await page.getByRole('textbox', { name: 'Filter op Artikel', exact: true }).fill('HV MELK')
   await expect(table.locator('.rz-ed2-match-review-reason')).toHaveCount(2)
   await expect(table).toContainText('geen willekeurige barcode')
@@ -798,8 +847,15 @@ test('Superuser matcht een ongeïdentificeerd melkartikel via twee identieke tab
       link_status: 'linked' },
   ]
   const posts = []
+  let starts = 0
+  let finishes = 0
   await page.route('**/api/**', async (route) => {
     const url = new URL(route.request().url())
+    if (url.pathname === '/api/catalog/ed2/bonnamen-matchen/progress/start') starts += 1
+    if (url.pathname === '/api/catalog/ed2/manual-receipt-match/finish') {
+      finishes += 1
+      return route.fulfill({ json: { ok: true } })
+    }
     if (url.pathname === '/api/catalog/ed2/manual-receipt-match/confirm') {
       posts.push(route.request().postDataJSON())
       rows[0].identity_status = 'catalog_linked'
@@ -833,8 +889,13 @@ test('Superuser matcht een ongeïdentificeerd melkartikel via twee identieke tab
   await overlay.getByRole('button', { name: 'Match bevestigen' }).click()
   await expect.poll(() => posts.length).toBe(1)
   expect(posts[0]).toEqual({ source_receipt_item_id: 'receipt-table-line:unknown',
-    target_receipt_item_id: 'receipt-table-line:proven' })
+    target_receipt_item_id: 'receipt-table-line:proven', defer_recognition: true })
   await expect(left).not.toContainText('11943')
+  expect(starts).toBe(1)
+  expect(finishes).toBe(0)
+  await nav.getByRole('button', { name: 'Identificeren' }).click()
+  await expect.poll(() => finishes).toBe(1)
+  expect(starts).toBe(1)
 })
 
 

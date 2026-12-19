@@ -10,7 +10,9 @@ import unittest
 from unittest.mock import patch as mock_patch
 
 from app.services.store_onboarding_progress_service import (
-    confirm_personal_ah_sync, read_store_onboarding, record_store_result, seed_store_onboarding,
+    confirm_personal_ah_sync, personal_ah_sync_proof, personal_ah_sync_confirmed,
+    read_store_onboarding, record_store_result, seed_store_onboarding,
+    HistoricalStockProcessing,
     update_store_selection,
 )
 
@@ -40,7 +42,7 @@ class HouseholdBoundConnection:
         self.runs = {}
         self.personal_runs = {}
         self.personal_credentials = set()
-        self.personal_ah_proofs = set()
+        self.personal_ah_proofs = {}
 
     def execute(self, statement, params):
         sql = " ".join(str(statement).split()).upper()
@@ -57,7 +59,7 @@ class HouseholdBoundConnection:
         if sql.startswith("INSERT INTO HOUSEHOLD_SETTINGS") and "FROM PERSONAL_RETAILER_ACCOUNT_CREDENTIALS" in sql:
             assert "HOUSEHOLD_ID = :HOUSEHOLD_ID" in sql and "USER_ID = :USER_ID" in sql
             if (owner, params["user_id"]) in self.personal_credentials:
-                self.personal_ah_proofs.add((owner, params["setting_key"]))
+                self.personal_ah_proofs[(owner, params["setting_key"])] = params["setting_value"]
             return _Result(rowcount=1)
         if sql.startswith("INSERT INTO HOUSEHOLD_SETTINGS"):
             assert "ON CONFLICT (HOUSEHOLD_ID, SETTING_KEY) DO NOTHING" in sql
@@ -73,6 +75,10 @@ class HouseholdBoundConnection:
                 return _Result(rowcount=0)
             self.settings[key] = params["setting_value"]
             return _Result(rowcount=1)
+        if "FROM HOUSEHOLD_RECEIPT_HISTORY_CUTOVERS" in sql:
+            # Legacy/no-cutover unit fixture. The real PostgreSQL proof below
+            # exercises the historical writer on a fresh cutover.
+            return _Result(None)
         if "FROM PERSONAL_RETAILER_HISTORY_RUNS" in sql:
             assert "HOUSEHOLD_ID=:HOUSEHOLD_ID" in sql
             assert "USER_ID=:USER_ID" in sql
@@ -84,8 +90,8 @@ class HouseholdBoundConnection:
         if "FROM PERSONAL_RETAILER_ACCOUNT_CREDENTIALS C" in sql:
             assert "C.HOUSEHOLD_ID = :HOUSEHOLD_ID" in sql and "C.USER_ID = :USER_ID" in sql
             assert "S.UPDATED_AT >= C.CREATED_AT" in sql
-            return _Result(1 if (owner, params["user_id"]) in self.personal_credentials
-                           and (owner, params["setting_key"]) in self.personal_ah_proofs else None)
+            return _Result(self.personal_ah_proofs.get((owner, params["setting_key"]))
+                           if (owner, params["user_id"]) in self.personal_credentials else None)
         if "FROM RETAILER_ACCOUNT_CREDENTIALS" in sql:
             assert "WHERE HOUSEHOLD_ID = :HOUSEHOLD_ID AND PROVIDER = 'AH'" in sql
             return _Result(1 if (owner, "ah") in self.credentials else None)
@@ -193,6 +199,40 @@ class StoreOnboardingProgressTests(unittest.TestCase):
         state = record_store_result(self.conn, "first", provider="ah", result="success", user_id="invitee")
         self.assertFalse(state["pending"])
         self.assertTrue(read_store_onboarding(self.conn, "first", user_id="other")["pending"])
+
+    def test_partial_ah_requires_own_proof_and_completed_received_stock(self):
+        for user in ("invitee", "other"):
+            seed_store_onboarding(self.conn, "first", user_id=user)
+            update_store_selection(self.conn, "first", ["ah"], user_id=user)
+            self.conn.personal_credentials.add(("first", user))
+        confirm_personal_ah_sync(self.conn, "first", "other", partial_counts=(431, 8))
+        with self.assertRaisesRegex(ValueError, "niet door Inhuis bevestigd"):
+            record_store_result(self.conn, "first", provider="ah", result="partial", user_id="invitee")
+        confirm_personal_ah_sync(self.conn, "first", "invitee", partial_counts=(431, 8))
+        self.assertFalse(personal_ah_sync_confirmed(self.conn, "first", "invitee"))
+        self.assertEqual(personal_ah_sync_proof(self.conn, "first", "invitee"),
+                         {"status": "partial", "found": 431, "failed": 8})
+        with self.assertRaisesRegex(ValueError, "niet door Inhuis bevestigd"):
+            record_store_result(self.conn, "first", provider="ah", result="success", user_id="invitee")
+        with mock_patch("app.services.historical_household_stock_writer.read_historical_stock_completion",
+                        return_value={"complete": False, "physical_lines": 4093,
+                                      "linked_lines": 974, "incomplete_baselines": 1}), \
+             mock_patch("app.services.historical_household_stock_writer.read_historical_stock_processing",
+                        return_value="processing"):
+            with self.assertRaises(HistoricalStockProcessing) as pending:
+                record_store_result(self.conn, "first", provider="ah", result="partial", user_id="invitee")
+            self.assertEqual(pending.exception.progress,
+                             {"physical_lines": 4093, "linked_lines": 974, "incomplete_baselines": 1})
+        self.assertTrue(read_store_onboarding(self.conn, "first", user_id="invitee")["pending"])
+        with mock_patch("app.services.historical_household_stock_writer.read_historical_stock_completion",
+                        return_value={"complete": True}):
+            state = record_store_result(self.conn, "first", provider="ah", result="partial", user_id="invitee")
+        self.assertEqual(state["results"], {"ah": "partial"})
+        self.assertFalse(state["pending"])
+        confirm_personal_ah_sync(self.conn, "first", "invitee")
+        self.assertTrue(personal_ah_sync_confirmed(self.conn, "first", "invitee"))
+        self.assertTrue(read_store_onboarding(self.conn, "first", user_id="other")["pending"])
+        self.assertEqual(read_store_onboarding(self.conn, "first", user_id="invitee")["results"], {"ah": "partial"})
 
     def test_browser_success_requires_completed_current_run_and_own_queued_receipt(self):
         update_store_selection(self.conn, "first", ["jumbo", "lidl"])
@@ -309,6 +349,42 @@ class StoreOnboardingProgressTests(unittest.TestCase):
         self.assertFalse(saved["pending"])
         self.assertEqual(read_store_onboarding(self.conn, "first")["results"], {})
 
+    def test_final_personal_success_waits_for_historical_article_and_stock_proof(self):
+        seed_store_onboarding(self.conn, "first", user_id="invitee")
+        update_store_selection(self.conn, "first", ["ah"], user_id="invitee")
+        self.conn.personal_credentials.add(("first", "invitee"))
+        confirm_personal_ah_sync(self.conn, "first", "invitee")
+        with mock_patch("app.services.historical_household_stock_writer.read_historical_stock_completion",
+                        return_value={"complete": False, "unresolved_identity_lines": 2,
+                                      "incomplete_baselines": 1}) as checked:
+            with mock_patch("app.services.historical_household_stock_writer.read_historical_stock_processing",
+                            return_value="processing"):
+                with self.assertRaises(HistoricalStockProcessing) as pending:
+                    record_store_result(self.conn, "first", provider="ah", result="success",
+                                        user_id="invitee")
+                self.assertEqual(pending.exception.status, "processing")
+            with mock_patch("app.services.historical_household_stock_writer.read_historical_stock_processing",
+                            return_value="maintenance_paused"):
+                with self.assertRaises(HistoricalStockProcessing) as paused:
+                    record_store_result(self.conn, "first", provider="ah", result="success",
+                                        user_id="invitee")
+                self.assertEqual(paused.exception.status, "maintenance_paused")
+            with mock_patch("app.services.historical_household_stock_writer.read_historical_stock_processing",
+                            return_value="review_required"):
+                with self.assertRaisesRegex(ValueError, "2 artikelregels zonder geldige huishoudartikelkoppeling"):
+                    record_store_result(self.conn, "first", provider="ah", result="success",
+                                        user_id="invitee")
+            self.assertEqual(checked.call_count, 3)
+        state = read_store_onboarding(self.conn, "first", user_id="invitee")
+        self.assertTrue(state["pending"])
+        self.assertEqual(state["results"], {})
+        with mock_patch("app.services.historical_household_stock_writer.read_historical_stock_completion",
+                        return_value={"complete": True}):
+            state = record_store_result(self.conn, "first", provider="ah", result="success",
+                                        user_id="invitee")
+        self.assertFalse(state["pending"])
+        self.assertEqual(state["results"], {"ah": "success"})
+
     def test_no_result_for_unselected_store(self):
         with self.assertRaisesRegex(ValueError, "Kies deze winkel"):
             record_store_result(self.conn, "first", provider="ah", result="failed")
@@ -323,3 +399,24 @@ class StoreOnboardingProgressTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_live_stock_activity_defers_but_never_confirms_canonical_stock(monkeypatch):
+    from app.services import store_onboarding_progress_service as onboarding
+    from app.services import historical_household_stock_writer as stock
+    from app.services.import_activity_service import observe_import_activity
+    from unittest.mock import patch
+    state = {"pending": False, "results": {"ah": "partial"}}
+    with observe_import_activity(("stock", "home")) as report:
+        report("receipt_lines", 50, 100)
+        with patch.object(stock, "read_historical_stock_completion") as proof:
+            try:
+                onboarding._require_final_historical_stock(object(), "home", state)
+            except onboarding.HistoricalStockProcessing as pending:
+                assert pending.progress["activity"]["checked"] == 50
+            else:
+                raise AssertionError("Live activity is not a stock completion proof")
+            proof.assert_not_called()
+    with patch.object(stock, "read_historical_stock_completion", return_value={"complete": True}) as proof:
+        onboarding._require_final_historical_stock(object(), "home", state)
+        proof.assert_called_once()

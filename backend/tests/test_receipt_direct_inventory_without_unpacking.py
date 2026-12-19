@@ -15,6 +15,9 @@ class _Rows:
     def all(self):
         return self._rows
 
+    def first(self):
+        return self._rows[0] if self._rows else None
+
 
 class _FakeConnection:
     def __init__(self):
@@ -24,9 +27,13 @@ class _FakeConnection:
         sql = " ".join(str(statement).split())
         payload = dict(params)
         self.calls.append((sql, payload))
+        if sql.startswith("SELECT rs.type AS source_type, rs.source_path AS source_path"):
+            assert payload == {"household_id": "house-1", "batch_id": "batch-1"}
+            return _Rows([{"source_type": "upload", "source_path": ""}])
         if sql.startswith(
-            "SELECT id, article_name_raw, matched_household_article_id,"
+            "SELECT pil.id, pil.article_name_raw, pil.matched_household_article_id,"
         ):
+            assert payload == {"household_id": "house-1", "batch_id": "batch-1"}
             return _Rows(
                 [
                     {
@@ -40,6 +47,12 @@ class _FakeConnection:
                         "unit_raw": "stuk",
                         "processing_status": "pending",
                         "processed_event_id": None,
+                        "article_override_mode": "manual",
+                        "booked_event_id": None,
+                        "receipt_line_id": "receipt-line-1",
+                        "receipt_article_id": "article-1",
+                        "receipt_line_role": "product",
+                        "receipt_inventory_eligible": True,
                     }
                 ]
             )

@@ -4,6 +4,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
+from app.integrations.retailer_receipts.contracts import JUMBO_SIGNED_MODEL_VERSION
 from app.receipt_ingestion.parser_diagnostics import summarize_lines_parser_diagnostics
 from app.receipt_ingestion.service_parts.receipt_result_helpers import ReceiptParseResult
 
@@ -90,6 +91,18 @@ def canonical_to_receipt_parse_result(value: CanonicalReceiptV1) -> ReceiptParse
     if value.provider is not None and value.provider.code == "retailer-ah":
         parser_diagnostics = dict(parser_diagnostics or summarize_lines_parser_diagnostics(lines))
         parser_diagnostics["ah_financial_source"] = True
+        from app.receipt_ingestion.receipt_line_semantics import AH_TOTAL_COMPONENT_LINE_TYPES
+        charges = sum((line.line_total or Decimal(0) for line in receipt.lines
+                       if line.line_type in AH_TOTAL_COMPONENT_LINE_TYPES), Decimal(0))
+        item_discounts = [line.discount_amount for line in receipt.lines
+                          if line.discount_amount not in (None, Decimal(0))]
+        # The canonical source owns the signed remainder. Recognize it only
+        # when this representation actually closes, not on sign alone.
+        parser_diagnostics["ah_item_discounts_allocated"] = bool(
+            item_discounts and all(d < 0 for d in item_discounts)
+            and charges + sum(item_discounts, Decimal(0))
+                - abs(receipt.totals.discount_total or Decimal(0)) == receipt.totals.grand_total
+            and not any(line.line_type == "discount" for line in receipt.lines))
         parser_diagnostics["ah_pdf_fallback_review"] = any(
             isinstance(item, dict) and item.get("code") == "AH_PDF_FALLBACK_REVIEW_REQUIRED"
             for item in receipt.warnings
@@ -100,12 +113,25 @@ def canonical_to_receipt_parse_result(value: CanonicalReceiptV1) -> ReceiptParse
         allowed = {"AH_PRODUCT_FIELDS_MISSING", "MISSING_LINE_TOTAL", "UNRESOLVED_WEIGHT_DETAIL",
                    "AH_RETURN_PAYMENT_REVIEW_REQUIRED", "AH_TOTAL_SOURCE_CONFLICT",
                    "AH_TOTAL_RECONCILIATION_REQUIRED",
-                   "AH_PDF_FALLBACK_REVIEW_REQUIRED"}
+                   "AH_PDF_FALLBACK_REVIEW_REQUIRED", "AH_ZERO_CODE_PRODUCT_UNVERIFIED"}
         parser_diagnostics["ah_review_reasons"] = sorted({
             item.get("code") if isinstance(item.get("code"), str) and item["code"] in allowed
             else "OTHER_REVIEW"
             for item in receipt.warnings if isinstance(item, dict)
         })
+    if value.provider is not None and value.provider.code == "retailer-lidl":
+        parser_diagnostics = dict(parser_diagnostics or summarize_lines_parser_diagnostics(lines))
+        parser_diagnostics["lidl_net_amounts_source"] = True
+        parser_diagnostics["lidl_financial_review"] = bool(value.quality is None or value.quality.requires_review)
+    if value.provider is not None and value.provider.code == "retailer-jumbo":
+        unresolved = sum(line.line_type == "unknown" for line in receipt.lines)
+        if value.provider.model_version == JUMBO_SIGNED_MODEL_VERSION or unresolved:
+            parser_diagnostics = dict(parser_diagnostics or summarize_lines_parser_diagnostics(lines))
+            if value.provider.model_version == JUMBO_SIGNED_MODEL_VERSION:
+                parser_diagnostics["jumbo_signed_amounts_source"] = True
+                parser_diagnostics["jumbo_financial_review"] = bool(value.quality is None or value.quality.requires_review)
+            if unresolved:
+                parser_diagnostics["jumbo_unresolved_negative_lines"] = unresolved
     canonical_parse_status = "review_needed"
     if value.quality is not None and value.quality.requires_review is False:
         canonical_parse_status = "approved"

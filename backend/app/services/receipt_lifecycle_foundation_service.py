@@ -46,6 +46,150 @@ NON_ACTIVE_WORKFLOW_STATES = {
 APPROVAL_GUARD_TRIGGER = "trg_receipt_tables_preserve_explicit_approval"
 
 
+# Separate disposition: never set approved_at, parse_status or workflow_state.
+# The receipt and raw source plus every stored line are bound to one conservative
+# version. A metadata change may invalidate it; no changed source inherits proof.
+_FINANCIAL_VERSION_EXPRESSION = """encode(sha256(convert_to(CAST(jsonb_build_array(
+        to_jsonb(rt), to_jsonb(rr),
+        COALESCE((SELECT jsonb_agg(to_jsonb(rl) ORDER BY rl.id)
+                  FROM receipt_table_lines rl WHERE rl.receipt_table_id=rt.id),
+                 '[]'::jsonb)
+    ) AS text), 'UTF8')), 'hex')"""
+
+_FINANCIAL_VERSION_SQL = f"""
+    SELECT {_FINANCIAL_VERSION_EXPRESSION}
+    FROM receipt_tables rt
+    JOIN raw_receipts rr ON rr.id=rt.raw_receipt_id AND rr.household_id=rt.household_id
+    WHERE rt.id=:rid AND rt.household_id=:owner
+      AND rt.deleted_at IS NULL AND rr.deleted_at IS NULL
+      AND rr.duplicate_of_raw_receipt_id IS NULL
+      AND rt.workflow_state='active' AND rt.approved_at IS NULL
+      AND rt.parse_status='review_needed'
+"""
+
+
+def financial_receipt_roots():
+    import os
+    from pathlib import Path
+    return (Path("/app/data"), Path(os.getenv("RETAILER_RECEIPT_STORAGE_ROOT", "/app/data/retailer-receipts/raw")))
+
+
+def read_financial_receipt_dispositions(conn, *, household_id: str, receipt_id: str | None = None,
+                                        roots=None) -> dict:
+    """Only still-current, source-version-bound and reverified dispositions.
+
+    One scoped candidate read; PDF/financial dependency reproof is restricted
+    to previously handled matching records, not all receipts. A changed or
+    missing proof reopens the receipt for ordinary review, never silent reuse.
+    """
+    from app.maintenance.clean_household_import_quality import read_verified_ah_financial_action
+
+    owner = str(household_id or "").strip()
+    if not owner or owner == "0":
+        return {}
+    if conn.dialect.name != "postgresql":
+        return {}  # Only legacy non-production fixtures lack this lifecycle.
+    params = {"owner": owner}
+    scope = ""
+    if receipt_id is not None:
+        scope = " AND rt.id=:rid"
+        params["rid"] = str(receipt_id)
+    rows = conn.execute(text(f"""
+        SELECT rt.id AS receipt_id, fd.handled_at
+        FROM receipt_financial_dispositions fd
+        JOIN receipt_tables rt ON rt.id=fd.receipt_table_id AND rt.household_id=fd.household_id
+        JOIN raw_receipts rr ON rr.id=rt.raw_receipt_id AND rr.household_id=rt.household_id
+        JOIN household_receipt_history_cutovers hrc ON hrc.household_id=rt.household_id
+        WHERE fd.household_id=:owner
+          AND rt.deleted_at IS NULL AND rr.deleted_at IS NULL
+          AND rr.duplicate_of_raw_receipt_id IS NULL
+          AND rt.workflow_state='active' AND rt.approved_at IS NULL
+          AND rt.parse_status='review_needed'
+          AND rt.purchase_at IS NOT NULL
+          AND lower(trim(COALESCE(rt.purchase_at_source,''))) <> 'import_default'
+          AND CAST(rt.purchase_at AS DATE) >= hrc.first_current_purchase_date
+          AND fd.source_version={_FINANCIAL_VERSION_EXPRESSION}
+          {scope}
+        ORDER BY rt.id
+    """), params).mappings().all()
+    result = {}
+    for row in rows:
+        rid = str(row["receipt_id"])
+        if read_verified_ah_financial_action(
+            conn, household_id=owner, receipt_id=rid,
+            roots=roots if roots is not None else financial_receipt_roots(),
+        ) is not None:
+            result[rid] = {"financially_handled": True, "financially_handled_at": row["handled_at"]}
+    return result
+
+
+def partition_financial_receipt_rows(conn, rows, *, household_id: str, handled_only: bool = False):
+    dispositions = read_financial_receipt_dispositions(conn, household_id=household_id)
+    result = []
+    for row in rows:
+        handled = dispositions.get(str(row["receipt_table_id"]))
+        if handled_only and handled is not None:
+            result.append({**dict(row), **handled})
+        elif not handled_only and handled is None:
+            result.append(row)
+    return result
+
+
+def record_financial_receipt_disposition(conn, *, household_id: str,
+                                         receipt_id: str, actor_id: str, roots) -> dict:
+    """Internal transaction-scoped writer; caller must authorize Kassa access.
+
+    Not an approval or financial ledger writer. The HTTP/UI integration must
+    derive owner and actor from the same authorized session, never request data.
+    """
+    from fastapi import HTTPException
+    from app.maintenance.clean_household_import_quality import read_verified_ah_financial_action
+    from app.services.receipt_historical_import_policy import classify_receipt_for_household
+
+    owner, rid, actor = (str(value or "").strip() for value in (household_id, receipt_id, actor_id))
+    if not owner or owner == "0" or not rid or not actor:
+        raise HTTPException(status_code=403, detail="Bevoegde gebruiker en huishouden vereist.")
+    if conn.dialect.name != "postgresql" or not conn.in_transaction():
+        raise RuntimeError("Financiële afhandeling vereist een PostgreSQL-transactie.")
+    params = {"owner": owner, "rid": rid}
+    locked = conn.execute(text("""
+        SELECT rt.id FROM receipt_tables rt
+        JOIN raw_receipts rr ON rr.id=rt.raw_receipt_id AND rr.household_id=rt.household_id
+        WHERE rt.id=:rid AND rt.household_id=:owner
+          AND rt.deleted_at IS NULL AND rr.deleted_at IS NULL
+          AND rr.duplicate_of_raw_receipt_id IS NULL
+          AND rt.workflow_state='active' AND rt.approved_at IS NULL
+          AND rt.parse_status='review_needed'
+        FOR UPDATE OF rt, rr
+    """), params).scalar_one_or_none()
+    if locked is None:
+        raise HTTPException(status_code=409, detail="Bon niet beschikbaar voor financiële afhandeling.")
+    # Lock existing lines as well; the parent receipt lock conflicts with FK
+    # key-share locks needed for insertion of additional receipt lines.
+    conn.execute(text("""
+        SELECT rl.id FROM receipt_table_lines rl
+        WHERE rl.receipt_table_id=:rid ORDER BY rl.id FOR UPDATE
+    """), params).all()
+    if classify_receipt_for_household(conn, household_id=owner, receipt_table_id=rid) != "current":
+        raise HTTPException(status_code=409, detail="Alleen een bewezen actuele bon kan worden afgehandeld.")
+    version = conn.execute(text(_FINANCIAL_VERSION_SQL), params).scalar_one_or_none()
+    if not version or read_verified_ah_financial_action(
+        conn, household_id=owner, receipt_id=rid, roots=roots,
+    ) is None:
+        raise HTTPException(status_code=409, detail="Financieel bronbewijs ontbreekt of is gewijzigd.")
+    # Recheck source version after proof collection. Do not reuse stale proof.
+    if conn.execute(text(_FINANCIAL_VERSION_SQL), params).scalar_one_or_none() != version:
+        raise HTTPException(status_code=409, detail="Bon gewijzigd tijdens financiële controle.")
+    inserted = conn.execute(text("""
+        INSERT INTO receipt_financial_dispositions
+            (household_id, receipt_table_id, source_version, handled_by)
+        VALUES (:owner, :rid, :version, :actor)
+        ON CONFLICT (household_id, receipt_table_id, source_version) DO NOTHING
+        RETURNING source_version
+    """), {**params, "version": version, "actor": actor}).scalar_one_or_none()
+    return {"financially_handled": True, "already_handled": inserted is None}
+
+
 def ensure_explicit_approval_guard_trigger(conn) -> None:
     """Compatibility shim; Alembic owns the receipt approval guard trigger."""
     del conn

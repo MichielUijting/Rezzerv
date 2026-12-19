@@ -30,10 +30,12 @@ for (const bad of ['', '2026-02-30', '2027-11-01', '2026/10/22', 12345, '2026-10
 assert.throws(() => currentJumboImportPeriod('2026-10-22', new Date(NaN)), /Ongeldige/);
 
 const seenRows = deriveReceiptConnectionOverview([], { connected: false },
-  { jumbo: '2026-10-19', lidl: '2026-10-21' }, clock)
-assert.equal(seenRows.find(row => row.providerCode === 'jumbo').lastSyncLabel, '19-10-2026')
-assert.equal(seenRows.find(row => row.providerCode === 'jumbo').lastUpdatedDate, '2026-10-19')
-assert.equal(seenRows.find(row => row.providerCode === 'lidl').lastSyncLabel, '21-10-2026')
+  { jumbo: '2026-10-23', lidl: '2026-10-23' }, clock)
+assert.equal(seenRows.find(row => row.providerCode === 'jumbo').lastSyncLabel, '23-10-2026')
+assert.equal(seenRows.find(row => row.providerCode === 'jumbo').lastUpdatedDate, '2026-10-23')
+assert.equal(seenRows.find(row => row.providerCode === 'lidl').lastSyncLabel, '23-10-2026')
+// Older purchase checkpoint remains inclusive even after a synchronization today.
+assert.equal(currentJumboImportPeriod('2026-10-19', clock).from_date, '2026-10-19')
 
 const rows = deriveReceiptConnectionOverview(
   [
@@ -76,6 +78,9 @@ assert.equal(receiptConnectionSummary(disconnected).automatic, 0)
 
 const page = readFileSync(new URL('../src/features/storeConnections/StoreConnectionsPage.jsx', import.meta.url), 'utf8')
 assert.match(page, /receipt-connections-overview-table/)
+assert.match(page, /setLatestSyncDates\(response\?\.sync_dates \|\| \{\}\)/)
+assert.match(page, /setJumboFrom\(displayedImportDate\(latest\.jumbo\)\.day\)/)
+assert.match(page, /setLidlFrom\(displayedImportDate\(latest\.lidl\)\.day\)/)
 assert.doesNotMatch(page, /data-testid="receipt-connection-summary"/)
 assert.match(page, /data-testid="receipt-connection-details"/)
 assert.match(page, /\/api\/receipts\/retailers\/last-updated/)
@@ -102,10 +107,16 @@ assert.match(page, /openTestId="lidl-web-open-history"/)
 assert.match(page, /onOpen={openLidlWithSavedPeriod}/)
 assert.match(page, /async function openLidlWithSavedPeriod\(\)/)
 assert.match(page, /const needsSave = !onboardingMode && !mobileRetailer && lidlPeriodUnsaved/)
-// Server-derived personal importer ownership must survive role promotions.
-assert.match(page, /const personalHistoryRun = onboardingMode \|\| nativeLidlSource \|\|/)
-assert.match(page, /\(await fetchJson\('\/api\/receipts\/retailers\/lidl\/import-window'\)\)\.personal_import === true/)
-assert.match(page, /const period = personalHistoryRun\s+\? await fetchJson\('\/api\/receipts\/retailers\/lidl\/history\/begin'/)
+// All Lidl imports must reserve the original user's personal run, regardless
+// of role, device, or onboarding mode. No household checkpoint fallback.
+assert.doesNotMatch(page, /const personalHistoryRun\s*=|retailers\/lidl\/complete'/)
+const lidlHandshake = page.slice(page.indexOf("if (data.type === 'inhuis:lidl-handshake')"), page.indexOf("if (!lidlSourceWindow ||"))
+assert.match(lidlHandshake, /event\.source !== expectedLidlWindowRef\.current/)
+assert.match(lidlHandshake, /launch\?\.window === event\.source \? launch\.expectedContext : null/)
+assert.match(lidlHandshake, /const boundHeaders = await verifyJumboImportContext\(expectedContext, \(\) => fetchJson\('\/api\/session'\)\)/)
+assert.match(lidlHandshake, /const period = await fetchJson\('\/api\/receipts\/retailers\/lidl\/history\/begin', \{\s*method: 'POST', headers: boundHeaders/)
+assert.match(lidlHandshake, /lidlOnboardingRun = \{ id: period\.run_id, period, queueIds: \[\], expectedContext \}/)
+assert.ok(lidlHandshake.indexOf('await verifyJumboImportContext') < lidlHandshake.indexOf("retailers/lidl/history/begin"))
 assert.match(page, /needsSave && !lidlWindow\.can_manage/)
 assert.match(page, /window\.open\('about:blank', '_blank'\)/)
 assert.match(page, /lidlTab\.location\.replace\(LIDL_HISTORY_URL\)/)
@@ -228,3 +239,17 @@ assert.match(account, /actieve Inhuis-sessie/)
 console.log('RECEIPT_CONNECTION_OVERVIEW_GREEN')
 
 assert.match(page, /<AhImportOutcome refreshKey=\{ahConnection\} showEmpty/)
+
+// PO: one upper progress presentation and an explicit, server-confirmed completion.
+const headerStart = page.indexOf('<div ref={pageRef}')
+const tableStart = page.indexOf('data-testid="receipt-connections-overview"', headerStart)
+for (const [phase, store] of [['ahPhase', 'Albert Heijn'], ['jumboPhase', 'Jumbo'], ['lidlPhase', 'Lidl']]) {
+  assert.equal(page.split('<ImportProgress store="' + store + '"').length, 2)
+  assert.ok(page.indexOf('<ImportProgress store="' + store + '"', headerStart) < tableStart)
+  assert.ok(page.includes(phase + " !== 'completed'"))
+}
+assert.match(page, /hidden=\{importInProgress\}/)
+assert.match(page, /window\.addEventListener\('focus', resume\)/)
+assert.match(page, /document\.addEventListener\('visibilitychange', resume\)/)
+assert.match(page, /await awaitPersonalHistoryCompletion[\s\S]*?setPhase\('completed'\)[\s\S]*?showImportCompletionFeedback/)
+assert.match(retailerPanel, /isMobileViewport && !importInProgress/)

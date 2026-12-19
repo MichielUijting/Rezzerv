@@ -5,7 +5,7 @@
   padding:0 10px calc(84px + env(safe-area-inset-bottom));
 }
 .rz-mobile-home>.rz-mobile-module-header{margin:0 -10px 14px}
-.rz-mobile-home-inner{width:min(100%,640px);margin:0 auto;display:grid;gap:12px}
+.rz-mobile-home-inner{width:min(100%,640px);min-width:0;margin:0 auto;display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
 .rz-mobile-home-greeting{display:flex;align-items:baseline;gap:6px;flex-wrap:wrap;margin:4px 0 0}
 .rz-mobile-home-welcome{margin:0;font-size:var(--font-size-ui-title);line-height:1.35}
 .rz-mobile-home-subtitle{margin:0;font-size:var(--font-size-ui-body);line-height:1.35;color:var(--color-text-primary)}
@@ -165,9 +165,10 @@
   width:min(64%,20px);
 }
 
-.rz-dashboard-grid{display:grid;gap:12px}
+.rz-dashboard-grid{display:grid;grid-template-columns:minmax(0,1fr);min-width:0;gap:12px}
 .rz-dashboard-card{
   width:100%;
+  min-width:0;
   min-height:0;
   padding:8px 10px;
   border:1px solid var(--color-border-default);
@@ -178,16 +179,16 @@
   font:inherit;
   cursor:pointer;
   display:grid;
-  grid-template-columns:1fr auto;
+  grid-template-columns:minmax(0,1fr) minmax(0,auto);
   grid-template-areas:
     "title value"
     "detail detail"
     "chart chart";
   gap:2px 10px;
 }
-.rz-dashboard-card-title{grid-area:title;min-width:0;align-self:baseline;font-size:var(--font-size-ui-body);font-weight:700;color:var(--color-mobile-ui-primary)}
+.rz-dashboard-card-title{grid-area:title;min-width:0;overflow-wrap:anywhere;align-self:baseline;font-size:var(--font-size-ui-body);font-weight:700;color:var(--color-mobile-ui-primary)}
 .rz-dashboard-card-value{grid-area:value;min-width:0;align-self:baseline;justify-self:end;text-align:right;font-size:var(--font-size-ui-body);font-weight:700;overflow-wrap:anywhere}
-.rz-dashboard-card-detail{grid-area:detail;font-size:var(--font-size-ui-body);color:#000}
+.rz-dashboard-card-detail{grid-area:detail;min-width:0;overflow-wrap:anywhere;font-size:var(--font-size-ui-body);color:#000}
 .rz-dashboard-bars{
   grid-area:chart;
   height:54px;
@@ -518,6 +519,8 @@
 }
 .rz-dashboard-shared-legend{
   display:grid;
+  min-width:0;
+  grid-template-columns:minmax(0,1fr);
   gap:8px;
   margin-top:2px;
   padding:10px 12px;
@@ -527,6 +530,22 @@
 }
 .rz-dashboard-shared-legend .rz-dashboard-legend{
   margin-top:0;
+}
+/* Real product-family labels can be wider than a phone. Preserve the
+   complete text and fixed colour swatch, without increasing the grid's
+   intrinsic width or introducing horizontal scrolling. */
+.rz-dashboard-shared-legend .rz-dashboard-stack-legend{
+  min-width:0;
+}
+.rz-dashboard-shared-legend .rz-dashboard-stack-legend > span{
+  display:grid;
+  grid-template-columns:10px minmax(0,1fr);
+  align-items:start;
+  max-width:100%;
+  overflow-wrap:anywhere;
+}
+.rz-dashboard-shared-legend .rz-dashboard-stack-legend > span > i{
+  margin-top:.3em;
 }
 .rz-dashboard-detail-family-chart{
   display:grid;

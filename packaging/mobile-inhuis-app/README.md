@@ -78,3 +78,28 @@ nog steeds afhankelijk van een overeenkomende ondertekeningssleutel.
 ## Huishouduitnodiging (PR 739)
 
 De bestaande Android-testapp accepteert na een expliciete gebruikersactie ook de volledige HTTPS-uitnodigingslink in het startscherm. Alleen de eerder geconfigureerde origin wordt geaccepteerd als die al bekend is; bij eerste gebruik is de expliciet ingevoerde link de gekozen server. Alleen de origin blijft bewaard, niet het uitnodigingstoken. Het WebView opent direct de servergestuurde uitnodigingsonboarding. Een APK-installatie of automatisch openen vanuit een bericht is hiermee nog niet bewezen: Android App Links vereisen een geverifieerd domein en vaste signing-identiteit; de huidige testdistributie heeft die productievoorziening nog niet. Geen custom URI-scheme met bearer token of onveilige HTTP-fallback.
+
+
+### Wisselen tussen persoonlijke accounts op hetzelfde Android-toestel
+
+De gedeelde native winkelsessie blijft gebonden aan de combinatie van Inhuis-origin,
+gebruiker en huishouden. Bij een andere combinatie worden de oude WebView-cookies
+en -opslag volledig gewist vóór een nieuwe winkel geopend mag worden. De aanvraag
+die deze wissel constateerde wordt geweigerd. De oude Inhuis-WebView wordt gesloten,
+zodat de bestaande knop **Open Inhuis** met een duidelijke heraanmeldmelding zichtbaar
+wordt. Na opnieuw aanmelden wordt dezelfde serveropgeslagen winkelkeuze hervat;
+reeds bevestigde bonnen, koppelingen en onboardingresultaten in de database worden
+niet gewijzigd. Als de opschoning mislukt, blijft de oude eigenaarregistratie
+ongewijzigd en wordt geen winkel geopend.
+
+Bij een nieuwe expliciete login via een geschikte Android-app: vóór de
+server-login-aanvraag wordt een aan de native brug gebonden voorbereiding
+uitgevoerd. Als een oude winkeleigenaar bestaat, worden alle gedeelde
+browsersessies gewist voordat de nieuwe sessiecookie kan worden gezet; de
+oude eigenaarregistratie wordt uitsluitend na succesvolle opschoning verwijderd.
+De bestaande winkelstartbewaking blijft actief voor onverwachte contextwissels,
+oude APK's en rechtstreekse uitnodigingsroutes. Bij een mislukte of ontbrekende
+bevestiging wordt de login niet stilzwijgend voortgezet. Dit maakt de normale
+route na een bewuste login via Winkelkoppelingen direct beschikbaar, zonder een
+tweede login of configuratiescherm. Een expliciete nieuwe login kan ook bij
+dezelfde gebruiker betekenen dat die opnieuw bij de winkel moet aanmelden.

@@ -497,8 +497,11 @@ def install_inventory_location_household_patch(main_module) -> None:
             batch_id,
         )
         if household_id:
-            main_module.require_household_context(authorization, household_id)
+            from .receipt_direct_inventory_approval_patch import require_receipt_batch_processing_context
             with main_module.engine.begin() as policy_conn:
+                context = require_receipt_batch_processing_context(
+                    main_module, policy_conn, authorization, batch_id, household_id,
+                )
                 require_batch_inventory_allowed(
                     policy_conn, household_id=household_id, batch_id=batch_id,
                 )
@@ -513,10 +516,6 @@ def install_inventory_location_household_patch(main_module) -> None:
         ):
             return location_policy_endpoint(batch_id, payload, authorization)
 
-        context = main_module.require_household_context(
-            authorization,
-            household_id,
-        )
         if str(context.get("display_role") or "").strip().lower() == "viewer":
             return location_policy_endpoint(batch_id, payload, authorization)
 

@@ -17,7 +17,7 @@ const sources = [
     catalog_product_id: 'catalog-milk' },
 ]
 
-function mountMockBackend(page, { frontteam = false, invalidClassPage = false } = {}) {
+function mountMockBackend(page, { frontteam = false, matchPermission = true, invalidClassPage = false } = {}) {
   const requests = []
   return page.route('**/api/**', async (route) => {
     const path = new URL(route.request().url()).pathname
@@ -29,10 +29,22 @@ function mountMockBackend(page, { frontteam = false, invalidClassPage = false } 
       user_id: 'queue-test-user', active_household_id: frontteam ? 'family-1' : '0',
       context_type: frontteam ? 'regular' : 'system', role: 'admin',
       is_platform_superuser: !frontteam, is_frontteam: frontteam,
-      permissions: { 'platform.external_products.view': true, 'platform.external_products.link_existing': true,
+      permissions: { 'platform.external_products.view': true, 'platform.external_products.link_existing': matchPermission,
         'gpc.update': !frontteam, 'platform.gpc.update': !frontteam },
     } })
     if (path === '/api/maintenance/status') return route.fulfill({ json: { state: 'normal' } })
+    if (path === '/api/catalog/receipt-exclusions') {
+      if (frontteam || !matchPermission) return route.fulfill({ status: 403, json: { detail: 'Geen bevoegdheid' } })
+      if (method !== 'GET') return route.fulfill({ status: 405, json: {} })
+      return route.fulfill({ json: { items: [{
+        rule_id: 'test-mini', version: 1, provider: 'ah', label: 'mini', article_code: '0',
+        amount: 0, reason: 'Gratis promotieartikel', active: true,
+        valid_from: null, valid_until: null, changed_by: 'test-actor',
+      }] } })
+    }
+    if (path === '/api/cbs-classifications/identification-workqueue') return route.fulfill({ json: {
+      source_items: sources, source_total: sources.length,
+    } })
     if (path === '/api/external-databases/articles-overview') return route.fulfill({ json: {
       items: sources, total: sources.length, counts: { unlinked: 3, classification_pending: 0, linked: 1 },
     } })
@@ -122,15 +134,34 @@ for (const width of [390, 1280]) {
   })
 }
 
-test('Frontteam ziet geen Superuser-matchtaak of Matchen-knop', async ({ page }) => {
+test('Bevoegd Frontteam ziet reguliere matchtaak zonder automatische schrijfactie in Werkvoorraad', async ({ page }) => {
   const requests = await mountMockBackend(page, { frontteam: true })
   await page.goto('/externe-databases-2')
   await page.getByRole('button', { name: 'Werkvoorraad' }).click()
   await expect(page.getByTestId('article-workqueue-table')).toBeVisible()
-  await expect(page.getByRole('button', { name: /Handmatig matchen/ })).toHaveCount(0)
-  await expect(page.getByTestId('article-workqueue-table')).not.toContainText('AH HV MELK')
+  await expect(page.getByRole('button', { name: 'Handmatig matchen: 1' })).toBeVisible()
+  await expect(page.getByTestId('article-workqueue-table')).toContainText('AH HV MELK')
+  await expect(page.getByRole('button', { name: 'Matchen', exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Synoniemen: 2' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Uitsluitingen', exact: true })).toHaveCount(0)
+  expect(requests.some(req => req.path === '/api/catalog/receipt-exclusions')).toBe(false)
   expect(requests.filter((req) => req.method === 'POST')).toEqual([])
+})
+
+test('Frontteam zonder link_existing-permissie ziet geen Matchen', async ({ page }) => {
+  await mountMockBackend(page, { frontteam: true, matchPermission: false })
+  await page.goto('/externe-databases-2')
+  await expect(page.getByTestId('classification-work-monitor')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Matchen', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Uitsluitingen', exact: true })).toHaveCount(0)
+})
+
+test('Superuser zonder vereiste actuele permissie ziet geen Uitsluitingen', async ({ page }) => {
+  const requests = await mountMockBackend(page, { matchPermission: false })
+  await page.goto('/externe-databases-2')
+  await expect(page.getByTestId('classification-work-monitor')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Uitsluitingen', exact: true })).toHaveCount(0)
+  expect(requests.some(req => req.path === '/api/catalog/receipt-exclusions')).toBe(false)
 })
 
 test('Fout of onvolledige classificatieprojectie levert geen fictieve nul taken op', async ({ page }) => {
@@ -151,7 +182,12 @@ for (const width of [390, 1280]) {
     const nav = page.getByTestId('classification-work-monitor')
     const editing = nav.locator('.rz-article-management-areas')
     const secondary = nav.locator('.rz-article-management-workqueue-action')
-    await expect(editing.getByRole('button')).toHaveCount(4)
+    await expect(editing.getByRole('button')).toHaveText([
+      'Identificeren', 'Matchen', 'Classificeren', 'Synoniemen', 'Uitsluitingen',
+    ])
+    const exclusions = editing.getByRole('button', { name: 'Uitsluitingen', exact: true })
+    await expect(exclusions).toBeVisible()
+    expect(requests.some(req => req.path === '/api/catalog/receipt-exclusions')).toBe(false)
     await expect(editing.getByRole('button', { name: 'Overzicht' })).toHaveCount(0)
     await expect(secondary.getByRole('button')).toHaveCount(2)
     const work = secondary.getByRole('button', { name: 'Werkvoorraad' })
@@ -165,6 +201,17 @@ for (const width of [390, 1280]) {
     expect(overviewBox.x).toBeGreaterThan(workBox.x)
     expect(Math.abs(overviewBox.y - workBox.y)).toBeLessThan(3)
     expect(workBox.y).toBeGreaterThan(editorsBox.y)
+    await exclusions.click()
+    await expect(page.getByTestId('receipt-exclusions')).toBeVisible()
+    await expect(page.getByTestId('receipt-exclusion-table')).toContainText('mini')
+    await expect(page.getByTestId('receipt-exclusion-table')).toContainText('€ 0,00')
+    await expect(exclusions).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.getByRole('button', { name: 'Toevoegen', exact: true })).toBeEnabled()
+    const exclusionReads = requests.filter(req => req.path === '/api/catalog/receipt-exclusions')
+    // React development remount may repeat an idempotent GET. Assert the
+    // permission and read-only contract, not the incidental number of reads.
+    expect(exclusionReads.length).toBeGreaterThan(0)
+    expect(exclusionReads.every(req => req.method === 'GET')).toBe(true)
     await overview.click()
     await expect(page.getByTestId('article-relationship-overview')).toBeVisible()
     await expect(overview).toHaveAttribute('aria-pressed', 'true')
@@ -194,13 +241,13 @@ test('Catalogusexport is een afzonderlijke alleen-lezen download in Artikelbehee
   expect(requests.filter(req => req.method === 'POST')).toEqual([])
 })
 
-test('Frontteam mag Catalogus exporteren zonder Superuser-matchrecht', async ({ page }) => {
+test('Bevoegd Frontteam mag Catalogus exporteren en regulier Matchen', async ({ page }) => {
   await mountMockBackend(page, { frontteam: true })
   await page.goto('/externe-databases-2')
   await expect(page.getByRole('button', { name: 'Catalogus exporteren' })).toHaveCount(0)
   await page.getByRole('button', { name: 'Classificeren' }).click()
   await expect(page.getByRole('button', { name: 'Catalogus exporteren' })).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Matchen' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Matchen', exact: true })).toBeVisible()
 })
 
 

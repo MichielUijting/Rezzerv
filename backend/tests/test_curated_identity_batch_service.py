@@ -164,7 +164,8 @@ def test_unauthorized_batch_cannot_open_mutating_transaction(monkeypatch):
     assert err.value.status_code == 403
 
 
-def test_superuser_batch_verifies_fingerprint_inside_transaction(monkeypatch):
+@pytest.mark.parametrize('frontteam', [False, True])
+def test_authorized_batch_verifies_fingerprint_inside_transaction(monkeypatch, frontteam):
     from contextlib import contextmanager
     from fastapi import HTTPException
     from app.api import catalog_routes
@@ -172,8 +173,8 @@ def test_superuser_batch_verifies_fingerprint_inside_transaction(monkeypatch):
     monkeypatch.setattr(catalog_routes,
         "require_platform_permission_from_session",
         lambda permission: SimpleNamespace(user_id="authorized",
-            is_platform_superuser=True,
-            is_frontteam=False))
+            is_platform_superuser=not frontteam,
+            is_frontteam=frontteam))
     events = []
     @contextmanager
     def begin():
@@ -202,13 +203,12 @@ def test_superuser_batch_verifies_fingerprint_inside_transaction(monkeypatch):
     assert events == ["begin", "rollback"]
 
 
-def test_frontteam_batch_confirmation_denied_before_transaction(monkeypatch):
+def test_frontteam_without_permission_batch_confirmation_denied_before_transaction(monkeypatch):
     from fastapi import HTTPException
     from app.api import catalog_routes
     monkeypatch.setattr(
         catalog_routes, "require_platform_permission_from_session",
-        lambda *_: SimpleNamespace(user_id="frontteam",
-                                   is_platform_superuser=False, is_frontteam=True))
+        lambda permission: (_ for _ in ()).throw(HTTPException(status_code=403, detail=permission)))
     class NoTransaction:
         def begin(self):
             pytest.fail("Frontteam may not confirm a central match")
@@ -223,14 +223,15 @@ def test_frontteam_batch_confirmation_denied_before_transaction(monkeypatch):
     assert error.value.status_code == 403
 
 
-def test_public_batch_preview_is_read_only_and_authorized(monkeypatch):
+@pytest.mark.parametrize('frontteam', [False, True])
+def test_public_batch_preview_is_read_only_and_authorized(monkeypatch, frontteam):
     from contextlib import contextmanager
     from app.api import catalog_routes
     calls = []
     def permission(code):
         calls.append(code)
-        return SimpleNamespace(user_id="superuser", is_platform_superuser=True,
-                               is_frontteam=False)
+        return SimpleNamespace(user_id="authorized", is_platform_superuser=not frontteam,
+                               is_frontteam=frontteam)
     monkeypatch.setattr(catalog_routes,
         "require_platform_permission_from_session", permission)
     @contextmanager
@@ -248,13 +249,12 @@ def test_public_batch_preview_is_read_only_and_authorized(monkeypatch):
                      "open_read_only", "close_read_only"]
 
 
-def test_frontteam_preview_denied_before_database_read(monkeypatch):
+def test_frontteam_without_permission_preview_denied_before_database_read(monkeypatch):
     from fastapi import HTTPException
     from app.api import catalog_routes
     monkeypatch.setattr(
         catalog_routes, "require_platform_permission_from_session",
-        lambda *_: SimpleNamespace(user_id="frontteam",
-                                   is_platform_superuser=False, is_frontteam=True))
+        lambda permission: (_ for _ in ()).throw(HTTPException(status_code=403, detail=permission)))
     class NoConnection:
         def connect(self):
             pytest.fail("Frontteam may not open Superuser matching preview")

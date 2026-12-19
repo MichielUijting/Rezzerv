@@ -98,6 +98,9 @@ assert.match(realIdentityReviews.tasks.find(t => t.sourceId === 'saved-unrepaira
 const frontteam = projectArticleWorkQueue(source, products, tasks)
 assert.equal(frontteam.counts.matching, 0)
 assert.equal(frontteam.tasks.some((task) => task.area === 'matching'), false)
+const authorizedFrontteam = projectArticleWorkQueue(source, products, tasks, { canMatch: true })
+assert.equal(authorizedFrontteam.counts.matching, 1)
+assert.equal(authorizedFrontteam.tasks.find(task => task.area === 'matching').sourceId, 'a1')
 assert.equal(frontteam.tasks.filter((task) => task.type === 'classify').length, 2)
 assert.equal(frontteam.tasks.find((task) => task.sourceId === 'a2').type, 'identify')
 const cbsOnly = projectArticleWorkQueue(source, products, tasks, {
@@ -211,3 +214,41 @@ assert.match(classificationService, /len\(set\(product_ids\)\) != len\(product_i
 assert.match(classificationService, /bindparam\("product_ids", expanding=True\)/)
 
 console.log('ARTICLE_MANAGEMENT_WORKQUEUE_MODEL_GREEN')
+
+
+const groupedReview = projectArticleWorkQueue([{
+  id: 'group-representative', retailer_code: 'lidl', receipt_line_text: 'VERSE MELK',
+  receipt_article_number: '213', identity_status: 'review', workqueue_variant_count: 10,
+  workqueue_review_reason: 'Technische bronvarianten bevatten tegenstrijdige koppelgegevens.',
+}], [], [])
+assert.equal(groupedReview.tasks.length, 1)
+assert.equal(groupedReview.counts.review, 1)
+assert.match(groupedReview.tasks[0].reason, /Technische bronvarianten/)
+assert.equal(groupedReview.tasks[0].sourceId, 'group-representative')
+
+
+// Same-SKU hints keep unknown identities in Identificeren. Only the server's
+// separately proven matching proposal enters the existing authorized workflow.
+const variants = projectArticleWorkQueue([
+  { id: 'variant-unknown', retailer_code: 'lidl', receipt_line_text: 'Groentemeng',
+    receipt_article_number: '008', identity_status: 'not_identified',
+    same_sku_variant_review_reason: 'Controleer product en verpakking.' },
+  { id: 'variant-anchor', retailer_code: 'lidl', receipt_line_text: 'Appel ex. zoet',
+    receipt_article_number: '009', identity_status: 'not_identified',
+    automatic_match_review_reason: 'Bevestig alleen bij hetzelfde product.' },
+], [], [], { canMatch: true })
+assert.equal(variants.tasks.find(t => t.sourceId === 'variant-unknown').type, 'identify')
+assert.equal(variants.tasks.find(t => t.sourceId === 'variant-unknown').reason,
+  'Controleer product en verpakking.')
+assert.equal(variants.tasks.find(t => t.sourceId === 'variant-anchor').type, 'matching')
+
+// Central exclusions are a distinct, Superuser-only work area.
+const exclusionPage = readFileSync(new URL('../src/features/externalDatabases/ExternalDatabases2Page.jsx', import.meta.url), 'utf8')
+const exclusionNav = readFileSync(new URL('../src/features/externalDatabases/ClassificationWorkMonitor.jsx', import.meta.url), 'utf8')
+const exclusionEditor = readFileSync(new URL('../src/features/externalDatabases/ReceiptExclusions.jsx', import.meta.url), 'utf8')
+assert.ok(exclusionPage.includes("isPlatformSuperuser && actor?.context_type === 'system'"))
+assert.ok(exclusionPage.includes('activeArea === "exclusions" && canManageExclusions'))
+assert.ok(exclusionNav.includes('!area.requiresExclusionPermission || canManageExclusions'))
+assert.ok(exclusionEditor.includes('expected_version: row?.version || 0'))
+assert.ok(exclusionEditor.includes("amount: '0.00'"))
+assert.ok(exclusionEditor.includes('Wijzigingshistorie'))

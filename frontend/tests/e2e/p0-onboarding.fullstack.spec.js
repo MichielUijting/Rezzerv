@@ -9,7 +9,7 @@ function required(name, value) {
   return String(value).trim()
 }
 
-test('L4-01 one-screen registration -> Wat Inhuis defaults -> stores -> usable app', async ({ page }) => {
+test('L4-01 one-screen registration -> Wat Inhuis defaults -> stores -> usable app', async ({ page, browser }) => {
   const accountEmail = required('PLAYWRIGHT_L4_ONBOARDING_EMAIL', email)
   const accountPassword = required('PLAYWRIGHT_L4_ONBOARDING_PASSWORD', password)
   const expectedHouseholdName = required('PLAYWRIGHT_L4_ONBOARDING_HOUSEHOLD', householdName)
@@ -18,9 +18,17 @@ test('L4-01 one-screen registration -> Wat Inhuis defaults -> stores -> usable a
   await expect(page.getByTestId('register-page')).toBeVisible()
   await expect(page.getByTestId('register-quick-start-defaults')).toContainText('Wat Inhuis · Aantallen · Alleen')
   await expect(page.getByTestId('register-password-repeat')).toHaveCount(0)
-  await expect(page.getByTestId('register-household-name')).toHaveValue('Mijn huishouden')
+  const householdField = page.getByTestId('register-household-name')
+  await expect(householdField).toHaveValue('')
+  await expect(householdField).toHaveAttribute('placeholder', 'Mijn huishouden')
+  await householdField.pressSequentially('H')
+  await expect(householdField).toHaveValue('H')
+  await householdField.fill('')
+  await expect(householdField).toHaveValue('')
+  expect(await householdField.evaluate((field) => field.matches(':placeholder-shown'))).toBe(true)
+  expect(await householdField.evaluate((field) => field.validity.valueMissing)).toBe(true)
 
-  // The user enters only account credentials and optionally changes the household name.
+  // The user enters account credentials and a household name explicitly.
   // Inhuis does not navigate through separate onboarding forms or reload the document.
   await page.evaluate(() => { window.__l4RegistrationDocumentMarker = 'single-page-registration' })
   const followUpPosts = []
@@ -112,7 +120,7 @@ test('L4-01 one-screen registration -> Wat Inhuis defaults -> stores -> usable a
   let selectionResponse = await page.request.get('/api/onboarding/stores')
   expect(selectionResponse.status()).toBe(200)
   expect(await selectionResponse.json()).toMatchObject({
-    available: true, selected: [], results: {},
+    available: true, selected: [], results: {}, personal: true, pending: true,
   })
   for (const code of ['ah', 'jumbo']) {
     await page.getByTestId('onboarding-store-row-' + code).locator('label').click()
@@ -129,12 +137,14 @@ test('L4-01 one-screen registration -> Wat Inhuis defaults -> stores -> usable a
   const savedResponse = await savedSelection
   expect(savedResponse.ok()).toBeTruthy()
   expect(selectionWrites).toEqual([{ selected: ['lidl'] }])
-  await expect(page.getByTestId('lidl-digital-receipts')).toBeVisible()
+  await expect(page.getByTestId('onboarding-transport-unavailable')).toBeVisible()
+  await expect(page.getByTestId('lidl-digital-receipts')).toHaveCount(0)
+  await expect(page.getByTestId('lidl-bookmarklet-help')).toHaveCount(0)
   expect(await page.evaluate(() => window.__inhuisSelectionPageMarker)).toBe('same-document')
   selectionResponse = await page.request.get('/api/onboarding/stores')
   expect(selectionResponse.status()).toBe(200)
   expect(await selectionResponse.json()).toMatchObject({
-    available: true, selected: ['lidl'], results: {},
+    available: true, selected: ['lidl'], results: {}, personal: true, pending: true,
   })
   await page.reload()
   await expect(page.getByTestId('onboarding-select-ah')).not.toBeChecked()
@@ -206,42 +216,65 @@ test('L4-01 one-screen registration -> Wat Inhuis defaults -> stores -> usable a
   expect(session.context_type).toBe('regular')
   expect(session.role).toBe('admin')
 
-  // Touch-sized Android Chrome onboarding uses the retailer's actual import
-  // bookmarklet, not the desktop drag-to-favorites control or a fake login.
-  await page.addInitScript(() => {
-    Object.defineProperty(navigator, 'userAgent', {
-      configurable: true,
-      get: () => 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/130.0.0.0 Mobile Safari/537.36',
-    })
-    Object.defineProperty(navigator, 'clipboard', {
-      configurable: true,
-      value: { writeText: async value => { window.__inhuisCopiedBookmarklet = value } },
-    })
-  })
-  await page.setViewportSize({ width: 390, height: 844 })
+  // Opt-out belongs to the account and cannot reopen completed onboarding.
+  const deferred = await page.request.get('/api/onboarding/stores')
+  expect(deferred.ok()).toBeTruthy()
+  expect(await deferred.json()).toMatchObject({ available: true, selected: [], results: {}, personal: true, pending: false })
   await page.goto('/onboarding/winkels')
-  // Explicit Later clears unfinished choices; verify persisted opt-out before reselecting.
-  await expect(page.getByTestId('onboarding-select-lidl')).not.toBeChecked()
-  const deferredResponse = await page.request.get('/api/onboarding/stores')
-  expect(deferredResponse.ok()).toBeTruthy()
-  expect(await deferredResponse.json()).toMatchObject({ available: true, selected: [], results: {} })
-  await page.getByTestId('onboarding-store-row-lidl').locator('label').click()
-  await expect(page.getByTestId('onboarding-select-lidl')).toBeChecked()
-  await page.getByTestId('onboarding-store-row-lidl').locator('label').click()
-  await expect(page.getByTestId('onboarding-select-lidl')).not.toBeChecked()
-  await page.getByTestId('onboarding-store-row-lidl').locator('label').click()
-  await expect(page.getByTestId('onboarding-select-lidl')).toBeChecked()
-  await page.getByTestId('onboarding-stores-start').click()
-  await expect(page.getByTestId('lidl-mobile-setup')).toHaveAttribute('data-browser', 'chrome')
-  await expect(page.getByTestId('lidl-mobile-open-store')).toBeVisible()
-  await expect(page.getByTestId('lidl-mobile-copy')).toHaveCount(0)
-  await expect(page.getByTestId('lidl-mobile-setup')).toContainText('Adres gekopieerd')
-  expect(await page.evaluate(() => window.__inhuisCopiedBookmarklet?.startsWith('javascript:'))).toBe(true)
-  await expect(page.getByTestId('lidl-mobile-setup')).not.toContainText('Stap 3 van 3')
-  await expect(page.getByTestId('lidl-web-bookmarklet')).toHaveCount(0)
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 2)).toBe(true)
-  await page.getByTestId('lidl-mobile-skip').click()
   await expect(page).toHaveURL(/\/home$/)
-  await expect(page.getByTestId('first-use-dashboard-guide')).toHaveCount(0)
+
+  const mobileContext = await browser.newContext({ baseURL: new URL(page.url()).origin })
+  try {
+    const mobilePage = await mobileContext.newPage()
+    // The same server-owned onboarding must not open a manual retailer flow
+    // on a touch-sized browser lacking the automatic bridge.
+    await mobilePage.addInitScript(() => {
+      Object.defineProperty(navigator, 'userAgent', {
+        configurable: true,
+        get: () => 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/130.0.0.0 Mobile Safari/537.36',
+      })
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText: async value => { window.__inhuisCopiedBookmarklet = value } },
+      })
+    })
+    await mobilePage.setViewportSize({ width: 390, height: 844 })
+    await mobilePage.goto('/registreren')
+    await mobilePage.getByTestId('register-email').fill(accountEmail.replace('@', '+mobile@'))
+    await mobilePage.getByTestId('register-password').fill(accountPassword)
+    await mobilePage.getByTestId('register-household-name').fill(expectedHouseholdName + ' mobiel')
+    const mobileRegistration = mobilePage.waitForResponse(response => response.url().includes('/api/auth/register') && response.request().method() === 'POST')
+    await mobilePage.getByTestId('register-submit').click()
+    expect((await mobileRegistration).status()).toBe(201)
+    await expect(mobilePage).toHaveURL(/\/onboarding\/winkels$/)
+    // Mobile fallback is exercised on its own new account, not by reopening completed onboarding.
+    await expect(mobilePage.getByTestId('onboarding-select-lidl')).not.toBeChecked()
+    const deferredResponse = await mobilePage.request.get('/api/onboarding/stores')
+    expect(deferredResponse.ok()).toBeTruthy()
+    expect(await deferredResponse.json()).toMatchObject({ available: true, selected: [], results: {}, personal: true, pending: true })
+    await mobilePage.getByTestId('onboarding-store-row-lidl').locator('label').click()
+    await expect(mobilePage.getByTestId('onboarding-select-lidl')).toBeChecked()
+    await mobilePage.getByTestId('onboarding-store-row-lidl').locator('label').click()
+    await expect(mobilePage.getByTestId('onboarding-select-lidl')).not.toBeChecked()
+    await mobilePage.getByTestId('onboarding-store-row-lidl').locator('label').click()
+    await expect(mobilePage.getByTestId('onboarding-select-lidl')).toBeChecked()
+    await mobilePage.getByTestId('onboarding-stores-start').click()
+    await expect(mobilePage.getByTestId('onboarding-transport-unavailable')).toBeVisible()
+    await expect(mobilePage.getByTestId('lidl-bookmarklet-help')).toHaveCount(0)
+    await expect(mobilePage.getByTestId('lidl-digital-receipts')).toHaveCount(0)
+    expect(await mobilePage.evaluate(() => window.__inhuisCopiedBookmarklet)).toBeUndefined()
+    await expect.poll(async () => (await (await mobilePage.request.get('/api/onboarding/stores')).json()).selected).toEqual(['lidl'])
+    expect(await (await mobilePage.request.get('/api/onboarding/stores')).json()).toMatchObject({results: {}, pending: true})
+    await mobilePage.reload()
+    await expect(mobilePage.getByTestId('onboarding-select-lidl')).toBeChecked()
+    await expect(mobilePage.getByTestId('onboarding-transport-unavailable')).toBeVisible()
+    await expect(mobilePage.getByTestId('lidl-bookmarklet-help')).toHaveCount(0)
+    expect(await mobilePage.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 2)).toBe(true)
+    await mobilePage.getByTestId('onboarding-stores-later').click()
+    await expect(mobilePage).toHaveURL(/\/home$/)
+    await expect(mobilePage.getByTestId('first-use-dashboard-guide')).toHaveCount(0)
+    } finally {
+    await mobileContext.close()
+  }
   console.log('P0_L4_01_ONBOARDING_BROWSER_GREEN')
 })

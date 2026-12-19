@@ -32,9 +32,15 @@ from app.integrations.receipt_scanners.schemas.canonical_receipt_v1 import (
     TotalsV1,
     TransactionV1,
 )
-from app.integrations.retailer_receipts.contracts import RetailerReceiptEnvelope
+from app.integrations.retailer_receipts.contracts import JUMBO_SIGNED_MODEL_VERSION, RetailerReceiptEnvelope
 from app.receipt_ingestion.line_classifier import receipt_financial_candidate_line_type
+from app.receipt_ingestion.spaarzegels_terms import matches_spaarzegels_value_label
+from app.receipt_ingestion.receipt_exclusion_rules import (
+    matches_receipt_exclusion, normalize_exclusion_code, seed_receipt_exclusions,
+)
+from app.receipt_ingestion.receipt_line_semantics import AH_TOTAL_COMPONENT_LINE_TYPES
 from app.receipt_ingestion.weight_detail import parse_weight_detail, confirmed_weight_continuation
+from app.services.receipt_weight_party import COUNT_UNITS
 
 _PROVIDER_NAMES = {
     "ah": "Albert Heijn",
@@ -81,6 +87,14 @@ def clean_lidl_transaction_label(
     elif unit_price is not None and abs(unit_price - total) > Decimal("0.01"):
         return raw, None, None, None
     return name, count, unit, total
+
+
+def normalized_receipt_identity_label(store: str, value: str | None) -> str:
+    """Technical source-name comparison only, not a Catalogus identity."""
+    raw = " ".join(str(value or "").split())
+    if store == "lidl":
+        raw = clean_lidl_transaction_label(raw)[0]
+    return " ".join(raw.split()).casefold()
 
 
 _LINE_KEYS = ("items", "products", "lines", "entries", "receiptLines", "basketItems")
@@ -275,10 +289,73 @@ def _merge_lidl_weight_continuations(raw_lines: list[dict[str, Any]]) -> list[di
     return merged_lines
 
 
-def _line_type(item: dict[str, Any]) -> str:
+def _ah_zero_article_code(value: Any) -> bool:
+    # AH's zero is not a unique retailer product identity. Keep the original
+    # value in the immutable envelope, never project it as a product SKU.
+    return bool(re.fullmatch(r"0+", str(value if value is not None else "").strip()))
+
+
+def _source_line_identity(item):
+    product = _mapping(_first(item, "product", "article", "item"))
+    code = _first(item, "retailer_sku", "retailerSku", "sku", "articleNumber", "articleId")
+    if code in (None, ""):
+        code = _first(product, "sku", "articleNumber", "id")
+    source_code = _first(item, "codeInput", "productCode")
+    if source_code in (None, ""):
+        source_code = _first(product, "code")
+    barcode = _first(item, "gtin", "ean", "barcode")
+    if barcode in (None, ""):
+        barcode = _first(product, "gtin", "ean", "barcode")
+    if source_code not in (None, ""):
+        identifier = str(source_code).strip()
+        if barcode in (None, "") and identifier.isdigit() and len(identifier) in {8, 12, 13, 14}:
+            barcode = identifier
+        elif code in (None, ""):
+            code = source_code
+    return product, code, barcode
+
+
+def _registered_zero_value_line(item, label, amount, *, provider, exclusion_rules, purchase_date):
+    product, code, barcode = _source_line_identity(item)
+    keys = ("line_total", "lineTotal", "totalPrice", "total", "amount", "finalPrice",
+            "gross_amount", "grossAmount", "originalAmount", "unit_price",
+            "unitPrice", "currentUnitPrice", "pricePerUnit", "discount_amount",
+            "discountAmount", "discount", "priceDiscount", "deposit", "packageTax",
+            "tax_amount", "taxAmount", "vatAmount")
+    observations = [item.get(key) for key in keys] + [product.get("unitPrice"), product.get("price")]
+    if any(v not in (None, "") and _decimal(v) != 0 for v in observations):
+        return False
+    codes = [item.get(key) for key in ("retailer_sku", "retailerSku", "sku", "articleNumber", "articleId")]
+    codes += [product.get(key) for key in ("sku", "articleNumber", "id")]
+    if any(v not in (None, "") and normalize_exclusion_code(v) != normalize_exclusion_code(code)
+           for v in codes):
+        return False
+    return matches_receipt_exclusion(
+        exclusion_rules, provider=provider, label=label, article_code=code,
+        amount=_decimal(amount), barcode=barcode, purchase_date=purchase_date,
+    )
+
+
+def _ah_missing_code_line_type(item, label, amount, *, exclusion_rules, purchase_date):
+    _, code, barcode = _source_line_identity(item)
+    if not _ah_zero_article_code(code) or barcode not in (None, ""):
+        return None
+    if matches_spaarzegels_value_label(str(label or "")) and _decimal(amount) is not None:
+        return "loyalty"
+    if _decimal(amount) != 0:
+        return None
+    return "footer" if _registered_zero_value_line(
+        item, label, amount, provider="ah", exclusion_rules=exclusion_rules,
+        purchase_date=purchase_date,
+    ) else "unknown"
+
+
+def _line_type(item: dict[str, Any], *, provider: str = "", exclusion_rules=(), purchase_date=None) -> str:
     if item.get('_inhuis_unresolved_weight_detail'):
         return 'unknown'
     raw = str(_first(item, "line_type", "lineType", "type", "kind") or "").strip().lower()
+    if provider == "jumbo" and raw == "unknown":
+        return "unknown"
     # A retailer may mark every priced entry as a generic product. At this
     # source-normalization boundary, recognize explicit financial labels before
     # the business routing persists inventory_eligible. Financial components
@@ -305,10 +382,52 @@ def _line_type(item: dict[str, Any]) -> str:
         return "tax"
     if raw in {"total", "totaal", "subtotal", "subtotaal"}:
         return "total" if raw in {"total", "totaal"} else "subtotal"
+    if provider == "ah" and raw in {"", "product", "article", "item"}:
+        classified = _ah_missing_code_line_type(item, label, amount, exclusion_rules=exclusion_rules, purchase_date=purchase_date)
+        if classified is not None:
+            return classified
+    if raw in {"", "product", "article", "item"} and _registered_zero_value_line(
+        item, label, amount, provider=provider, exclusion_rules=exclusion_rules,
+        purchase_date=purchase_date,
+    ):
+        return "footer"
     return "product"
 
 
-def _normalize_line(item: dict[str, Any], index: int, *, provider: str = "", pdf_fallback: bool = False) -> ReceiptLineV1:
+def _ah_derived_count_unit_price(item, quantity, line_total):
+    """Derive a per-purchased-unit line price, never a weight or shelf price.
+
+    Use the original count, before any compatibility default. Do not invent a
+    price for ambiguous line discounts, weighted goods, or a non-exact ratio.
+    The immutable retailer envelope retains the original absent price.
+    """
+    if (quantity is None or not 0 < quantity <= 10000
+            or quantity != quantity.to_integral_value()
+            or line_total is None or line_total < 0
+            or item.get("weight") is not None
+            or str(_first(item, "unit", "unitOfMeasure", "uom") or "").strip().lower() not in COUNT_UNITS):
+        return None
+    discount = _first(item, "discount_amount", "discountAmount", "discount", "priceDiscount")
+    if discount is not None and _decimal(discount) != 0:
+        return None
+    gross = _first(item, "gross_amount", "grossAmount", "originalAmount")
+    if gross is not None and _decimal(gross) != line_total:
+        return None
+    try:
+        # The persisted unit-price boundary supports four decimal places.
+        price = (line_total / quantity).quantize(Decimal("0.0001"))
+        return price if price * quantity == line_total else None
+    except ArithmeticError:
+        return None
+
+
+def _ah_package_tax_is_included(component):
+    """AH explicitly reports an INCLUDED SUP levy in this structured field."""
+    return isinstance(component, dict) and str(component.get("name") or "").strip().upper() == "INCL.HEF.SUP"
+
+
+def _normalize_line(item: dict[str, Any], index: int, *, provider: str = "", pdf_fallback: bool = False,
+                    exclusion_rules=(), purchase_date=None) -> ReceiptLineV1:
     product = _mapping(_first(item, "product", "article", "item"))
     label = (
         _first(item, "description", "name", "productName", "title", "label", "text")
@@ -317,11 +436,18 @@ def _normalize_line(item: dict[str, Any], index: int, *, provider: str = "", pdf
     )
     original_label = str(label).strip()
     quantity = _decimal(_first(item, "quantity", "count", "qty", "units"))
-    unit_price = _decimal(_first(item, "unit_price", "unitPrice", "currentUnitPrice", "pricePerUnit"))
+    price_observation = _first(item, "unit_price", "unitPrice", "currentUnitPrice", "pricePerUnit")
+    nested_price_observation = _first(product, "unitPrice", "price")
+    unit_price = _decimal(price_observation)
     if unit_price is None:
-        unit_price = _decimal(_first(product, "unitPrice", "price"))
+        unit_price = _decimal(nested_price_observation)
 
     line_total = _decimal(_first(item, "line_total", "lineTotal", "totalPrice", "total", "amount", "finalPrice"))
+    derived_ah_price = False
+    if (provider == "ah" and not pdf_fallback and _line_type(item, provider=provider, exclusion_rules=exclusion_rules, purchase_date=purchase_date) == "product"
+            and price_observation is None and nested_price_observation is None):
+        unit_price = _ah_derived_count_unit_price(item, quantity, line_total)
+        derived_ah_price = unit_price is not None
     if provider == "lidl":
         original = str(label).strip()
         clean, count, embedded_unit, embedded_total = clean_lidl_transaction_label(
@@ -335,7 +461,7 @@ def _normalize_line(item: dict[str, Any], index: int, *, provider: str = "", pdf
                 unit_price = embedded_unit if embedded_unit is not None else embedded_total
             if line_total is None:
                 line_total = embedded_total
-    if quantity is None and not pdf_fallback and not (provider == "ah" and _line_type(item) != "product"):
+    if quantity is None and not pdf_fallback and not (provider == "ah" and _line_type(item, provider=provider, exclusion_rules=exclusion_rules, purchase_date=purchase_date) != "product"):
         # Legacy retailer API normalization has a documented 1-piece default.
         # An original PDF does not prove that default: retain an unknown
         # quantity instead of fabricating it, notably on financial rows.
@@ -363,6 +489,9 @@ def _normalize_line(item: dict[str, Any], index: int, *, provider: str = "", pdf
         elif retailer_sku in (None, ""):
             retailer_sku = identifier
 
+    if provider == "ah" and _ah_zero_article_code(retailer_sku):
+        retailer_sku = None
+
     identifiers = None
     if barcode not in (None, "") or retailer_sku not in (None, ""):
         barcode_text = str(barcode).strip() if barcode not in (None, "") else None
@@ -381,7 +510,7 @@ def _normalize_line(item: dict[str, Any], index: int, *, provider: str = "", pdf
 
     return ReceiptLineV1(
         line_number=index,
-        line_type=_line_type(item),
+        line_type=_line_type(item, provider=provider, exclusion_rules=exclusion_rules, purchase_date=purchase_date),
         raw_text=raw_text or f"Artikel {index}",
         description=str(label).strip(),
         quantity=quantity,
@@ -395,7 +524,8 @@ def _normalize_line(item: dict[str, Any], index: int, *, provider: str = "", pdf
         confidence=LineConfidenceV1(
             description=1.0,
             quantity=1.0,
-            unit_price=1.0 if unit_price is not None else None,
+            # A calculated price is not an explicit scanner price observation.
+            unit_price=1.0 if unit_price is not None and not derived_ah_price else None,
             line_total=1.0 if line_total is not None else None,
             identifier=1.0 if identifiers is not None else None,
         ),
@@ -439,8 +569,35 @@ def normalize_retailer_receipt(
     *,
     scan_id: str,
     document_sha256: str,
+    original_ah_pdf: bytes | None = None,
+    exclusion_rules=None,
+    discount_aliases=None,
+    discount_evidence=None,
 ) -> CanonicalReceiptV1:
     payload = envelope.receipt
+    # The supported browser/native Jumbo contract has explicitly signed line
+    # amounts and separate positive discount metadata. Do not infer this
+    # convention for older, differently shaped provider envelopes.
+    jumbo_signed_source = envelope.provider == "jumbo" and all(
+        key in payload for key in ("transactionId", "purchaseDateTime", "items")
+    )
+    jumbo_source_valid = False
+    if jumbo_signed_source:
+        from app.services.jumbo_receipt_validation import validate_jumbo_receipt_for_import
+        try:
+            validate_jumbo_receipt_for_import(envelope)
+            jumbo_source_valid = True
+        except (ValueError, TypeError, ArithmeticError):
+            # Import/staging already fail closed. Direct canonical replay must
+            # also never turn an invalid signed envelope into an approved bon.
+            pass
+    exclusion_rules = seed_receipt_exclusions() if exclusion_rules is None else tuple(exclusion_rules)
+    purchase_value = _nested_first(
+        payload,
+        "purchaseAt", "purchaseDateTime", "transactionDateTime", "dateTime",
+        "createdAt", "transactionDate", "purchaseDate", "date",
+    )
+    purchase_date, purchase_time = _date_and_time(purchase_value)
     raw_lines = _line_candidates(payload)
     pdf_fallback = envelope.provider == "ah" and payload.get("_ah_pdf_fallback_source") == "authenticated_original_pdf_v1"
     if pdf_fallback:
@@ -459,9 +616,10 @@ def normalize_retailer_receipt(
             item['_inhuis_unresolved_weight_detail'] = True
     ah_missing_product_fields = 0
     ah_financial_conflicts = []
+    ah_nested_deposit_total = Decimal("0")
     if envelope.provider == "ah":
         for item in raw_lines:
-            if _line_type(item) == "product" and (
+            if _line_type(item, provider=envelope.provider, exclusion_rules=exclusion_rules, purchase_date=purchase_date) == "product" and (
                 not str(_first(item, "description", "name", "productName", "title", "label", "text")
                         or _first(_mapping(_first(item, "product", "article", "item")), "description", "name", "title", "label") or "").strip()
                 or _decimal(_first(item, "quantity", "count", "qty", "units")) is None
@@ -474,14 +632,21 @@ def normalize_retailer_receipt(
                                      ("packageTax", "Verpakkingsheffing", "fee")):
                 components = []
                 for item in raw_lines:
-                    if _line_type(item) != "product" or item.get(key) is None:
+                    if _line_type(item, provider=envelope.provider, exclusion_rules=exclusion_rules, purchase_date=purchase_date) != "product" or item.get(key) is None:
                         continue
                     amount = _decimal(item[key])
                     if amount is None:
                         ah_financial_conflicts.append(key)
+                    elif key == "packageTax" and _ah_package_tax_is_included(item[key]):
+                        # The structured source explicitly says INCLUDED. Keep
+                        # the original per-product metadata in the retained
+                        # envelope; do not create a second payable fee row.
+                        continue
                     elif amount != 0:
                         components.append(amount)
-                explicit = [item for item in raw_lines if _line_type(item) == kind]
+                if key == "deposit" and components and all(amount > 0 for amount in components):
+                    ah_nested_deposit_total = sum(components, Decimal("0"))
+                explicit = [item for item in raw_lines if _line_type(item, provider=envelope.provider, exclusion_rules=exclusion_rules, purchase_date=purchase_date) == kind]
                 if components and explicit:
                     amounts = [_decimal(_first(item, "line_total", "lineTotal", "totalPrice", "total", "amount", "finalPrice"))
                                for item in explicit]
@@ -491,9 +656,17 @@ def normalize_retailer_receipt(
                 elif components:
                     raw_lines.extend({"name": label, "lineType": kind, "lineTotal": amount}
                                      for amount in components)
+        # A structured refund is a settlement observation, not an additive
+        # charge or purchased stamp. Retain the reported amount separately,
+        # without inventing a quantity or duplicating existing payment rows.
+        refund_amount = _decimal(_mapping(payload.get("returnPayment")).get("amount"))
+        if (not pdf_fallback and refund_amount is not None and refund_amount != 0
+                and not any(_line_type(item, provider=envelope.provider, exclusion_rules=exclusion_rules, purchase_date=purchase_date) == "payment" for item in raw_lines)):
+            raw_lines.append({"name": "Retourbetaling", "lineType": "payment",
+                              "lineTotal": refund_amount})
         stamps = _mapping(payload.get("stamps"))
         stamp_amount = _decimal(stamps.get("amount"))
-        explicit_stamps = [item for item in raw_lines if _line_type(item) == "loyalty"]
+        explicit_stamps = [item for item in raw_lines if _line_type(item, provider=envelope.provider, exclusion_rules=exclusion_rules, purchase_date=purchase_date) == "loyalty"]
         if stamps.get("amount") is not None and stamp_amount is None:
             ah_financial_conflicts.append("stamps")
         if stamp_amount is not None and explicit_stamps:
@@ -507,17 +680,12 @@ def normalize_retailer_receipt(
                               "quantity": count, "lineTotal": stamp_amount,
                               "unitPrice": stamp_amount / count if count and count > 0 else None})
     lines = [
-        _normalize_line(item, index, provider=envelope.provider, pdf_fallback=pdf_fallback)
+        _normalize_line(item, index, provider=envelope.provider, pdf_fallback=pdf_fallback,
+                        exclusion_rules=exclusion_rules, purchase_date=purchase_date)
         for index, item in enumerate(raw_lines, start=1)
     ]
     grand_total = _total(payload, lines)
 
-    purchase_value = _nested_first(
-        payload,
-        "purchaseAt", "purchaseDateTime", "transactionDateTime", "dateTime",
-        "createdAt", "transactionDate", "purchaseDate", "date",
-    )
-    purchase_date, purchase_time = _date_and_time(purchase_value)
     explicit_time = _nested_first(payload, "purchaseTime", "transactionTime", "time")
     if purchase_time is None and explicit_time not in (None, ""):
         try:
@@ -548,6 +716,31 @@ def normalize_retailer_receipt(
 
     missing_line_totals = sum(1 for line in lines if line.line_total is None)
     warnings: list[dict[str, Any]] = []
+    if jumbo_signed_source:
+        source_items = payload.get("items")
+        # A normalization which changes the validated source facts cannot
+        # inherit its financial proof (e.g. ambiguous extra wrapper or types).
+        canonical_agrees = (
+            jumbo_source_valid and isinstance(source_items, list)
+            and len(lines) == len(source_items)
+            and grand_total == _decimal(payload.get("grandTotal"))
+            and discount_total == _decimal(payload.get("discountTotal"))
+            and deposit_total == _decimal(payload.get("depositTotal"))
+            and all(line.line_type == item["lineType"]
+                    and line.quantity == _decimal(item["quantity"])
+                    and line.unit_price == _decimal(item["unitPrice"])
+                    and line.line_total == _decimal(item["lineTotal"])
+                    and line.discount_amount in (None, Decimal(0))
+                    for line, item in zip(lines, source_items))
+        )
+        if not canonical_agrees:
+            warnings.append({"code": "JUMBO_SIGNED_SOURCE_REVIEW_REQUIRED",
+                             "message": "De getekende bronbedragen zijn niet volledig bevestigd."})
+    if envelope.provider == "jumbo":
+        unresolved = sum(line.line_type == "unknown" for line in lines)
+        if unresolved:
+            warnings.append({"code": "JUMBO_UNRESOLVED_NEGATIVE_LINE", "count": unresolved,
+                             "message": "Negatieve Jumbo-bonregels waarvan de bronsoort nog niet is bevestigd."})
     if ah_missing_product_fields:
         warnings.append({"code": "AH_PRODUCT_FIELDS_MISSING", "count": ah_missing_product_fields,
                          "message": "AH-artikelnaam of hoeveelheid ontbreekt in de bron."})
@@ -559,6 +752,33 @@ def normalize_retailer_receipt(
             "count": missing_line_totals,
             "message": "Niet alle digitale bonregels bevatten een regelbedrag.",
         })
+
+    if envelope.provider == "lidl":
+        # The Lidl web/native bridge sends net lineTotal and positive discount
+        # observations (both line and receipt aggregate). They are not charges.
+        # Fail closed on conflicting discount evidence, rather than trying
+        # alternate sums until one happens to match.
+        tolerance = Decimal("0.01")
+        line_discounts = [line.discount_amount for line in lines if line.discount_amount is not None]
+        observed_discount = sum(line_discounts, Decimal("0"))
+        explicit_total = _decimal(_nested_first(
+            payload, "grand_total", "grandTotal", "totalAmount", "totalPrice",
+            "total", "amountPaid", "finalAmount",
+        ))
+        if (any(amount < 0 for amount in line_discounts)
+                or (discount_total is not None and
+                    (discount_total < 0 or abs(discount_total - observed_discount) > tolerance))
+                or (observed_discount != 0 and (
+                    explicit_total is None
+                    or any(line.line_type == "discount" for line in lines)
+                    or any(line.discount_amount is not None and line.discount_amount > 0
+                           and line.gross_amount is not None and line.line_total is not None
+                           and abs(line.gross_amount - line.discount_amount - line.line_total) > tolerance
+                           for line in lines)))):
+            warnings.append({
+                "code": "LIDL_DISCOUNT_RECONCILIATION_REQUIRED",
+                "message": "Lidl-kortingsgegevens zijn niet eenduidig aangesloten.",
+            })
 
     if envelope.provider == "picnic":
         # Mathematical agreement within an order is not proof of what was
@@ -577,19 +797,49 @@ def normalize_retailer_receipt(
             "code": "AH_PDF_FALLBACK_REVIEW_REQUIRED",
             "message": "Artikelregels uit de originele AH-PDF vereisen controle.",
         })
+    stamp_redemption = None
     if envelope.provider == "ah":
-        # A refund is a settlement fact, not a purchased product or a discount.
-        # Its relationship to physical returns is not established by the AH
-        # amount alone. Retain the source payload and require review rather
-        # than treating a return receipt as an ordinary approved purchase.
+        # Only the receipt-bound original payment block can distinguish stamp
+        # tender with change from an actual article return.
         refund = payload.get("returnPayment")
         if refund is not None:
             refund_amount = _decimal(_mapping(refund).get("amount"))
-            if refund_amount is None or refund_amount != 0:
+            if (not pdf_fallback and refund_amount is not None and refund_amount > 0
+                    and currency == "EUR" and purchase_date is not None
+                    and not payload.get("giftCards") and not payload.get("change")
+                    and _decimal(_nested_first(payload, "grand_total", "grandTotal",
+                            "totalAmount", "totalPrice", "total", "amountPaid", "finalAmount")) == grand_total
+                    and any(line.line_type == "product" for line in lines)
+                    and all(line.quantity is not None and line.quantity > 0
+                            and line.unit_price is not None and line.unit_price >= 0
+                            and line.line_total is not None and line.line_total >= 0
+                            for line in lines if line.line_type == "product")
+                    and len([line for line in lines if line.line_type == "payment"]) == 1
+                    and any(line.line_type == "payment" and line.raw_text == "Retourbetaling"
+                            and line.line_total == refund_amount for line in lines)):
+                from app.receipt_ingestion.profiles.ah.savings import verified_stamp_settlement
+                stamp_redemption = verified_stamp_settlement(
+                    original_ah_pdf, expected_sha256=payload.get("_ah_pdf_sha256"),
+                    total=grand_total, refund=refund_amount)
+            if (refund_amount is None or refund_amount != 0) and stamp_redemption is None:
                 warnings.append({
                     "code": "AH_RETURN_PAYMENT_REVIEW_REQUIRED",
                     "message": "AH-retourbetaling vereist controle van de oorspronkelijke aankoop.",
                 })
+    if envelope.provider == "ah" and any(
+        _ah_missing_code_line_type(
+            item,
+            _first(item, "description", "name", "productName", "title", "label", "text")
+            or _first(_mapping(_first(item, "product", "article", "item")), "description", "name", "title", "label"),
+            _first(item, "line_total", "lineTotal", "totalPrice", "total", "amount", "finalPrice", "grossAmount"),
+            exclusion_rules=exclusion_rules, purchase_date=purchase_date,
+        ) == "unknown" and _line_type(item, provider="ah", exclusion_rules=exclusion_rules, purchase_date=purchase_date) == "unknown"
+        for item in raw_lines
+    ):
+        warnings.append({
+            "code": "AH_ZERO_CODE_PRODUCT_UNVERIFIED",
+            "message": "AH-regel zonder bewezen productidentiteit vereist controle.",
+        })
     if envelope.provider == "ah" and ah_financial_conflicts:
         warnings.append({"code": "AH_TOTAL_RECONCILIATION_REQUIRED",
                          "message": "AH bevat conflicterende financiële broncomponenten."})
@@ -599,7 +849,7 @@ def normalize_retailer_receipt(
             warnings.append({"code": "AH_TOTAL_SOURCE_CONFLICT", "message": "AH-bondetails en bonoverzicht verschillen."})
         product_total = sum(
             (line.line_total for line in lines
-             if line.line_type in {"product", "deposit", "loyalty", "fee"} and line.line_total is not None),
+             if line.line_type in AH_TOTAL_COMPONENT_LINE_TYPES and line.line_total is not None),
             Decimal("0"),
         )
         # The discount header, detail list and explicit discount rows may be
@@ -634,7 +884,21 @@ def normalize_retailer_receipt(
         gross_matches = abs(product_total - applied_discount - grand_total) <= tolerance
         net_matches = abs(product_total - grand_total) <= tolerance
         if source_subtotal is not None:
-            gross_matches = gross_matches and abs(physical_total - source_subtotal) <= tolerance
+            # AH's structured gross subtotal can include separately reported
+            # positive product deposits. Admit that convention only when the
+            # retained product metadata and canonical deposit rows agree.
+            # The grand-total and discount checks remain independently required.
+            subtotal_matches = abs(physical_total - source_subtotal) <= tolerance
+            if ah_nested_deposit_total > 0 and not ah_financial_conflicts:
+                canonical_deposit_total = sum(
+                    (line.line_total for line in lines if line.line_type == "deposit"),
+                    Decimal("0"),
+                )
+                if canonical_deposit_total == ah_nested_deposit_total:
+                    subtotal_matches = subtotal_matches or (
+                        abs(physical_total + canonical_deposit_total - source_subtotal) <= tolerance
+                    )
+            gross_matches = gross_matches and subtotal_matches
             net_matches = net_matches and abs(physical_total + applied_discount - source_subtotal) <= tolerance
         elif applied_discount:
             net_matches = False
@@ -644,13 +908,42 @@ def normalize_retailer_receipt(
                 "message": "Artikelregels, kortingen en AH-bontotaal sluiten niet op elkaar aan.",
             })
 
+        # Allocate against gross charges only. Existing net-price and payment
+        # conventions are intentionally not reinterpreted here. The original
+        # API detail list and verified PDF are independent evidence.
+        if (not warnings and not pdf_fallback and gross_matches and applied_discount > 0
+                and product_total - applied_discount == grand_total
+                and all(line.line_type in AH_TOTAL_COMPONENT_LINE_TYPES
+                        or line.line_total in (None, Decimal(0)) for line in lines)):
+            from app.receipt_ingestion.parsing.discount_helpers import allocate_verified_ah_item_discounts
+            allocated = allocate_verified_ah_item_discounts(
+                lines, detail_rows, decimal_value=_decimal, original_pdf=original_ah_pdf,
+                expected_sha256=payload.get("_ah_pdf_sha256"), grand_total=grand_total,
+                total_discount=applied_discount, aliases=discount_aliases,
+                independent_evidence=discount_evidence)
+            if allocated:
+                lines = [line.model_copy(update={"discount_amount": allocated[i]})
+                         if i in allocated else line for i, line in enumerate(lines)]
+                # Persist only the unallocated remainder at receipt level.
+                # Zero is explicit, never None (which would restore an old header).
+                discount_total = -applied_discount - sum(allocated.values(), Decimal(0))
+
+    # The settlement is a payment, never an additional purchase or stamp
+    # acquisition. Do not admit it when any other source warning survives.
+    if stamp_redemption is not None and not warnings:
+        lines.append(ReceiptLineV1(
+            line_number=len(lines) + 1, line_type="payment",
+            raw_text="Koopzegels verzilverd", description="Koopzegels verzilverd",
+            line_total=stamp_redemption,
+        ))
+
     quality_score = 1.0 if missing_line_totals == 0 else max(0.7, 1.0 - (missing_line_totals / max(1, len(lines))))
     return CanonicalReceiptV1(
         scan_id=scan_id,
         provider=ProviderInfoV1(
             code=f"retailer-{envelope.provider}",
             result_id=envelope.external_receipt_id,
-            model_version="retailer-receipt-v1",
+            model_version=JUMBO_SIGNED_MODEL_VERSION if jumbo_signed_source else "retailer-receipt-v1",
         ),
         status="completed",
         document=CanonicalDocumentV1(

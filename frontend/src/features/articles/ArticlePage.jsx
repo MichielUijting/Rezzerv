@@ -484,7 +484,7 @@ export default function ArticlePage() {
           <div data-testid="article-detail-title" style={{ display: 'none' }}>{pageTitle}</div>
 
           {inventoryLoading ? (
-            <ArticleDetailState title="Artikeldetail laden" message="De live artikelgegevens worden geladen. Als live data niet beschikbaar is, wordt beschikbare demo-informatie gebruikt." />
+            <ArticleDetailState title="Artikeldetail laden" message={<progress aria-label="Artikeldetails laden" style={{ width: '100%', accentColor: 'var(--color-ui-primary)' }} />} />
           ) : hasBlockingState ? (
             <ArticleDetailState
               title={resolution.status === 'missing-identifier' ? 'Artikel niet geselecteerd' : 'Artikel niet gevonden'}

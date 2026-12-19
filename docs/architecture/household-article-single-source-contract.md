@@ -1,5 +1,7 @@
 # Huishoudartikel als enige functionele artikelbron
 
+**Aanvulling PR #745 (9 december 2026):** [bindende PO-besluiten 1B–6A](../project/PR745-KASSABON-ARTIKEL-VOORRAAD-PO-BESLUITEN.md) preciseren uitsluitend de bronidentiteit vóór het verkrijgen van het canonieke `household_articles.id`. Winkel, opgeschoonde bonnaam en verschillend bekend winkelartikelnummer moeten veilig worden onderscheiden; gelijke naam is geen merge-autoriteit. De bestaande huishoudisolatie en eventschrijfroute blijven ongewijzigd.
+
 Status: bindend contract voor Uitpakken, Artikelgroepen en Voorraad.
 
 ## Kernregel
@@ -122,3 +124,6 @@ Uitsluitend bij de bevoegde centrale bonnaammatching mag een reeds bevestigde
 Catalogusidentiteit met geldige barcode en zonder winkelnummer onafhankelijke
 bewijsbron zijn voor exact gelijknamige bonregels. Dit wijzigt geen
 `household_article_id`, kassabon, voorraad of historische winkelcode.
+
+
+**Aanvulling 12 december 2026 (PR745, PO-besluit):** zonder bewezen Catalogusidentiteit kan een betrouwbare fysieke bonregel met een afwijkende naam bij hetzelfde winkelartikelnummer een afzonderlijke private huishoudidentiteit krijgen via de bestaande canonieke writer. Alleen aantoonbaar betekenisloze naamvarianten mogen binnen dezelfde winkel/SKU dezelfde private identiteit gebruiken; geen automatische overname van een centrale Catalogusclaim. Exacte identiteits-/GTIN-conflicten en onvolledig bewijs blijven fail-closed. De bron blijft beschikbaar voor Artikelbeheer; bestaande IDs en boekingen worden niet geforceerd samengevoegd.
