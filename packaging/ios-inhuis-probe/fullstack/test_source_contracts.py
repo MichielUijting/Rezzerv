@@ -97,6 +97,13 @@ class SourceArchitectureContractTests(unittest.TestCase):
         self.assertIn('article.coordinate(withNormalizedOffset:', swift)
         self.assertLess(swift.index('detailHeader.waitForExistence'), swift.index('focusKeyboard(decimal'))
         self.assertIn('detailHeader.tap()', swift)
+        self.assertIn('aria-label="Artikeldetails laden"', article)
+        self.assertIn('NSPredicate(format: "label == %@", "Artikeldetails laden")', swift)
+        self.assertIn('let loaded = NSPredicate { _, _ in !loading.exists }', swift)
+        self.assertIn('XCTWaiter.wait(for: [loadExpectation], timeout: 45)', swift)
+        self.assertLess(swift.index('detailHeader.waitForExistence'), swift.index('loadExpectation'))
+        self.assertLess(swift.index('loadExpectation'), swift.index('decimal.waitForExistence(timeout: 20)'))
+        self.assertIn('XCTAssertTrue(decimal.isEnabled', swift)
         self.assertIn('Native decimal keyboard did not close on commit', swift)
         self.assertIn('Semantically unchanged quantity did not commit and normalize', swift)
 

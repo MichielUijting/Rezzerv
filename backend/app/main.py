@@ -280,6 +280,7 @@ def _dev_inventory_preview_row(row):
 def dev_inventory_preview(
     authorization: Optional[str] = Header(None),
     household_article_id: Optional[str] = Query(None),
+    include_gpc: bool = Query(True),
 ):
     timing_started = perf_counter()
     # Mobile article details need one canonical article, never the entire
@@ -287,6 +288,8 @@ def dev_inventory_preview(
     scoped_article_id = str(household_article_id or '').strip()
     if household_article_id is not None and not scoped_article_id:
         raise HTTPException(status_code=400, detail='Huishoudartikel-id mag niet leeg zijn')
+    if not include_gpc and not scoped_article_id:
+        raise HTTPException(status_code=400, detail='Beperkte voorraadprojectie vereist een huishoudartikel-id')
     article_filter = (
         ' AND i.household_article_id = :household_article_id'
         if scoped_article_id else ''
@@ -320,10 +323,17 @@ def dev_inventory_preview(
             **({"household_article_id": scoped_article_id} if scoped_article_id else {}),
         }).mappings().all()
         inventory_query_done = perf_counter()
-        gpc_by_article = dutch_gpc_by_household_article(
-            conn,
-            effective_household_id,
-            [row.get("household_article_id") for row in rows],
+        # The exact mobile stock editor needs only its active inventory rows.
+        # Do not initialize/translate the GPC reference or resolve product
+        # projections on this read when that caller explicitly opts out.
+        # All existing callers retain the default GPC-enriched projection.
+        gpc_by_article = (
+            dutch_gpc_by_household_article(
+                conn,
+                effective_household_id,
+                [row.get("household_article_id") for row in rows],
+            )
+            if include_gpc else {}
         )
         projected_rows = [
             {

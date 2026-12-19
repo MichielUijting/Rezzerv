@@ -53,12 +53,12 @@ async function fetchMobileArticleDetails(articleId) {
 }
 
 async function fetchMobileInventoryRows(articleId) {
-  // The preview endpoint supports an exact household_article_id filter.
-  // Reading the entire household's stock and GPC data blocked the detail page
-  // even though this screen can only show the selected article's inventory.
+  // The exact stock editor uses only identity, quantity and location.
+  // Its article details are loaded separately; do not make quantity editing
+  // wait for the unused GPC-enriched inventory projection.
   const normalizedId = String(articleId || '').trim()
   const scope = isStableHouseholdArticleId(normalizedId)
-    ? `household_article_id=${encodeURIComponent(normalizedId)}&`
+    ? `household_article_id=${encodeURIComponent(normalizedId)}&include_gpc=false&`
     : ''
   const payload = await requestJson(
     `/api/dev/inventory-preview?${scope}_ts=${Date.now()}`,

@@ -133,3 +133,40 @@ def test_empty_supplied_article_id_is_rejected_without_database_read():
     assert exc.value.status_code == 400
     assert db.calls == []
     assert seen == []
+
+
+def test_exact_stock_only_projection_skips_gpc_without_changing_stock_or_identity():
+    db, seen = _ReadOnlyConnection(), []
+    route = _route(db, seen)
+    stock_only = route(authorization="Bearer test-session",
+                       household_article_id="article-a", include_gpc=False)
+    assert seen == []
+    assert len(db.calls) == 1
+    assert db.calls[0][1] == {
+        "household_id": "household-a", "household_article_id": "article-a"}
+    assert [row["id"] for row in stock_only["rows"]] == ["inv-a"]
+    assert stock_only["rows"][0]["aantal"] == 2
+    assert stock_only["rows"][0]["space_id"] == "space-1"
+    assert stock_only["rows"][0]["household_article_id"] == "article-a"
+    enriched = route(authorization="Bearer test-session", household_article_id="article-a")
+    assert seen == [("household-a", ["article-a"])]
+    # The common serializer, stock fields and exact-id filtering stay identical
+    # (this fixture has no GPC assignment).
+    assert enriched == stock_only
+
+
+def test_stock_only_unknown_article_does_not_fall_back_to_name_or_other_household():
+    db, seen = _ReadOnlyConnection(), []
+    response = _route(db, seen)(authorization="Bearer test-session",
+                                household_article_id="missing", include_gpc=False)
+    assert response == {"rows": []}
+    assert seen == []
+
+
+def test_stock_only_requires_exact_article_id_before_database_read():
+    db, seen = _ReadOnlyConnection(), []
+    with pytest.raises(HTTPException) as exc:
+        _route(db, seen)(authorization="Bearer test-session", include_gpc=False)
+    assert exc.value.status_code == 400
+    assert db.calls == []
+    assert seen == []
