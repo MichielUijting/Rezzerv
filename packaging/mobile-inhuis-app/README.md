@@ -91,3 +91,15 @@ wordt. Na opnieuw aanmelden wordt dezelfde serveropgeslagen winkelkeuze hervat;
 reeds bevestigde bonnen, koppelingen en onboardingresultaten in de database worden
 niet gewijzigd. Als de opschoning mislukt, blijft de oude eigenaarregistratie
 ongewijzigd en wordt geen winkel geopend.
+
+Bij een nieuwe expliciete login via een geschikte Android-app: vóór de
+server-login-aanvraag wordt een aan de native brug gebonden voorbereiding
+uitgevoerd. Als een oude winkeleigenaar bestaat, worden alle gedeelde
+browsersessies gewist voordat de nieuwe sessiecookie kan worden gezet; de
+oude eigenaarregistratie wordt uitsluitend na succesvolle opschoning verwijderd.
+De bestaande winkelstartbewaking blijft actief voor onverwachte contextwissels,
+oude APK's en rechtstreekse uitnodigingsroutes. Bij een mislukte of ontbrekende
+bevestiging wordt de login niet stilzwijgend voortgezet. Dit maakt de normale
+route na een bewuste login via Winkelkoppelingen direct beschikbaar, zonder een
+tweede login of configuratiescherm. Een expliciete nieuwe login kan ook bij
+dezelfde gebruiker betekenen dat die opnieuw bij de winkel moet aanmelden.

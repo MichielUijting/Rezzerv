@@ -11,6 +11,35 @@ export function nativeJumboShell(win = globalThis.window) {
     typeof win?.mobileApp?.postMessage === 'function' ? shell : null
 }
 
+// Only capable native shells need a pre-login acknowledgement. Browser and
+// older APKs keep their existing login path and renderer isolation checks.
+export async function prepareNativeRetailerSessionForLogin(win = globalThis.window) {
+  const shell = nativeJumboShell(win)
+  if (!shell?.prepareLogin) return
+  const nonce = win.crypto?.randomUUID?.()
+  const message = 'Oude winkelsessies konden niet veilig worden voorbereid. Probeer opnieuw.'
+  if (!/^[0-9a-f-]{36}$/i.test(String(nonce || ''))) throw new Error(message)
+  await new Promise((resolve, reject) => {
+    let timer
+    function finish(ok) {
+      win.clearTimeout(timer)
+      win.removeEventListener('inhuis-native-login-prepared', receive)
+      if (ok) resolve()
+      else reject(new Error(message))
+    }
+    function receive(event) {
+      const d = event?.detail
+      if (d?.channel !== shell.channel || d?.nonce !== nonce) return
+      finish(d.ok === true && nativeJumboShell(win)?.channel === shell.channel)
+    }
+    win.addEventListener('inhuis-native-login-prepared', receive)
+    timer = win.setTimeout(() => finish(false), 15000)
+    try {
+      win.mobileApp.postMessage({ detail: { kind: 'inhuis-native-login-prepare', channel: shell.channel, nonce } })
+    } catch { finish(false) }
+  })
+}
+
 export function acceptsNativeJumboMessage(message, channel, nonce) {
   const data = message?.detail
   return Boolean(data?.channel === channel && data?.nonce === nonce &&

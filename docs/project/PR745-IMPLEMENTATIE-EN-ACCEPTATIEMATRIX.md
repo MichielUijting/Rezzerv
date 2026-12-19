@@ -925,3 +925,23 @@ blijven conform oorspronkelijke acceptatiecriteria afzonderlijke gaten.
 Geen geforceerde gegevenswijziging, nieuwe huishoudopbouw of herimport
 voor de bovenstaande diagnoses. PR blijft Draft; geen F7, merge of
 productieactie zonder toepasselijke gates en PO-besluit.
+
+### Praktijkacceptatie — Android hersynchronisatie, 19 december 2026
+
+TEST_LEVEL_PROVISIONAL: L. PO rapporteert bij beide leden dat `Open mijn Jumbo`
+tijdens de reguliere winkelkoppelingen het native configuratiescherm met melding
+over een andere Inhuis-gebruiker/huishouden toont. De bestaande gedeelde native
+eigenaarbewaking verklaart dit: pas bij winkelstart wordt globaal gewist en de
+oude Inhuis-view gesloten. De normale expliciete Android-login vraagt nu vóór
+het server-loginverzoek een kanaal/nonce-gebonden bevestiging van native
+voorbereiding: bij eerdere winkeleigenaar wordt dezelfde volledige cleanup
+gebruikt; pas bij geslaagde cleanup vervalt de oude eigenaarregistratie. Geen
+wachtwoorden, sessiecookies of winkelimport worden via de brug verzonden of
+hervat. Een actieve winkelrun of mislukte cleanup/ontbrekende ACK blokkeert de
+voorbereiding; oude APK's en onverwachte wissels houden de bestaande guard.
+Reguliere browser-login is ongewijzigd. De praktijkproef moet aantonen dat
+inloggen als beheerder/genodigde na een expliciete login direct gevolgd wordt
+door Jumbo/Lidl-open en terugkeer naar Winkelkoppelingen. Een nieuw loginmoment
+kan ook bij dezelfde gebruiker een nieuwe winkelaanmelding vereisen. Geen
+claim dat de APK of echte Android-praktijk al is gevalideerd. Versie 1.12.557;
+Android-package en lockroot synchroon. Geen merge/deployment.

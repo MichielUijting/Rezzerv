@@ -9,6 +9,8 @@ for (const url of ['http://inhuis.example.nl', 'https://inhuis.example.nl?token=
 const id='view-1',channel='b2766412-f716-4b33-a154-7491b2650480'
 const data={kind:'inhuis-native-jumbo-start',channel,nonce:'c1794e11-13a8-4ddd-a3a2-cc61cffaecea'}
 assert.equal(validShellMessage({id},id,channel,'https://inhuis.example.nl',data),true)
+assert.equal(validShellMessage({id},id,channel,'https://inhuis.example.nl',{...data,kind:'inhuis-native-login-prepare'}),true)
+assert.equal(validShellMessage({id},id,'wrong','https://inhuis.example.nl',{...data,kind:'inhuis-native-login-prepare'}),false)
 assert.equal(validShellMessage({id:'other'},id,channel,'https://inhuis.example.nl',data),false)
 assert.equal(validShellMessage({id},id,'other','https://inhuis.example.nl',data),false)
 const run={id:'jumbo-view',jumboOrigin:true,nonce:data.nonce,requestId:'test-request'}
@@ -127,6 +129,7 @@ assert.match(appSource, /jumbo === run && run\.scriptInjected\) await InAppBrows
   late.timers.shift()()
   assert.equal(late.win.__inhuisNativeShell.channel, channel)
   assert.equal(late.win.__inhuisNativeShell.version, 1)
+  assert.equal(late.win.__inhuisNativeShell.prepareLogin, true)
   assert.deepEqual(late.events, ['inhuis-native-shell-ready'])
   const wrong = makeDocument('https://other.example.nl')
   runInNewContext(code, wrong.context)
@@ -178,7 +181,7 @@ assert.match(appSource, /if \(!initialized \|\| opening \|\| inhuis\) return/)
       crypto: webcrypto, TextEncoder, validNativeAhLaunch,
       localStorage: { getItem: key => values.get(key) || null, setItem: (key, value) => {
         values.set(key, value); calls.push(['owner', value])
-      }},
+      }, removeItem: key => { values.delete(key); calls.push(['remove-owner', key]) }},
       say: message => messages.push(message),
       InAppBrowser: {
         async clearAllBrowsingData() {
@@ -193,10 +196,40 @@ assert.match(appSource, /if \(!initialized \|\| opening \|\| inhuis\) return/)
         async openWebView(options) { calls.push(['open', options.url]); return { id: 'ah-view' } },
       },
     }
-    runInNewContext(actual + '\nthis.start = handleInhuisAhStart;', sandbox)
+    runInNewContext(actual + '\nthis.start = handleInhuisAhStart; this.prepare = handleNativeLoginPrepare; this.owner = safeJumboOwner;', sandbox)
     return { sandbox, calls, values, messages, shell,
-      start: binding => sandbox.start({ binding, url: launch, channel, nonce: data.nonce }) }
+      start: binding => sandbox.start({ binding, url: launch, channel, nonce: data.nonce }),
+      prepare: () => sandbox.prepare(shell, data.nonce), owner: binding => sandbox.owner(binding) }
   }
+  // Login cleanup happens before starting the new server session, not when
+  // the user clicks a retailer. Exercise both directions of the same-device switch.
+  for (const [previous, next] of [[first, invitee], [invitee, first]]) {
+    const prepared = makeShell(previous)
+    await prepared.prepare()
+    assert.deepEqual(prepared.calls.map(c => c[0]), ['clear', 'remove-owner', 'script'])
+    assert.equal(prepared.values.has(ownerKey), false)
+    assert.equal(prepared.sandbox.inhuis, prepared.shell)
+    assert.match(prepared.calls.at(-1)[2], /location\.pathname !== '\/login'/)
+    assert.match(prepared.calls.at(-1)[2], /"ok":true/)
+    assert.equal(await prepared.owner(next), true)
+    assert.deepEqual(prepared.calls.map(c => c[0]), ['clear', 'remove-owner', 'script', 'owner'])
+    assert.equal(prepared.values.get(ownerKey), digest(next))
+  }
+  const prepareFailed = makeShell(first, { clearFails: true })
+  await prepareFailed.prepare()
+  assert.deepEqual(prepareFailed.calls.map(c => c[0]), ['clear', 'script'])
+  assert.match(prepareFailed.calls.at(-1)[2], /"ok":false/)
+  assert.equal(prepareFailed.values.get(ownerKey), digest(first))
+  const activeRun = makeShell(first)
+  activeRun.sandbox.jumbo = { id: 'ongoing-jumbo' }
+  await activeRun.prepare()
+  assert.deepEqual(activeRun.calls.map(c => c[0]), ['script'])
+  assert.match(activeRun.calls.at(-1)[2], /"ok":false/)
+  assert.equal(activeRun.values.get(ownerKey), digest(first))
+  const noOwner = makeShell(null)
+  await noOwner.prepare()
+  assert.deepEqual(noOwner.calls.map(c => c[0]), ['script'])
+  assert.match(noOwner.calls.at(-1)[2], /"ok":true/)
   const switched = makeShell(first)
   await switched.start(invitee)
   assert.deepEqual(switched.calls.map(c => c[0]), ['clear', 'owner', 'close'])
@@ -256,4 +289,42 @@ assert.match(appSource, /if \(!initialized \|\| opening \|\| inhuis\) return/)
   assert.deepEqual(badClearClose.calls.map(c => c[0]), ['clear', 'close', 'script'])
   assert.match(badClearClose.calls.at(-1)[2], /if \(false\) location\.replace/)
   assert.equal(badClearClose.values.get(ownerKey), digest(first))
+}
+
+
+// The real frontend waits for a matching native preparation ACK before login.
+// Old APKs and browser users never enter the new handshake.
+{
+  const { prepareNativeRetailerSessionForLogin } = await import('../../frontend/src/features/storeConnections/nativeJumboTransport.js')
+  const loginPage = (await import('node:fs')).readFileSync(
+    new URL('../../frontend/src/features/auth/LoginPage.jsx', import.meta.url), 'utf8')
+  assert.match(loginPage, /await prepareNativeRetailerSessionForLogin\(\)\s+const res = await apiPost\('\/api\/auth\/login'/)
+  await prepareNativeRetailerSessionForLogin({})
+  const sent = [], win = new EventTarget()
+  win.__inhuisNativeShell = { version: 1, channel, prepareLogin: true }
+  win.crypto = { randomUUID: () => data.nonce }
+  win.setTimeout = setTimeout
+  win.clearTimeout = clearTimeout
+  win.mobileApp = { postMessage: value => sent.push(value.detail) }
+  let completed = false
+  const p = prepareNativeRetailerSessionForLogin(win).then(() => { completed = true })
+  assert.deepEqual(sent, [{ kind: 'inhuis-native-login-prepare', channel, nonce: data.nonce }])
+  const ack = detail => win.dispatchEvent(new CustomEvent('inhuis-native-login-prepared', { detail }))
+  ack({ channel: 'wrong', nonce: data.nonce, ok: true })
+  await Promise.resolve()
+  assert.equal(completed, false)
+  ack({ channel, nonce: data.nonce, ok: true })
+  await p
+  assert.equal(completed, true)
+  const rejected = prepareNativeRetailerSessionForLogin(win)
+  ack({ channel, nonce: data.nonce, ok: false })
+  await assert.rejects(rejected, /niet veilig/)
+  const timeoutWin = Object.assign(new EventTarget(), {
+    __inhuisNativeShell: win.__inhuisNativeShell, crypto: win.crypto,
+    mobileApp: { postMessage() {} }, setTimeout: fn => setTimeout(fn, 0), clearTimeout,
+  })
+  await assert.rejects(prepareNativeRetailerSessionForLogin(timeoutWin), /niet veilig/)
+  delete win.__inhuisNativeShell.prepareLogin
+  await prepareNativeRetailerSessionForLogin(win)
+  assert.equal(sent.length, 2)
 }

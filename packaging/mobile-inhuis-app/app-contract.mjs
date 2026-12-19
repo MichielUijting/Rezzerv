@@ -44,7 +44,7 @@ export function validShellMessage(event, id, channel, origin, data) {
     [
       'inhuis-native-jumbo-start','inhuis-native-jumbo-command','inhuis-native-jumbo-cancel',
       'inhuis-native-lidl-start','inhuis-native-lidl-command','inhuis-native-lidl-cancel',
-      'inhuis-native-ah-start',
+      'inhuis-native-ah-start', 'inhuis-native-login-prepare',
     ].includes(data.kind) &&
     /^[0-9a-f-]{36}$/i.test(String(data.nonce || '')) &&
     origin && secureInhuisUrl(origin) === origin)
@@ -94,7 +94,7 @@ export function nativeBridgeAdvertisementScript(origin, channel) {
     const advertise = () => {
       if (!trusted() || window.__inhuisNativeBridgeWait !== channel) return;
       if (typeof window.mobileApp?.postMessage === 'function') {
-        window.__inhuisNativeShell = Object.freeze({version: 1, channel});
+        window.__inhuisNativeShell = Object.freeze({version: 1, channel, prepareLogin: true});
         delete window.__inhuisNativeBridgeWait;
         window.dispatchEvent(new Event('inhuis-native-shell-ready'));
       } else if (++attempts < 40) {

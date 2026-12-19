@@ -158,6 +158,36 @@ async function returnToInhuisLogin(shell, message, cleared) {
   }
 }
 
+// A regular login is the safe moment to clear process-wide retailer data:
+// the new Inhuis session cookie has not yet been issued. Do not retain or
+// replay a retailer request, and keep the later owner guard as a safety net.
+async function handleNativeLoginPrepare(shell, nonce) {
+  if (!shell?.id || inhuis !== shell) return
+  let ok = false
+  if (!ah && !jumbo && !lidl && !opening) {
+    opening = true
+    try {
+      if (localStorage.getItem(JUMBO_OWNER_KEY)) {
+        await InAppBrowser.clearAllBrowsingData()
+        if (inhuis !== shell) return
+        localStorage.removeItem(JUMBO_OWNER_KEY)
+      }
+      ok = inhuis === shell
+    } catch { /* Leave the owner marker and block this preparation. */ }
+    finally { opening = false }
+  }
+  if (inhuis !== shell) return
+  const detail = JSON.stringify({ channel: shell.channel, nonce, ok })
+  const code = `(() => {
+    if (window.top !== window || location.origin !== ${JSON.stringify(shell.origin)} ||
+        location.pathname !== '/login' ||
+        window.__inhuisNativeShell?.channel !== ${JSON.stringify(shell.channel)}) return;
+    window.dispatchEvent(new CustomEvent('inhuis-native-login-prepared', { detail: ${detail} }));
+  })()`
+  try { await InAppBrowser.executeScript({ id: shell.id, code }) }
+  catch { /* Frontend times out without submitting credentials. */ }
+}
+
 async function safeJumboOwner(binding) {
   const shell = inhuis
   if (!shell?.id || !binding || !/^[^\s]{1,128}$/.test(String(binding.userId || '')) ||
@@ -232,6 +262,10 @@ async function handleInhuisMessage(event) {
   const runShell = inhuis
   const d = event?.detail
   if (!runShell || !validShellMessage(event, runShell.id, runShell.channel, runShell.origin, d)) return
+  if (d.kind === 'inhuis-native-login-prepare') {
+    await handleNativeLoginPrepare(runShell, d.nonce)
+    return
+  }
   if (d.kind === 'inhuis-native-ah-start') {
     await handleInhuisAhStart(d)
     return
