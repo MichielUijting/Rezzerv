@@ -2359,6 +2359,7 @@ def _prove_pr745_two_person_three_store_resync(conn):
     from cryptography.fernet import Fernet
     from app.integrations.retailer_receipts import RetailerReceiptEnvelope
     from app.services.consumer_account_provisioning import provision_new_consumer_account
+    from app.services.quick_start_onboarding_service import complete_default_wat_inhuis_onboarding
     from app.services import personal_retailer_history_service as history
     from app.services import retailer_account_secure_store as secure
     from app.services import retailer_import_queue as staging
@@ -2373,20 +2374,31 @@ def _prove_pr745_two_person_three_store_resync(conn):
     from app.services.historical_household_purchase_cadence import read_historical_household_purchase_cadence
     from household_invitation_migrated_fixture import insert_user, insert_membership
 
+    name = "Three retailer replay CI "+_id()
     account = provision_new_consumer_account(
-        conn, email=_id()+"@example.invalid", password=_id(),
-        household_name="Three retailer replay CI "+_id(),
+        conn, email=_id()+"@example.invalid", password=_id(), household_name=name,
     )
     home, admin = account.household_id, account.user_id
+    # Registration alone does not set the PO-approved repurchase policy.
+    # Run the same canonical quick-start as a real new administrator before
+    # any purchase or additional member, rather than seeding a cutover by hand.
+    complete_default_wat_inhuis_onboarding(
+        conn, household_id=home, household_name=name, user_id=admin,
+    )
+    cutoff = read_household_cutover(conn, home)
+    assert cutoff is not None
+    mode = conn.execute(text("""
+        SELECT setting_value FROM household_settings
+        WHERE household_id=:home AND setting_key='consumable_auto_deduction_mode'
+    """), {"home": home}).scalar_one()
+    assert mode == "consume_all_existing_before_purchase", mode
     member, email = _id(), _id()+"@example.invalid"
     insert_user(conn, user_id=member, email=email)
     insert_membership(conn, membership_id=_id(), household_id=home,
                       user_id=member, email=email, role="member")
-    assert activate_cutover_for_new_onboarding(conn, household_id=home)
-    cutoff = read_household_cutover(conn, home)
+    seed_store_onboarding(conn, home, user_id=member)
     users = (admin, member)
     for user in users:
-        seed_store_onboarding(conn, home, user_id=user)
         state = update_store_selection(conn, home, list(STORE_CODES), user_id=user)
         assert state["pending"] and state["results"] == {}
 
@@ -2519,13 +2531,26 @@ def _prove_pr745_two_person_three_store_resync(conn):
                 assert state["pending"] == (provider != "lidl")
                 assert read(other) == other_before
             assert secure.get_known_ah_receipt_ids(db, home, user_id=user) == {sources[user,"ah"].external_receipt_id}
+            # Each retailer supplies a distinct article on both purchase days.
+            # The first day yields one unit; the second replaces it with two
+            # units, not three. Check the individual quantities, not only a
+            # total that could hide stock shifted between articles.
+            phase = snapshot()
+            phase_articles = {line[-1] for line in phase["lines"]}
+            assert None not in phase_articles and len(phase_articles) == 3, phase
+            assert len(phase["receipts"]) == len(phase["lines"]) == 3*(number+1), phase
+            assert len(phase["inventory"]) == 3, phase
+            assert dict(phase["inventory"]) == {article: number+1 for article in phase_articles}, phase
 
         before = snapshot()
         assert len(before["raw"]) == len(before["receipts"]) == len(before["lines"]) == 6, before
         articles = {line[-1] for line in before["lines"]}
         assert None not in articles and len(articles) == 3, before
         assert len(before["queue"]) == 4 and len(before["inventory"]) == 3, before
-        assert sum(row[1] for row in before["inventory"]) == 6, before
+        assert dict(before["inventory"]) == {article: 2 for article in articles}, before
+        assert len(before["events"]) == len(before["baselines"]) == 3, before
+        assert all(row[1] == 2 and row[2] == "historical_auto_stock"
+                   for row in before["events"]), before
         cadence = {article: read_historical_household_purchase_cadence(
             conn, household_id=home, household_article_id=article) for article in articles}
         assert all(value and value["purchase_day_count"] == 2
