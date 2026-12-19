@@ -149,8 +149,11 @@
     {
       "file": "draft-ci-targeted-router.yml",
       "category": "mandatory_direct",
-      "reason": "Centrale Draft-orchestrator zelf; moet rechtstreeks op Draft-PR-events starten.",
-      "execution_profile": "mandatory_gate"
+      "reason": "Centrale Draft-orchestrator zelf; moet rechtstreeks op Draft-PR-events starten. Tijdelijke niet te mergen hulpbranch PR745: uitsluitend exacte Android-diagnosedispatch bij branchgebonden push. Geen brede planning; behoud originele PR-events en jobs.",
+      "execution_profile": "mandatory_gate",
+      "exception_review": "PO-GO 19-12-2026 voor één tijdelijke trigger op codex/pr745-apk-dispatch-a9a90fb3: https://github.com/MichielUijting/Rezzerv/pull/745#issuecomment-7866855444",
+      "coverage_review": "PO-GO 19-12-2026 voor één tijdelijke trigger op codex/pr745-apk-dispatch-a9a90fb3: https://github.com/MichielUijting/Rezzerv/pull/745#issuecomment-7866855444",
+      "optimization_review": "Kleinste veilige eenheid: één router-dispatchjob; geen nieuwe APK-tests of hergebruikclaims. Exacte PR-head en bestaande runs controleren vóór officiële dispatch. Originele Android-workflow en gates ongewijzigd."
     },
     {
       "file": "dynamic-home-navigation-validation.yml",
