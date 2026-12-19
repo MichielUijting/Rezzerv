@@ -149,8 +149,11 @@
     {
       "file": "draft-ci-targeted-router.yml",
       "category": "mandatory_direct",
-      "reason": "Centrale Draft-orchestrator zelf; moet rechtstreeks op Draft-PR-events starten.",
-      "execution_profile": "mandatory_gate"
+      "reason": "Centrale Draft-orchestrator zelf; moet rechtstreeks op Draft-PR-events starten. Tijdelijke niet te mergen hulpbranch PR745: uitsluitend één exacte iOS-dispatch bij branchgebonden push; originele PR-events en jobs blijven behouden.",
+      "execution_profile": "mandatory_gate",
+      "exception_review": "PO-opdracht 19-12-2026: uitsluitend PR745 technische tests vóór PO-test, voortzetten via bestaande GitHub-koppeling; eenmalige geïsoleerde iOS-dispatch. https://github.com/MichielUijting/Rezzerv/pull/745#issuecomment-7874189105",
+      "coverage_review": "PO-opdracht 19-12-2026: uitsluitend PR745 technische tests vóór PO-test, voortzetten via bestaande GitHub-koppeling; eenmalige geïsoleerde iOS-dispatch. https://github.com/MichielUijting/Rezzerv/pull/745#issuecomment-7874189105",
+      "optimization_review": "Kleinste veilige eenheid: één router-dispatchjob op hulpbranch; bestaande iOS-workflow met normale volledige testdekking en ongewijzigde gates; exacte kandidaat, preflight, Android en deduplicatie vóór dispatch. Geen hergebruikclaim, geen wijzigingen aan main of PR745."
     },
     {
       "file": "dynamic-home-navigation-validation.yml",

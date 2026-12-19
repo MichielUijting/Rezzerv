@@ -1,6 +1,11 @@
 name: Draft CI targeted router
 
 on:
+  push:
+    branches:
+      - 'codex/pr745-ios-dispatch-a8b7c6eb'
+    paths:
+      - '.github/workflows/draft-ci-targeted-router.yml'
   pull_request:
     types:
       - opened
@@ -15,11 +20,12 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: draft-ci-router-${{ github.event.pull_request.number }}
+  group: draft-ci-router-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
   route:
+    if: github.event_name == 'pull_request'
     name: Route only relevant Draft workflows
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -135,3 +141,86 @@ jobs:
             draft-ci-router-plan.json
           if-no-files-found: warn
           retention-days: 14
+
+  dispatch-ios-pr745:
+    name: One-time exact PR745 iOS workflow dispatch
+    if: github.event_name == 'push' && github.ref == 'refs/heads/codex/pr745-ios-dispatch-a8b7c6eb'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+      pull-requests: read
+    env:
+      EXPECTED_SHA: 'a8b7c6ebf8179550b4fc14a5be06f2609826f9ed'
+      EXPECTED_BASE: '25683df8280e9fcd35da1e3ca8adf5fad36b38c3'
+      TARGET_REF: 'codex/retailer-import-quality-diagnosis-20261208'
+      EXPECTED_REPO: 'MichielUijting/Rezzerv'
+    steps:
+      - name: Validate isolated dispatch branch and inventory
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify the only changes are the temporary router trigger and review record
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = "$EXPECTED_REPO"
+          test "$(git rev-parse HEAD^)" = "$EXPECTED_SHA"
+          test "$(git diff --name-only "$EXPECTED_SHA" HEAD | sort)" = "$(printf '%s\n' '.github/workflows/draft-ci-targeted-router.yml' 'quality/ci/draft_ci_workflow_inventory.json')"
+          python scripts/ci/validate_draft_ci_workflow_inventory.py --manifest quality/ci/draft_ci_workflow_inventory.json --base-sha "$EXPECTED_SHA" --self-test
+      - name: Check out the exact unmodified PR745 candidate
+        uses: actions/checkout@v4
+        with:
+          ref: 'a8b7c6ebf8179550b4fc14a5be06f2609826f9ed'
+          persist-credentials: false
+      - name: Confirm live candidate and dispatch canonical iOS workflow only
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          python -B - <<'PY'
+          import os, sys
+          sys.path.insert(0, "scripts/ci")
+          from draft_workflow_router import api_json, api_post, current_draft, runs_for_sha, ACTIVE_STATUSES
+          from f7_owner_comment_dispatch import require_preflight
+          repo, token = os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"]
+          sha, ref, base = os.environ["EXPECTED_SHA"], os.environ["TARGET_REF"], os.environ["EXPECTED_BASE"]
+          def live():
+              pr = api_json(repo, "pulls/745", token)
+              return (repo == os.environ["EXPECTED_REPO"]
+                      and current_draft(repo, token, 745, ref, sha)
+                      and pr.get("base", {}).get("ref") == "main"
+                      and pr.get("base", {}).get("sha") == base
+                      and api_json(repo, "branches/main", token)["commit"]["sha"] == base)
+          if not live():
+              raise SystemExit("PR745 exact head or main changed")
+          runs = runs_for_sha(repo, sha, token)
+          require_preflight(runs, sha, ref, 745, base)
+          android = api_json(repo, "actions/runs/50534737286", token)
+          if not (android.get("head_sha") == sha and android.get("head_branch") == ref
+                  and android.get("path") == ".github/workflows/android-inhuis-testapp.yml"
+                  and android.get("status") == "completed" and android.get("conclusion") == "success"
+                  and android.get("run_attempt") == 2):
+              raise SystemExit("Exact Android success not proven")
+          workflow = "ios-inhuis-feasibility.yml"
+          path = ".github/workflows/" + workflow
+          wf = api_json(repo, "actions/workflows/" + workflow, token)
+          if wf.get("path") != path or wf.get("state") != "active":
+              raise SystemExit("Canonical iOS workflow is not active")
+          existing = [r for r in runs if r.get("path") == path or r.get("name") == "Inhuis iOS isolated feasibility"]
+          if existing:
+              if any(r.get("head_sha") == sha and r.get("head_branch") == ref and
+                     (r.get("status") in ACTIVE_STATUSES or r.get("conclusion") == "success") for r in existing):
+                  print("IOS_DISPATCH_ALREADY_EXISTS")
+                  raise SystemExit(0)
+              raise SystemExit("Existing iOS run requires targeted diagnosis; no duplicate dispatch")
+          if not live():
+              raise SystemExit("PR745 changed immediately before dispatch")
+          api_post(repo, "actions/workflows/" + workflow + "/dispatches", token,
+                   {"ref": ref, "inputs": {"router_draft": "false", "router_pr": ""}})
+          print("IOS_DISPATCH_ACCEPTED=" + sha)
+          PY
