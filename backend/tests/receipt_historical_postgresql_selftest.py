@@ -2343,6 +2343,224 @@ def _prove_pr745_personal_lidl_isolation(conn) -> None:
     print("PR745_POSTGRESQL_PERSONAL_SYNC_DATES_GREEN")
 
 
+
+def _prove_pr745_two_person_three_store_resync(conn):
+    """Real ingestion, personal run/ACK authority and shared-stock replay.
+
+    Retailer login and scan enumeration are synthetic. At the queue-worker
+    boundary the fixture publishes completion only after canonical ingestion
+    has returned the actual raw receipt ID. No external account or production
+    data is touched; the caller owns the rollback-only PostgreSQL savepoint.
+    """
+    from contextlib import contextmanager
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    from types import SimpleNamespace
+    from cryptography.fernet import Fernet
+    from app.integrations.retailer_receipts import RetailerReceiptEnvelope
+    from app.services.consumer_account_provisioning import provision_new_consumer_account
+    from app.services import personal_retailer_history_service as history
+    from app.services import retailer_account_secure_store as secure
+    from app.services import retailer_import_queue as staging
+    from app.services import retailer_receipt_import_service as importer
+    from app.services.store_onboarding_progress_service import (
+        STORE_CODES, seed_store_onboarding, update_store_selection, read_store_onboarding,
+        confirm_personal_ah_sync, record_store_result,
+    )
+    from app.services.historical_household_stock_writer import (
+        refresh_automatic_historical_stock, read_historical_stock_completion,
+    )
+    from app.services.historical_household_purchase_cadence import read_historical_household_purchase_cadence
+    from household_invitation_migrated_fixture import insert_user, insert_membership
+
+    account = provision_new_consumer_account(
+        conn, email=_id()+"@example.invalid", password=_id(),
+        household_name="Three retailer replay CI "+_id(),
+    )
+    home, admin = account.household_id, account.user_id
+    member, email = _id(), _id()+"@example.invalid"
+    insert_user(conn, user_id=member, email=email)
+    insert_membership(conn, membership_id=_id(), household_id=home,
+                      user_id=member, email=email, role="member")
+    assert activate_cutover_for_new_onboarding(conn, household_id=home)
+    cutoff = read_household_cutover(conn, home)
+    users = (admin, member)
+    for user in users:
+        seed_store_onboarding(conn, home, user_id=user)
+        state = update_store_selection(conn, home, list(STORE_CODES), user_id=user)
+        assert state["pending"] and state["results"] == {}
+
+    class RollbackEngine:
+        dialect = conn.dialect
+
+        @contextmanager
+        def begin(self):
+            with conn.begin_nested():
+                yield conn
+
+        @contextmanager
+        def connect(self):
+            yield conn
+
+    db = RollbackEngine()
+    slug = _id().replace("-", "")[:12]
+    sources = {}
+    queue_ids = {}
+    raw_ids = {}
+    for number, user in enumerate(users):
+        day = cutoff - timedelta(days=8-number*7)
+        for index, provider in enumerate(STORE_CODES):
+            rid = str(int(slug[:10], 16)*10 + 3*number + index)
+            line = {"description": "CI rijst "+provider+" "+slug,
+                    "articleNumber": 810000+index, "lineType": "product",
+                    "quantity": 1+number, "unit": "stuk", "unitPrice": "2.00",
+                    "lineTotal": str(2*(1+number))+".00"}
+            payload = {"items": [line], "purchaseAt": day.isoformat()+"T11:00:00",
+                       "totalAmount": line["lineTotal"]}
+            if provider == "jumbo":
+                payload.update(transactionId=rid, purchaseDateTime=payload["purchaseAt"],
+                               grandTotal=line["lineTotal"], depositTotal=0, discountTotal=0)
+            sources[user, provider] = RetailerReceiptEnvelope(
+                provider=provider, external_receipt_id=rid, receipt=payload,
+            )
+
+    def read(user):
+        return read_store_onboarding(conn, home, user_id=user)
+
+    def rejected(call, message):
+        try:
+            call()
+        except ValueError as exc:
+            assert message.casefold() in str(exc).casefold(), str(exc)
+        else:
+            raise AssertionError("Unexpected successful onboarding: "+message)
+
+    def finish_browser(user, provider, run, qid):
+        return history.complete_personal_history(
+            db, home, user, provider, run_id=run["run_id"], queue_ids=[qid],
+            from_date=date.fromisoformat(run["from_date"]),
+            to_date=date.fromisoformat(run["to_date"]),
+        )
+
+    def mark(user, provider, run=None, qid=None):
+        return record_store_result(conn, home, user_id=user, provider=provider,
+            result="success", run_id=run["run_id"] if run else None, queue_id=qid)
+
+    def snapshot():
+        def rows(sql):
+            return [tuple(row) for row in conn.execute(text(sql), {"home": home})]
+        return {
+            "raw": rows("SELECT id,sha256_hash,storage_path FROM raw_receipts WHERE household_id=:home ORDER BY id"),
+            "receipts": rows("SELECT id,raw_receipt_id,purchase_at,total_amount FROM receipt_tables WHERE household_id=:home ORDER BY id"),
+            "lines": rows("""SELECT l.id,l.raw_label,l.quantity,l.line_total,l.matched_article_id
+                FROM receipt_table_lines l JOIN receipt_tables r ON r.id=l.receipt_table_id
+                WHERE r.household_id=:home ORDER BY l.id"""),
+            "articles": rows("SELECT id,status FROM household_articles WHERE household_id=:home ORDER BY id"),
+            "inventory": rows("SELECT household_article_id,aantal FROM inventory WHERE household_id=:home ORDER BY id"),
+            "events": rows("SELECT id,quantity,source,source_reference FROM inventory_events WHERE household_id=:home ORDER BY id"),
+            "baselines": rows("SELECT * FROM household_historical_auto_stock_baselines WHERE household_id=:home ORDER BY household_article_id"),
+            "queue": rows("SELECT id,provider,raw_receipt_id,status FROM retailer_import_queue WHERE household_id=:home ORDER BY id"),
+        }
+
+    crypto = Fernet(Fernet.generate_key())
+    actual_lock = importer._ah_receipt_identity_lock
+    with TemporaryDirectory(prefix="ci-pr745-three-retailer-") as directory, \
+         patch.object(secure, "_fernet", return_value=crypto), \
+         patch.object(staging, "_fernet", return_value=crypto), \
+         patch.object(importer, "_ah_receipt_identity_lock",
+                      side_effect=lambda _engine, owner, external_id: actual_lock(conn.engine, owner, external_id)), \
+         patch("app.services.article_recognition_background_worker.signal_receipt_committed"):
+        root = Path(directory)
+        for number, user in enumerate(users):
+            other = users[1-number]
+            other_before = read(other)
+            rejected(lambda: mark(user, "ah"), "nog niet door Inhuis bevestigd")
+            session = SimpleNamespace(access_token="synthetic-ci", refresh_token="synthetic-ci",
+                                      expires_at=None, member_id=user)
+            secure.save_ah_session(db, home, session, user_id=user, new_connection=True)
+            assert not secure.get_known_ah_receipt_ids(db, home, user_id=user)
+            for provider in STORE_CODES:
+                envelope = sources[user, provider]
+                run = qid = None
+                if provider != "ah":
+                    run = history.begin_personal_history(db, home, user, provider)
+                    staged = staging.stage_confirmed_receipts(
+                        db, household_id=home, user_id=user, run_id=run["run_id"], envelopes=[envelope])
+                    qid = staged[0]["queue_id"]
+                    queue_ids[user, provider] = qid
+                    assert staged[0]["status"] == "pending"
+                    assert not finish_browser(user, provider, run, qid)["queue_completed"]
+                    rejected(lambda: mark(user, provider, run, qid), "nog in Kassa verwerkt")
+                imported = importer.import_retailer_receipt(db, root, household_id=home, envelope=envelope)
+                assert imported.get("duplicate") is False and imported.get("receipt_table_id"), imported
+                raw = imported["raw_receipt_id"]
+                raw_ids[user, provider] = raw
+                if provider == "ah":
+                    secure.mark_ah_receipts_synced(db, home, {envelope.external_receipt_id}, user_id=user)
+                    confirm_personal_ah_sync(conn, home, user)
+                else:
+                    # Fixture for the worker completion transaction; not a fake
+                    # imported receipt: the real ingestion above wrote its source.
+                    changed = conn.execute(text("""
+                        UPDATE retailer_import_queue SET status='completed',raw_receipt_id=:raw,
+                            finished_at=CURRENT_TIMESTAMP
+                        WHERE id=:qid AND household_id=:home AND status='pending'
+                    """), {"raw": raw, "qid": qid, "home": home})
+                    assert changed.rowcount == 1
+                    assert history.read_personal_history_progress(conn, home, user, provider)["queue_completed"]
+                if provider == "lidl":
+                    assert not read_historical_stock_completion(conn, household_id=home)["complete"]
+                    rejected(lambda: mark(user, provider, run, qid), "historische voorraad")
+                    assert read(user)["pending"] and "lidl" not in read(user)["results"]
+                    proof = refresh_automatic_historical_stock(conn, household_id=home)
+                    assert proof["stock_completion"]["complete"], proof
+                state = mark(user, provider, run, qid)
+                assert state["results"] == {code:"success" for code in STORE_CODES[:STORE_CODES.index(provider)+1]}
+                assert state["pending"] == (provider != "lidl")
+                assert read(other) == other_before
+            assert secure.get_known_ah_receipt_ids(db, home, user_id=user) == {sources[user,"ah"].external_receipt_id}
+
+        before = snapshot()
+        assert len(before["raw"]) == len(before["receipts"]) == len(before["lines"]) == 6, before
+        articles = {line[-1] for line in before["lines"]}
+        assert None not in articles and len(articles) == 3, before
+        assert len(before["queue"]) == 4 and len(before["inventory"]) == 3, before
+        assert sum(row[1] for row in before["inventory"]) == 6, before
+        cadence = {article: read_historical_household_purchase_cadence(
+            conn, household_id=home, household_article_id=article) for article in articles}
+        assert all(value and value["purchase_day_count"] == 2
+                   and value["average_repurchase_interval_days"] == 7 for value in cadence.values()), cadence
+        assert all(not read(user)["pending"] for user in users)
+        print("PR745_POSTGRESQL_TWO_PERSON_THREE_STORE_FINAL_STOCK_GREEN")
+
+        # M4 synthetic no-new-purchase scan: exact AH source and both durable
+        # browser queue identities are reused, never creating another purchase.
+        for user in users:
+            onboarded = read(user)
+            for provider in STORE_CODES:
+                envelope = sources[user, provider]
+                if provider == "ah":
+                    repeated = importer.import_retailer_receipt(db, root, household_id=home, envelope=envelope)
+                    assert repeated["duplicate"] and repeated["raw_receipt_id"] == raw_ids[user,provider], repeated
+                    secure.mark_ah_receipts_synced(db, home, {envelope.external_receipt_id}, user_id=user)
+                else:
+                    run = history.begin_personal_history(db, home, user, provider)
+                    item = staging.stage_confirmed_receipts(
+                        db, household_id=home, user_id=user, run_id=run["run_id"], envelopes=[envelope])[0]
+                    assert item == {"queue_id":queue_ids[user,provider],"status":"completed"}, item
+                    assert finish_browser(user, provider, run, item["queue_id"])["queue_completed"]
+            assert read(user) == onboarded
+        again = refresh_automatic_historical_stock(conn, household_id=home)
+        assert again["stock_completion"]["complete"], again
+        assert again["created"] == again["revised"] == again["cadences_written"] == 0, again
+        assert snapshot() == before
+        assert all(read_historical_household_purchase_cadence(conn, household_id=home,
+                   household_article_id=article) == value for article,value in cadence.items())
+        for _, digest, path in before["raw"]:
+            assert hashlib.sha256(Path(path).read_bytes()).hexdigest() == digest
+        print("PR745_POSTGRESQL_TWO_PERSON_THREE_STORE_IDENTICAL_RESYNC_GREEN")
+
+
 def main() -> None:
     if os.environ.get("GITHUB_ACTIONS") != "true":
         raise RuntimeError("Deze DML-test mag uitsluitend in de geïsoleerde GitHub CI draaien")
@@ -2976,6 +3194,9 @@ def main() -> None:
                 with conn.begin_nested() as personal_lidl_savepoint:
                     _prove_pr745_personal_lidl_isolation(conn)
                     personal_lidl_savepoint.rollback()
+                with conn.begin_nested() as three_store_savepoint:
+                    _prove_pr745_two_person_three_store_resync(conn)
+                    three_store_savepoint.rollback()
                 with conn.begin_nested() as campaign_savepoint:
                     _prove_pr745_ah_campaign_source_repair(conn)
                     _prove_pr745_ah_campaign_source_repair(conn, label='MINI')
