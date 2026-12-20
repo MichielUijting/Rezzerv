@@ -149,8 +149,11 @@
     {
       "file": "draft-ci-targeted-router.yml",
       "category": "mandatory_direct",
-      "reason": "Centrale Draft-orchestrator zelf; moet rechtstreeks op Draft-PR-events starten.",
-      "execution_profile": "mandatory_gate"
+      "reason": "Centrale Draft-orchestrator zelf; moet rechtstreeks op Draft-PR-events starten. Tijdelijke niet te mergen hulpbranch PR749: uitsluitend één exacte Settings Help & About herdispatch bij branchgebonden push; originele PR-events en jobs blijven behouden.",
+      "execution_profile": "mandatory_gate",
+      "exception_review": "PO-opdracht 20-12-2026: voortzetten PR749 via bestaande GitHub-koppeling; eenmalige geïsoleerde herstelroute volgens PR745-patroon. https://github.com/MichielUijting/Rezzerv/pull/749#issuecomment-7895001567",
+      "coverage_review": "PO-opdracht 20-12-2026: enkel de aantoonbaar niet gestarte controle opnieuw inplannen; geen verlaging van testdekking. https://github.com/MichielUijting/Rezzerv/pull/749#issuecomment-7895001567",
+      "optimization_review": "Kleinste veilige eenheid: één router-dispatchjob op hulpbranch; bestaande Settings-workflow onveranderd, alleen exact ongestarte stale run na live PR/base/head/branch-controle. Geen groene of gestarte job herhalen, geen wijzigingen aan main of PR749."
     },
     {
       "file": "dynamic-home-navigation-validation.yml",
