@@ -98,7 +98,10 @@ test.describe('Artikeldetail frontend-regressie', () => {
       });
     });
 
-    await page.route('**/api/dev/inventory-preview', async (route) => {
+    await page.route((url) => url.pathname === '/api/dev/inventory-preview', async (route) => {
+      const url = new URL(route.request().url());
+      expect(url.searchParams.get('household_article_id')).toBe(articleId);
+      expect(url.searchParams.get('include_gpc')).toBe('false');
       await initialInventoryGate;
       if (inventoryShouldFail) {
         await route.fulfill({
@@ -115,6 +118,7 @@ test.describe('Artikeldetail frontend-regressie', () => {
           rows: [
             {
               id: articleId,
+              household_article_id: articleId,
               artikel: universalArticleName,
               locatie: 'Voorraadkast',
               sublocatie: 'Plank 2',
@@ -125,7 +129,7 @@ test.describe('Artikeldetail frontend-regressie', () => {
       });
     });
 
-    await page.route(`**/api/household-articles/${articleId}`, async (route) => {
+    await page.route((url) => url.pathname === `/api/household-articles/${articleId}`, async (route) => {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -206,6 +210,7 @@ test.describe('Artikeldetail frontend-regressie', () => {
     );
 
     await expect(page.getByTestId('app-header').getByText(`Artikel details: ${universalArticleName}`, { exact: true })).toBeVisible();
+    await expect(page.getByTestId('article-details-input-custom_name')).toHaveValue(universalArticleName);
     await expect(page.getByText(receiptArticleText, { exact: true })).toHaveCount(0);
 
     for (const tabName of ['Overzicht', 'Voorraad', 'Locaties', 'Historie', 'Analyse']) {
@@ -365,7 +370,7 @@ test.describe('Artikeldetail frontend-regressie', () => {
       });
     });
 
-    await page.route(`**/api/household-articles/${articleId}`, async (route) => {
+    await page.route((url) => url.pathname === `/api/household-articles/${articleId}`, async (route) => {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',

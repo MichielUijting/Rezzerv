@@ -64,7 +64,7 @@ GENERIC_METADATA_TOKENS = (
 )
 GENERIC_DEPOSIT_TOKENS = (
     'statiegeld retour', 'retour statiegeld', 'emballage retour', 'fust retour',
-    'statiegeld', 'emballage', 'fust',
+    'statiegeld', 'emballage', 'fust', 'st.geld',
 )
 GENERIC_SHIPPING_TOKENS = (
     'verzendkosten', 'verzend kosten', 'bezorgkosten', 'bezorg kosten',
@@ -130,6 +130,12 @@ def _token_match(lowered: str, tokens: tuple[str, ...]) -> str | None:
     for token in tokens:
         token_value = str(token or '').strip().lower()
         if not token_value:
+            continue
+        # Retailer abbreviations may be punctuation-delimited (ger.st.geld),
+        # but must never match a longer product word such as st.geldvrij.
+        if token_value == 'st.geld':
+            if re.search(r'(?<![a-z0-9])st\.\s*geld(?![a-z0-9])', lowered):
+                return token
             continue
         if re.fullmatch(r'[a-z0-9]+', token_value):
             if re.search(rf'(?<![a-z0-9]){re.escape(token_value)}(?![a-z0-9])', lowered):

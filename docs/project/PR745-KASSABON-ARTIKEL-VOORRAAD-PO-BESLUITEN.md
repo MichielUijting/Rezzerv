@@ -389,3 +389,34 @@ STYLEGUIDE_REASON: behoud bestaande detailtekst en Button; uitsluitend de niet-t
 ### R2C — exacte bronidentiteit zichtbaar in bestaande Werkvoorraad
 
 TEST_LEVEL_PROVISIONAL: L. Concrete code-inconsistentie: het algemene operationele Catalogus-leespad kan bij een bekend winkelartikelnummer een bevestigde link van een andere bonnaam teruggeven, terwijl de historische/actuele voorraadresolver terecht de exacte winkeltuple vereist. In het ED2-overzicht verdwijnt zo een nog onbevestigde bron uit Identificeren/Matchen en erft deze mogelijk ook de barcode en ontkoppel-ID van een andere bron. Beperk de correctie tot digitale receipt-table-line-bronnen van AH/Jumbo/Lidl met een aantoonbaar afwijkende bevestigde labeltuple bij hetzelfde nummer, zonder exacte opgeslagen barcode/familyclaim. Bestaande staged/tegenstrijdige claims en bronbarcodebeoordeling blijven beschermd. Dezelfde bestaande variantreview bepaalt Matchen versus Identificeren; de algemene naamvoorstelroute en automatische naamwriter mogen deze onbevestigde tuple niet passeren. De bestaande expliciete Matchen-writer moet de gekozen zelfde-SKU-variant en het exacte bevestigde doel onder de bestaande locks herbewijzen. Geen nieuwe matchingmotor, naamalias, product-specifieke uitzondering, autorisatie, voorraadschrijver of huishoudmerge. Bij expliciet lokale stage-A-detailmeting wordt de volledige bestaande ED2-readprojectie vergeleken met alleen de reeds gerapporteerde huishoudbrontuples; uitsluitend de geobserveerde werkgebieden en redenaantallen worden toegevoegd, zonder platform-ID's, barcodes of andere huishoudgegevens. Geen automatische bevestiging. Synthetische tests voor exacte/afwijkende labels, andere winkel/nummer, pending, echte bronbarcode, handmatige en automatische blokkade en beperkte rapportage. De vier werkelijke bronparen en eventuele post-commit historische reparatie moeten in de lokale bevoegde Artikelbeheer-route worden bewezen; geen claim van uitgevoerde bevestiging.
+
+
+### 20 december — PO-praktijktest DRIEL8: artikeldetail en statiegeld
+
+De PO bevestigt voor kandidaat 1.12.560 dat desktop en Android dezelfde
+voorraadtelling en sortering tonen. Detailopening voelt nog te traag.
+Het detail gebruikt bij een exact huishoudartikel-ID de bestaande beperkte
+voorraadprojectie (zonder GPC) en de bestaande detailresource met
+`include_analysis=false`. Een event-read vraagt uitsluitend de bestaande
+huishoudgebonden, exacte events op. Desktop Analyse vraagt de volledige
+bestaande detailprojectie pas bij openen van die tab. De standaard API-contracten
+voor andere callers blijven volledig; geen nieuwe data- of autorisatieroute.
+Praktijkdoorlooptijd in DRIEL8 is nog niet gemeten op de aangepaste kandidaat.
+
+Het bewerkbare veld Naam in dit huishouden toont Artikelnaam zolang geen
+eigen naam is vastgelegd. Alleen een afwijkende naam wordt opgeslagen; wissen
+herstelt de weergave van de gewone naam. De bestaande centrale huishoudaliaspolicy blijft ongewijzigd: catalogusverrijking mag geen
+huishoudalias invullen of overschrijven. Bestaande waarden worden niet
+autonoom gewist, omdat historische gebruikerskeuzes en automatisch ingevulde
+waarden niet zonder herkomstbewijs te onderscheiden zijn.
+
+Conform docs/implementation/LIDL-RECEIPT-QUALITY-AND-RETENTION.md:
+afgekorte geprijsde bronregels met het begrensde statiegeldtoken
+`st.geld` (bijvoorbeeld `6-pk ger.st.geld` en `8-pk blik st.geld`) zijn
+financiele `deposit`-regels, geen voorraadartikelen. De centrale bronclassifier
+wordt uitgebreid; de gewone productwoorden blijven onaangetast. Bonbedragen
+en originele bronregels blijven bewaard. Geen filter op de naam in Voorraad.
+De bestaande expliciete legacy-deposit-repair herkent deze bronregels nu ook;
+het correctieplan en historische replay moeten per actuele runtime met
+bronbewijs, backup en behoud van handmatig werk worden gevalideerd. Er wordt
+geen automatische datamutatie of verwijdering van reeds geboekte stock uitgevoerd.

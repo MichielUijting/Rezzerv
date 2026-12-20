@@ -170,3 +170,87 @@ def test_stock_only_requires_exact_article_id_before_database_read():
     assert exc.value.status_code == 400
     assert db.calls == []
     assert seen == []
+
+
+def _extract_detail_functions(*names, **env):
+    module = ast.parse(MAIN.read_text(encoding="utf-8"))
+    nodes = [node for node in module.body if isinstance(node, ast.FunctionDef)
+             and node.name in names]
+    assert len(nodes) == len(names)
+    for node in nodes:
+        node.decorator_list = []
+    code = compile(ast.fix_missing_locations(ast.Module(body=nodes, type_ignores=[])), str(MAIN), "exec")
+    exec(code, env)
+    return env
+
+
+def test_initial_detail_skips_event_cadence_and_price_analysis():
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Overview must not execute analysis")
+    conn = object()
+    seen = []
+    env = _extract_detail_functions(
+        "build_household_article_detail_service",
+        perf_counter=lambda: 0.0,
+        get_household_article_details=lambda db, hh, article_id:
+            seen.append((db, hh, article_id)) or {"article_id": article_id, "article_name": "Rijst"},
+        get_household_article_inventory_rows=lambda db, hh, article_id:
+            [{"id": "inv-a", "household_article_id": article_id, "aantal": 2}],
+        get_household_article_event_rows=forbidden,
+        get_household_article_settings=lambda db, hh, article_id:
+            {"settings": {"min_stock": 1}},
+        build_household_article_price_summary=forbidden,
+    )
+    result = env["build_household_article_detail_service"](
+        conn, "household-a", "article-a", include_analysis=False,
+    )
+    assert seen == [(conn, "household-a", "article-a")]
+    assert result["household_article_id"] == "article-a"
+    assert result["inventory"][0]["id"] == "inv-a"
+    assert result["settings"] == {"min_stock": 1}
+    assert result["events"] == []
+    assert result["historical_purchase_cadence"] is None
+    assert result["price_history"] == [] and result["price_summary"] == {}
+
+
+def test_event_route_uses_only_exact_household_event_reader():
+    conn = object()
+    seen = []
+    env = _extract_detail_functions(
+        "get_household_article_events_endpoint",
+        Optional=Optional, Header=lambda default=None: default,
+        require_household_context=lambda authorization: {"active_household_id": "household-a"},
+        engine=SimpleNamespace(begin=lambda: nullcontext(conn)),
+        get_household_article_event_rows=lambda db, hh, article_id:
+            seen.append((db, hh, article_id)) or [{"id": "event-a"}],
+    )
+    result = env["get_household_article_events_endpoint"]("article-a", authorization="test")
+    assert seen == [(conn, "household-a", "article-a")]
+    assert result == {"household_article_id": "article-a", "article_id": "article-a",
+                      "items": [{"id": "event-a"}]}
+
+
+def test_default_detail_still_returns_full_history_cadence_and_price(monkeypatch):
+    import sys
+    from types import ModuleType
+
+    cadence_module = ModuleType("app.services.historical_household_purchase_cadence")
+    cadence_module.read_historical_household_purchase_cadence = (
+        lambda conn, household_id, household_article_id: {"sample": 2}
+    )
+    monkeypatch.setitem(sys.modules, cadence_module.__name__, cadence_module)
+    env = _extract_detail_functions(
+        "build_household_article_detail_service",
+        perf_counter=lambda: 0.0,
+        get_household_article_details=lambda db, hh, article_id: {"article_id": article_id},
+        get_household_article_inventory_rows=lambda db, hh, article_id: [],
+        get_household_article_event_rows=lambda db, hh, article_id: [{"id": "event-a"}],
+        get_household_article_settings=lambda db, hh, article_id: {"settings": {}},
+        build_household_article_price_summary=lambda db, hh, article_id, product_id:
+            {"price_history": [{"price": 2}], "history_count": 1},
+    )
+    result = env["build_household_article_detail_service"](object(), "household-a", "article-a")
+    assert result["events"] == [{"id": "event-a"}]
+    assert result["historical_purchase_cadence"] == {"sample": 2}
+    assert result["price_history"] == [{"price": 2}]
+    assert result["price_summary"] == {"history_count": 1}

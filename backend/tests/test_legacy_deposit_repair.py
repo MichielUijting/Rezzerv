@@ -27,8 +27,9 @@ class Connection:
         return SimpleNamespace(rowcount=1)
 
 
-def test_old_approved_deposit_is_reclassified_without_deleting_amount_or_links():
-    conn = Connection([deposit()])
+@pytest.mark.parametrize('label', ['Statiegeld', '6-pk ger.st.geld', '8-pk blik st.geld'])
+def test_old_approved_deposit_is_reclassified_without_deleting_amount_or_links(label):
+    conn = Connection([deposit(raw_label=label, normalized_label=label)])
     before = deepcopy(conn.rows[0])
     plan = build_plan(conn)
     assert not conn.writes and len(plan) == 1
@@ -39,6 +40,7 @@ def test_old_approved_deposit_is_reclassified_without_deleting_amount_or_links()
 
 @pytest.mark.parametrize('changes', [
     {'raw_label':'Statiegeldvrije fles', 'normalized_label':'Statiegeldvrije fles'},
+    {'raw_label':'st.geldvrije fles', 'normalized_label':'st.geldvrije fles'},
     {'normalized_label':'Melk'}, {'line_total':None}, {'is_deleted':True},
     {'line_role':'financial', 'inventory_eligible':0},
 ])

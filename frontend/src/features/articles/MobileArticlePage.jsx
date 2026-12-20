@@ -47,7 +47,7 @@ async function fetchMobileArticleDetails(articleId) {
   const normalizedId = String(articleId || '').trim()
   if (!normalizedId) throw new Error('Artikel ontbreekt.')
   const endpoint = isStableHouseholdArticleId(normalizedId)
-    ? `/api/household-articles/${encodeURIComponent(normalizedId)}`
+    ? `/api/household-articles/${encodeURIComponent(normalizedId)}?include_analysis=false`
     : `/api/inventory/${encodeURIComponent(normalizedId)}/article-detail`
   return requestJson(endpoint, { method: 'GET', cache: 'no-store' })
 }

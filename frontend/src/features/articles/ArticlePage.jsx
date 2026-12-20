@@ -94,8 +94,17 @@ function mergeLiveLocations(baseArticle, liveRows) {
   }
 }
 
-async function fetchInventoryPreview() {
-  const response = await fetchJsonWithAuth('/api/dev/inventory-preview')
+function isCanonicalDetailRoute(articleId) {
+  const id = String(articleId || '').trim()
+  return Boolean(id) && !id.startsWith('article::') && !id.startsWith('live::')
+    && !demoData.articles.some((article) => String(article.id) === id)
+}
+
+async function fetchInventoryPreview(articleId) {
+  const scope = isCanonicalDetailRoute(articleId)
+    ? `?household_article_id=${encodeURIComponent(articleId)}&include_gpc=false`
+    : ''
+  const response = await fetchJsonWithAuth(`/api/dev/inventory-preview${scope}`)
   const data = await response.json().catch(() => ({}))
   if (!response.ok) {
     throw new Error(data?.detail || data?.message || data?.error || 'Live artikelvoorraad kon niet worden geladen')
@@ -124,7 +133,7 @@ async function fetchArticleHistory(articleId, articleName = '') {
   return Array.isArray(data?.rows) ? data.rows : []
 }
 
-async function fetchArticleHouseholdDetails({ articleId = '' } = {}) {
+async function fetchArticleHouseholdDetails({ articleId = '', includeAnalysis = true } = {}) {
   const trimmedArticleId = String(articleId || '').trim()
   if (!trimmedArticleId) {
     throw new Error('Artikeldetails konden niet worden geladen')
@@ -132,7 +141,7 @@ async function fetchArticleHouseholdDetails({ articleId = '' } = {}) {
 
   const isStableHouseholdArticleId = !trimmedArticleId.startsWith('article::') && !trimmedArticleId.startsWith('live::')
   const endpoint = isStableHouseholdArticleId
-    ? `/api/household-articles/${encodeURIComponent(trimmedArticleId)}`
+    ? `/api/household-articles/${encodeURIComponent(trimmedArticleId)}${includeAnalysis ? '' : '?include_analysis=false'}`
     : `/api/inventory/${encodeURIComponent(trimmedArticleId)}/article-detail`
 
   const response = await fetchJsonWithAuth(endpoint, { method: 'GET' })
@@ -272,7 +281,14 @@ export default function ArticlePage() {
   const [inventoryLoading, setInventoryLoading] = useState(true)
   const [historyLoading, setHistoryLoading] = useState(false)
   const [inventoryRefreshVersion, setInventoryRefreshVersion] = useState(0)
-  const [householdDetails, setHouseholdDetails] = useState(null)
+  const [loadedHouseholdDetails, setHouseholdDetails] = useState(null)
+  const [detailsLoading, setDetailsLoading] = useState(true)
+  const [activeTab, setActiveTab] = useState('Overzicht')
+  const [analysisResult, setAnalysisResult] = useState(null)
+  const canonicalRoute = isCanonicalDetailRoute(articleId)
+  const householdDetails = !canonicalRoute || String(loadedHouseholdDetails?.article_id || loadedHouseholdDetails?.id || '') === String(articleId)
+    ? loadedHouseholdDetails : null
+  const analysisKey = `${articleId}:${inventoryRefreshVersion}`
   const [locationTrackingLevel, setLocationTrackingLevel] = useState('none')
 
   useEffect(() => {
@@ -314,7 +330,7 @@ export default function ArticlePage() {
     if (inventoryRefreshVersion === 0) {
       setInventoryLoading(true)
     }
-    fetchInventoryPreview()
+    fetchInventoryPreview(articleId)
       .then((rows) => {
         if (!cancelled) {
           setLiveInventoryRows(rows)
@@ -344,7 +360,7 @@ export default function ArticlePage() {
     return () => {
       cancelled = true
     }
-  }, [inventoryRefreshVersion, showFeedback])
+  }, [articleId, inventoryRefreshVersion, showFeedback])
 
   const resolution = useMemo(() => {
     return buildArticleResolution({ articleId, requestedArticleName, liveInventoryRows })
@@ -354,13 +370,17 @@ export default function ArticlePage() {
   const hasLiveInventoryMatch = resolution.hasLiveInventoryMatch
   const isPureDemoArticle = resolution.isPureDemoArticle
   const resolvedArticleName = resolution.articleName
+  // For a canonical route the URL is already the identity; article names and
+  // late-arriving preview/details must not retrigger the same history request.
+  const historyId = String(canonicalRoute ? articleId : (householdDetails?.article_id || articleId || '')).trim()
+  const historyName = canonicalRoute ? '' : String(householdDetails?.article_name || resolvedArticleName || '').trim()
 
   useEffect(() => {
     let cancelled = false
     setHistoryLoadError('')
 
-    const stableArticleId = String(householdDetails?.article_id || articleId || '').trim()
-    const articleNameForHistory = String(householdDetails?.article_name || resolvedArticleName || '').trim()
+    const stableArticleId = historyId
+    const articleNameForHistory = historyName
 
     if (!stableArticleId && !articleNameForHistory) {
       setLiveHistoryRows([])
@@ -379,7 +399,7 @@ export default function ArticlePage() {
       })
       .catch((error) => {
         if (!cancelled) {
-          const message = hasLiveInventoryMatch
+          const message = canonicalRoute
             ? 'Live artikelhistorie kon niet worden geladen.'
             : 'Live artikelhistorie kon niet worden geladen. Demo-historie wordt getoond waar beschikbaar.'
           setLiveHistoryRows([])
@@ -403,29 +423,50 @@ export default function ArticlePage() {
     return () => {
       cancelled = true
     }
-  }, [articleId, householdDetails?.article_id, householdDetails?.article_name, resolvedArticleName, hasLiveInventoryMatch, inventoryRefreshVersion, showFeedback])
+  }, [historyId, historyName, canonicalRoute, inventoryRefreshVersion, showFeedback])
 
   useEffect(() => {
     let cancelled = false
     if (!String(articleId || '').trim()) {
+      setDetailsLoading(false)
       setHouseholdDetails(null)
       return () => {
         cancelled = true
       }
     }
 
-    fetchArticleHouseholdDetails({ articleId })
+    setDetailsLoading(true)
+    fetchArticleHouseholdDetails({ articleId, includeAnalysis: !canonicalRoute })
       .then((details) => {
         if (!cancelled) setHouseholdDetails(details)
       })
       .catch(() => {
         if (!cancelled) setHouseholdDetails(null)
       })
+      .finally(() => {
+        if (!cancelled) setDetailsLoading(false)
+      })
 
     return () => {
       cancelled = true
     }
-  }, [articleId, inventoryRefreshVersion])
+  }, [articleId, canonicalRoute, inventoryRefreshVersion])
+
+  // Only Analyse needs the expensive cadence and price calculations. The
+  // overview/stock/location screens and event history need not wait for them.
+  useEffect(() => {
+    if (activeTab !== 'Analyse' || !canonicalRoute) return undefined
+    if (analysisResult?.key === analysisKey) return undefined
+    let cancelled = false
+    fetchArticleHouseholdDetails({ articleId })
+      .then((details) => {
+        if (!cancelled) setAnalysisResult({ key: analysisKey, details })
+      })
+      .catch(() => {
+        if (!cancelled) setAnalysisResult({ key: analysisKey, error: 'Artikelanalyse kon niet worden geladen.' })
+      })
+    return () => { cancelled = true }
+  }, [activeTab, canonicalRoute, articleId, analysisKey, analysisResult?.key])
 
   const articleData = useMemo(() => {
     if (!activeArticle && !householdDetails) return null
@@ -456,8 +497,6 @@ export default function ArticlePage() {
     [locationTrackingLevel],
   )
 
-  const [activeTab, setActiveTab] = useState('Overzicht')
-
   useEffect(() => {
     const requestedTab = String(searchParams.get('tab') || '').trim()
     if (tabs.includes(requestedTab)) {
@@ -472,10 +511,18 @@ export default function ArticlePage() {
     Voorraad: articleData ? <ArticleStockTab articleData={articleData} onInventoryChanged={refreshArticleLiveData} /> : null,
     Locaties: articleData ? <ArticleLocationsTab articleData={articleData} onInventoryChanged={refreshArticleLiveData} /> : null,
     Historie: articleData ? <ArticleHistoryTab articleData={articleData} isLoading={historyLoading} loadError={historyLoadError} /> : null,
-    Analyse: articleData ? <ArticleAnalyticsSubtabs articleData={articleData} automationVersion={automationVersion} /> : null,
+    Analyse: articleData ? (
+      !canonicalRoute
+        ? <ArticleAnalyticsSubtabs articleData={articleData} automationVersion={automationVersion} />
+        : analysisResult?.key !== analysisKey
+          ? <ArticleDetailState title="Analyse laden" message={<progress aria-label="Artikelanalyse laden" style={{ width: '100%', accentColor: 'var(--color-ui-primary)' }} />} />
+          : analysisResult.error
+            ? <ArticleDetailState title="Analyse niet beschikbaar" message={analysisResult.error} />
+            : <ArticleAnalyticsSubtabs articleData={{ ...articleData, ...analysisResult.details, history: mapLiveHistoryRows(analysisResult.details?.events || []) }} automationVersion={automationVersion} />
+    ) : null,
   }
 
-  const hasBlockingState = !householdDetails && (resolution.status === 'missing-identifier' || resolution.status === 'not-found')
+  const hasBlockingState = !householdDetails && (canonicalRoute || resolution.status === 'missing-identifier' || resolution.status === 'not-found')
 
   return (
     <AppShell title={pageTitle} showExit={false}>
@@ -483,7 +530,7 @@ export default function ArticlePage() {
         <div className="rz-article-detail-page" data-testid="article-detail-page">
           <div data-testid="article-detail-title" style={{ display: 'none' }}>{pageTitle}</div>
 
-          {inventoryLoading ? (
+          {inventoryLoading || (canonicalRoute && detailsLoading && !householdDetails) ? (
             <ArticleDetailState title="Artikeldetail laden" message={<progress aria-label="Artikeldetails laden" style={{ width: '100%', accentColor: 'var(--color-ui-primary)' }} />} />
           ) : hasBlockingState ? (
             <ArticleDetailState

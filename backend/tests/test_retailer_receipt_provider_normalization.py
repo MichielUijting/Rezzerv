@@ -450,6 +450,7 @@ def test_lidl_ger_statiegeld_is_financial_not_unpack_inventory():
 @pytest.mark.parametrize("provider", ["lidl", "ah", "jumbo"])
 @pytest.mark.parametrize("label", [
     "6pak Ger. statiegeld", "Statiegeld retour", "Emballage", "Fust retour",
+    "6-pk ger.st.geld", "8-pk blik st.geld",
 ])
 @pytest.mark.parametrize("explicit_type", [None, "product"])
 def test_deposit_never_enters_inventory_across_retailers(provider, label, explicit_type):
@@ -488,13 +489,14 @@ def test_deposit_never_enters_inventory_across_retailers(provider, label, explic
 
 
 @pytest.mark.parametrize("provider", ["lidl", "ah", "jumbo"])
-def test_product_name_containing_deposit_word_is_not_automatically_removed(provider):
+@pytest.mark.parametrize("label", ["Statiegeldvrije fles", "st.geldvrije fles", "kunst.geld speelgoed"])
+def test_product_name_containing_deposit_word_is_not_automatically_removed(provider, label):
     envelope = RetailerReceiptEnvelope(
         provider=provider,
         external_receipt_id=f"{provider}-ordinary-product",
         receipt={
             "totalAmount": "2.00",
-            "products": [{"name": "Statiegeldvrije fles", "lineTotal": "2.00"}],
+            "products": [{"name": label, "lineTotal": "2.00"}],
         },
     )
     canonical = normalize_retailer_receipt(

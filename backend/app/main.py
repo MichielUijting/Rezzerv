@@ -4108,7 +4108,7 @@ def update_household_article_settings(conn, household_id: str, household_article
     return get_household_article_settings(conn, household_id, household_article_id)
 
 
-def build_household_article_detail_service(conn, household_id: str, household_article_id: str) -> dict:
+def build_household_article_detail_service(conn, household_id: str, household_article_id: str, *, include_analysis: bool = True) -> dict:
     # Timing only, never identifiers, article names or private content in logs.
     # In particular, product identity/enrichment may be slower than stock reads.
     started = perf_counter()
@@ -4117,18 +4117,24 @@ def build_household_article_detail_service(conn, household_id: str, household_ar
     resolved_household_article_id = str(details.get("article_id") or details.get("id") or household_article_id)
     inventory_rows = get_household_article_inventory_rows(conn, household_id, resolved_household_article_id)
     stock_done = perf_counter()
-    event_rows = get_household_article_event_rows(conn, household_id, resolved_household_article_id)
+    event_rows = (
+        get_household_article_event_rows(conn, household_id, resolved_household_article_id)
+        if include_analysis else []
+    )
     events_done = perf_counter()
     settings_payload = get_household_article_settings(conn, household_id, resolved_household_article_id)
     settings_done = perf_counter()
-    from app.services.historical_household_purchase_cadence import (
-        read_historical_household_purchase_cadence,
-    )
-    purchase_cadence = read_historical_household_purchase_cadence(
-        conn, household_id=household_id,
-        household_article_id=resolved_household_article_id,
-    )
-    price_summary = build_household_article_price_summary(conn, household_id, resolved_household_article_id, details.get("global_product_id"))
+    purchase_cadence = None
+    price_summary = {}
+    if include_analysis:
+        from app.services.historical_household_purchase_cadence import (
+            read_historical_household_purchase_cadence,
+        )
+        purchase_cadence = read_historical_household_purchase_cadence(
+            conn, household_id=household_id,
+            household_article_id=resolved_household_article_id,
+        )
+        price_summary = build_household_article_price_summary(conn, household_id, resolved_household_article_id, details.get("global_product_id"))
     completed = perf_counter()
     if completed - started >= 0.5:
         logging.getLogger("uvicorn.error").info(
@@ -4157,7 +4163,7 @@ def build_household_article_detail_service(conn, household_id: str, household_ar
 
 
 
-def resolve_household_article_detail_service(conn, household_id: str, article_id: str | None = None, article_name: str | None = None, *, create_if_missing: bool = False) -> dict:
+def resolve_household_article_detail_service(conn, household_id: str, article_id: str | None = None, article_name: str | None = None, *, create_if_missing: bool = False, include_analysis: bool = True) -> dict:
     resolved_row = resolve_household_article_reference(
         conn,
         household_id,
@@ -4167,7 +4173,9 @@ def resolve_household_article_detail_service(conn, household_id: str, article_id
     )
     if not resolved_row:
         raise HTTPException(status_code=404, detail='Artikel niet gevonden')
-    return build_household_article_detail_service(conn, household_id, str(resolved_row.get('id') or ''))
+    return build_household_article_detail_service(
+        conn, household_id, str(resolved_row.get('id') or ''), include_analysis=include_analysis,
+    )
 
 
 
@@ -14123,11 +14131,14 @@ def update_privacy_data_sharing_settings(payload: UserPrivacySettingsUpdateReque
 
 
 @app.get("/api/household-articles/{household_article_id}")
-def get_household_article_resource_endpoint(household_article_id: str, authorization: Optional[str] = Header(None)):
+def get_household_article_resource_endpoint(household_article_id: str, authorization: Optional[str] = Header(None), include_analysis: bool = True):
     context = require_household_context(authorization)
     household_id = str(context.get('active_household_id') or '')
     with engine.begin() as conn:
-        return resolve_household_article_detail_service(conn, household_id, article_id=str(household_article_id or '').strip(), create_if_missing=False)
+        return resolve_household_article_detail_service(
+            conn, household_id, article_id=str(household_article_id or '').strip(),
+            create_if_missing=False, include_analysis=include_analysis,
+        )
 
 
 @app.patch("/api/household-articles/{household_article_id}")
@@ -14180,13 +14191,16 @@ def get_household_article_locations_endpoint(household_article_id: str, authoriz
 def get_household_article_events_endpoint(household_article_id: str, authorization: Optional[str] = Header(None)):
     context = require_household_context(authorization)
     household_id = str(context.get('active_household_id') or '')
+    article_id = str(household_article_id or '').strip()
     with engine.begin() as conn:
-        details = resolve_household_article_detail_service(conn, household_id, article_id=str(household_article_id or '').strip(), create_if_missing=False)
-        return {
-            'household_article_id': str(details.get('household_article_id') or household_article_id),
-            'article_id': str(details.get('article_id') or details.get('household_article_id') or household_article_id),
-            'items': details.get('events') or [],
-        }
+        # The event read already proves exact household ownership. Do not
+        # reconstruct product data, stock, price history and cadence for it.
+        items = get_household_article_event_rows(conn, household_id, article_id)
+    return {
+        'household_article_id': article_id,
+        'article_id': article_id,
+        'items': items,
+    }
 
 
 @app.get("/api/household-articles/{household_article_id}/product")
