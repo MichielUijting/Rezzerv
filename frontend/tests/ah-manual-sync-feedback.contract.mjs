@@ -5,8 +5,11 @@ const source = fs.readFileSync(new URL('../src/features/storeConnections/StoreCo
 
 // A synchronizing request must have a visible, accessible in-progress state.
 assert.match(source, /setAhSyncProgress\('AH-bonnen worden opgehaald en gecontroleerd/)
-assert.match(source, /data-testid="ah-sync-progress"/)
-assert.match(source, /aria-live="polite"/)
+assert.match(source, /testId="ah-sync-progress"/)
+const progress = fs.readFileSync(new URL('../src/features/storeConnections/ImportProgress.jsx', import.meta.url), 'utf8')
+assert.match(progress, /aria-live="polite"/)
+assert.match(source, /ahPhase !== 'completed'/)
+assert.match(source, /showImportCompletionFeedback\(\{ key: 'ah-receipt-sync', variant: 'success'/)
 assert.match(source, /ahBusy \? 'AH-bonnen ophalen…' : 'Nu synchroniseren'/)
 
 // A result must distinguish imported receipts, already-known receipts and errors.
@@ -33,7 +36,7 @@ assert.match(source, /source_pdf_backfill/)
 
 assert.match(source, /result\?\.sync_in_progress === true/)
 assert.match(source, /status\?\.full_history_confirmed === true/)
-assert.match(source, /if \(synced === null \|\| synced === undefined\) return false/)
+assert.match(source, /if \(synced === null \|\| synced === undefined\) \{[\s\S]*?return false/)
 
 assert.match(source, /failureCounts = new Map/)
 assert.match(source, /diagnosticCounts = new Map/)

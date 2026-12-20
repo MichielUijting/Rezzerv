@@ -11,6 +11,7 @@ from app.services.receipt_service import parse_receipt_content
 
 @pytest.mark.parametrize("label", [
     "6pak Ger. statiegeld", "Statiegeld 0,60", "EMBALLAGE",
+    "6-pk ger.st.geld", "8-pk blik st.geld",
     "Fust retour",
 ])
 def test_legacy_parser_deposit_is_financial_not_inventory(label):

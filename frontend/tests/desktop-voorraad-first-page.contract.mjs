@@ -47,4 +47,25 @@ assert.match(router, /include_router\(inventory_desktop_pagination_router\)/)
 assert.doesNotMatch(page, /InventoryFirstLoadPanel|markInventoryFirstLoad|voorraadmeting/)
 assert.doesNotMatch(endpoint, /desktop_inventory_page_ms|timings_ms|perf_counter/)
 
+
+// Identical labels are not identities. Multiple locations of the same
+// household article remain a complete group; unresolved positions are blocked.
+const getFunction = (name, end) => page.slice(page.indexOf('function ' + name + '('), page.indexOf(end, page.indexOf('function ' + name + '(')))
+const merge = new Function(
+  getFunction('buildArticleDetailId', 'function buildLocalZeroVisibilityKey') +
+  getFunction('mergeInventoryRows', 'async function fetchInventoryRows') +
+  'return mergeInventoryRows'
+)()
+const idRows = merge([
+  { id: 'one', household_article_id: 'a', artikel: 'Melk', aantal: 2, locatie: 'Keuken' },
+  { id: 'two', household_article_id: 'b', artikel: 'Melk', aantal: 7 },
+  { id: 'three', household_article_id: 'a', artikel: 'Andere snapshot', aantal: 3, locatie: 'Berging' },
+  { id: 'orphan', artikel: 'Melk', aantal: 4 },
+])
+assert.equal(idRows.length, 3)
+assert.equal(idRows.find(row => row.householdArticleId === 'a').aantal, 5)
+assert.equal(idRows.find(row => row.householdArticleId === 'b').aantal, 7)
+assert.equal(idRows.find(row => row.inventoryId === 'orphan').canOpenDetails, false)
+assert.equal(idRows.find(row => row.inventoryId === 'orphan').canInlineEditAantal, false)
+
 console.log('DESKTOP_VOORRAAD_FIRST_PAGE_CONTRACT_GREEN')

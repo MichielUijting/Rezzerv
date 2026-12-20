@@ -418,7 +418,7 @@ def create_server_session_router(
                 # that omit quick_start or explicitly send false.
                 state, product_configuration = complete_default_wat_inhuis_onboarding(
                     conn, household_id=account.household_id,
-                    household_name=payload.household_name,
+                    household_name=payload.household_name, user_id=account.user_id,
                 )
                 raw_session_id, context = create_server_session(
                     conn,

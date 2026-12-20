@@ -109,13 +109,14 @@ def test_post_refuses_nonprivileged_users_before_transaction(monkeypatch):
     assert error.value.status_code == 403
 
 
-def test_post_authorizes_superuser_and_uses_transaction(monkeypatch):
+@pytest.mark.parametrize('frontteam', [False, True])
+def test_post_authorizes_matching_actor_and_uses_transaction(monkeypatch, frontteam):
     from app.api import catalog_routes
     events = []
     monkeypatch.setattr(catalog_routes, "require_platform_permission_from_session",
                         lambda *_: SimpleNamespace(
-                            user_id="superuser-1", is_platform_superuser=True,
-                            is_frontteam=False))
+                            user_id="authorized-1", is_platform_superuser=not frontteam,
+                            is_frontteam=frontteam))
     @contextmanager
     def begin():
         events.append("begin")
@@ -124,18 +125,17 @@ def test_post_authorizes_superuser_and_uses_transaction(monkeypatch):
     monkeypatch.setattr(catalog_routes, "engine", SimpleNamespace(begin=begin))
     monkeypatch.setattr(catalog_routes, "automatically_match_curated_receipts",
                         lambda conn, *, actor_id: {"ok": True, "actor": actor_id})
-    assert catalog_routes.auto_ed2_curated_matching_batch()["actor"] == "superuser-1"
+    assert catalog_routes.auto_ed2_curated_matching_batch()["actor"] == "authorized-1"
     assert events == ["begin", "commit"]
 
 
 
-def test_post_denies_frontteam_before_write_transaction(monkeypatch):
+def test_post_denies_frontteam_without_permission_before_write_transaction(monkeypatch):
     from fastapi import HTTPException
     from app.api import catalog_routes
     monkeypatch.setattr(
         catalog_routes, "require_platform_permission_from_session",
-        lambda *_: SimpleNamespace(
-            user_id="frontteam-1", is_platform_superuser=False, is_frontteam=True),
+        lambda permission: (_ for _ in ()).throw(HTTPException(status_code=403, detail=permission)),
     )
     class NoTransaction:
         def begin(self):

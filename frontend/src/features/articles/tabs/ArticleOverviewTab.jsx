@@ -4,6 +4,7 @@ import useBarcodeScanner from '../../../lib/useBarcodeScanner'
 import { fetchJsonWithAuth, isHouseholdAdminFromContext, isHouseholdViewerFromContext, readStoredAuthContext } from '../../../lib/authSession'
 import { getFieldsByTabAndGroup } from '../config/articleFieldHelpers'
 import { ARTICLE_TABS } from '../config/articleFieldConstants'
+import { householdNameFieldValue, householdNameOverride } from '../lib/householdArticleName.js'
 import { resolveArticleFieldValue, EMPTY_VALUE } from '../lib/articleFieldValueResolver'
 import { mergeIncomingFormStatePreservingDirtyFields } from '../lib/householdSettingsFormState'
 import { AUTO_CONSUME_MODES, fetchArticleAutoConsumeMode, getArticleAutoConsumeMode, saveArticleAutoConsumeMode } from '../services/articleAutomationOverrideService'
@@ -20,7 +21,7 @@ const GROUP_LABELS = {
 
 
 const EDITABLE_FORM_FIELDS = [
-  { key: 'custom_name', label: 'Eigen naam', type: 'text', placeholder: 'Bijvoorbeeld: Pasta spaghetti' },
+  { key: 'custom_name', label: 'Eigen naam', type: 'text' },
 ]
 
 const HOUSEHOLD_SETTINGS_STATUS_OPTIONS = [
@@ -135,7 +136,7 @@ function normalizeFormValue(value, field) {
 
 function buildFormState(articleData = {}) {
   return EDITABLE_FORM_FIELDS.reduce((acc, field) => {
-    let sourceValue = articleData?.[field.key]
+    let sourceValue = field.key === 'custom_name' ? householdNameFieldValue(articleData) : articleData?.[field.key]
     if (field.key === 'brand_or_maker') {
       sourceValue = articleData?.brand_or_maker ?? articleData?.brand ?? articleData?.maker ?? articleData?.provider ?? ''
     }
@@ -251,13 +252,14 @@ function ArticleDetailsEditor({ articleData = {}, onDetailsSaved = null, section
   useEffect(() => {
     setFormState(buildFormState(articleData))
     setSavingFieldKey('')
-  }, [articleData?.name, articleData?.custom_name, articleData?.article_type, articleData?.category, articleData?.brand_or_maker, articleData?.brand, articleData?.short_description, articleData?.notes, articleData?.min_stock, articleData?.ideal_stock, articleData?.favorite_store, articleData?.barcode, articleData?.article_number])
+  }, [articleData?.name, articleData?.article_name, articleData?.custom_name, articleData?.article_type, articleData?.category, articleData?.brand_or_maker, articleData?.brand, articleData?.short_description, articleData?.notes, articleData?.min_stock, articleData?.ideal_stock, articleData?.favorite_store, articleData?.barcode, articleData?.article_number])
 
   function updateField(key, value) {
     setFormState((current) => ({ ...current, [key]: value }))
   }
 
   function currentFieldValue(field) {
+    if (field.key === 'custom_name') return householdNameFieldValue(articleData)
     if (field.key === 'brand_or_maker') {
       return normalizeFormValue(articleData?.brand_or_maker ?? articleData?.brand ?? articleData?.maker ?? articleData?.provider ?? '', field)
     }
@@ -268,14 +270,20 @@ function ArticleDetailsEditor({ articleData = {}, onDetailsSaved = null, section
     const field = EDITABLE_FORM_FIELDS.find((item) => item.key === fieldKey)
     const resolvedArticleId = articleData?.article_id || articleData?.id
     if (!field || !canEdit || !resolvedArticleId) return
-    const nextValue = normalizeFormValue(formState[fieldKey], field)
     const previousValue = currentFieldValue(field)
-    if (nextValue === previousValue) return
+    const nextOverride = householdNameOverride(formState.custom_name, articleData)
+    const previousOverride = householdNameOverride(articleData?.custom_name, articleData)
+    if (nextOverride === previousOverride) {
+      // Clearing an unset override or leaving the canonical name untouched
+      // must not write a custom name to the household.
+      setFormState((current) => ({ ...current, [fieldKey]: previousValue }))
+      return
+    }
 
     setSavingFieldKey(fieldKey)
     try {
       const payload = {
-        custom_name: formState.custom_name.trim(),
+        custom_name: nextOverride,
       }
       const response = await fetchJsonWithAuth(`/api/household-articles/${encodeURIComponent(String(resolvedArticleId))}`, {
         method: 'PATCH',

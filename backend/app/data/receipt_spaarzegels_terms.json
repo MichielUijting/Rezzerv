@@ -38,5 +38,11 @@
     "zegels",
     "punten",
     "saldo"
+  ],
+  "ah_zero_value_campaign_labels": [
+    "brabantiazgl",
+    "disney zegel",
+    "glazenzegel",
+    "mini"
   ]
 }

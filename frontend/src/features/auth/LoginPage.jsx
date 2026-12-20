@@ -5,6 +5,7 @@ import Card from '../../ui/Card.jsx'
 import Button from '../../ui/Button.jsx'
 import { apiPost } from '../../lib/apiClient.js'
 import { fetchAuthContext, getLoginMessage } from '../../lib/authSession.js'
+import { prepareNativeRetailerSessionForLogin } from '../storeConnections/nativeJumboTransport.js'
 import { useAppFeedback } from '../../ui/AppFeedbackProvider.jsx'
 import { formatInhuisVersionLabel, getRezzervVersionTag } from '../../ui/version.js'
 import './loginPage.css'
@@ -82,6 +83,7 @@ export default function LoginPage({ onLoggedIn }) {
     e.preventDefault()
     setLoading(true)
     try {
+      await prepareNativeRetailerSessionForLogin()
       const res = await apiPost('/api/auth/login', { email, password })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(data?.detail || 'Inloggen mislukt')

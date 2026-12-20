@@ -115,7 +115,7 @@ export default function ArticleOverviewSubtabs({
       {readOnly ? <div className="rz-article-readonly-note" data-testid="article-detail-readonly-note">Alleen-lezen. Alleen een beheerder of eigenaar kan deze artikelgegevens wijzigen.</div> : null}
       {activeSubtab === 'Artikel' ? (
         <div className="rz-article-subtab-help" data-testid="article-household-name-help">
-          Naam in dit huishouden is een optionele eigen benaming voor dit artikel. Laat het veld leeg om de gewone artikelnaam te gebruiken.
+          De gewone artikelnaam wordt getoond zolang je geen eigen naam opgeeft. Wis een eigen naam om de gewone artikelnaam te herstellen.
         </div>
       ) : null}
       {activeSubtab === 'Huishouden' ? (

@@ -167,3 +167,5 @@ Bij hervatten:
 8. zware F7/exact-candidate pas op die definitieve SHA;
 9. PR blijft Draft tot alle gates kloppen;
 10. geen merge zonder nieuwe, expliciete PO-GO voor de dan gecontroleerde SHA.
+### PR745 — persoonlijke isolatie (12 december 2026)
+Elke server-created OAuth-flow krijgt een eigen AH-cookienamespace op basis van zijn unieke installatie-ID. Alleen die namespace gaat upstream; oudere en andere flowcookies worden genegeerd. Dit geldt gelijkelijk voor de gewone browser en native browser. Geen garantie op een SMS-stap: de externe aanbieder bepaalt zijn eigen authenticatiebeleid. De bestaande persoonsgebonden credentialopslag blijft de autoriteit.

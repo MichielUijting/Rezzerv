@@ -145,3 +145,189 @@ def test_fallback_reparse_rejects_missing_or_tampered_pdf_and_manual_edits(recov
     doc.write_bytes(PDF + b"\nmodified")
     with pytest.raises(ValueError, match="bronbewijs is gewijzigd"):
         _assert_safe_original_ah_pdf_reparse(engine, tmp_path, record, source)
+
+@pytest.mark.parametrize("pdf_text,detail_total,expected_code", [
+    ("Albert Heijn\nTOTAAL 2,00", {"amount": 2}, None),
+    ("Albert Heijn\nTOTAAL 2,00\nTE BETALEN 3,00", {"amount": 2}, "ah_pdf_original_total_unproven"),
+    ("Albert Heijn\nTOTAAL 3,00", {"amount": 2}, "ah_pdf_original_total_unproven"),
+    ("Albert Heijn\nTOTAAL 2,00 3,00", {"amount": 2}, "ah_pdf_original_total_unproven"),
+    ("Albert Heijn\nTOTAA 2,00", {"amount": 2}, "ah_pdf_original_total_unproven"),
+    ("Albert Heijn\nTOTAAL 2,00", None, "ah_pdf_detail_total_missing"),
+    ("Albert Heijn\nTOTAAL 2,00", {"amount": 3}, "ah_pdf_api_totals_conflict"),
+    ("Albert Heijn\nTOTAAL 2,00", {"amount": "invalid"}, "ah_pdf_api_totals_conflict"),
+])
+def test_pdf_header_recovery_requires_unambiguous_original_total_and_both_api_totals(
+    monkeypatch, pdf_text, detail_total, expected_code
+):
+    monkeypatch.setattr(recovery, "_extract_pdf_text", lambda *_: pdf_text)
+    monkeypatch.setattr(recovery, "parse_receipt_content", lambda *_: parsed(total_amount=3))
+    source = envelope()
+    source.receipt["total"] = detail_total
+    summary = SimpleNamespace(receipt_id="test-id", date_time="2026-01-02T10:00:00", total_amount=2)
+    if expected_code is not None:
+        with pytest.raises(recovery.AHPdfTotalConflict) as exc:
+            recovery.prepare_authenticated_ah_pdf_fallback(source, summary)
+        assert exc.value.evidence_code == expected_code
+        return
+    recovered = recovery.prepare_authenticated_ah_pdf_fallback(source, summary)
+    assert source.receipt["products"] == []
+    assert "_ah_pdf_fallback_lines" not in source.receipt
+    assert recovered.receipt["totalAmount"] == 2
+    stripped, doc = _sanitize_envelope_and_snapshot(recovered, trusted_ah_pdf_fallback=True)
+    assert doc == PDF
+    canonical = normalize_retailer_receipt(stripped, scan_id="test", document_sha256="a"*64)
+    assert canonical.quality.requires_review
+    assert canonical_to_receipt_parse_result(canonical).parser_diagnostics["ah_pdf_fallback_review"] is True
+
+
+@pytest.mark.parametrize(("changes", "code"), [
+    ({"is_receipt": False}, "no_usable_lines"),
+    ({"parser_diagnostics": {"blocking_error": True}}, "parser_blocking"),
+    ({"lines": [None]}, "unclassified_line"),
+    ({"lines": [{"raw_label": "X", "line_type": "unknown", "line_total": 2}]}, "unsupported_line_type"),
+    ({"lines": [{"raw_label": "X", "line_type": "product"}]}, "incomplete_line"),
+    ({"lines": [{"raw_label": "X", "line_type": "product", "line_total": 2}]}, "invalid_physical_values"),
+    ({"lines": [{"raw_label": "X", "line_type": "deposit", "line_total": 2}]}, "no_physical_lines"),
+    ({"lines": [{}] * 2001}, "line_limit"),
+])
+def test_verification_checkpoint_is_specific_without_relaxing_rejection(monkeypatch, changes, code):
+    from app.services.ah_receipt_sync_service import _safe_ah_import_failure_reason
+    monkeypatch.setattr(recovery, "_extract_pdf_text", lambda *_: "AH text")
+    monkeypatch.setattr(recovery, "parse_receipt_content", lambda *_: parsed(**changes))
+    with pytest.raises(recovery.AHPdfVerificationFailure) as exc:
+        recovery.prepare_authenticated_ah_pdf_fallback(
+            envelope(), SimpleNamespace(receipt_id="test-id", date_time="2026-01-02T10:00:00", total_amount=2)
+        )
+    assert exc.value.evidence_code == "ah_pdf_fallback_" + code
+    assert _safe_ah_import_failure_reason(exc.value, "import") == "ah_pdf_unverifiable"
+
+
+def test_empty_pdf_text_checkpoint(monkeypatch):
+    monkeypatch.setattr(recovery, "_extract_pdf_text", lambda *_: "")
+    with pytest.raises(recovery.AHPdfVerificationFailure) as exc:
+        recovery.prepare_authenticated_ah_pdf_fallback(
+            envelope(), SimpleNamespace(receipt_id="test-id", date_time="2026-01-02T10:00:00", total_amount=2)
+        )
+    assert exc.value.evidence_code == "ah_pdf_fallback_text_layer_missing"
+
+
+# Synthetic zero-article payment document; no personal source data.
+_EMPTY_PURCHASE_TEXT = (
+    "AANTAL OMSCHRIJVING PRIJS BEDRAG\n"
+    "AH BONUS NR. XX1234\nAIRMILES NR. * XX1234\n"
+    "0 SUBTOTAAL 0,00\nUW VOORDEEL 0,00\nWAARVAN\n"
+    "BONUS BOX PREMIUM 0,00\nTOTAAL 0,00\n"
+    "BETAALD MET:\nKOOPZEGELS 25,00\nTERUG:\nRETOUR PIN 25,00\nPOI: TEST"
+)
+
+
+def _empty_purchase_source(monkeypatch, text=_EMPTY_PURCHASE_TEXT):
+    monkeypatch.setattr(recovery, "_extract_pdf_text", lambda *_: text)
+    monkeypatch.setattr(recovery, "parse_receipt_content", lambda *_: parsed(
+        total_amount=0, lines=[{"raw_label": "Totaal", "line_type": "total", "line_total": 0}]))
+    source = envelope(total=0)
+    source.receipt["returnPayment"] = {"method": "PIN", "amount": {"amount": 25}}
+    source.receipt["subtotalProducts"] = {"quantity": 0, "amount": {"amount": 0}}
+    source.receipt["stamps"] = {"quantity": 0, "amount": {"amount": 0}}
+    source.receipt["_ah_structure_diagnostic"] = {"basic_query_status": "basic_query_no_products"}
+    return source, SimpleNamespace(receipt_id="test-id", date_time="2026-01-02T10:00:00", total_amount=0)
+
+
+@pytest.mark.parametrize("with_api_refund", [True, False])
+def test_exclusive_stamp_redemption_is_saved_as_financial_only_review(monkeypatch, with_api_refund):
+    from app.receipt_ingestion.receipt_line_semantics import derive_receipt_line_semantics
+    from app.receipt_ingestion.service_parts.receipt_result_helpers import determine_final_parse_status
+    from decimal import Decimal
+    source, summary = _empty_purchase_source(monkeypatch)
+    if not with_api_refund:
+        source.receipt.pop("returnPayment")
+    recovered = recovery.prepare_authenticated_ah_pdf_fallback(source, summary)
+    assert source.receipt["products"] == []
+    assert "_ah_pdf_fallback_lines" not in source.receipt
+    assert ("returnPayment" in recovered.receipt) is with_api_refund
+    stripped, doc = _sanitize_envelope_and_snapshot(recovered, trusted_ah_pdf_fallback=True)
+    assert doc == PDF
+    import hashlib
+    assert stripped.receipt["_ah_pdf_sha256"] == hashlib.sha256(doc).hexdigest()
+    canonical = normalize_retailer_receipt(stripped, scan_id="test", document_sha256="b"*64)
+    assert canonical.receipt.totals.grand_total == Decimal(0)
+    assert [line.line_type for line in canonical.receipt.lines] == ["payment", "payment"]
+    assert [line.line_total for line in canonical.receipt.lines] == [Decimal(25), Decimal(25)]
+    assert [line.raw_text for line in canonical.receipt.lines] == ["Retourbetaling", "Koopzegels verzilverd"]
+    assert all(line.quantity is None and line.identifiers is None for line in canonical.receipt.lines)
+    legacy = canonical_to_receipt_parse_result(canonical)
+    assert all(derive_receipt_line_semantics(line) == {"line_role": "financial", "inventory_eligible": False} for line in legacy.lines)
+    assert determine_final_parse_status(legacy) == "review_needed"
+    # Verify both the adapter-created model and the serialized contract boundary.
+    from app.integrations.receipt_scanners.schemas.canonical_receipt_v1 import CanonicalReceiptV1
+    assert CanonicalReceiptV1.model_validate_json(canonical.model_dump_json()).receipt.lines == canonical.receipt.lines
+    # Trust is not transferable to a browser-supplied envelope.
+    untrusted, _ = _sanitize_envelope_and_snapshot(recovered)
+    with pytest.raises(ValueError, match="geen artikelregels"):
+        normalize_retailer_receipt(untrusted, scan_id="test", document_sha256="b"*64)
+
+
+@pytest.mark.parametrize("update", [
+    {"returnPayment": {"amount": {"amount": 24}}},
+    {"returnPayment": {"amount": {"amount": 0}}},
+    {"subtotalProducts": {"quantity": 1, "amount": {"amount": 0}}},
+    {"stamps": {"quantity": 1, "amount": {"amount": 0.1}}},
+    {"discounts": [{"amount": {"amount": 1}}]},
+    {"giftCards": {"activations": [{"price": {"amount": 25}}]}},
+    {"change": {"amount": 24}},
+    {"_ah_structure_diagnostic": {"basic_query_status": "basic_query_has_products"}},
+])
+def test_empty_redemption_conflicting_structured_evidence_stays_rejected(monkeypatch, update):
+    source, summary = _empty_purchase_source(monkeypatch)
+    source.receipt.update(update)
+    with pytest.raises(recovery.AHPdfVerificationFailure) as exc:
+        recovery.prepare_authenticated_ah_pdf_fallback(source, summary)
+    assert exc.value.evidence_code == "ah_pdf_fallback_no_physical_lines"
+
+
+@pytest.mark.parametrize("text", [
+    _EMPTY_PURCHASE_TEXT.replace("0 SUBTOTAAL 0,00", "1 PRODUCT 0,00 0,00\n0 SUBTOTAAL 0,00"),
+    _EMPTY_PURCHASE_TEXT.replace("0 SUBTOTAAL 0,00", "1 SUBTOTAAL 0,00"),
+    _EMPTY_PURCHASE_TEXT.replace("RETOUR PIN 25,00", "RETOUR PIN 24,00"),
+    _EMPTY_PURCHASE_TEXT.replace("KOOPZEGELS 25,00", "PIN 25,00"),
+    _EMPTY_PURCHASE_TEXT.replace("POI: TEST", "CONTANT 1,00"),
+])
+def test_empty_redemption_pdf_conflicts_stay_rejected(monkeypatch, text):
+    source, summary = _empty_purchase_source(monkeypatch, text)
+    with pytest.raises(recovery.AHPdfVerificationFailure) as exc:
+        recovery.prepare_authenticated_ah_pdf_fallback(source, summary)
+    assert exc.value.evidence_code == "ah_pdf_fallback_no_physical_lines"
+
+
+@pytest.mark.parametrize("conflict", [
+    "provider", "mime", "approved", "amount", "nonzero_total", "no_warning",
+    "quantity", "identifier", "arbitrary_payment_label",
+])
+def test_payment_only_contract_rejects_nonqualifying_context(monkeypatch, conflict):
+    from app.integrations.receipt_scanners.schemas.canonical_receipt_v1 import CanonicalReceiptV1
+    source, summary = _empty_purchase_source(monkeypatch)
+    recovered = recovery.prepare_authenticated_ah_pdf_fallback(source, summary)
+    sanitized, _ = _sanitize_envelope_and_snapshot(recovered, trusted_ah_pdf_fallback=True)
+    canonical = normalize_retailer_receipt(sanitized, scan_id="test", document_sha256="b"*64)
+    payload = canonical.model_dump(mode="json")
+    if conflict == "provider":
+        payload["provider"]["code"] = "fake-test"
+    elif conflict == "mime":
+        payload["document"]["mime_type"] = "image/jpeg"
+    elif conflict == "approved":
+        payload["quality"]["requires_review"] = False
+    elif conflict == "amount":
+        payload["receipt"]["lines"][0]["line_total"] = "24"
+    elif conflict == "nonzero_total":
+        payload["receipt"]["totals"]["grand_total"] = "1"
+    elif conflict == "no_warning":
+        payload["receipt"]["warnings"] = []
+    elif conflict == "quantity":
+        payload["receipt"]["lines"][0]["quantity"] = "1"
+    elif conflict == "identifier":
+        payload["receipt"]["lines"][0]["identifiers"] = {"retailer_sku": "123"}
+    elif conflict == "arbitrary_payment_label":
+        payload["receipt"]["lines"][0]["raw_text"] = "Andere betaling"
+        payload["receipt"]["lines"][0]["description"] = "Andere betaling"
+    with pytest.raises(ValueError):
+        CanonicalReceiptV1.model_validate(payload)

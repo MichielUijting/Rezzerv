@@ -30,7 +30,13 @@ def _classification(conn, product_id):
             SELECT name_nl FROM cbs_ecoicop_categories
             WHERE cbs_code=:code AND reference_version=:ref
         """), {"code": cbs["cbs_code"], "ref": cbs["reference_version"]}).scalar_one_or_none() or ""
+    from app.services.catalog_consumable_classification_service import read_catalog_consumable
+    consumable = read_catalog_consumable(conn, product_id)
+    value = consumable["consumable"]
     return {
+        "CON": {"code": "" if value is None else "yes" if value else "no",
+                "label": "Onbekend" if value is None else "Ja" if value else "Nee",
+                "version": consumable["version"]},
         "GPC": {"code": str(gpc), "label": str(gpc_label or gpc)},
         "CBS": {"code": str(cbs["cbs_code"]) if cbs else "",
                 "label": str(cbs_label or cbs["cbs_code"]) if cbs else "",
@@ -48,7 +54,7 @@ def review_pairs(conn, selections, by_id):
             raise HTTPException(409, "Catalogusartikel is gewijzigd. Vernieuw de selectie.")
         values = [_classification(conn, pid) for pid in ids]
         clashes = []
-        for system in ("GPC", "CBS"):
+        for system in ("GPC", "CBS", "CON"):
             a, b = [row[system] for row in values]
             if a["code"] and b["code"] and (a["code"], a.get("reference")) != (b["code"], b.get("reference")):
                 clashes.append({"system": system,
@@ -94,14 +100,14 @@ def apply_choices(conn, reviews, decisions, actor_id):
         decision = choices[pair]
         if decision.get("snapshot") != review["snapshot"]:
             raise HTTPException(409, "Classificatie gewijzigd: bekijk beide artikelen opnieuw.")
-        for system in ("GPC", "CBS"):
+        for system in ("GPC", "CBS", "CON"):
             needed = any(c["system"] == system for c in review["clashes"])
-            chosen = decision.get("gpc_source_id" if system == "GPC" else "cbs_source_id")
+            chosen = decision.get({"GPC": "gpc_source_id", "CBS": "cbs_source_id", "CON": "consumable_source_id"}[system])
             if needed != bool(chosen) or (chosen and chosen not in pair):
                 raise HTTPException(409, "Maak per classificatiesysteem een geldige expliciete keuze.")
         for clash in review["clashes"]:
             system = clash["system"]
-            source_id = decision["gpc_source_id" if system == "GPC" else "cbs_source_id"]
+            source_id = decision[{"GPC": "gpc_source_id", "CBS": "cbs_source_id", "CON": "consumable_source_id"}[system]]
             source = clash["left"] if source_id == pair[0] else clash["right"]
             target = clash["right"] if source_id == pair[0] else clash["left"]
             resolved_event = _unresolved_conflict_event(conn, pair[0], pair[1], system)
@@ -125,6 +131,12 @@ def apply_choices(conn, reviews, decisions, actor_id):
                     related_event_id=resolved_event,
                 )
                 report["gpc_resolved"] += 1
+            elif system == "CON":
+                from app.services.catalog_consumable_classification_service import copy_catalog_consumable
+                report["consumable_resolved"] = report.get("consumable_resolved", 0) + copy_catalog_consumable(
+                    conn, source_id=source_id, target_id=target["id"],
+                    source_version=source["version"], target_version=target["version"],
+                    actor_id=actor_id, explicit=True, related_event_id=resolved_event)
             else:
                 from app.services.cbs_classification_service import confirm_cbs_batch
                 confirm_cbs_batch(conn, [{

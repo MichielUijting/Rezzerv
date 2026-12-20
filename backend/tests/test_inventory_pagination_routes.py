@@ -225,3 +225,14 @@ def test_fast_page_only_reads_stock_rows_for_visible_identities():
     assert empty["source_rows"] == []
     assert empty["total"] == 24
     assert len(conn.calls) == 11  # no physical stock fetch for an empty page
+
+def test_search_uses_projected_household_and_catalog_names():
+    rows = [_stock("a", "a", name="A BRD"), _stock("b", "b", name="A BRD")]
+    rows[0]["household_article_name"] = "Ons brood"
+    rows[0]["product_name"] = "Volkorenbrood"
+    rows[1]["household_article_name"] = "Ander brood"
+    for query in ("ons brood", "volkorenbrood"):
+        result = _project_page(rows, query=query)
+        assert result["total"] == 1
+        assert result["source_rows"][0]["id"] == "a"
+    assert _project_page(rows)["total"] == 2

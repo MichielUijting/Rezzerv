@@ -69,3 +69,31 @@ console.log('ED2_MATCHING_VIEWPORT_RESUME_CONTRACT_GREEN')
 assert.match(parent, /setFreshMatchingSelection\(area === 'matching' && activeArea !== 'matching'\)/)
 assert.match(parent, /forceNewCheckOnEntry=\{freshMatchingSelection\}/)
 assert.match(workspace, /runAutomaticCheck\(forceNewCheckOnEntry\)/)
+
+
+import { enterMatchingWorkspace, noteMatchingWorkspaceChange,
+  matchingWorkspaceHasChanges } from '../src/features/externalDatabases/ed2MatchingProgressEntry.js'
+let wakeCount = 0
+const wake = () => { wakeCount += 1 }
+const tick = () => new Promise(resolve => setTimeout(resolve, 10))
+let leave = enterMatchingWorkspace(wake)
+noteMatchingWorkspaceChange()
+noteMatchingWorkspaceChange()
+await tick()
+assert.equal(wakeCount, 0)
+leave()
+leave = enterMatchingWorkspace(wake)
+await tick()
+assert.equal(wakeCount, 0, 'Viewport remount must not flush')
+assert.equal(matchingWorkspaceHasChanges(), true)
+leave()
+await tick()
+assert.equal(wakeCount, 1)
+assert.equal(matchingWorkspaceHasChanges(), false)
+leave = enterMatchingWorkspace(wake)
+leave()
+await tick()
+assert.equal(wakeCount, 1, 'No changes, no wake')
+assert.match(workspace, /defer_recognition: true/)
+assert.match(workspace, /manual-receipt-match\/finish/)
+assert.doesNotMatch(workspace, /const ready = await runAutomaticCheck\(true\)/)

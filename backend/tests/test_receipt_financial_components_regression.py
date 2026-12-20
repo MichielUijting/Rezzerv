@@ -197,3 +197,60 @@ def test_actual_receipt_line_extractor_keeps_lidl_deposits_and_price_reductions(
     )
     status = apply_po_norm_status(_ssot_payload('69.33', lines))
     assert status['po_norm_status_label'] == 'Gecontroleerd'
+
+
+def test_paid_line_projection_only_uses_reconciled_signed_amounts():
+    from app.receipt_ingestion.parsing.financial_helpers import receipt_paid_line_amounts
+    rows = [
+        {"id":"p1","line_role":"product","inventory_eligible":1,
+         "line_total":"3.35","discount_amount":"-0.75"},
+        {"id":"p2","line_role":"product","inventory_eligible":1,
+         "line_total":"2.81","discount_amount":"-0.73"},
+        {"id":"stamp","line_role":"loyalty","inventory_eligible":0,
+         "line_total":"0.80","discount_amount":None},
+    ]
+    assert receipt_paid_line_amounts(rows,total_amount="5.48",receipt_discount=0) == {
+        "p1":Decimal("2.60"),"p2":Decimal("2.08")}
+    assert not receipt_paid_line_amounts(rows,total_amount="5.48",receipt_discount="-1.48")
+    # Positive metadata on an already-net Lidl item is not a second discount.
+    net = [{"id":"lidl","line_role":"product","inventory_eligible":1,
+            "line_total":"2.00","discount_amount":"1.00"}]
+    assert not receipt_paid_line_amounts(net,total_amount="2.00",receipt_discount="1.00")
+
+
+def test_signed_discounts_approval_and_projection_share_exact_reconciliation():
+    from app.receipt_ingestion.parsing.financial_helpers import (
+        receipt_paid_line_amounts, receipt_signed_totals_match,
+    )
+    rows = [
+        {"id": "a", "line_total": "4.00", "discount_amount": "-0.80",
+         "line_role": "product", "inventory_eligible": 1},
+        {"id": "b", "line_total": "2.50", "discount_amount": "-0.30",
+         "line_role": "product", "inventory_eligible": 1},
+        {"id": "c", "line_total": "0.60", "discount_amount": None,
+         "line_role": "loyalty", "inventory_eligible": 0},
+    ]
+    assert receipt_signed_totals_match(rows, total_amount="6.00", receipt_discount="0")
+    assert receipt_paid_line_amounts(rows, total_amount="6.00", receipt_discount="0") == {
+        "a": Decimal("3.20"), "b": Decimal("2.20"),
+    }
+    assert not receipt_signed_totals_match(rows, total_amount="6.00", receipt_discount="-1.10")
+    assert not receipt_paid_line_amounts(rows, total_amount="6.00", receipt_discount="-1.10")
+
+
+def test_existing_purchase_price_repair_respects_proven_net_and_source():
+    from app.services.canonical_inventory_identity_service import _receipt_repair_price
+    from fastapi import HTTPException
+    import pytest
+    source = {"event_price": Decimal("4.00"), "import_price": Decimal("4.00"),
+              "source_reference": "receipt:original", "current_reference": "receipt:wrong"}
+    assert _receipt_repair_price(source, gross="4.00", paid="3.20", reconciled=True) == Decimal("3.20")
+    with pytest.raises(HTTPException):
+        _receipt_repair_price(source, gross="4.00", paid="3.20", reconciled=False)
+    source["current_reference"] = "receipt:original"
+    assert _receipt_repair_price(source, gross="4.00", paid="3.20", reconciled=False) == Decimal("4.00")
+    source["event_price"] = Decimal("3.20")
+    assert _receipt_repair_price(source, gross="4.00", paid="3.20", reconciled=True) == Decimal("3.20")
+    source["import_price"] = Decimal("9.00")
+    with pytest.raises(HTTPException):
+        _receipt_repair_price(source, gross="4.00", paid="3.20", reconciled=True)

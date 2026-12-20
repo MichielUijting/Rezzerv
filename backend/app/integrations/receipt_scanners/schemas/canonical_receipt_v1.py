@@ -137,6 +137,38 @@ class ReceiptBodyV1(ContractModel):
     lines: list[ReceiptLineV1]
     warnings: list[Any] = Field(default_factory=list)
 
+    def is_ah_redemption_payment_only_shape(self) -> bool:
+        """Narrow structural exception; source proof remains the AH adapter's job."""
+        if (self.store.retailer_code != "ah"
+                or self.transaction.currency != "EUR"
+                or self.transaction.purchase_date is None
+                or self.totals.grand_total != 0
+                or any(value not in (None, Decimal(0)) for value in (
+                    self.totals.subtotal, self.totals.discount_total,
+                    self.totals.deposit_total, self.totals.tax_total))
+                or len(self.lines) != 2
+                or not any(isinstance(warning, dict) and
+                           warning.get("code") == "AH_PDF_FALLBACK_REVIEW_REQUIRED"
+                           for warning in self.warnings)):
+            return False
+        refund, tender = self.lines
+        if [line.raw_text for line in self.lines] != ["Retourbetaling", "Koopzegels verzilverd"]:
+            return False
+        return (
+            refund.line_total is not None
+            and refund.line_total > 0
+            and refund.line_total == tender.line_total
+            and all(line.line_type == "payment"
+                    and line.description == line.raw_text
+                    and line.quantity is None
+                    and line.unit_price is None
+                    and line.identifiers is None
+                    and line.gross_amount is None
+                    and line.discount_amount is None
+                    and line.tax is None
+                    for line in self.lines)
+        )
+
     @model_validator(mode="after")
     def validate_lines(self) -> "ReceiptBodyV1":
         if not self.lines:
@@ -145,8 +177,9 @@ class ReceiptBodyV1(ContractModel):
         if len(line_numbers) != len(set(line_numbers)):
             raise ValueError("receipt.lines contains duplicate line_number values")
         productish = {"product", "deposit", "loyalty", "unknown"}
-        if not any(line.line_type in productish for line in self.lines):
-            raise ValueError("receipt.lines must contain a product, deposit, loyalty or unknown candidate")
+        if (not any(line.line_type in productish for line in self.lines)
+                and not self.is_ah_redemption_payment_only_shape()):
+            raise ValueError("receipt.lines must contain a product, deposit, loyalty or unknown candidate, or the explicit AH redemption payment pair")
         return self
 
 
@@ -197,6 +230,11 @@ class CanonicalReceiptV1(ContractModel):
                 raise ValueError("receipt.totals.grand_total is required when status=completed")
             if self.error is not None:
                 raise ValueError("error must be absent when status=completed")
+            if self.receipt.is_ah_redemption_payment_only_shape() and (
+                    self.provider is None or self.provider.code != "retailer-ah"
+                    or self.document.mime_type != "application/vnd.inhuis.retailer-receipt+json"
+                    or not self.quality.requires_review):
+                raise ValueError("AH redemption payment-only receipt requires the retailer PDF review context")
         elif self.status == "failed":
             if self.error is None:
                 raise ValueError("error is required when status=failed")

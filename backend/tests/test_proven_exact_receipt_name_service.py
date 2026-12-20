@@ -174,40 +174,36 @@ def test_authorization_denies_ordinary_users_before_database_transaction(monkeyp
     assert exc.value.status_code == 403
 
 
-def test_only_superuser_can_run_central_matching(monkeypatch):
+def test_frontteam_and_superuser_share_authorized_matching_not_barcode_repair(monkeypatch):
     from app.api import catalog_routes
     from fastapi import HTTPException
     events = []
-    class NoTransaction:
-        def begin(self):
-            pytest.fail("Frontteam must never reach a matching write transaction")
-    monkeypatch.setattr(catalog_routes, "require_platform_permission_from_session",
-                        lambda *_: SimpleNamespace(user_id="frontteam",
-                            is_platform_superuser=False, is_frontteam=True))
-    monkeypatch.setattr(catalog_routes, "engine", NoTransaction())
-    with pytest.raises(HTTPException) as error:
-        catalog_routes.auto_ed2_proven_exact_names()
-    assert error.value.status_code == 403
-    with pytest.raises(HTTPException) as error:
-        catalog_routes.confirm_ed2_manual_receipt_match(
-            catalog_routes.Ed2ManualReceiptMatchRequest(
-                source_receipt_item_id="receipt-table-line:a",
-                target_receipt_item_id="receipt-table-line:b"))
-    assert error.value.status_code == 403
-
     @contextmanager
     def begin():
         events.append("begin")
         yield FakeConn()
         events.append("commit")
     monkeypatch.setattr(catalog_routes, "engine", SimpleNamespace(begin=begin))
-    monkeypatch.setattr(catalog_routes, "require_platform_permission_from_session",
-                        lambda *_: SimpleNamespace(user_id="superuser",
-                            is_platform_superuser=True, is_frontteam=False))
     monkeypatch.setattr(catalog_routes, "automatically_match_proven_exact_names",
                         lambda conn, *, actor_id: {"ok": True, "actor": actor_id})
-    assert catalog_routes.auto_ed2_proven_exact_names()["actor"] == "superuser"
-    assert events == ["begin", "commit"]
+    monkeypatch.setattr(catalog_routes, "manually_match_confirmed_receipt",
+                        lambda conn, **kw: {"ok": True, "actor": kw["actor_id"]})
+    for role, su, ft in (("frontteam", False, True), ("superuser", True, False)):
+        monkeypatch.setattr(catalog_routes, "require_platform_permission_from_session",
+                            lambda *_: SimpleNamespace(user_id=role,
+                                is_platform_superuser=su, is_frontteam=ft))
+        assert catalog_routes.auto_ed2_proven_exact_names()["actor"] == role
+        assert catalog_routes.confirm_ed2_manual_receipt_match(
+            catalog_routes.Ed2ManualReceiptMatchRequest(
+                source_receipt_item_id="receipt-table-line:a",
+                target_receipt_item_id="receipt-table-line:b"))["actor"] == role
+        if not su:
+            with pytest.raises(HTTPException) as error:
+                catalog_routes._require_authorized_bonnaam_actor(superuser_only=True)
+            assert error.value.status_code == 403
+        else:
+            assert catalog_routes._require_authorized_bonnaam_actor(superuser_only=True).user_id == role
+    assert events == ["begin", "commit"] * 4
 
 
 
@@ -858,3 +854,211 @@ def test_unified_route_passes_zero_write_matching_snapshot(monkeypatch):
     result = api.auto_ed2_bonnamen_matchen()
     assert result["linked"] == 0
     assert result["matching_overview"] == overview
+
+
+def test_same_sku_variant_review_requires_explicit_catalog_confirmation():
+    entries = [
+        row("lidl", "Biologische wortel extr", "00071", "p1", "catalog_linked"),
+        row("lidl", "Biologische wortel extra", "00071"),
+        row("lidl", "Biologische wortel extra 500g", "00071"),
+        row("jumbo", "Biologische wortel extr", "00071"),
+        row("lidl", "Biologische wortel extra", "71"),
+    ]
+    match, identify = service.same_sku_variant_review_reasons(entries)
+    assert set(match) == {entries[1]["id"]}
+    assert set(identify) == {entries[2]["id"]}
+    assert "Bevestig alleen" in match[entries[1]["id"]]
+    assert "geen automatische koppeling" in identify[entries[2]["id"]]
+    # The independent exact-name policy may still match the Jumbo row; the
+    # new projection itself never puts a different label into the auto plan.
+    assert entries[1]["id"] not in {x["receipt_item_id"] for x in service._candidate_plan(entries)[0]}
+
+
+@pytest.mark.parametrize("left,right,expected", [
+    ("bio tomaat", "tomaat bio", True),
+    ("appel ex. zoet", "appel extra zoet", True),
+    ("groentemeng", "groentemengsel", True),
+    ("room", "room 30%", False),
+    ("kip blokjes", "kip blokjes bl", False),
+    ("volle melk", "halfvolle melk", False),
+    ("thee 20", "thee 200", False),
+    ("bio appel", "appel", False),
+    ("fruit cake", "fruitcake", True),
+    ("extra appel moes", "extra appelmoes", True),
+    ("appelsap 1 l", "appelsap 1l", False),
+    ("fruit cake 2", "fruitcake 3", False),
+    ("fruit cake", "fruit-cake", False),
+    ("a b c", "abc", False),
+])
+def test_same_sku_variant_lexical_hint_never_drops_qualifiers(left, right, expected):
+    assert service._same_sku_label_variant(left, right) is expected
+    assert service._same_sku_label_variant(right, left) is expected
+
+
+def test_same_sku_unconfirmed_or_disputed_variants_stay_in_identification():
+    entries = [row("lidl", "Groentemeng", "008"),
+               row("lidl", "Groentemengsel", "008")]
+    matching, identifying = service.same_sku_variant_review_reasons(entries)
+    assert not matching and set(identifying) == {r["id"] for r in entries}
+    entries += [row("lidl", "Groentemengsel", "008", "a", "catalog_linked"),
+                row("lidl", "Groentemeng bio", "008", "b", "catalog_linked")]
+    matching, identifying = service.same_sku_variant_review_reasons(entries)
+    assert not matching and entries[0]["id"] in identifying
+
+
+def test_same_sku_saved_claim_prevents_variant_suggestion():
+    entries = [row("lidl", "Groentemeng", "008"),
+               row("lidl", "Groentemengsel", "008", "a", "catalog_linked"),
+               row("lidl", "Groentemengsel bio", "008", status="saved_only",
+                   manual_barcode="8712345678906")]
+    matching, identifying = service.same_sku_variant_review_reasons(entries)
+    assert not matching and set(identifying) == {entries[0]["id"]}
+
+
+def test_manual_same_sku_variant_only_passes_selected_target_to_existing_writer(monkeypatch):
+    source = row("lidl", "Appel ex. zoet", "0005")
+    target = row("lidl", "Appel extra zoet", "0005", "p", "catalog_linked")
+    rows = [source, target]
+    monkeypatch.setattr(service, "list_all_external_articles", lambda **_: {"items": rows})
+    def identity(conn, receipt_item_id):
+        entry = next(r for r in rows if r["id"] == receipt_item_id)
+        return {"retailer_code": entry["retailer_code"],
+                "receipt_text": entry["receipt_line_text"],
+                "external_article_code": entry["receipt_article_number"]}
+    monkeypatch.setattr(service, "resolve_external_article_identity", identity)
+    writes = []
+    monkeypatch.setattr(service, "_persist_exact_name_match",
+                        lambda conn, **kw: writes.append(kw) or True)
+    service.manually_match_confirmed_receipt(
+        FakeConn(), source_receipt_item_id=source["id"],
+        target_receipt_item_id=target["id"], actor_id="frontteam")
+    assert writes[0]["confirmed_variant_target"] == ("lidl", "appel extra zoet", "0005")
+    assert writes[0]["audit_reason"] == "explicit_same_sku_label_variant_v1"
+    assert not service._candidate_plan(rows)[0]
+    # A disputed same-number claim cancels the scoped exception, even when
+    # the operator previously saw a plausible variant on the screen.
+    rows.append(row("lidl", "Appel andere soort", "0005", "other", "catalog_linked"))
+    with pytest.raises(ValueError, match="Catalogusbewijs is gewijzigd"):
+        service.manually_match_confirmed_receipt(
+            FakeConn(), source_receipt_item_id=source["id"],
+            target_receipt_item_id=target["id"], actor_id="frontteam")
+    assert len(writes) == 1
+
+
+@pytest.mark.parametrize("pending", [
+    {"link_status": "classification_pending"},
+    {"pending_global_product_id": "synthetic-product"},
+])
+def test_pending_claim_cannot_supply_matching_evidence_even_in_stale_projection(monkeypatch, pending):
+    staged = row("lidl", "Voorbeeld alfa", "00001", "synthetic-product",
+                 "catalog_linked", article_code="8712345678906", **pending)
+    variant = row("lidl", "Voorbeeld alf", "00001")
+    other = row("jumbo", "Voorbeeld alfa", "00002")
+    rows = [staged, variant, other]
+    assert service._confirmed_catalog_barcode(staged) == ""
+    assert not service._candidate_plan(rows)[0]
+    matching, identifying = service.same_sku_variant_review_reasons(rows)
+    assert not matching and variant["id"] in identifying
+    monkeypatch.setattr(service, "list_all_external_articles", lambda **_: {"items": rows})
+    monkeypatch.setattr(service, "_persist_exact_name_match",
+                        lambda *a, **kw: pytest.fail("Pending witness must not write"))
+    with pytest.raises(ValueError, match="geen bevestigde"):
+        service.manually_match_confirmed_receipt(
+            FakeConn(), source_receipt_item_id=variant["id"],
+            target_receipt_item_id=staged["id"], actor_id="frontteam")
+
+
+def test_manual_confirmation_wakes_existing_worker_only_after_successful_commit(monkeypatch):
+    from app.api import catalog_routes
+    from app.services import article_recognition_background_worker as worker
+    events = []
+    @contextmanager
+    def begin():
+        events.append("begin")
+        yield FakeConn()
+        events.append("commit")
+    monkeypatch.setattr(catalog_routes, "engine", SimpleNamespace(begin=begin))
+    monkeypatch.setattr(catalog_routes, "_require_authorized_bonnaam_actor",
+                        lambda: SimpleNamespace(user_id="synthetic-reviewer"))
+    monkeypatch.setattr(worker, "signal_receipt_committed", lambda: events.append("wake"))
+    payload = catalog_routes.Ed2ManualReceiptMatchRequest(
+        source_receipt_item_id="receipt-table-line:synthetic-a",
+        target_receipt_item_id="receipt-table-line:synthetic-b")
+    monkeypatch.setattr(catalog_routes, "manually_match_confirmed_receipt",
+                        lambda *a, **kw: {"ok": True, "linked": 1})
+    assert catalog_routes.confirm_ed2_manual_receipt_match(payload)["linked"] == 1
+    assert events == ["begin", "commit", "wake"]
+    events.clear()
+    monkeypatch.setattr(catalog_routes, "manually_match_confirmed_receipt",
+                        lambda *a, **kw: {"ok": True, "linked": 0})
+    assert catalog_routes.confirm_ed2_manual_receipt_match(payload)["linked"] == 0
+    assert events == ["begin", "commit"]
+    events.clear()
+    def reject(*a, **kw):
+        raise ValueError("synthetic conflict")
+    monkeypatch.setattr(catalog_routes, "manually_match_confirmed_receipt", reject)
+    with pytest.raises(service.HTTPException) as error:
+        catalog_routes.confirm_ed2_manual_receipt_match(payload)
+    assert error.value.status_code == 409 and events == ["begin"]
+
+
+def test_deferred_manual_matching_commits_then_finishes_once(monkeypatch):
+    from app.api import catalog_routes
+    from app.services import article_recognition_background_worker as worker
+    events = []
+    @contextmanager
+    def begin():
+        yield FakeConn()
+        events.append("commit")
+    monkeypatch.setattr(catalog_routes, "engine", SimpleNamespace(begin=begin))
+    monkeypatch.setattr(catalog_routes, "_require_authorized_bonnaam_actor",
+                        lambda: SimpleNamespace(user_id="synthetic-reviewer"))
+    monkeypatch.setattr(worker, "signal_receipt_committed", lambda: events.append("wake"))
+    monkeypatch.setattr(catalog_routes, "manually_match_confirmed_receipt",
+                        lambda *a, **kw: {"ok": True, "linked": 1})
+    payload = catalog_routes.Ed2ManualReceiptMatchRequest(
+        source_receipt_item_id="synthetic-a", target_receipt_item_id="synthetic-b",
+        defer_recognition=True)
+    for _ in range(2):
+        assert catalog_routes.confirm_ed2_manual_receipt_match(payload)["ok"]
+    assert events == ["commit", "commit"]
+    assert catalog_routes.finish_ed2_manual_receipt_matching()["ok"]
+    assert events == ["commit", "commit", "wake"]
+
+
+def test_compound_spacing_is_only_same_sku_human_review_with_unique_anchor():
+    anchor = row("ah", "Fruit cake", "00071", "p1", "catalog_linked")
+    variant = row("ah", "Fruitcake", "00071")
+    other = row("ah", "Fruitcake", "71")
+    rows = [anchor, variant, other]
+    match, identify = service.same_sku_variant_review_reasons(rows)
+    assert variant["id"] in match and other["id"] not in match
+    assert variant["id"] not in {x["receipt_item_id"] for x in service._candidate_plan(rows)[0]}
+    conflict = row("ah", "Fruitcake extra", "00071", "p2", "catalog_linked")
+    match, identify = service.same_sku_variant_review_reasons(rows + [conflict])
+    assert variant["id"] not in match and variant["id"] in identify
+
+
+def test_unconfirmed_store_number_projection_cannot_use_general_name_or_other_target(monkeypatch):
+    source = row("ah", "Fruitcake", "00071", same_sku_unconfirmed_tuple=True)
+    target = row("ah", "Fruit cake", "00071", "p1", "catalog_linked")
+    other = row("jumbo", "Fruitcake", "00072", "p2", "catalog_linked")
+    rows = [source, target, other]
+    assert not service._candidate_plan(rows)[0]
+    monkeypatch.setattr(service, "list_all_external_articles", lambda **kw: {"items": rows})
+    by_id = {r["id"]: r for r in rows}
+    def actual(conn, item_id):
+        item = by_id[item_id]
+        return {"retailer_code": item["retailer_code"], "receipt_text": item["receipt_line_text"],
+                "external_article_code": item["receipt_article_number"]}
+    monkeypatch.setattr(service, "resolve_external_article_identity", actual)
+    writes = []
+    monkeypatch.setattr(service, "_persist_exact_name_match", lambda *a, **kw: writes.append(kw) or True)
+    with pytest.raises(ValueError, match="andere bonnaam bevestigd"):
+        service.manually_match_confirmed_receipt(FakeConn(), source_receipt_item_id=source["id"],
+                                                 target_receipt_item_id=other["id"], actor_id="reviewer")
+    assert not writes
+    result = service.manually_match_confirmed_receipt(FakeConn(), source_receipt_item_id=source["id"],
+                                                       target_receipt_item_id=target["id"], actor_id="reviewer")
+    assert result["linked"] == 1
+    assert writes[0]["confirmed_variant_target"] == service._key("ah", "Fruit cake", "00071")

@@ -30,6 +30,7 @@ export default function RetailerReceiptPanel({
   onHelp,
   showSetupHelp = true,
   nativeAutomatic = false,
+  importInProgress = false,
   periodError,
   setupHelp,
   children,
@@ -57,7 +58,7 @@ export default function RetailerReceiptPanel({
     >
       <div>
         <h3 style={{ margin: 0 }}>{retailer} digitale kassabonnen</h3>
-        {isMobileViewport ? (
+        {isMobileViewport && !importInProgress ? (
           <p role="status" style={{ margin: '6px 0 0' }}>
             {nativeAutomatic ? 'Na aanmelden bij ' + retailer + ' haalt Inhuis de bonnen automatisch op.' : 'Volg de mobiele stappen onder Eerste keer koppelen. Alleen de winkelwebsite openen haalt nog geen kassabonnen op.'}
           </p>

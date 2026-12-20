@@ -162,10 +162,28 @@ final class InhuisNativeUITests: XCTestCase {
         let detailHeader = app.staticTexts["Artikel in Voorraad"].firstMatch
         XCTAssertTrue(detailHeader.waitForExistence(timeout: 20), "Article detail did not open from the inventory row")
 
+        // A visible header does not mean the backend article and stock reads
+        // have completed. The failing run captured the real progress element
+        // after 20s; the stock API returned successfully after 22.1s, and the
+        // editable field became visible at 22.4s. Wait for that specific load
+        // state to finish within the existing 45s CI proxy request deadline,
+        // then require the original exact keyboard control (not a fallback).
+        let loading = app.otherElements.matching(
+            NSPredicate(format: "label == %@", "Artikeldetails laden")
+        ).firstMatch
+        if loading.exists {
+            let loadStarted = ProcessInfo.processInfo.systemUptime
+            let loaded = NSPredicate { _, _ in !loading.exists }
+            let loadExpectation = XCTNSPredicateExpectation(predicate: loaded, object: loading)
+            XCTAssertEqual(XCTWaiter.wait(for: [loadExpectation], timeout: 45), .completed,
+                           "Article detail API loading did not finish")
+            print("INHUIS_IOS_ARTICLE_DETAIL_LOAD_SECONDS=\(ProcessInfo.processInfo.systemUptime - loadStarted)")
+        }
         let decimal = app.textFields.matching(
             NSPredicate(format: "label CONTAINS %@", "Tik om aan te passen")
         ).firstMatch
         XCTAssertTrue(decimal.waitForExistence(timeout: 20), "Exact quantity input missing")
+        XCTAssertTrue(decimal.isEnabled, "Exact quantity input is not enabled")
         focusKeyboard(decimal, in: app)
         XCTAssertTrue(keyboard.waitForExistence(timeout: 10), "Native numeric/decimal keyboard did not open")
         // QuantityStepper selects the existing value on focus. Require exact

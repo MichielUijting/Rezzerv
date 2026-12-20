@@ -30,7 +30,7 @@ def seed(conn, *, household="pg-h1", quantity_a=2, quantity_b=3, quantity_c=0):
         INSERT INTO global_products (id,status,size_value,size_unit) VALUES ('gp-a','active',1,'stuk'),('gp-b','active',1,'stuk'),('gp-c','active',1,'stuk')
     """))
     conn.execute(text("""
-        INSERT INTO article_synonym_links VALUES ('gp-a','gp-b'),('gp-b','gp-c')
+        INSERT INTO article_synonym_links VALUES ('gp-a','gp-b','confirmed-test-actor'),('gp-b','gp-c','confirmed-test-actor')
     """))
     conn.execute(text("""
         INSERT INTO household_articles
@@ -139,7 +139,7 @@ def main():
         """))
         conn.execute(text("""
             CREATE TEMP TABLE article_synonym_links (
-                left_product_id TEXT,right_product_id TEXT
+                left_product_id TEXT,right_product_id TEXT,confirmed_by TEXT NOT NULL
             ) ON COMMIT DROP
         """))
         conn.execute(text("""
@@ -157,9 +157,12 @@ def main():
             ) ON COMMIT DROP
         """))
 
-        # All-existing mode: A purchase consumes old B stock at B's pantry
-        # and old A stock at A's fridge, never stock newly bought at A.
+        # All-existing mode: missing/incompatible Catalogus dimensions do
+        # not block removal of old native stock; partial mode still fails closed.
         seed(conn)
+        conn.execute(text("UPDATE global_products SET size_value=NULL,size_unit=NULL WHERE id='gp-b'"))
+        conn.execute(text("UPDATE global_products SET size_value=400,size_unit='g' WHERE id='gp-c'"))
+        assert plan(conn, article="ha-a", quantity=2, mode="consume_purchased_quantity") is None
         group = plan(conn, article="ha-a", quantity=2,
                      mode="consume_all_existing_before_purchase")
         assert group is not None and group["requested_deduction_quantity"] == 5, group
@@ -239,6 +242,31 @@ def main():
         assert stock(conn, "ha-a") == 8 and stock(conn, "ha-b") == 0
         assert stock(conn, "ha-c") == 1
         print("SYNONYM_POSTGRESQL_THREE_MEMBER_QUANTITY_GREEN")
+
+        # A legacy edge without a confirmation actor must not join product groups.
+        seed(conn, quantity_a=2, quantity_b=3, quantity_c=4)
+        conn.execute(text("UPDATE article_synonym_links SET confirmed_by='' WHERE right_product_id='gp-c'"))
+        group = plan(conn, article="ha-a", quantity=2, mode="consume_all_existing_before_purchase")
+        assert group is not None and group["members"] == ("ha-a", "ha-b"), group
+        assert group["requested_deduction_quantity"] == 5
+        assert stock(conn, "ha-c") == 4
+        print("SYNONYM_POSTGRESQL_UNCONFIRMED_EDGE_EXCLUDED_GREEN")
+
+        # A soft-deleted third product must not poison the remaining confirmed pair.
+        # Its historical relationship is preserved but cannot be traversed.
+        seed(conn, quantity_a=2, quantity_b=3, quantity_c=4)
+        conn.execute(text("UPDATE global_products SET status='deleted' WHERE id='gp-c'"))
+        group = plan(conn, article="ha-a", quantity=2, mode="consume_all_existing_before_purchase")
+        assert group is not None and group["members"] == ("ha-a", "ha-b"), group
+        assert group["requested_deduction_quantity"] == 5
+        assert stock(conn, "ha-c") == 4
+        assert conn.execute(text("SELECT COUNT(*) FROM article_synonym_links")).scalar() == 2
+        # A deleted bridge must never fabricate a new A-C relation.
+        conn.execute(text("UPDATE global_products SET status='active' WHERE id='gp-c'"))
+        conn.execute(text("UPDATE global_products SET status='deleted' WHERE id='gp-b'"))
+        assert plan(conn, article="ha-a", quantity=2, mode="consume_all_existing_before_purchase") is None
+        assert stock(conn, "foreign-b", "pg-other") == 99
+        print("SYNONYM_POSTGRESQL_DELETED_EDGE_EXCLUDED_GREEN")
 
         # Disabled mode is a strict non-deduction even with confirmed pairs.
         seed(conn)

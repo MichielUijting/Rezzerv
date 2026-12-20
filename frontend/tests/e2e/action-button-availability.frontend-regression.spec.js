@@ -252,3 +252,98 @@ test('ordinary member cannot enter Superuser Startpagina-action management', asy
   await expect(page.getByTestId('superuser-control-tab-action-buttons')).toHaveCount(0)
   expect(state.managementReads).toBe(0)
 })
+
+test.describe('mobiel Dashboard met gevulde grafieken en lange productfamilies', () => {
+  test.use({ isMobile: true, hasTouch: true, deviceScaleFactor: 2 })
+  for (const width of [320, 390]) {
+    test(`mobiel Dashboard houdt beide balken binnen het scherm bij ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 640 })
+      await mockApi(page, 'member', initialState())
+      const legend = [
+        { key: 'zuivel', label: 'Melk/Boter/Room/Yoghurt/Kaas/Eieren/Vervangingsmiddelen' },
+        { key: 'vis', label: 'Vis/Schaaldieren/Schelpdieren' },
+        { key: 'fruit', label: 'Fruit - Onbewerkt/Onverwerkt (Vers)' },
+        { key: 'vlees', label: 'Vlees/Gevogelte' },
+        { key: 'bereid', label: 'Bereide/Bewerkte Levensmiddelen' },
+        { key: 'overig', label: 'Overig' },
+        { key: 'onbekend', label: 'Niet ingedeeld' },
+      ]
+      const points = [14, 15, 16, 17].map(day => ({
+        label: day + '-12', current: day * 2, previous: day,
+        current_segments: [{ ...legend[0], value: day * 2 }],
+        previous_segments: [{ ...legend[2], value: day }],
+      }))
+      const group = { points, legend }
+      await page.route('**/api/dashboard', route => route.fulfill({ json: {
+        status: { notifications: 1, shopping: 12, put_away: 1 },
+        spend: { group_views: { days: group } },
+        spend_year_over_year: { group_views: { days: group } },
+        stores: { views: { days: { current: { unique: 1, visits: 4 }, previous: { unique: 1, visits: 1 }, points } } },
+        forecast: { views: { days: points.map(point => ({ label: point.label, value: point.current })) } },
+      } }))
+      await page.route('**/api/maintenance/status', route => route.fulfill({ json: { state: 'normal' } }))
+      await page.route('**/api/receipts/retailers/pending-summary', route => route.fulfill({ json: { count_available: true, pending_downloads: 0 } }))
+      await page.route('**/api/households/*/almost-out', route => route.fulfill({ json: { items: [] } }))
+      await page.goto('/home')
+      const dashboard = page.getByTestId('mobile-home-page')
+      const header = page.getByTestId('mobile-global-header')
+      const nav = page.getByTestId('mobile-global-bottom-nav')
+      const more = nav.getByTestId('mobile-global-bottom-nav-meer')
+      await expect(dashboard.getByTestId('dashboard-card-begroting')).toBeVisible()
+      await expect(dashboard.getByText(legend[0].label, { exact: true })).toBeVisible()
+      await expect(header).toBeVisible()
+      await expect(more).toBeVisible()
+      const geometry = () => page.evaluate(() => {
+        const content = document.querySelector('[data-testid="mobile-home-page"]')
+        const header = document.querySelector('[data-testid="mobile-global-header"]').getBoundingClientRect()
+        const nav = document.querySelector('[data-testid="mobile-global-bottom-nav"]')
+        const navRect = nav.getBoundingClientRect()
+        const inner = content.getBoundingClientRect()
+        const contained = [...content.querySelectorAll('.rz-dashboard-card, .rz-dashboard-shared-legend, .rz-dashboard-stack-legend > span'), ...nav.children]
+        return {
+          top: header.top, headerBottom: header.bottom, bottom: navRect.bottom, navTop: navRect.top,
+          navHeight: navRect.height, navWidth: navRect.width, navLeft: navRect.left,
+          contentTop: inner.top, contentBottom: inner.bottom,
+          scrollTop: content.scrollTop, maxScroll: content.scrollHeight - content.clientHeight,
+          viewportHeight: window.innerHeight, viewportWidth: window.innerWidth,
+          documentWidth: document.documentElement.clientWidth, documentScrollWidth: document.scrollingElement.scrollWidth,
+          documentScroll: document.scrollingElement.scrollTop, documentScrollX: document.scrollingElement.scrollLeft,
+          contentWidth: content.clientWidth, contentScrollWidth: content.scrollWidth,
+          outOfBounds: contained.filter(node => {
+            const rect = node.getBoundingClientRect()
+            return rect.left < -1 || rect.right > window.innerWidth + 1 || node.scrollWidth > node.clientWidth + 1
+          }).map(node => node.className),
+          moreShadow: getComputedStyle(nav.lastElementChild).boxShadow,
+        }
+      })
+      const before = await geometry()
+      expect(before.maxScroll).toBeGreaterThan(50)
+      expect(before.viewportWidth).toBe(width)
+      expect(before.documentWidth).toBe(width)
+      expect(before.documentScrollWidth).toBeLessThanOrEqual(width + 1)
+      expect(before.contentScrollWidth).toBeLessThanOrEqual(before.contentWidth + 1)
+      expect(before.outOfBounds).toEqual([])
+      expect(before.moreShadow).toBe('none')
+      expect(Math.abs(before.navLeft)).toBeLessThanOrEqual(1)
+      expect(Math.abs(before.navWidth - width)).toBeLessThanOrEqual(1)
+      expect(before.navHeight).toBeLessThanOrEqual(85)
+      expect(Math.abs(before.top)).toBeLessThanOrEqual(1)
+      expect(Math.abs(before.bottom - before.viewportHeight)).toBeLessThanOrEqual(1)
+      expect(Math.abs(before.contentTop - before.headerBottom)).toBeLessThanOrEqual(1)
+      expect(Math.abs(before.contentBottom - before.navTop)).toBeLessThanOrEqual(1)
+      await dashboard.evaluate(element => { element.scrollTop = element.scrollHeight })
+      await expect.poll(async () => (await geometry()).scrollTop).toBeGreaterThan(50)
+      const after = await geometry()
+      expect(after.documentScroll).toBe(0)
+      expect(after.documentScrollX).toBe(0)
+      expect(after.outOfBounds).toEqual([])
+      expect(Math.abs(after.top - before.top)).toBeLessThanOrEqual(1)
+      expect(Math.abs(after.bottom - before.bottom)).toBeLessThanOrEqual(1)
+      await expect(more).toBeInViewport({ ratio: 1 })
+      await dashboard.evaluate(element => { element.scrollTop = 0 })
+      await expect.poll(async () => (await geometry()).scrollTop).toBe(0)
+      await more.click()
+      await expect(page.getByTestId('mobile-more-dialog')).toBeVisible()
+    })
+  }
+})

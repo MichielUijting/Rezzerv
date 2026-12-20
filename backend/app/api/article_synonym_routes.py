@@ -33,6 +33,7 @@ class ClassificationDecision(BaseModel):
     snapshot: str = Field(pattern=r'^[0-9a-f]{64}$')
     gpc_source_id: str | None = Field(default=None, max_length=200)
     cbs_source_id: str | None = Field(default=None, max_length=200)
+    consumable_source_id: str | None = Field(default=None, max_length=200)
 
 
 class BulkSelection(BaseModel):
@@ -132,10 +133,13 @@ def link_suggestions(payload: BulkSelection):
         # Central GPC authority is platform.gpc.update, not household gpc.update.
         require_platform_permission_from_session('platform.gpc.update')
     with engine.begin() as conn:
-        return confirm_pairs(
+        result = confirm_pairs(
             conn, [item.model_dump() for item in payload.selections], actor.user_id,
             decisions=[item.model_dump() for item in payload.decisions],
         )
+    from app.services.article_recognition_background_worker import signal_receipt_committed
+    signal_receipt_committed()
+    return result
 
 
 @router.post('/unlink')

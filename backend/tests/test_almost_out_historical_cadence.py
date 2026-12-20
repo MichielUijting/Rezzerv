@@ -210,7 +210,24 @@ def test_historical_only_opening_stock_forecasts_with_proven_replacement_mode():
     assert result["prediction_basis"] == "confirmed_historical_replacement_and_untouched_opening_stock"
     assert result["purchase_event_count"] == 2
     assert result["observed_historical_last_purchase_quantity"] == 2
-    assert result["predicted_quantity_at_horizon"] == pytest.approx(-1.6)
+    assert result["predicted_quantity_at_horizon"] == pytest.approx(-1.4)
+
+
+@pytest.mark.parametrize("elapsed, expected, triggered", [(0, 0.6, False), (4, -0.2, True), (10, -1.4, True), (600, -1.4, True)])
+def test_past_historical_consumption_cannot_accumulate_purchase_debt(elapsed, expected, triggered):
+    from datetime import timedelta
+    last = date(2025, 1, 1)
+    known = cadence(("article-a",), interval=10, count=2, last=last)
+    baseline = [{"article_id": "article-a", "event_type": "baseline",
+                 "source": "historical_auto_stock", "quantity": 2}]
+    result = prediction_from_untouched_historical_baseline(
+        known, baseline, 7, current_quantity=2, minimum_stock=0,
+        member_article_ids=["article-a"], replacement_policy_proven=True,
+        now=last + timedelta(days=elapsed),
+    )
+    assert result["predicted_quantity_at_horizon"] == pytest.approx(expected)
+    assert result["prediction_triggered"] is triggered
+    assert result["observed_historical_last_purchase_quantity"] == 2
 
 
 def test_historical_only_fails_closed_on_stock_movement_or_policy_change():
@@ -236,3 +253,34 @@ def test_historical_only_fails_closed_on_stock_movement_or_policy_change():
     assert project(untouched + untouched) is None
     assert project([{"article_id": "article-ah", "event_type": "baseline",
                     "source": "manual", "quantity": 2}]) is None
+
+
+@pytest.mark.parametrize(("horizon", "triggered"), [(29, False), (30, True), (31, True)])
+@pytest.mark.parametrize("members", [("single",), ("single", "synonym")])
+def test_exact_historical_depletion_boundary_without_rounding_residue(horizon, triggered, members):
+    from datetime import timedelta
+    last = date(2026, 1, 1)
+    known = cadence(members, interval=70, count=2, last=last)
+    events = [{"article_id": member, "event_type": "baseline",
+               "source": "historical_auto_stock", "quantity": 1 if index == 0 else 0}
+              for index, member in enumerate(members)]
+    result = prediction_from_untouched_historical_baseline(
+        known, events, horizon, current_quantity=1, minimum_stock=0,
+        member_article_ids=members, replacement_policy_proven=True,
+        now=last + timedelta(days=40),
+    )
+    assert result["prediction_triggered"] is triggered
+    assert result["predicted_quantity_at_horizon"] == pytest.approx((30-horizon)/70)
+    if horizon == 30:
+        assert result["predicted_quantity_at_horizon"] == 0
+
+
+def test_tiny_real_positive_quantity_is_not_rounded_into_signal():
+    known = cadence(("single",), interval=70.00000000001, count=2, last=date(2026, 1, 1))
+    event = {"article_id": "single", "event_type": "baseline", "source": "historical_auto_stock", "quantity": 1}
+    result = prediction_from_untouched_historical_baseline(
+        known, [event], 30, current_quantity=1, member_article_ids=["single"],
+        replacement_policy_proven=True, now=date(2026, 2, 10),
+    )
+    assert result["predicted_quantity_at_horizon"] > 0
+    assert result["prediction_triggered"] is False

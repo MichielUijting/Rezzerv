@@ -20,7 +20,7 @@ test.describe('Externe databases 2: overzicht en OFF-kandidaten', () => {
       if (path === '/api/session') return route.fulfill({ json: {
         user_id: 'ed2-automatic-test', active_household_id: '0',
         context_type: 'system', role: 'owner', is_platform_superuser: true,
-        permissions: { 'platform.system_household.access': true },
+        permissions: { 'platform.system_household.access': true, 'platform.external_products.link_existing': true },
       } })
       if (path === '/api/maintenance/status') return route.fulfill({ json: { state: 'normal' } })
       if (path === '/api/onboarding') return route.fulfill({ json: { onboarding_status: 'completed' } })
@@ -76,7 +76,7 @@ test.describe('Externe databases 2: overzicht en OFF-kandidaten', () => {
       if (path === '/api/session') return route.fulfill({ json: {
         user_id: 'test-superuser', active_household_id: '0', context_type: 'system',
         role: 'owner', is_platform_superuser: true,
-        permissions: { 'platform.system_household.access': true },
+        permissions: { 'platform.system_household.access': true, 'platform.external_products.link_existing': true },
       } })
       if (path === '/api/maintenance/status') return route.fulfill({ json: { state: 'normal' } })
       if (path === '/api/onboarding') return route.fulfill({ json: { onboarding_status: 'completed' } })
@@ -170,7 +170,7 @@ test.describe('Externe databases 2: overzicht en OFF-kandidaten', () => {
         if (path === '/api/session') return route.fulfill({ json: {
           user_id: 'test-superuser', active_household_id: '0', context_type: 'system',
           role: 'owner', is_platform_superuser: true,
-          permissions: { 'platform.system_household.access': true },
+          permissions: { 'platform.system_household.access': true, 'platform.external_products.link_existing': true },
         } })
         if (path === '/api/maintenance/status') return route.fulfill({ json: { state: 'normal' } })
         if (path === '/api/onboarding') return route.fulfill({ json: { onboarding_status: 'completed' } })
@@ -296,7 +296,7 @@ test.describe('Externe databases 2: overzicht en OFF-kandidaten', () => {
         if (path === '/api/session') return route.fulfill({ json: {
           user_id: 'off-panel-test', email: 'off-panel@example.test', active_household_id: '0',
           context_type: 'system', role: 'owner', is_platform_superuser: true,
-          permissions: { 'platform.system_household.access': true },
+          permissions: { 'platform.system_household.access': true, 'platform.external_products.link_existing': true },
         } })
         if (path === '/api/maintenance/status') return route.fulfill({ json: { state: 'normal' } })
         if (path === '/api/external-databases/articles-overview') return route.fulfill({ json: { items: rows, total: rows.length } })
@@ -454,7 +454,7 @@ test.describe('Externe databases 2: overzicht en OFF-kandidaten', () => {
         if (path === '/api/session') return route.fulfill({ json: {
           user_id: 'external-overview-test', email: 'overview@example.test',
           active_household_id: '0', context_type: 'system', role: 'owner',
-          is_platform_superuser: true, permissions: { 'platform.system_household.access': true },
+          is_platform_superuser: true, permissions: { 'platform.system_household.access': true, 'platform.external_products.link_existing': true },
         } })
         if (path === '/api/external-databases/articles-overview') return route.fulfill({ json: { items: rows, total: rows.length } })
         if (path === '/api/onboarding') return route.fulfill({ json: { onboarding_status: 'completed' } })
@@ -498,7 +498,7 @@ test.describe('Externe databases 2: overzicht en OFF-kandidaten', () => {
         if (path === '/api/session') return route.fulfill({ json: {
           user_id: 'jumbo-display-test', email: 'jumbo-display@example.test',
           active_household_id: '0', context_type: 'system', role: 'owner',
-          is_platform_superuser: true, permissions: { 'platform.system_household.access': true },
+          is_platform_superuser: true, permissions: { 'platform.system_household.access': true, 'platform.external_products.link_existing': true },
         } })
         if (path === '/api/external-databases/articles-overview') return route.fulfill({ json: { items: [
           { id: 'receipt-table-line:jumbo-display', receipt_line_text: 'JUMBO FUET PLAKJES',
@@ -563,7 +563,7 @@ test.describe('Externe databases 2 bekende GTIN regressie', () => {
         const path = new URL(request.url()).pathname
         if (path === '/api/session') return route.fulfill({ json: {
           user_id: 'ed2-test', active_household_id: '0', context_type: 'system', role: 'owner',
-          is_platform_superuser: true, permissions: { 'platform.system_household.access': true },
+          is_platform_superuser: true, permissions: { 'platform.system_household.access': true, 'platform.external_products.link_existing': true },
         } })
         if (path === '/api/maintenance/status') return route.fulfill({ json: { state: 'normal' } })
         if (path === '/api/onboarding') return route.fulfill({ json: { onboarding_status: 'completed' } })
@@ -658,7 +658,7 @@ test.describe('ED2 barcode identity mismatch uses central overlay', () => {
       if (url.pathname === '/api/session') return route.fulfill({ json: {
         user_id: 'test-superuser', active_household_id: '0',
         context_type: 'system', role: 'owner', is_platform_superuser: true,
-        permissions: { 'platform.system_household.access': true },
+        permissions: { 'platform.system_household.access': true, 'platform.external_products.link_existing': true },
       } })
       if (url.pathname === '/api/maintenance/status') return route.fulfill({ json: { state: 'normal' } })
       if (url.pathname === '/api/onboarding') return route.fulfill({ json: { onboarding_status: 'completed' } })
@@ -726,7 +726,7 @@ test.describe('Superuser barcode-import: zelfstandige tabel met bulkacties', () 
         user_id: 'test-superuser', email: 'superuser@example.test',
         active_household_id: '0', context_type: 'system',
         role: 'owner', is_platform_superuser: true,
-        permissions: { 'platform.system_household.access': true },
+        permissions: { 'platform.system_household.access': true, 'platform.external_products.link_existing': true },
       } })
       if (path === '/api/onboarding') return route.fulfill({ json: { onboarding_status: 'completed' } })
       if (path === '/api/features') return route.fulfill({ json: { features: {} } })
@@ -784,7 +784,7 @@ test.describe('Superuser barcode-import: zelfstandige tabel met bulkacties', () 
       if (path === '/api/session') return route.fulfill({ json: {
         user_id: 'test-superuser', active_household_id: '0', context_type: 'system',
         role: 'owner', is_platform_superuser: true,
-        permissions: { 'platform.system_household.access': true },
+        permissions: { 'platform.system_household.access': true, 'platform.external_products.link_existing': true },
       } })
       if (path === '/api/onboarding') return route.fulfill({ json: { onboarding_status: 'completed' } })
       if (path === '/api/features') return route.fulfill({ json: { features: {} } })
@@ -830,7 +830,7 @@ test.describe('Superuser barcode-import: zelfstandige tabel met bulkacties', () 
       if (path === '/api/session') return route.fulfill({ json: {
         user_id: 'test-superuser', active_household_id: '0', context_type: 'system',
         role: 'owner', is_platform_superuser: true,
-        permissions: { 'platform.system_household.access': true },
+        permissions: { 'platform.system_household.access': true, 'platform.external_products.link_existing': true },
       } })
       if (path === '/api/onboarding') return route.fulfill({ json: { onboarding_status: 'completed' } })
       if (path === '/api/features') return route.fulfill({ json: { features: {} } })

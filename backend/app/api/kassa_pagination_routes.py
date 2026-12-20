@@ -12,6 +12,7 @@ import unicodedata
 from datetime import datetime
 from functools import cmp_to_key
 from time import perf_counter
+from typing import Annotated
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Header, Query
@@ -20,13 +21,20 @@ from sqlalchemy import text
 from app.db import engine
 from app.services.receipt_service import serialize_receipt_row
 from app.services.receipt_ssot_status import apply_po_norm_status
+from app.services.receipt_inventory_lifecycle_service import DIRECT_RECEIPT_INVENTORY_PENDING_SQL
 
 router = APIRouter()
 
 # A single DML-free read, scoped before aggregating any receipt lines.
 # No product / household identity is inferred from retailer text.
-_KASSA_SUMMARIES_SQL = """
-WITH active_lines AS (
+_KASSA_SUMMARIES_SQL = f"""
+WITH visible_receipts AS (
+    SELECT rt.id, {DIRECT_RECEIPT_INVENTORY_PENDING_SQL} AS direct_inventory_pending
+    FROM receipt_tables rt
+    WHERE rt.household_id = :household_id
+      AND rt.deleted_at IS NULL
+      AND (rt.approved_at IS NULL OR {DIRECT_RECEIPT_INVENTORY_PENDING_SQL})
+), active_lines AS (
     SELECT rtl.receipt_table_id,
            COUNT(*) AS line_count,
            COALESCE(SUM(COALESCE(rtl.corrected_line_total, rtl.line_total, 0)), 0) AS line_total_sum,
@@ -34,18 +42,15 @@ WITH active_lines AS (
            COALESCE(SUM(COALESCE(rtl.corrected_line_total, rtl.line_total, 0)
                         + COALESCE(rtl.discount_amount, 0)), 0) AS net_line_total_sum
     FROM receipt_table_lines rtl
-    JOIN receipt_tables target ON target.id = rtl.receipt_table_id
-    WHERE target.household_id = :household_id
-      AND target.approved_at IS NULL
-      AND target.deleted_at IS NULL
-      AND COALESCE(rtl.is_deleted, FALSE) = FALSE
+    JOIN visible_receipts target ON target.id = rtl.receipt_table_id
+    WHERE COALESCE(rtl.is_deleted, FALSE) = FALSE
     GROUP BY rtl.receipt_table_id
 )
 SELECT rt.id AS receipt_table_id,
        rt.raw_receipt_id, rt.store_name, rt.store_branch,
        rt.purchase_at, rt.store_name_source, rt.purchase_at_source,
        rt.total_amount, rt.discount_total, rt.reference, rt.notes,
-       rt.approved_at, rt.approved_by_user_email, rt.currency,
+       rt.approved_at, visible.direct_inventory_pending, rt.approved_by_user_email, rt.currency,
        rt.parse_status, COALESCE(lines.line_count, 0) AS line_count,
        COALESCE(rs.label, 'Manual upload') AS source_label,
        rem.sender_email, rem.sender_name, rem.subject AS email_subject,
@@ -57,6 +62,7 @@ SELECT rt.id AS receipt_table_id,
        COALESCE(lines.net_line_total_sum, 0) + COALESCE(rt.discount_total, 0)
          AS net_line_total_sum
 FROM receipt_tables rt
+JOIN visible_receipts visible ON visible.id = rt.id
 JOIN raw_receipts rr ON rr.id = rt.raw_receipt_id
 LEFT JOIN receipt_sources rs ON rs.id = rr.source_id
 LEFT JOIN receipt_email_messages rem ON rem.raw_receipt_id = rr.id
@@ -64,7 +70,6 @@ LEFT JOIN active_lines lines ON lines.receipt_table_id = rt.id
 LEFT JOIN household_receipt_history_cutovers hrc
   ON hrc.household_id = rt.household_id
 WHERE rt.household_id = :household_id
-  AND rt.approved_at IS NULL
   AND rt.deleted_at IS NULL
   AND rr.deleted_at IS NULL
   -- Opted-in new households should not review years of old receipts in Kassa.
@@ -77,6 +82,13 @@ WHERE rt.household_id = :household_id
   )
 ORDER BY COALESCE(rt.purchase_at, rt.created_at) DESC, rt.created_at DESC, rt.id DESC
 """
+
+
+def read_kassa_summary_rows(conn, household_id, *, handled_only=False):
+    from app.services.receipt_lifecycle_foundation_service import partition_financial_receipt_rows
+
+    rows = conn.execute(text(_KASSA_SUMMARIES_SQL), {"household_id": household_id}).mappings().all()
+    return partition_financial_receipt_rows(conn, rows, household_id=household_id, handled_only=handled_only)
 
 
 def _normalized_key_part(value):
@@ -237,6 +249,7 @@ def list_kassa_receipts_page(
     sort_key: str = Query(default="date", pattern="^(store|date|total|items)$"),
     sort_direction: str = Query(default="desc", pattern="^(asc|desc)$"),
     initialize: bool = Query(default=False),
+    financially_handled: Annotated[bool, Query()] = False,
     authorization: str | None = Header(default=None),
 ):
     # Use the exact legacy authorization + initialization authority, but never
@@ -246,14 +259,14 @@ def list_kassa_receipts_page(
     household_id = legacy.resolve_authorized_household_id(
         authorization, householdId, require_authorization=True,
     )
-    if initialize:
+    if initialize and not financially_handled:
         legacy.ensure_default_receipt_sources(
             engine, legacy.RECEIPT_STORAGE_ROOT, household_id,
         )
         legacy._auto_approve_pending_receipts_for_household(household_id)
     initialized = perf_counter()
     with engine.connect() as conn:
-        rows = conn.execute(text(_KASSA_SUMMARIES_SQL), {"household_id": household_id}).mappings().all()
+        rows = read_kassa_summary_rows(conn, household_id, handled_only=financially_handled)
     queried = perf_counter()
     result = _page_payload(
         rows, page=page, page_size=page_size, winkel=winkel, datum=datum,

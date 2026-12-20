@@ -46,12 +46,32 @@ reguliere pagina Instellingen → Winkelkoppelingen. Boven de tabel staat één 
 - De oranje dashboard-introductieoverlay inclusief pijl is volledig verwijderd;
   afronding gaat rechtstreeks naar het dashboard zonder introductietrigger.
   Eventuele afzonderlijke onboardingpijlen blijven buiten deze correctie.
+- Bij een actieve winkelimport blijft de tabel zichtbaar met de bestaande
+  voortgangsbalk, maar worden de keuze- en dashboardacties tijdelijk verborgen.
+  Na veilige ontvangst toont de teller het aantal in Kassa **verwerkte** bonnen.
+  Een reeds gescande persoonlijke import wordt hervat zonder de winkelbrowser
+  opnieuw te openen. Pas na serverbevestiging van alle geselecteerde resultaten
+  volgt automatisch het dashboard; een echte fout blijft via de centrale
+  feedback zichtbaar. Buiten actieve verwerking blijft de expliciete keuze
+  om later te koppelen beschikbaar.
+- Wanneer Platformbeheer automatische kassabonverwerking pauzeert, blijft de
+  persoonlijke winkelkeuze zichtbaar met een blijvende gewone-taalmelding en
+  de bestaande actie **Opnieuw controleren**. De keuze en ontvangen bonnen
+  blijven bewaard; er wordt geen nieuwe winkel geopend zolang de pauze geldt.
+  Een reeds volledig verwerkte run kan nog worden bevestigd. Een pauze is geen
+  mislukte winkelkoppeling en leidt niet automatisch naar het dashboard.
 
 ## Snelle onboarding op één scherm — 23 november 2026
 
-Voor nieuwe reguliere accounts toont **Account maken** uitsluitend de invoervelden **E-mailadres**, **Wachtwoord** en **Huishouden** (vooraf ingevuld: Mijn huishouden), één korte informatieve regel **Wat Inhuis · Aantallen · Alleen** en één primaire actie **Start Inhuis**. Het gebruiksprofiel en de aantallen worden standaard toegepast; de gebruiker hoeft daarvoor geen radioknoppen te bedienen. Geen afzonderlijke wachtwoordherhaling of verklarende kaarten. Na voltooide account- en huishoudinrichting volgt afzonderlijk **Winkels koppelen**, met de bestaande optie **Later**. De interactie blijft binnen de SPA zonder volledige paginaverversing.
+Voor nieuwe reguliere accounts toont **Account maken** uitsluitend de invoervelden **E-mailadres**, **Wachtwoord** en **Huishouden** (leeg verplicht veld met neutraalgrijze voorbeeldtekst Mijn huishouden; bij het eerste teken verdwijnt de volledige voorbeeldtekst, bij leegmaken keert deze terug; nooit automatisch opslaan als veldwaarde), één korte informatieve regel **Wat Inhuis · Aantallen · Alleen** en één primaire actie **Start Inhuis**. Het gebruiksprofiel en de aantallen worden standaard toegepast; de gebruiker hoeft daarvoor geen radioknoppen te bedienen. Geen afzonderlijke wachtwoordherhaling of verklarende kaarten. Na voltooide account- en huishoudinrichting volgt afzonderlijk **Winkels koppelen**, met de bestaande optie **Later**. De interactie blijft binnen de SPA zonder volledige paginaverversing.
 
 De bestaande gecentreerde Inhuis-invoerkaart, centrale invoer- en knopcomponenten, kleur- en focusregels blijven leidend. Geen nieuw component voor de algemene vormgevingsbasis. Uitnodigingsregistratie en reeds begonnen profieltrajecten behouden hun eigen afhandeling.
+
+## Artikelbeheer: verbruiksclassificatie en synoniemuitlijning — 9 december 2026
+
+In Classificeren toont het geselecteerde Catalogusartikel de afzonderlijke bevestigde verbruikswaarde Ja, Nee of Onbekend, met onderbouwing. Bevestiging gebruikt de centrale feedback-overlay. Bij Synoniemen kan een bevoegde medewerker ook reeds bevestigde relaties selecteren voor **Classificaties beoordelen**. De keuze voor een conflicterende verbruiksclassificatie staat afzonderlijk van GS1 en CBS; annuleren verandert niets.
+
+De twee bestaande DataTables in Synoniemen behouden op desktop gezamenlijk uitgelijnde koppen, tabelgebieden en paginering, ook wanneer de actieknoppen onder een tabel over twee regels lopen. Op mobiel blijven beide tabelpanelen onder elkaar staan, met acties na de paginering. De bestaande Button, DataTable, selecties, centrale meldingen, kleur- en typografietokens blijven leidend.
 
 ## Artikelbeheer: centrale classificatie- en synoniemacties — 19 november 2026
 
@@ -2199,3 +2219,46 @@ De expliciete PO-uitzondering op de bestaande desktop-only exportregel geldt uit
 ### AH-historie en originele bronbon — 5 december 2026
 
 In Instellingen → Winkelkoppelingen gebruikt AH naast Nu synchroniseren een bestaande secundaire Button met **Volledige historie controleren**. Deze expliciete actie hergebruikt de volledige server-side historische scan en voegt ontbrekende originele PDF's toe waar de opgeslagen bonidentiteit aantoonbaar overeenkomt. De gewone synchronisatie blijft incrementeel. De centrale feedback onderscheidt nieuwe bonnen van aanvullende bronbestanden; ontbrekende PDF's zijn geen mislukte aankopen. Geen nieuw navigatiepatroon.
+
+
+### Android-winkelonboarding — 12 december 2026 (PR745)
+
+- Inhuis toont uitsluitend de eigen canonieke header, zonder native browser-X erboven; de Android-statusbalkruimte blijft behouden. Externe winkels behouden de bestaande browserbediening en veilige terugkeer.
+- PO-correctie 12 december 2026: de laatste Lidl-specifieke browserwijzigingen zijn teruggedraaid naar de eerdere kandidaat bb2707ef. De oorspronkelijke browseropening en begrensde watchdog-herstelroute zijn hersteld; bij herstel kan het winkelvenster tijdelijk zichtbaar worden. De wens van een stabiel Inhuis-scherm blijft open voor een afzonderlijk bewezen oplossing. De eigen Inhuis-header zonder native X blijft behouden.
+- De bestaande voortgangscomponent volgt bevestigde verwerking, zonder standaard onderhoudsmelding bij normale verwerking. Echte onderhoudspauzes en fouten blijven onderscheiden.
+
+
+### Winkelkoppelingen — werkelijke synchronisatiedatum (12 december 2026, PR745)
+
+Deze PO-correctie vervangt de eerdere gedeelde datumdefinitie voor Jumbo en Lidl: **Laatst bijgewerkt** toont de bewezen persoonlijke succesvolle synchronisatiedatum (Nederlandse kalenderdag), niet de laatste aankoopdatum of de eerste historische startdatum. Voor een nog onbewezen datum staat een streepje. De technische inclusieve aankoopcheckpoint en de bestaande eerste importperiode blijven uitsluitend in de datumvelden en importlogica. De bestaande drie kolommen en AH-weergave blijven behouden; geen nieuwe kolom, fictieve datum of automatische wijziging van de importperiode.
+
+### AH-onboarding — betrouwbare resultaatstatus (12 december 2026, PR745)
+
+De bestaande winkelrij toont tijdens aantoonbaar lopende historische voorraadverwerking **Bezig met verwerken**. Bij gemeten voortgang toont de bestaande voortgangscomponent gekoppelde artikelregels en het werkelijke totaal, niet een verzonnen percentage; onbevestigde beginvoorraad blijft zichtbaar. Een volledig geslaagde scan krijgt **Geslaagd**; een bewezen gedeeltelijke AH-scan krijgt **Deels geslaagd** in waarschuwingsstijl, met ontvangen en afgewezen aantallen. De canonieke voorraadbevestiging blijft verplicht voordat onboarding automatisch doorgaat naar de volgende winkel of het Dashboard. De bestaande feedbackoverlay meldt de gedeeltelijke uitkomst bij afronding. Verbindings-, identiteits- en onbekende technische fouten blijven **Mislukt**; herstelbare bronafwijzingen vereisen geen nieuwe OAuth-login. Jumbo/Lidl behouden hun bestaande contract.
+
+### AH-onboarding — gemeten procesvoortgang (13 december 2026)
+Tijdens het lezen van de AH-bonnenlijst toont de bestaande voortgangscomponent het aantal gevonden bonnen; pas na volledige enumeratie is het totaal bekend. Daarna toont dezelfde component het werkelijk behandelde aantal bonnen inclusief bekende en afgewezen bonnen, met totaal en percentage. Tijdens de historische verwerking toont zij gemeten gecontroleerde bonregels, behandelde voorraadgroepen of de actuele fase, nooit onvastgelegde voorraad als afgerond. Een oude meting wordt herkenbaar als zodanig gemeld; geen gefingeerd percentage. De gebruiker hoeft niet opnieuw te koppelen; definitieve voorraadcontrole en automatische vervolgnavigatie blijven verplicht. Geen volledige schermverversing of nieuwe centrale feedbackvariant. Aanvulling 13 december 2026: bij winkelonboarding gebruiken ook Jumbo en Lidl dezelfde werkelijke historische voorraadfasen, eenheden en percentageweergave als AH. Bij ontbreken van betrouwbaar totaal of tijdens pauze/onderbroken verbinding is de voortgang onbepaald. De bestaande reguliere Winkelkoppelingen-presentatie blijft ongewijzigd.
+
+### Artikeldetails — laadstatus (15 december 2026)
+Bij het openen van Voorraadartikeldetails op desktop en mobiel vervangt een onbepaalde native voortgangsbalk de toelichtende laadtekst over live- en demo-informatie. Gebruik de centrale primaire kleurtoken, een toegankelijk label en geen fictief percentage. De indicator volgt de bestaande laadstatus; foutmeldingen, detailinhoud, autorisatie en gegevensafhandeling blijven ongewijzigd.
+
+
+### Winkelkoppelingen — voortgang en afronding (19 december 2026, PR745)
+
+Bij het openen van Winkelkoppelingen en terugkeer uit de winkelbrowser staat
+de gebruiker bovenaan het scherm, zowel op desktop als mobiel. De gedeelde
+voortgangskaart voor AH, Jumbo en Lidl staat bovenaan; de historische
+aankopen blijven als afzonderlijk overzicht beschikbaar buiten actieve
+import. In de onderste winkelgegevens staat tijdens de import geen tweede
+voortgangs- of statusuitleg. De bestaande acties voor een expliciete
+winkelkeuze, eventuele desktopperiode en handmatige preview blijven behouden.
+Ook bij een volledig gevulde voortgangsbalk is een ontvangstbewijs nog geen
+bevestiging van Kassa-verwerking. Alleen na de bestaande bevestigde afronding
+verdwijnt de voortgangskaart en verschijnt de centrale tijdelijke
+succesmelding met het resultaat en dat de gebruiker verder kan. Bij een
+verborgen browsertab wordt de melding pas bij terugkeer getoond. Bij
+onboarding blijft de automatische vervolgwinkel ongewijzigd; pas nadat alle
+geselecteerde winkels en de beginvoorraad volgens het bestaande contract
+zijn bevestigd verschijnt een afrondingsmelding bij het Dashboard.
+Gedeeltelijke resultaten, pauzes, fouten en onbevestigde verwerking blijven
+onderscheiden; geen succes op alleen een volledige teller.

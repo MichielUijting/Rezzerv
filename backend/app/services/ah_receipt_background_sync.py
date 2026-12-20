@@ -1,8 +1,8 @@
-"""Bounded household-scoped AH background receipt sync.
+"""Bounded personal AH background receipt sync into shared household receipts.
 
-Uses only the existing encrypted AH account source. Never reads provider passwords,
-browser sessions or records of any other retailer. The PostgreSQL advisory lock
-prevents concurrent background jobs from importing for one household.
+Only explicitly owned encrypted AH credentials are scheduled. Legacy
+household-only credentials are retained but never used for new imports.
+The household advisory lock serializes shared receipt writes.
 """
 from __future__ import annotations
 
@@ -79,7 +79,7 @@ def _due(last_sync_at, now: datetime) -> bool:
 
 
 @writer_operation
-def _admitted_ah_sync(engine: Engine, receipt_root: Path, household_id: str, *, user_id: str | None = None) -> bool:
+def _admitted_ah_sync(engine: Engine, receipt_root: Path, household_id: str, *, user_id: str | None = None, full_history: bool = False) -> bool:
     # Admission is durable until the entire receipt import finishes.
     # During server maintenance, the existing write barrier refuses new work.
     # Import on the actual execution path, not during application registration
@@ -93,12 +93,14 @@ def _admitted_ah_sync(engine: Engine, receipt_root: Path, household_id: str, *, 
             limit=AH_AUTO_SYNC_LIMIT,
             classify_preimport_failures=True,
             repair_history_pdf=True,
+            **({"full_history": True} if full_history else {}),
             **({'user_id': user_id} if user_id is not None else {}),
         )
-    except AHPreImportFailure:
-        # No receipt import was attempted. Record only the safe failure
+    except AHPreImportFailure as exc:
+        # No receipt import was attempted. Record only the allowlisted phase
         # category within this writer admission, then finish the admission.
-        try_save_ah_outcome(engine, household_id, user_id, failure="sync_unavailable")
+        diagnostic = {"sync_diagnostic": exc.diagnostic_code} if exc.diagnostic_code is not None else {}
+        try_save_ah_outcome(engine, household_id, user_id, failure="sync_unavailable", **diagnostic)
         return False
     # Unknown/interrupted imports deliberately escape the handler above and
     # leave their existing maintenance admission unresolved.
@@ -120,13 +122,9 @@ def sync_due_ah_households(
 
     with engine.connect() as conn:
         rows = conn.execute(text("""
-            SELECT household_id, last_sync_at, CAST(NULL AS TEXT) AS user_id
-            FROM retailer_account_credentials
-            WHERE provider = 'ah'
-            UNION ALL
             SELECT household_id, last_sync_at, user_id
             FROM personal_retailer_account_credentials
-            WHERE provider = 'ah'
+            WHERE provider = 'ah' AND trim(user_id) <> ''
             ORDER BY household_id, user_id
         """)).mappings().all()
 
@@ -137,7 +135,9 @@ def sync_due_ah_households(
         if (stop_requested is not None and stop_requested()) or not _imports_allowed(engine):
             break
         household_id = str(row.get("household_id") or "").strip()
-        user_id = row.get("user_id")
+        user_id = str(row.get("user_id") or "").strip()
+        if not user_id:
+            continue
         if only_household_id is not None and household_id != only_household_id:
             continue
         if not household_id or not _due(row.get("last_sync_at"), now):
@@ -149,21 +149,30 @@ def sync_due_ah_households(
                 continue
             # Recheck freshness under the lock: another API process may
             # already have finished this household while we were waiting.
-            table = "personal_retailer_account_credentials" if user_id is not None else "retailer_account_credentials"
-            owner = " AND user_id = :user_id" if user_id is not None else ""
-            params = {"household_id": household_id}
-            if user_id is not None:
-                params["user_id"] = user_id
+            params = {"household_id": household_id, "user_id": user_id}
             with engine.connect() as freshness_conn:
-                last_run = freshness_conn.execute(text(f"""
+                last_run = freshness_conn.execute(text("""
                 SELECT last_sync_at
-                FROM {table}
-                WHERE provider = 'ah' AND household_id = :household_id{owner}
+                FROM personal_retailer_account_credentials
+                WHERE provider = 'ah' AND household_id = :household_id
+                  AND user_id = :user_id
             """), params).scalar_one_or_none()
+                # The explicit first full-history scan belongs to personal
+                # onboarding, including a previous incomplete attempt.
+                from app.services.store_onboarding_progress_service import read_store_onboarding, personal_ah_sync_proof
+                onboarding = read_store_onboarding(freshness_conn, household_id, user_id=user_id)
+                if onboarding.get("pending") is True:
+                    continue
+                # A partial first scan may contain rejected old receipts beyond
+                # the regular recent-page limit. Reuse the full-history retry
+                # until the same credential has a complete proof.
+                retry_history = (onboarding.get("results", {}).get("ah") == "partial" and
+                    (personal_ah_sync_proof(freshness_conn, household_id, user_id) or {}).get("status") == "partial")
             if not _due(last_run, datetime.now(timezone.utc)):
                 continue
             try:
-                completed = _admitted_ah_sync(engine, receipt_root, household_id, **({'user_id': user_id} if user_id is not None else {}))
+                completed = _admitted_ah_sync(engine, receipt_root, household_id, user_id=user_id,
+                    **({"full_history": True} if retry_history else {}))
             except Exception:
                 # Fail closed for this household. Do not log provider errors,
                 # access tokens, receipt IDs or potentially sensitive bodies.

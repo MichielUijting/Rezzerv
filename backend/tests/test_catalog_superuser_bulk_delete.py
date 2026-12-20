@@ -251,3 +251,30 @@ def test_exact_gtin_reappearing_reactivates_soft_deleted_product(monkeypatch):
     assert "status = case" in normalized_sql
     assert "= 'deleted' then :reactivation_status" in normalized_sql
     assert connection.update_params["reactivation_status"] == "active"
+
+
+def test_bulk_delete_refuses_live_synonym_before_any_product_write(monkeypatch):
+    class LinkedConnection(_CatalogConnection):
+        dialect = SimpleNamespace(name="postgresql")
+
+        def execute(self, statement, params=None):
+            sql = str(statement)
+            if "pg_advisory_xact_lock(639643644)" in sql:
+                return _Result()
+            if "FROM article_synonym_links sl" in sql:
+                assert "TRIM(sl.confirmed_by) <> ''" in sql
+                assert "COALESCE(peer.status, '') <> 'deleted'" in sql
+                return _Result([{"linked": 1}] if params["global_product_id"] == "gp-keep" else [])
+            return super().execute(statement, params)
+
+    connection = LinkedConnection()
+    _install_catalog_table_contract(monkeypatch, _Engine(connection))
+    monkeypatch.setattr(catalog_routes, "_tables", lambda: {"global_products", "article_synonym_links"})
+    monkeypatch.setattr(catalog_routes, "resolve_current_server_session",
+                        lambda: SimpleNamespace(is_platform_superuser=True))
+    with pytest.raises(HTTPException) as exc:
+        catalog_routes.bulk_delete_catalog_products(
+            catalog_routes.CatalogBulkDeleteRequest(global_product_ids=["gp-delete", "gp-keep"])
+        )
+    assert exc.value.status_code == 409
+    assert all(product["status"] == "active" for product in connection.products.values())

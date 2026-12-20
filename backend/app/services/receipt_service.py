@@ -1851,6 +1851,16 @@ def _store_raw_file(storage_root: Path, household_id: str, raw_receipt_id: str, 
     return str(target_path)
 
 
+def _receipt_exclusion_scan_options(engine, mime_type):
+    from app.integrations.retailer_receipts import RETAILER_RECEIPT_MIME
+    if mime_type != RETAILER_RECEIPT_MIME:
+        return {}
+    from app.services.receipt_exclusion_register import read_receipt_exclusions
+    # Use the caller's datastore, never a fallback to stale seed rules.
+    with engine.begin() as conn:
+        return {"exclusion_rules": read_receipt_exclusions(conn)}
+
+
 def ingest_receipt(engine, receipt_storage_root: Path, household_id: str, filename: str, file_bytes: bytes, source_id: str | None = None, mime_type: str | None = None, reject_non_receipt: bool = False, create_failed_receipt_table: bool = False, failed_store_name: str | None = None, failed_purchase_at: str | None = None, include_debug: bool = False, scanner_provider: str | None = None) -> dict[str, Any]:
     detected_mime = detect_mime_type(filename, file_bytes, mime_type)
     digest = sha256_hex(file_bytes)
@@ -1862,6 +1872,7 @@ def ingest_receipt(engine, receipt_storage_root: Path, household_id: str, filena
         filename,
         detected_mime,
         provider_code=scanner_provider,
+        **_receipt_exclusion_scan_options(engine, detected_mime),
     )
 
     candidate = StructuredReceiptDuplicateCandidate(
@@ -2217,7 +2228,38 @@ def reparse_receipt(engine, receipt_storage_root: Path, receipt_table_id: str) -
 
     _assert_safe_original_ah_pdf_reparse(engine, receipt_storage_root, dict(record), file_bytes)
     parse_bytes, parse_filename, parse_mime_type = _resolve_reparse_source_payload(dict(record), file_bytes)
-    parse_result = scan_receipt_content_via_gateway(parse_bytes, parse_filename, parse_mime_type)
+    scan_options = _receipt_exclusion_scan_options(engine, parse_mime_type)
+    from app.integrations.retailer_receipts import RetailerReceiptEnvelope, RETAILER_RECEIPT_MIME
+    if parse_mime_type == RETAILER_RECEIPT_MIME:
+        envelope = RetailerReceiptEnvelope.model_validate_json(parse_bytes)
+        if envelope.provider == "ah":
+            import os
+            from app.integrations.retailer_receipts.source_document_evidence import observe_original_pdf
+            if hashlib.sha256(file_bytes).hexdigest() != record["sha256_hash"]:
+                raise ValueError("Originele AH-bron is gewijzigd; herverwerking gestopt")
+            source_root = Path(os.getenv("RETAILER_RECEIPT_STORAGE_ROOT", "/app/data/retailer-receipts/raw"))
+            state, pdf = observe_original_pdf(file_path, source_root, envelope.receipt, record["sha256_hash"])
+            if state == "verified_sha256":
+                scan_options["original_ah_pdf"] = pdf
+                from app.services.receipt_discount_aliases import read_discount_aliases
+                with engine.connect() as conn:
+                    scan_options["discount_aliases"] = read_discount_aliases(
+                        conn, household_id=record["household_id"], provider="ah",
+                        exclude_receipt_id=receipt_table_id)
+            else:
+                # A previously proven allocation must not be silently erased
+                # by reprocessing without its original evidence.
+                with engine.connect() as conn:
+                    allocated = conn.execute(text("""
+                        SELECT EXISTS (SELECT 1 FROM receipt_table_lines
+                            WHERE receipt_table_id=:id AND discount_amount<0)
+                    """), {"id": receipt_table_id}).scalar()
+                if allocated:
+                    raise ValueError("Origineel AH-kortingsbewijs ontbreekt; herverwerking gestopt")
+    parse_result = scan_receipt_content_via_gateway(
+        parse_bytes, parse_filename, parse_mime_type,
+        **scan_options,
+    )
     existing_header = dict(record)
     preserved_store_name = parse_result.store_name or existing_header.get('existing_store_name')
     preserved_store_branch = parse_result.store_branch if parse_result.store_branch not in (None, '') else existing_header.get('existing_store_branch')

@@ -494,7 +494,9 @@ function mergeInventoryRows(liveRows = []) {
     if (aantal <= 0) return
 
     const artikel = row?.artikel || ''
-    const key = normalizeName(artikel) || `unknown-${index}`
+    const householdArticleId = String(row?.household_article_id || '').trim()
+    const inventoryId = String(row?.id || '').trim()
+    const key = householdArticleId ? `household:${householdArticleId}` : `inventory:${inventoryId || index}`
     const existing = grouped.get(key)
     const locatie = row?.locatie || ''
     const sublocatie = row?.sublocatie || ''
@@ -505,7 +507,7 @@ function mergeInventoryRows(liveRows = []) {
         inventoryId: row.id || '',
         detailId: buildArticleDetailId(artikel, row.id, row.household_article_id) || `agg-${key}`,
         artikel,
-        huishoudnaam: row?.household_article_name || '',
+        huishoudnaam: householdArticleId ? (row?.household_article_name || '') : `${artikel || "Onbekend artikel"} (artikelkoppeling ontbreekt)`,
         productnaam: row?.product_name || artikel,
         householdArticleName: row?.household_article_name || '',
         productName: row?.product_name || artikel,
@@ -565,11 +567,11 @@ function mergeInventoryRows(liveRows = []) {
       sublocatie: hasMultipleSublocations ? 'Meerdere sublocaties' : ((sublocations[0] || '').split('__')[1] || ''),
       checked: false,
       isAggregated,
-      canOpenDetails: true,
-      canInlineEditArtikel: !isAggregated,
-      canInlineEditAantal: !isAggregated,
-      canInlineEditLocatie: !isAggregated && !hasMultipleLocations,
-      canInlineEditSublocatie: !isAggregated && !hasMultipleSublocations,
+      canOpenDetails: Boolean(row.householdArticleId),
+      canInlineEditArtikel: Boolean(row.householdArticleId) && !isAggregated,
+      canInlineEditAantal: Boolean(row.householdArticleId) && !isAggregated,
+      canInlineEditLocatie: Boolean(row.householdArticleId) && !isAggregated && !hasMultipleLocations,
+      canInlineEditSublocatie: Boolean(row.householdArticleId) && !isAggregated && !hasMultipleSublocations,
       _firstSeenIndex: row._firstSeenIndex,
     }
   })
@@ -585,7 +587,7 @@ async function fetchInventoryRows() {
 }
 
 async function fetchDesktopInventoryPage(page = 1) {
-  // Fetch at most ten complete name-based groups, not the complete inventory.
+  // Fetch at most ten complete identity groups, not the complete inventory.
   const params = new URLSearchParams({ page: String(page), page_size: '10' })
   const response = await fetch('/api/voorraad/desktop-page?' + params.toString(), {
     cache: 'no-store', headers: getAuthHeaders(),
@@ -698,12 +700,10 @@ async function createArticleGroup(name) {
 
 function applyArticleGroupsToRows(rows = [], assignments = { byId: new Map(), byName: new Map() }) {
   const byId = assignments?.byId instanceof Map ? assignments.byId : new Map()
-  const byName = assignments?.byName instanceof Map ? assignments.byName : new Map()
 
   return rows.map((row) => {
-    const id = String(row?.householdArticleId || row?.detailId || '').trim()
-    const name = normalizeName(row?.huishoudnaam || row?.artikel || '')
-    const assignment = byId.get(id) || byName.get(name) || null
+    const id = String(row?.householdArticleId || '').trim()
+    const assignment = byId.get(id) || null
     const articleGroupName = assignment?.articleGroupName || row?.articleGroupName || 'Niet ingedeeld'
 
     return {
@@ -1586,7 +1586,7 @@ export default function Voorraad() {
           <select
             className="rz-input rz-inline-input"
             value={String(row?.articleGroupId || '')}
-            disabled={isSavingArticleGroup || isViewer}
+            disabled={!row.householdArticleId || isSavingArticleGroup || isViewer}
             onChange={(event) => {
               const nextValue = event.target.value
               if (nextValue === '__create_article_group__') {

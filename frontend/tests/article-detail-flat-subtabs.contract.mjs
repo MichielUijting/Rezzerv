@@ -1,4 +1,6 @@
 import { readFileSync } from 'node:fs'
+import assert from 'node:assert/strict'
+import { householdNameFieldValue, householdNameOverride } from '../src/features/articles/lib/householdArticleName.js'
 
 const overview = readFileSync(new URL('../src/features/articles/tabs/ArticleOverviewSubtabs.jsx', import.meta.url), 'utf8')
 const analysis = readFileSync(new URL('../src/features/articles/tabs/ArticleAnalyticsSubtabs.jsx', import.meta.url), 'utf8')
@@ -37,4 +39,11 @@ expectIncludes(policy, 'box-shadow: none !important;', 'Interne frames houden no
 expectNotIncludes(policy, '.rz-article-subtab-frame .rz-article-section-summary::before', 'Een +/- pseudo-element wordt opnieuw toegevoegd')
 expectNotIncludes(policy, '.rz-article-subtab-frame .rz-article-section-summary::after', 'Een +/- pseudo-element wordt opnieuw toegevoegd')
 
+const canonical = { article_name: 'Aardappel', name: 'Anders', custom_name: null }
+assert.equal(householdNameFieldValue(canonical), 'Aardappel')
+assert.equal(householdNameFieldValue({ ...canonical, custom_name: 'Eigen naam' }), 'Eigen naam')
+assert.equal(householdNameFieldValue({ ...canonical, custom_name: '  ' }), 'Aardappel')
+assert.equal(householdNameOverride('Aardappel', canonical), '')
+assert.equal(householdNameOverride('', canonical), '')
+assert.equal(householdNameOverride('  Eigen naam  ', canonical), 'Eigen naam')
 console.log('ARTICLE_DETAIL_FLAT_SUBTABS_CONTRACT_GREEN')

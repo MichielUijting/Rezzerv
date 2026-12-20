@@ -321,14 +321,24 @@ test('L4-04 receipt chain works with locations OFF and no location UI/validation
   await page.getByRole('dialog', { name: /^(Verwerking afgerond|Geselecteerde artikelen verwerkt)$/ }).getByRole('button', { name: 'OK' }).click()
   await expect(page.getByTestId(`receipt-line-${lineId}`)).toHaveCount(0, { timeout: 20_000 })
 
+  // Follow the exact selected receipt line, not an arbitrary positive stock row.
+  const batchAfter = await readBatch(page, batchId)
+  const processedLine = (batchAfter?.lines || []).find((item) => String(item?.id || '') === lineId)
+  expect(processedLine, JSON.stringify(batchAfter)).toBeTruthy()
+  expect(String(processedLine.processing_status || '')).toBe('processed')
+  const processedEventId = String(processedLine.processed_event_id || '')
+  const householdArticleId = String(processedLine.matched_household_article_id || '')
+  expect(processedEventId).not.toBe('')
+  expect(householdArticleId).not.toBe('')
+  expect(String(processedLine.target_location_id || processedLine.final_location_id || '')).toBe('')
+
   const inventoryResponse = await page.request.get('/api/dev/inventory-preview')
   expect(inventoryResponse.ok()).toBeTruthy()
   const inventoryPayload = await inventoryResponse.json()
   const inventoryRows = Array.isArray(inventoryPayload?.rows) ? inventoryPayload.rows : []
-  const targetInventory = inventoryRows.find((item) => Number(item?.aantal || 0) > 0 && String(item?.id || '').trim() && String(item?.household_article_id || '').trim())
+  const targetInventory = inventoryRows.find((item) => Number(item?.aantal || 0) > 0 && String(item?.id || '').trim() && String(item?.household_article_id || '') === householdArticleId)
   expect(targetInventory, JSON.stringify(inventoryPayload)).toBeTruthy()
   const inventoryId = String(targetInventory.id)
-  const householdArticleId = String(targetInventory.household_article_id)
   const articleName = String(targetInventory.artikel || targetInventory.household_article_name || '').trim()
   const initialQuantity = Number(targetInventory.aantal || 0)
   expect(articleName).not.toBe('')
@@ -363,6 +373,7 @@ test('L4-04 receipt chain works with locations OFF and no location UI/validation
     receiptId,
     batchId,
     lineId,
+    processedEventId,
     inventoryId,
     householdArticleId,
     initialQuantity,

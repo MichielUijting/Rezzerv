@@ -294,11 +294,13 @@ def _purge_personal_references(conn: Connection, uid: str, email: str) -> None:
     # Personal onboarding state and AH completion proof are keyed by a hashed
     # user identity inside household_settings rather than a user_id column.
     from app.services.store_onboarding_progress_service import _personal_key, _personal_ah_sync_key
+    from app.services.lidl_import_window_service import personal_window_key
     _required_columns(conn, "household_settings", {"setting_key", "household_id"})
     conn.execute(text("""
         DELETE FROM household_settings
-        WHERE setting_key IN (:onboarding_key, :ah_key)
-    """), {"onboarding_key": _personal_key(uid), "ah_key": _personal_ah_sync_key(uid)})
+        WHERE setting_key IN (:onboarding_key, :ah_key, :lidl_key)
+    """), {"onboarding_key": _personal_key(uid), "ah_key": _personal_ah_sync_key(uid),
+           "lidl_key": personal_window_key(uid)})
 
     for table, column in (
         ("account_password_reset_tokens", "user_id"),

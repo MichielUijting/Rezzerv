@@ -133,3 +133,124 @@ def test_empty_supplied_article_id_is_rejected_without_database_read():
     assert exc.value.status_code == 400
     assert db.calls == []
     assert seen == []
+
+
+def test_exact_stock_only_projection_skips_gpc_without_changing_stock_or_identity():
+    db, seen = _ReadOnlyConnection(), []
+    route = _route(db, seen)
+    stock_only = route(authorization="Bearer test-session",
+                       household_article_id="article-a", include_gpc=False)
+    assert seen == []
+    assert len(db.calls) == 1
+    assert db.calls[0][1] == {
+        "household_id": "household-a", "household_article_id": "article-a"}
+    assert [row["id"] for row in stock_only["rows"]] == ["inv-a"]
+    assert stock_only["rows"][0]["aantal"] == 2
+    assert stock_only["rows"][0]["space_id"] == "space-1"
+    assert stock_only["rows"][0]["household_article_id"] == "article-a"
+    enriched = route(authorization="Bearer test-session", household_article_id="article-a")
+    assert seen == [("household-a", ["article-a"])]
+    # The common serializer, stock fields and exact-id filtering stay identical
+    # (this fixture has no GPC assignment).
+    assert enriched == stock_only
+
+
+def test_stock_only_unknown_article_does_not_fall_back_to_name_or_other_household():
+    db, seen = _ReadOnlyConnection(), []
+    response = _route(db, seen)(authorization="Bearer test-session",
+                                household_article_id="missing", include_gpc=False)
+    assert response == {"rows": []}
+    assert seen == []
+
+
+def test_stock_only_requires_exact_article_id_before_database_read():
+    db, seen = _ReadOnlyConnection(), []
+    with pytest.raises(HTTPException) as exc:
+        _route(db, seen)(authorization="Bearer test-session", include_gpc=False)
+    assert exc.value.status_code == 400
+    assert db.calls == []
+    assert seen == []
+
+
+def _extract_detail_functions(*names, **env):
+    module = ast.parse(MAIN.read_text(encoding="utf-8"))
+    nodes = [node for node in module.body if isinstance(node, ast.FunctionDef)
+             and node.name in names]
+    assert len(nodes) == len(names)
+    for node in nodes:
+        node.decorator_list = []
+    code = compile(ast.fix_missing_locations(ast.Module(body=nodes, type_ignores=[])), str(MAIN), "exec")
+    exec(code, env)
+    return env
+
+
+def test_initial_detail_skips_event_cadence_and_price_analysis():
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Overview must not execute analysis")
+    conn = object()
+    seen = []
+    env = _extract_detail_functions(
+        "build_household_article_detail_service",
+        perf_counter=lambda: 0.0,
+        get_household_article_details=lambda db, hh, article_id:
+            seen.append((db, hh, article_id)) or {"article_id": article_id, "article_name": "Rijst"},
+        get_household_article_inventory_rows=lambda db, hh, article_id:
+            [{"id": "inv-a", "household_article_id": article_id, "aantal": 2}],
+        get_household_article_event_rows=forbidden,
+        get_household_article_settings=lambda db, hh, article_id:
+            {"settings": {"min_stock": 1}},
+        build_household_article_price_summary=forbidden,
+    )
+    result = env["build_household_article_detail_service"](
+        conn, "household-a", "article-a", include_analysis=False,
+    )
+    assert seen == [(conn, "household-a", "article-a")]
+    assert result["household_article_id"] == "article-a"
+    assert result["inventory"][0]["id"] == "inv-a"
+    assert result["settings"] == {"min_stock": 1}
+    assert result["events"] == []
+    assert result["historical_purchase_cadence"] is None
+    assert result["price_history"] == [] and result["price_summary"] == {}
+
+
+def test_event_route_uses_only_exact_household_event_reader():
+    conn = object()
+    seen = []
+    env = _extract_detail_functions(
+        "get_household_article_events_endpoint",
+        Optional=Optional, Header=lambda default=None: default,
+        require_household_context=lambda authorization: {"active_household_id": "household-a"},
+        engine=SimpleNamespace(begin=lambda: nullcontext(conn)),
+        get_household_article_event_rows=lambda db, hh, article_id:
+            seen.append((db, hh, article_id)) or [{"id": "event-a"}],
+    )
+    result = env["get_household_article_events_endpoint"]("article-a", authorization="test")
+    assert seen == [(conn, "household-a", "article-a")]
+    assert result == {"household_article_id": "article-a", "article_id": "article-a",
+                      "items": [{"id": "event-a"}]}
+
+
+def test_default_detail_still_returns_full_history_cadence_and_price(monkeypatch):
+    import sys
+    from types import ModuleType
+
+    cadence_module = ModuleType("app.services.historical_household_purchase_cadence")
+    cadence_module.read_historical_household_purchase_cadence = (
+        lambda conn, household_id, household_article_id: {"sample": 2}
+    )
+    monkeypatch.setitem(sys.modules, cadence_module.__name__, cadence_module)
+    env = _extract_detail_functions(
+        "build_household_article_detail_service",
+        perf_counter=lambda: 0.0,
+        get_household_article_details=lambda db, hh, article_id: {"article_id": article_id},
+        get_household_article_inventory_rows=lambda db, hh, article_id: [],
+        get_household_article_event_rows=lambda db, hh, article_id: [{"id": "event-a"}],
+        get_household_article_settings=lambda db, hh, article_id: {"settings": {}},
+        build_household_article_price_summary=lambda db, hh, article_id, product_id:
+            {"price_history": [{"price": 2}], "history_count": 1},
+    )
+    result = env["build_household_article_detail_service"](object(), "household-a", "article-a")
+    assert result["events"] == [{"id": "event-a"}]
+    assert result["historical_purchase_cadence"] == {"sample": 2}
+    assert result["price_history"] == [{"price": 2}]
+    assert result["price_summary"] == {"history_count": 1}

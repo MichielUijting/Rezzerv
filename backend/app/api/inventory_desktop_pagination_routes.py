@@ -1,7 +1,7 @@
 """Fast, household-scoped first-page projection for desktop Voorraad.
 
-Desktop groups active positive inventory by normalized *inventory name*, not by
-household article ID. Group keys are selected with LIMIT/OFFSET in SQL before
+Desktop groups active positive inventory by owned household article ID.
+Unresolved physical positions remain individually visible but blocked. Group keys are selected with LIMIT/OFFSET in SQL before
 loading the physical stock positions belonging to the ten visible groups.
 This is an additive read route: legacy inventory editing/detail endpoints stay
 unchanged. GPC is fetched separately, after the basic first page is visible.
@@ -18,14 +18,11 @@ from app.services.household_alias_policy import _inventory_alias_projection
 
 router = APIRouter()
 
-# This matches frontend mergeInventoryRows(): trim/lower name, distinct
-# inventory ID for an unnamed item. Do not merge different household articles
-# by barcode or product identity here; desktop's existing grouping is by name.
-_DESKTOP_GROUP_KEY = (
-    "CASE WHEN TRIM(COALESCE(i.naam, '')) <> '' "
-    "THEN 'name:' || lower(TRIM(i.naam)) "
-    "ELSE 'inventory:' || CAST(i.id AS TEXT) END"
-)
+# Shared with mobile: a physical position without an owned article is not
+# an article identity and must not be joined to another position by name.
+from app.api.inventory_pagination_routes import _IDENTITY_SQL, _OWNED_ARTICLE_JOIN, _DISPLAY_NAME_SQL
+
+_DESKTOP_GROUP_KEY = _IDENTITY_SQL
 _DESKTOP_WHERE = (
     "i.household_id = :household_id "
     "AND COALESCE(i.status, 'active') = 'active' "
@@ -33,9 +30,10 @@ _DESKTOP_WHERE = (
 )
 _GROUPED_SQL = f"""
 SELECT {_DESKTOP_GROUP_KEY} AS group_key,
-       MIN(lower(COALESCE(i.naam, ''))) AS sort_name,
+       MIN(lower({_DISPLAY_NAME_SQL})) AS sort_name,
        MIN(CAST(i.id AS TEXT)) AS sort_id
 FROM inventory i
+{_OWNED_ARTICLE_JOIN}
 WHERE {_DESKTOP_WHERE}
 GROUP BY {_DESKTOP_GROUP_KEY}
 """
@@ -45,20 +43,21 @@ _DESKTOP_PAGE_KEYS_SQL = (
     "ORDER BY sort_name, sort_id LIMIT :page_size OFFSET :offset"
 )
 _DESKTOP_VISIBLE_ROWS_SQL = f"""
-SELECT i.id, i.naam AS artikel, i.aantal, i.household_article_id,
+SELECT i.id, i.naam AS artikel, i.aantal, ha.id AS household_article_id,
        i.space_id, i.sublocation_id,
        s.naam AS locatie, sl.naam AS sublocatie
 FROM inventory i
+{_OWNED_ARTICLE_JOIN}
 LEFT JOIN spaces s ON s.id = i.space_id
 LEFT JOIN sublocations sl ON sl.id = i.sublocation_id
 WHERE {_DESKTOP_WHERE}
   AND {_DESKTOP_GROUP_KEY} IN :group_keys
-ORDER BY lower(COALESCE(i.naam, '')) ASC, i.id ASC
+ORDER BY lower({_DISPLAY_NAME_SQL}) ASC, i.id ASC
 """
 
 
 def _select_desktop_page(conn, household_id: str, *, page: int, page_size: int) -> dict:
-    """Return exactly one page of *complete* name groups, plus global total."""
+    """Return exactly one page of *complete* identity groups, plus global total."""
     params = {"household_id": household_id}
     total = int(conn.execute(text(_DESKTOP_COUNT_SQL), params).scalar() or 0)
     keys = conn.execute(text(_DESKTOP_PAGE_KEYS_SQL), {

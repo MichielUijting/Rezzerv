@@ -17,6 +17,9 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+# Identifies the independently validated signed-component Jumbo source contract.
+# Legacy provider envelopes with different amount semantics retain v1.
+JUMBO_SIGNED_MODEL_VERSION = "retailer-receipt-v1-jumbo-signed"
 RETAILER_RECEIPT_MIME = "application/vnd.inhuis.retailer-receipt+json"
 SUPPORTED_RETAILER_PROVIDERS = ("ah", "jumbo", "lidl", "picnic")
 RetailerProviderCode = Literal["ah", "jumbo", "lidl", "picnic"]

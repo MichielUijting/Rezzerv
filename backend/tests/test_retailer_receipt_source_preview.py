@@ -56,6 +56,12 @@ def test_ah_pdf_source_is_separate_from_structured_receipt():
     assert snapshot == pdf
     assert "_sourcePdfDataUrl" not in sanitized.receipt
     assert sanitized.receipt["totalAmount"] == 2
+    import hashlib
+    assert sanitized.receipt["_ah_pdf_sha256"] == hashlib.sha256(pdf).hexdigest()
+    envelope.receipt["_ah_pdf_sha256"] = "0" * 64
+    assert _sanitize_envelope_and_snapshot(envelope)[0].receipt["_ah_pdf_sha256"] == hashlib.sha256(pdf).hexdigest()
+    del envelope.receipt["_sourcePdfDataUrl"]
+    assert "_ah_pdf_sha256" not in _sanitize_envelope_and_snapshot(envelope)[0].receipt
     assert _source_pdf_path(Path("receipt.json")) == Path("receipt.json.source-preview.pdf")
     assert _decode_source_pdf_data_url("data:application/pdf;base64,SGVsbG8=") is None
     assert _decode_source_pdf_data_url("data:application/pdf;base64,invalid!") is None
@@ -141,3 +147,104 @@ def test_recovered_ah_source_never_attaches_changed_original_pdf(tmp_path, monke
     url = "data:application/pdf;base64," + base64.b64encode(changed).decode("ascii")
     assert service.attach_existing_ah_pdf(engine, tmp_path, household_id="home",
                                           external_receipt_id="exact", pdf_data_url=url) == "storage_failed"
+
+def test_original_pdf_integrity_and_later_capture_never_rewrite_source(tmp_path):
+    import hashlib
+    import json
+    from contextlib import contextmanager
+    from app.services import retailer_receipt_import_service as service
+    from app.integrations.retailer_receipts.source_document_evidence import (
+        observe_original_pdf, late_pdf_capture_path, original_pdf_path,
+    )
+    pdf = b"%PDF-1.4\nsynthetic original\n%%EOF\n"
+    changed = b"%PDF-1.4\nsynthetic other\n%%EOF\n"
+    path = tmp_path / "synthetic.json"
+    class Engine:
+        @contextmanager
+        def begin(self):
+            yield self
+        def execute(self, query, params):
+            assert params["household_id"] == "synthetic-house"
+            assert params["source_id"] == "synthetic-house-retailer-ah"
+            return self
+        def mappings(self):
+            return self
+        def first(self):
+            return {"storage_path": str(path), "sha256_hash": raw_hash}
+    engine = Engine()
+    def write_source(receipt):
+        raw = json.dumps({"provider": "ah", "external_receipt_id": "synthetic",
+                          "receipt": receipt}).encode()
+        path.write_bytes(raw)
+        return raw, hashlib.sha256(raw).hexdigest()
+    def publish(data):
+        return service._store_source_preview(engine, tmp_path, raw_receipt_id="synthetic",
+            snapshot_bytes=data, household_id="synthetic-house",
+            source_id="synthetic-house-retailer-ah", filename="synthetic.json")
+    receipt = {"_ah_pdf_sha256": hashlib.sha256(pdf).hexdigest()}
+    raw, raw_hash = write_source(receipt)
+    assert observe_original_pdf(path, tmp_path, receipt, raw_hash)[0] == "missing_expected_document"
+    assert not publish(changed)
+    assert publish(pdf)
+    assert observe_original_pdf(path, tmp_path, receipt, raw_hash) == ("verified_sha256", pdf)
+    assert not late_pdf_capture_path(path).exists()
+    assert not publish(changed)
+    assert path.read_bytes() == raw
+    original_pdf_path(path).write_bytes(changed)
+    assert observe_original_pdf(path, tmp_path, receipt, raw_hash) == ("integrity_conflict", None)
+    assert not publish(pdf)
+    # A legacy document already on disk is not re-certified.
+    receipt = {}
+    raw, raw_hash = write_source(receipt)
+    assert publish(changed)
+    assert not late_pdf_capture_path(path).exists()
+    assert observe_original_pdf(path, tmp_path, receipt, raw_hash)[0] == "present_without_source_digest"
+    # A newly received companion for a legacy receipt has a separate capture
+    # record, preserving the original envelope and preventing replacement.
+    original_pdf_path(path).unlink()
+    assert publish(pdf)
+    assert late_pdf_capture_path(path).is_file()
+    assert observe_original_pdf(path, tmp_path, receipt, raw_hash) == ("verified_later_capture", pdf)
+    assert path.read_bytes() == raw
+    assert not publish(changed)
+    assert observe_original_pdf(path, tmp_path, receipt, "0"*64) == ("integrity_conflict", None)
+    original_pdf_path(path).unlink()
+    assert observe_original_pdf(path, tmp_path, receipt, raw_hash)[0] == "missing_expected_document"
+    assert not publish(changed)
+    assert publish(pdf)
+    late_pdf_capture_path(path).write_text("{}")
+    assert observe_original_pdf(path, tmp_path, receipt, raw_hash) == ("integrity_conflict", None)
+
+
+def test_normal_ah_missing_companion_rejects_different_pdf(tmp_path, monkeypatch):
+    import hashlib
+    import json
+    from contextlib import contextmanager
+    from app.services import retailer_receipt_import_service as service
+
+    pdf = b"%PDF-1.4\nsynthetic\n%%EOF\n"
+    raw = json.dumps({"provider": "ah", "external_receipt_id": "synthetic",
+                      "receipt": {"_ah_pdf_sha256": hashlib.sha256(pdf).hexdigest()}}).encode()
+    path = tmp_path / "source.json"
+    path.write_bytes(raw)
+    class Engine:
+        @contextmanager
+        def connect(self):
+            yield self
+        def execute(self, query, params):
+            return self
+        def mappings(self):
+            return self
+        def all(self):
+            return [{"id": "raw", "storage_path": str(path),
+                     "sha256_hash": hashlib.sha256(raw).hexdigest()}]
+    engine = Engine()
+    target = service.find_existing_ah_pdf_target(engine, tmp_path,
+        household_id="home", external_receipt_id="synthetic")
+    assert target["expected_pdf_sha256"] == hashlib.sha256(pdf).hexdigest()
+    monkeypatch.setattr(service, "_store_source_preview",
+        lambda *args, **kw: (_ for _ in ()).throw(AssertionError("Must not store changed PDF")))
+    other = b"%PDF-1.4\nother\n%%EOF\n"
+    url = "data:application/pdf;base64," + base64.b64encode(other).decode("ascii")
+    assert service.attach_existing_ah_pdf(engine, tmp_path, household_id="home",
+        external_receipt_id="synthetic", pdf_data_url=url) == "storage_failed"

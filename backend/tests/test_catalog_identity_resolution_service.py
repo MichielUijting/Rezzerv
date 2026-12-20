@@ -477,7 +477,7 @@ def test_strict_receipt_catalog_authority_rejects_missing_context(monkeypatch):
         reader,
     )
     for store, code, name in (
-        ("unknown", "213", "Melk"), ("lidl", "", "Melk"),
+        ("unknown", "213", "Melk"),
         ("lidl", "213", ""),
     ):
         assert resolve_strict_confirmed_receipt_identity(
@@ -485,3 +485,86 @@ def test_strict_receipt_catalog_authority_rejects_missing_context(monkeypatch):
             receipt_text=name,
         ) is None
     reader.assert_not_called()
+
+
+def test_pr745_numberless_catalog_identity_requires_its_own_confirmed_tuple():
+    from app.services.catalog_identity_resolution_service import resolve_strict_confirmed_receipt_identity
+    engine, conn = _conn()
+    try:
+        conn.execute(text("""
+            CREATE TEMP TABLE ed2_receipt_family_links (
+                retailer_code TEXT, receipt_text_normalized TEXT,
+                external_article_code TEXT, global_product_id TEXT, confirmed_by TEXT
+            ) ON COMMIT DROP
+        """))
+        conn.execute(text("""
+            INSERT INTO ed2_receipt_family_links
+            VALUES ('lidl','melk','213','p1','reviewer')
+        """))
+        def resolve(store='lidl', barcode=None):
+            return resolve_strict_confirmed_receipt_identity(
+                conn, retailer_code=store, external_article_code="",
+                receipt_text="Melk", gtin=barcode)
+        assert resolve() is None
+        conn.execute(text("""
+            INSERT INTO ed2_receipt_family_links
+            VALUES ('lidl','melk','','p2','reviewer')
+        """))
+        assert resolve() == 'p2'
+        assert resolve('jumbo') is None
+        assert resolve(barcode='8712345678906') is None
+        conn.execute(text("""
+            INSERT INTO ed2_receipt_family_links
+            VALUES ('lidl','melk','','p1','reviewer')
+        """))
+        assert resolve() is None
+    finally:
+        conn.rollback()
+        conn.close()
+        engine.dispose()
+
+
+def test_pr745_postgresql_numberless_household_source_proof_is_exact_and_isolated():
+    from app.services.receipt_stock_review_service import _find_proven_store_receipt_article
+    engine, conn = _conn()
+    try:
+        for ddl in (
+            "CREATE TEMP TABLE household_articles (id TEXT PRIMARY KEY, household_id TEXT, global_product_id TEXT, status TEXT)",
+            "CREATE TEMP TABLE receipt_sources (id TEXT PRIMARY KEY, household_id TEXT, type TEXT, source_path TEXT)",
+            "CREATE TEMP TABLE raw_receipts (id TEXT PRIMARY KEY, household_id TEXT, source_id TEXT, deleted_at TIMESTAMPTZ, duplicate_of_raw_receipt_id TEXT)",
+            "CREATE TEMP TABLE receipt_tables (id TEXT PRIMARY KEY, household_id TEXT, raw_receipt_id TEXT, deleted_at TIMESTAMPTZ, purchase_at TIMESTAMPTZ)",
+            """CREATE TEMP TABLE receipt_table_lines (
+                id TEXT PRIMARY KEY, receipt_table_id TEXT, matched_article_id TEXT,
+                raw_label TEXT, corrected_raw_label TEXT, barcode TEXT, external_article_code TEXT,
+                article_match_status TEXT, is_deleted BOOLEAN)""",
+        ):
+            conn.execute(text(ddl))
+        for sql in (
+            "INSERT INTO household_articles VALUES ('a1','h1',NULL,'active'),('a2','h2',NULL,'active'),('a3','h1',NULL,'active'),('a4','h1',NULL,'active')",
+            "INSERT INTO receipt_sources VALUES ('s1','h1','retailer_api','lidl'),('s2','h2','retailer_api','lidl'),('s3','h1','retailer_api','jumbo')",
+            "INSERT INTO raw_receipts VALUES ('rr1','h1','s1',NULL,NULL),('rr2','h2','s2',NULL,NULL),('rr3','h1','s3',NULL,NULL)",
+            "INSERT INTO receipt_tables VALUES ('r1','h1','rr1',NULL,CURRENT_TIMESTAMP),('r2','h2','rr2',NULL,CURRENT_TIMESTAMP),('r3','h1','rr3',NULL,CURRENT_TIMESTAMP)",
+            """INSERT INTO receipt_table_lines VALUES
+                ('l1','r1','a1','Verse melk 0,99 B',NULL,NULL,NULL,'matched',FALSE),
+                ('l2','r2','a2','Verse melk',NULL,NULL,'','matched',FALSE),
+                ('l3','r3','a3','Verse melk',NULL,NULL,'','matched',FALSE),
+                ('l4','r1','a4','Verse melk',NULL,NULL,'213','matched',FALSE)""",
+        ):
+            conn.execute(text(sql))
+        def proof(home='h1', store='lidl', name='VERSE  MELK', sku=''):
+            evidence = {}
+            result = _find_proven_store_receipt_article(
+                conn, household_id=home, store_provider_code=store, retailer_sku=sku,
+                article_name=name, evidence=evidence)
+            return result, evidence.get("observed")
+        assert proof() == ('a1', True)
+        assert proof(home='h2') == ('a2', True)
+        assert proof(store='jumbo') == ('a3', True)
+        assert proof(sku='213') == ('a4', True)
+        assert proof(name='Volle melk') == (None, False)
+        conn.execute(text("UPDATE receipt_table_lines SET matched_article_id='a1' WHERE id='l4'"))
+        assert proof() == (None, True)
+    finally:
+        conn.rollback()
+        conn.close()
+        engine.dispose()

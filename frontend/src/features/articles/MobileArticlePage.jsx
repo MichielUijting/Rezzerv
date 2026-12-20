@@ -47,18 +47,18 @@ async function fetchMobileArticleDetails(articleId) {
   const normalizedId = String(articleId || '').trim()
   if (!normalizedId) throw new Error('Artikel ontbreekt.')
   const endpoint = isStableHouseholdArticleId(normalizedId)
-    ? `/api/household-articles/${encodeURIComponent(normalizedId)}`
+    ? `/api/household-articles/${encodeURIComponent(normalizedId)}?include_analysis=false`
     : `/api/inventory/${encodeURIComponent(normalizedId)}/article-detail`
   return requestJson(endpoint, { method: 'GET', cache: 'no-store' })
 }
 
 async function fetchMobileInventoryRows(articleId) {
-  // The preview endpoint supports an exact household_article_id filter.
-  // Reading the entire household's stock and GPC data blocked the detail page
-  // even though this screen can only show the selected article's inventory.
+  // The exact stock editor uses only identity, quantity and location.
+  // Its article details are loaded separately; do not make quantity editing
+  // wait for the unused GPC-enriched inventory projection.
   const normalizedId = String(articleId || '').trim()
   const scope = isStableHouseholdArticleId(normalizedId)
-    ? `household_article_id=${encodeURIComponent(normalizedId)}&`
+    ? `household_article_id=${encodeURIComponent(normalizedId)}&include_gpc=false&`
     : ''
   const payload = await requestJson(
     `/api/dev/inventory-preview?${scope}_ts=${Date.now()}`,
@@ -340,7 +340,9 @@ export default function MobileArticlePage() {
       <div className="rz-screen rz-mobile-article-screen" data-testid="mobile-article-detail-page">
         <MobileModuleHeader title="Artikel in Voorraad" testId="mobile-article-header" />
         <main className="rz-mobile-article-content">
-          <section className="rz-mobile-article-card rz-mobile-article-state">Artikeldetails laden…</section>
+          <section className="rz-mobile-article-card rz-mobile-article-state">
+            <progress aria-label="Artikeldetails laden" style={{ width: '100%', accentColor: 'var(--color-ui-primary)' }} />
+          </section>
         </main>
       </div>
     )

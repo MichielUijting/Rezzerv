@@ -1,5 +1,7 @@
 # Inhuis: autonome bewezen artikelherkenning na bonopslag
 
+**Aanvulling 9 december 2026:** [PR #745 besluiten](../project/PR745-KASSABON-ARTIKEL-VOORRAAD-PO-BESLUITEN.md) wijzigen uitsluitend de handmatige Frontteam-Matchen-autorisatie. De system-service actor, post-commit-boundary en overige veiligheidsgrenzen blijven intact.
+
 Status: implementatiecontract voor PR #687, 15 november 2026.
 TEST_LEVEL_PROVISIONAL: L (backend, autorisatie/audit en kassabonketen).
 
@@ -20,9 +22,13 @@ TEST_LEVEL_PROVISIONAL: L (backend, autorisatie/audit en kassabonketen).
 - De Kassa-response mag daarom niet claimen dat alle herkenning voltooid is. De Werkvoorraad toont de actueel openstaande, onbevestigde taken. Een apart historisch job-/voortgangsscherm wordt hier niet toegevoegd.
 - Een mislukte automatische controle wordt zonder gevoelige kassabon-/accountwaarden gelogd. Een periodieke controle blijft mogelijk; foutieve matching wordt niet automatisch goedgekeurd of verzonnen.
 - Nieuwe echte product-synoniemen zijn **voorstellen ter beoordeling**, geen automatische identiteitsconclusie.
-- De bestaande platform-Matchen HTTP-POST blijft exclusief voor de Superuser. Het achtergrondproces is geen publiek API-route of extra gebruikerspermissie.
+- **PR #745 / 23A:** de bestaande handmatige platform-Matchen HTTP-POST is voor de bevoegde Superuser én Frontteamlid volgens dezelfde centrale permissiecontrole. Het achtergrondproces blijft uitsluitend de bestaande interne geaudite systeemroute, geen publiek extra endpoint of geleend gebruikersrecht.
 - Voor een hele bon geeft de huidige Kassa-keten niet automatisch een definitieve matching-teller: de achtergrondcontrole is asynchroon. De definitieve taakstatus is in Artikelbeheer inzichtelijk.
 - Databasebehoud: geen migratie, geen bestaande bon-/Catalogus-ID-mutatie buiten reeds bestaande bewezen centrale koppelroutes, geen database- of Docker-opstartalternatief.
+
+## Bevestigde Catalogus-verbruiksclassificatie (PR #745 / 10A, 13B, 24A)
+
+De bestaande interne worker past bevestigde Ja/Nee-besluiten toe via `household_consumable_review`, uitsluitend op reeds bewezen, actieve Catalogusrelaties binnen het server-side vastgestelde huishouden. Er wordt geen voorraad geschreven door de classificatieservice. Per transactie worden maximaal 200 betrokken huishoudens gecontroleerd met een keysetcursor; de 201e rij dient uitsluitend als bewijs dat een volgende pagina bestaat. De cursor is tijdelijk binnen de private workerlifecycle, geen onderdeel van een signaal of HTTP-API. Pas na succesvolle commit wordt hij verplaatst. Ook zonder nieuwe matches volgt een volgende pagina; na maximaal acht passes volgt de bestaande wake-upgrens. Een foutieve historie blokkeert uitsluitend het betreffende savepoint en wordt bij de volgende periodieke sweep opnieuw gecontroleerd. Een herstart begint veilig opnieuw; alle writes zijn idempotent. De aparte historische voorraadlimiet blijft ongewijzigd.
 
 ## Regresseeisen
 
@@ -32,9 +38,16 @@ TEST_LEVEL_PROVISIONAL: L (backend, autorisatie/audit en kassabonketen).
 - Uitgestelde worker start alleen na commit; dubbele bon wordt niet opnieuw als nieuw aangekondigd.
 - Backendstatus locked/draining/blocked weigert nieuwe interne matchschrijfacties.
 - actor_type=system_service en vaste actor-ID in auditroutes; actor_type=platform_user blijft bij Superuser-interacties.
-- Frontteam/huishoudsessies krijgen géén nieuwe centrale match-POST-rechten.
+- Bevoegde Frontteamplatformsessies krijgen uitsluitend het gerichte reguliere Matchen-recht van PR #745 / 23A. Reguliere huishoudsessies krijgen géén centraal match-POST-recht.
 - Grijze gevallen en varianten blijven zichtbaar voor Identificeren, Matchen of Synoniemen.
 
 ## PR-volgorde en versie
 
 PR #685 (functioneel ontwerp) en #686 (Werkvoorraad) zijn aparte producten. Deze backend-PR is voorbereid op dezelfde main als #686 en blijft Draft totdat alle vereiste L-gates en de geldige patchversie op het exacte kandidaat-SHA groen zijn. Na een eventuele merge van #686 moet deze branch opnieuw aan de actuele main worden getoetst en zo nodig de patchversie worden verhoogd. Geen merge of release zonder afzonderlijke PO-GO.
+
+
+### PR745 — gemeten actieve AH-overdracht en historische replay
+
+De bestaande private worker mag uitsluitend het kostbare historische voorraaddeel voor het betreffende huishouden tijdelijk uitstellen zolang in hetzelfde proces een recente, gemeten en nog niet volledige AH-bonoverdracht bestaat. Andere huishoudens, centrale herkenning en classificatie behouden hun normale route. Bij voltooiing, ontbrekende/stagnerende telemetrie of procesherstart is er geen uitstel op basis van deze hint. De bestaande korte retry-interval en post-commit-signalen hervatten de replay; geen tweede worker of queue. Deze optimalisatie is uitdrukkelijk geen bewijs van voltooiing, foutstatus of cross-processisolatie: de duurzame bronrevision, transactiegrenzen en finale voorraadcontrole blijven gezaghebbend.
+
+**Aanvulling PR #745 (14 december 2026):** De handmatige Matchen-werkruimte stelt haar extra post-commit herkenningssignaal uit tot het verlaten van de gewijzigde werkruimte. Individuele bevestigingen blijven onmiddellijk gecommitteerd en server-side gevalideerd. De bevoegde finish-route geeft uitsluitend het bestaande wake-upsignaal; het periodieke servervangnet en andere bestaande post-commit triggers blijven ongewijzigd. Een viewport-remount mag geen nieuwe volledige matchingcyclus starten. Geen bevestigde koppeling wordt door een browserfout teruggedraaid.

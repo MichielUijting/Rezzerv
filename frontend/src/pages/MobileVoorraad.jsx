@@ -67,9 +67,9 @@ function buildMobileInventoryRows(liveRows = [], articleGroupItems = []) {
       grouped.set(key, {
         id: key,
         householdArticleId,
-        detailId: householdArticleId || inventoryId,
+        detailId: householdArticleId,
         articleName: String(item?.artikel || householdName || productName).trim(),
-        householdName: householdName || productName || 'Onbekend artikel',
+        householdName: householdArticleId ? (householdName || productName || 'Onbekend artikel') : `${householdName || productName || 'Onbekend artikel'} (artikelkoppeling ontbreekt)`,
         productName,
         imageUrl: String(item?.image_url || '').trim(),
         gpcBrickName: String(item?.gpc_brick_name || '').trim(),
@@ -77,7 +77,7 @@ function buildMobileInventoryRows(liveRows = [], articleGroupItems = []) {
         gpcFamilyName: String(item?.gpc_family_name || '').trim(),
         articleGroup,
         quantity,
-        inventoryEntries: inventoryId ? [{ inventoryId, quantity, sourceIndex: index }] : [],
+        inventoryEntries: householdArticleId && inventoryId ? [{ inventoryId, quantity, sourceIndex: index }] : [],
         locations: new Set(location ? [location] : []),
         sublocations: new Set(sublocation ? [`${location}__${sublocation}`] : []),
         firstSeenIndex: index,
@@ -86,10 +86,10 @@ function buildMobileInventoryRows(liveRows = [], articleGroupItems = []) {
     }
 
     existing.quantity += quantity
-    if (inventoryId) existing.inventoryEntries.push({ inventoryId, quantity, sourceIndex: index })
+    if (householdArticleId && inventoryId) existing.inventoryEntries.push({ inventoryId, quantity, sourceIndex: index })
     if (location) existing.locations.add(location)
     if (sublocation) existing.sublocations.add(`${location}__${sublocation}`)
-    if (!existing.detailId && inventoryId) existing.detailId = inventoryId
+    if (!existing.detailId && householdArticleId) existing.detailId = householdArticleId
     if (!existing.imageUrl && item?.image_url) existing.imageUrl = String(item.image_url).trim()
   })
 
@@ -474,7 +474,7 @@ export default function MobileVoorraad({ locationTrackingEnabled = true }) {
                             ? `Aantal ${formatQuantity(row.quantity)}. Tik om aan te passen`
                             : `Aantal ${formatQuantity(row.quantity)}`}
                           valueEditable={Boolean(exactQuantityTarget)}
-                          valueDisabled={rowBusy || isLoading}
+                          valueDisabled={!row.householdArticleId || rowBusy || isLoading}
                           testIdPrefix={`mobile-inventory-${row.detailId || row.id}`}
                           onValueCommit={(nextQuantity) => setExactInventoryQuantity(row, nextQuantity)}
                           onDecrease={(event) => {

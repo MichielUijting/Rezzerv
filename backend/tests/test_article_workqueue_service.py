@@ -115,3 +115,64 @@ def test_read_only_query_and_explicit_count_scopes():
                for sql in conn.statements)
     assert all("household_articles" not in sql for sql in conn.statements)
     assert all("receipt_lines" not in sql for sql in conn.statements)
+
+
+def test_pr745_groups_technical_variants_without_merging_different_products():
+    from app.services.article_workqueue_service import group_workqueue_sources
+    def source(i, label, store="lidl", code="213", **kwargs):
+        return dict(id=str(i), retailer_code=store, receipt_line_text=label,
+                    receipt_article_number=code, link_status="unlinked",
+                    identity_status="not_identified", **kwargs)
+    variants = [
+        source(i, "Verse" + " " * (i + 1) + "MELK 0,99 B")
+        for i in range(10)
+    ]
+    rows = variants + [
+        source(10, "verse melk", store="jumbo"),
+        source(11, "verse melk", code="214"),
+        source(12, "verse melk", code=""),
+        source(13, "verse melk 500g"),
+        source(14, "verse melk 1L"),
+        source(15, "verse melk", code="0213"),
+    ]
+    grouped = group_workqueue_sources(rows)
+    assert len(grouped) == 7
+    first = grouped[0]
+    assert first["workqueue_variant_count"] == 10
+    assert first["id"] in {row["id"] for row in variants}
+    assert first["receipt_line_text"] in {row["receipt_line_text"] for row in variants}
+    assert len(project_identification_tasks(rows)) == 7
+    assert all(row["identity_status"] == "not_identified" for row in grouped)
+    assert len({row["workqueue_source_key"] for row in grouped}) == 7
+
+
+def test_pr745_grouped_conflicting_catalog_claims_remain_reviewable():
+    from app.services.article_workqueue_service import group_workqueue_sources
+    first = dict(id="r1", retailer_code="ah", receipt_line_text="MELK",
+                 receipt_article_number="", link_status="linked",
+                 identity_status="catalog_linked", catalog_product_id="p1",
+                 manual_barcode="8719587106174")
+    second = dict(first, id="r2", receipt_line_text=" melk ",
+                  manual_barcode="08719587106174")
+    assert group_workqueue_sources([first, second])[0]["identity_status"] == "catalog_linked"
+    different = dict(second, catalog_product_id="p2")
+    grouped = group_workqueue_sources([first, different])
+    assert len(grouped) == 1
+    assert grouped[0]["identity_status"] == "review"
+    assert not grouped[0]["identity_repairable"]
+    assert grouped[0]["workqueue_review_reason"]
+    unresolved = dict(second, link_status="unlinked", identity_status="not_identified",
+                      catalog_product_id="", manual_barcode="")
+    grouped = group_workqueue_sources([first, unresolved])
+    assert len(grouped) == 1 and grouped[0]["identity_status"] == "review"
+    assert grouped[0]["id"] == "r2"
+    assert first["identity_status"] == "catalog_linked"  # input remains intact
+
+
+def test_pr745_distinct_punctuation_and_packaging_preserved():
+    from app.services.article_workqueue_service import group_workqueue_sources
+    source = dict(id="r1", retailer_code="ah", receipt_line_text="KAAS 30+",
+                  receipt_article_number="", link_status="unlinked")
+    rows = [source, dict(source, id="r2", receipt_line_text="KAAS 30-"),
+            dict(source, id="r3", receipt_line_text="KAAS 30+ 500g")]
+    assert len(group_workqueue_sources(rows)) == 3

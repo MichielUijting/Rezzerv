@@ -45,6 +45,9 @@ _SQLITE_HEAD_EXTENSION_TABLES = {
     FRONTTEAM_MEMBERSHIP_TABLE,
     RETAILER_ACCOUNT_CREDENTIALS_TABLE,
     "retailer_ah_import_outcomes",  # Current migration-owned AH outcome schema.
+    "receipt_exclusion_rule_versions",
+    "receipt_discount_alias_evidence",
+    "receipt_financial_dispositions",
     HOUSEHOLD_PROFILE_TABLE,
     HOUSEHOLD_RESIDENT_TABLE,
     "household_lidl_import_windows",
@@ -58,6 +61,7 @@ _SQLITE_HEAD_EXTENSION_TABLES = {
     ED2_RECEIPT_NAME_ALIASES_TABLE,
     RECEIPT_HISTORY_CUTOVER_TABLE,
     "article_classification_sync_events",  # Migration-owned audit, not immutable baseline.
+    "global_product_consumable_decisions",  # Migration-owned decision authority.
     # Post-baseline classification tables are checked for schema authority below.
     "global_product_shopify_classifications",
     "global_product_shopify_history",
@@ -984,7 +988,7 @@ def _assert_article_classification_sync_audit_schema(connection) -> None:
         name: "".join(sql.lower().split())
         for name, sql in checks.items()
     }
-    if not all(code in normalized["ck_article_sync_system"] for code in ("gpc", "cbs")):
+    if not all(code in normalized["ck_article_sync_system"] for code in ("gpc", "cbs", "con")):
         raise AssertionError("Synchronization classification system contract drift")
     if not all(state in normalized["ck_article_sync_status"] for state in
                ("pending", "processed", "conflict", "failed", "review_required")):
@@ -1003,6 +1007,48 @@ def _assert_article_classification_sync_audit_schema(connection) -> None:
         if not guard:
             raise AssertionError("Synchronization audit maintenance barrier missing")
     print("ARTICLE_CLASSIFICATION_SYNC_AUDIT_SCHEMA_AUTHORITY_GREEN")
+
+
+def _assert_catalog_consumable_decision_schema(connection) -> None:
+    """Verify the migration-owned decision table, not a new immutable baseline."""
+    table = "global_product_consumable_decisions"
+    inspector = inspect(connection)
+    columns = {column["name"]: column for column in inspector.get_columns(table)}
+    if set(columns) != {"global_product_id", "version", "consumable", "confirmed_by",
+                        "evidence", "confirmed_at"}:
+        raise AssertionError("Catalogus consumable decision column drift")
+    if any(column["nullable"] for column in columns.values()):
+        raise AssertionError("Catalogus consumable decision NOT NULL drift")
+    if tuple(inspector.get_pk_constraint(table)["constrained_columns"]) != ("global_product_id", "version"):
+        raise AssertionError("Catalogus decision history key drift")
+    if not isinstance(columns["version"]["type"], sa.Integer):
+        raise AssertionError("Catalogus decision version must be integer")
+    if not isinstance(columns["consumable"]["type"], sa.Boolean):
+        raise AssertionError("Catalogus consumable decision must be boolean")
+    if not isinstance(columns["confirmed_at"]["type"], sa.DateTime):
+        raise AssertionError("Catalogus confirmation time must be datetime")
+    if inspector.get_foreign_keys(table):
+        raise AssertionError("Catalogus decision history must not cascade-delete")
+    checks = {item["name"] for item in inspector.get_check_constraints(table)}
+    if checks != {"ck_catalog_consumable_version", "ck_catalog_consumable_actor",
+                  "ck_catalog_consumable_evidence"}:
+        raise AssertionError("Catalogus consumable decision check constraint drift")
+    if connection.dialect.name == "postgresql":
+        if not columns["confirmed_at"]["type"].timezone:
+            raise AssertionError("Catalogus confirmation time must be TIMESTAMPTZ")
+        guard = connection.execute(text("""
+            SELECT pg_get_triggerdef(t.oid)
+            FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
+            JOIN pg_namespace n ON n.oid=c.relnamespace
+            WHERE n.nspname=current_schema() AND c.relname=:table
+              AND t.tgname='inhuis_maintenance_write_gate' AND NOT t.tgisinternal
+        """), {"table": table}).scalar_one_or_none()
+        if not guard or not all(word in guard.upper() for word in (
+            "BEFORE", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "FOR EACH STATEMENT",
+            "INHUIS_MAINTENANCE_WRITE_BARRIER",
+        )):
+            raise AssertionError("Catalogus decision maintenance barrier missing")
+    print("CATALOG_CONSUMABLE_DECISION_SCHEMA_AUTHORITY_GREEN")
 
 
 def _assert_ed2_receipt_name_alias_schema(connection) -> None:
@@ -1135,6 +1181,54 @@ def _assert_ah_import_outcome_schema(connection) -> None:
     print("AH_IMPORT_OUTCOME_SCHEMA_AUTHORITY_GREEN")
 
 
+
+def _assert_receipt_discount_register_schema(connection) -> None:
+    inspector = inspect(connection)
+    contracts = {
+        "receipt_exclusion_rule_versions": (
+            {"rule_id","version","provider","label","article_code","amount","reason",
+             "valid_from","valid_until","active","changed_by","changed_at"},
+            ("rule_id","version"),
+            {"ck_receipt_exclusion_version","ck_receipt_exclusion_provider",
+             "ck_receipt_exclusion_zero_amount","ck_receipt_exclusion_identity",
+             "ck_receipt_exclusion_audit","ck_receipt_exclusion_dates"}),
+        "receipt_discount_alias_evidence": (
+            {"household_id","provider","kind","offer_label","source_receipt_id",
+             "source_digest","external_receipt_id","article_code","article_label","observed_at"},
+            ("household_id","provider","kind","offer_label","source_receipt_id"),
+            {"ck_discount_evidence_regular_household","ck_discount_evidence_source",
+             "ck_discount_evidence_provenance","ck_discount_evidence_identity"}),
+        "receipt_financial_dispositions": (
+            {"household_id", "receipt_table_id", "source_version", "handled_by", "handled_at"},
+            ("household_id", "receipt_table_id", "source_version"),
+            {"ck_financial_disposition_household", "ck_financial_disposition_proof",
+             "ck_financial_disposition_actor"}),
+    }
+    for table, (names, pk, checks) in contracts.items():
+        columns = {col["name"]:col for col in inspector.get_columns(table)}
+        assert set(columns) == names, table
+        assert tuple(inspector.get_pk_constraint(table)["constrained_columns"]) == pk, table
+        assert checks <= {row["name"] for row in inspector.get_check_constraints(table)}, table
+        nullable = {"valid_from","valid_until"} if table == "receipt_exclusion_rule_versions" else set()
+        assert {name for name, col in columns.items() if col["nullable"]} == nullable, table
+        if connection.dialect.name == "postgresql":
+            guard = connection.execute(text("""
+                SELECT pg_get_triggerdef(t.oid)
+                FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
+                JOIN pg_namespace n ON n.oid=c.relnamespace
+                WHERE n.nspname=current_schema() AND c.relname=:table
+                  AND t.tgname='inhuis_maintenance_write_gate' AND NOT t.tgisinternal
+            """), {"table":table}).scalar_one_or_none()
+            assert guard and all(word in guard.upper() for word in (
+                "BEFORE","INSERT","UPDATE","DELETE","TRUNCATE","FOR EACH STATEMENT",
+                "INHUIS_MAINTENANCE_WRITE_BARRIER")), table
+    fks = {(tuple(row["constrained_columns"]), row["referred_table"], tuple(row["referred_columns"]))
+           for row in inspector.get_foreign_keys("receipt_discount_alias_evidence")}
+    assert fks == {(("household_id",),"household_registry",("id",)),
+                   (("source_receipt_id",),"receipt_tables",("id",))}
+    print("RECEIPT_DISCOUNT_REGISTER_SCHEMA_AUTHORITY_GREEN")
+
+
 def main() -> None:
     foundation_test.HEAD_REVISION = HEAD_REVISION
     foundation_test.EXPECTED_POSTGRESQL_APPLICATION_TABLES = EXPECTED_POSTGRESQL_APPLICATION_TABLES
@@ -1165,8 +1259,10 @@ def main() -> None:
             _assert_receipt_history_cutover_schema(connection)
             _assert_article_classification_schema(connection)
             _assert_article_classification_sync_audit_schema(connection)
+            _assert_catalog_consumable_decision_schema(connection)
             _assert_maintenance_schema(connection)
             _assert_ah_import_outcome_schema(connection)
+            _assert_receipt_discount_register_schema(connection)
     finally:
         engine.dispose()
 

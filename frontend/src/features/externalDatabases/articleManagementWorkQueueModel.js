@@ -18,7 +18,7 @@ export const WORK_TYPES = [
 ]
 
 export function projectArticleWorkQueue(receiptItems, products, classificationTasks, {
-  isSuperuser = false, canClassifyGpc = true, canClassifyCbs = true,
+  isSuperuser = false, canMatch = isSuperuser, canClassifyGpc = true, canClassifyCbs = true,
   synonymAnalysis = null, canManageSynonyms = true,
 } = {}) {
   if (!Array.isArray(receiptItems) || !Array.isArray(products) || !Array.isArray(classificationTasks)) {
@@ -64,8 +64,12 @@ export function projectArticleWorkQueue(receiptItems, products, classificationTa
     const manualEligible = status === 'not_identified'
       && !hasClaim && Boolean(String(source.automatic_match_review_reason || '').trim())
     let type = 'identify'
-    let reason = 'Er is nog geen betrouwbaar bevestigd Catalogusproduct.'
-    if (differentCatalogOwners) {
+    let reason = String(source.same_sku_variant_review_reason || '').trim()
+      || 'Er is nog geen betrouwbaar bevestigd Catalogusproduct.'
+    if (status === 'review' && source.workqueue_review_reason) {
+      type = 'review'
+      reason = String(source.workqueue_review_reason)
+    } else if (differentCatalogOwners) {
       type = 'review'
       reason = 'De bewaarde koppeling en de Cataloguskoppeling verwijzen naar verschillende Catalogusproducten.'
     } else if (differentBarcodes) {
@@ -87,9 +91,9 @@ export function projectArticleWorkQueue(receiptItems, products, classificationTa
       type = 'matching'
       reason = String(source.automatic_match_review_reason).trim()
     }
-    // The existing Matchen write path is exclusively for platform Superusers.
-    // Frontteam members receive no executable matching task or implied access.
-    if (type === 'matching' && !isSuperuser) continue
+    // A server-authorized Superuser or Frontteam can open Matchen.
+    // This projection never grants permission; the write API remains authoritative.
+    if (type === 'matching' && !canMatch) continue
     queue.push({
       key: 'receipt:' + sourceId, type, name, retailer, number, barcode: displayEd2Gtin(central || manual),
       reason, sourceId, productId: '', system: '', area: type === 'matching' ? 'matching' : 'identity',

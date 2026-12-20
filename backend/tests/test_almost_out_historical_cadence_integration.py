@@ -150,6 +150,24 @@ def test_first_use_history_only_shows_estimated_need_when_stock_baseline_is_unto
     assert row["prediction_triggered"] is True
     assert row["include_in_almost_out"] is True
     assert row["trigger_type"] == "predicted"
+    assert row["predicted_quantity_at_horizon"] == pytest.approx(-0.7)
+    assert row["amount_to_buy"] == 3
+    assert row["current_quantity"] == 1
+    # The same purchase rate with a much older last purchase cannot create
+    # a larger restocking debt. The stored stock and group remain unchanged.
+    older = api.evaluate_household_article_almost_out(
+        object(), "home-1",
+        {"id": "ah", "naam": "Bewezen product", "min_stock": 0, "ideal_stock": 2},
+        household_settings={"shopping_days": 0, "prediction_enabled": True,
+                            "prediction_days": 7, "policy_mode": "advisory"},
+        article_settings_map={}, group_projection=group,
+        purchase_cadence={**approved, "last_date": date.today() - timedelta(days=600),
+                          "first_date": date.today() - timedelta(days=610)},
+        historical_baseline_allowed=True,
+    )
+    assert older["include_in_almost_out"] is True
+    assert older["amount_to_buy"] == row["amount_to_buy"]
+    assert older["current_quantity"] == row["current_quantity"]
 
     # An explicit disabled replacement policy cannot use opening-stock volume.
     disabled = api.evaluate_household_article_almost_out(
@@ -208,3 +226,26 @@ def test_stale_more_complete_calendar_keeps_valid_live_forecast():
              "last_date": today - timedelta(days=1)}
     row = evaluate(group=group, known=known, prediction_days=7)
     assert row["prediction_basis"] == "stock_adjusted_purchase_rate"
+
+
+@pytest.mark.parametrize(("horizon", "visible"), [(29, False), (30, True), (31, True)])
+def test_synonym_projection_includes_exact_depletion_boundary(horizon, visible):
+    from datetime import timedelta
+    from datetime import datetime, timezone
+    today = datetime.now(timezone.utc).date()
+    known = {**cadence(), "interval_days": 70,
+             "last_date": today-timedelta(days=40), "first_date": today-timedelta(days=110)}
+    group = projection(stock=1, events=[
+        {"article_id": "ah", "event_type": "baseline", "source": "historical_auto_stock", "quantity": 0},
+        {"article_id": "lidl", "event_type": "baseline", "source": "historical_auto_stock", "quantity": 1},
+    ])
+    row = api.evaluate_household_article_almost_out(
+        object(), "home-1", {"id": "ah", "naam": "Synthetic product", "min_stock": None, "ideal_stock": 2},
+        household_settings={"prediction_enabled": True, "prediction_days": horizon, "policy_mode": "advisory"},
+        article_settings_map={}, group_projection=group, purchase_cadence=known, historical_baseline_allowed=True,
+    )
+    assert row["include_in_almost_out"] is visible
+    assert row["current_quantity"] == 1
+    if horizon == 30:
+        assert row["predicted_quantity_at_horizon"] == 0
+        assert row["amount_to_buy"] == 2

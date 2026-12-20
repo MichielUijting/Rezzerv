@@ -19,16 +19,35 @@ from app.services.household_alias_policy import _inventory_alias_projection
 
 router = APIRouter()
 
-_STOCK_SQL = """
-SELECT i.id, i.naam AS artikel, i.aantal, i.household_article_id,
+# Both desktop and mobile use these exact expressions. Invalid or foreign
+# references are never exposed as a usable household article id.
+_OWNED_ARTICLE_JOIN = """
+LEFT JOIN household_articles ha
+  ON ha.id = i.household_article_id AND ha.household_id = i.household_id
+ AND COALESCE(ha.status, 'active') = 'active'
+"""
+_DISPLAY_NAME_SQL = (
+    "COALESCE(NULLIF(TRIM(ha.custom_name), ''), NULLIF(TRIM(ha.naam), ''), "
+    "NULLIF(TRIM(i.naam), ''), 'Onbekend artikel')"
+)
+_IDENTITY_SQL = (
+    "CASE WHEN ha.id IS NOT NULL THEN 'household:' || CAST(ha.id AS TEXT) "
+    "ELSE 'inventory:' || CAST(i.id AS TEXT) END"
+)
+
+_STOCK_SQL = f"""
+SELECT i.id, i.naam AS artikel, i.aantal, ha.id AS household_article_id,
+       {_DISPLAY_NAME_SQL} AS household_article_name,
+       COALESCE(NULLIF(TRIM(gp.name), ''), NULLIF(TRIM(ha.naam), ''), i.naam) AS product_name,
        i.space_id, i.sublocation_id,
        s.naam AS locatie, sl.naam AS sublocatie,
        ag.name AS article_group_name
 FROM inventory i
 LEFT JOIN spaces s ON s.id = i.space_id
 LEFT JOIN sublocations sl ON sl.id = i.sublocation_id
-LEFT JOIN household_articles ha
-  ON ha.id = i.household_article_id AND ha.household_id = i.household_id
+{_OWNED_ARTICLE_JOIN}
+LEFT JOIN global_products gp ON gp.id = ha.global_product_id
+  AND COALESCE(gp.status, 'active') = 'active'
 LEFT JOIN article_groups ag
   ON ag.id = ha.article_group_id AND ag.household_id = i.household_id
 WHERE i.household_id = :household_id
@@ -43,11 +62,6 @@ ORDER BY lower(COALESCE(i.naam, '')) ASC, i.id ASC
 # identities before loading their individual location-specific inventory rows.
 # The small group index below supplies exact total counts and global filter
 # options; no entire stock row set or GPC classification is materialized.
-_IDENTITY_SQL = (
-    "CASE WHEN NULLIF(TRIM(CAST(i.household_article_id AS TEXT)), '') IS NOT NULL "
-    "THEN 'household:' || TRIM(CAST(i.household_article_id AS TEXT)) "
-    "ELSE 'inventory:' || CAST(i.id AS TEXT) END"
-)
 _ACTIVE_SQL = (
     "i.household_id = :household_id "
     "AND COALESCE(i.status, 'active') = 'active' "
@@ -55,13 +69,14 @@ _ACTIVE_SQL = (
 )
 _FAST_PAGE_KEYS_SQL = f"""
 WITH ranked AS (
-    SELECT {_IDENTITY_SQL} AS identity_key, i.naam AS article_name,
+    SELECT {_IDENTITY_SQL} AS identity_key, {_DISPLAY_NAME_SQL} AS article_name,
            CAST(i.id AS TEXT) AS inventory_id,
            ROW_NUMBER() OVER (
                PARTITION BY {_IDENTITY_SQL}
-               ORDER BY lower(COALESCE(i.naam, '')), i.id
+               ORDER BY lower({_DISPLAY_NAME_SQL}), i.id
            ) AS identity_rank
     FROM inventory i
+    {_OWNED_ARTICLE_JOIN}
     WHERE {_ACTIVE_SQL}
 )
 SELECT identity_key FROM ranked
@@ -77,8 +92,7 @@ SELECT {_IDENTITY_SQL} AS identity_key,
        MIN(COALESCE(NULLIF(TRIM(ag.name), ''), 'Niet ingedeeld')) AS article_group
 FROM inventory i
 LEFT JOIN spaces s ON s.id = i.space_id
-LEFT JOIN household_articles ha
-  ON ha.id = i.household_article_id AND ha.household_id = i.household_id
+{_OWNED_ARTICLE_JOIN}
 LEFT JOIN article_groups ag
   ON ag.id = ha.article_group_id AND ag.household_id = i.household_id
 WHERE {_ACTIVE_SQL}

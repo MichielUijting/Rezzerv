@@ -40,6 +40,7 @@ def load_spaarzegels_terms() -> dict[str, tuple[str, ...]]:
         "priced_tokens": _as_tuple(payload.get("priced_tokens")),
         "value_label_patterns": _as_tuple(payload.get("value_label_patterns")),
         "non_product_label_tokens": _as_tuple(payload.get("non_product_label_tokens")),
+        "ah_zero_value_campaign_labels": _as_tuple(payload.get("ah_zero_value_campaign_labels")),
     }
 
 
@@ -77,6 +78,11 @@ def token_match_from_terms(value: str, tokens: tuple[str, ...]) -> str | None:
         if token and token in lowered:
             return token
     return None
+
+
+def is_ah_zero_value_campaign_label(value: str) -> bool:
+    """Exact AH source vocabulary, never a generic substring/product rule."""
+    return _normalize_text(value) in load_spaarzegels_terms()["ah_zero_value_campaign_labels"]
 
 
 def matches_spaarzegels_value_label(value: str) -> bool:

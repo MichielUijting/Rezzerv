@@ -17,7 +17,10 @@ from sqlalchemy import text
 from app.receipt_ingestion.receipt_line_semantics import derive_receipt_line_semantics
 from app.integrations.receipt_scanners.adapters.rezzerv_legacy import _canonical_line_type_from_legacy
 
-MAX_BYTES = 8 * 1024 * 1024
+from app.integrations.retailer_receipts.source_document_evidence import (
+    MAX_SOURCE_DOCUMENT_BYTES as MAX_BYTES, read_bounded as _read_bounded,
+    observe_original_pdf,
+)
 MAX_RECEIPTS = 5000
 MAX_LINES = 2000
 _SOURCE_REASONS = frozenset({
@@ -40,7 +43,7 @@ def _label(value):
     return " ".join(str(value or "").casefold().split())
 
 
-def _line_facts(lines):
+def _line_facts(lines, *, include_line_discount=False):
     products = Counter()
     financial = Counter()
     incomplete = False
@@ -57,7 +60,17 @@ def _line_facts(lines):
                 unit = "stuk"
             if not label or amount is None or quantity is None or price is None:
                 incomplete = True
-            products[(label, quantity, unit, price, amount)] += 1
+            facts = (label, quantity, unit, price, amount)
+            if include_line_discount:
+                # For structured source replay the line representation is
+                # directly comparable. PDF comparison deliberately keeps its
+                # separate header/line-discount reconciliation.
+                raw_discount = line.get("discount_amount")
+                discount = _number(raw_discount)
+                if raw_discount is not None and discount is None:
+                    incomplete = True
+                facts += (discount,)
+            products[facts] += 1
         elif role in {"financial", "loyalty"}:
             if amount is None or not label:
                 incomplete = True
@@ -127,18 +140,6 @@ def compare_parsed_pdf(parsed, stored_lines, *, stored_total, stored_discount, a
     return {"status": status, "reasons": reasons, "differences": differences}
 
 
-def _read_bounded(path, root):
-    if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
-        raise ValueError("outside_storage")
-    if not path.is_file() or path.stat().st_size > MAX_BYTES:
-        raise ValueError("missing_or_oversized_source")
-    with path.open("rb") as stream:
-        data = stream.read(MAX_BYTES + 1)
-    if len(data) > MAX_BYTES:
-        raise ValueError("oversized_source")
-    return data
-
-
 def classify_current_ah_source(raw):
     """Replay only the pure structured parser, never ingestion or persistence."""
     from app.integrations.retailer_receipts import RetailerReceiptEnvelope, normalize_retailer_receipt
@@ -157,7 +158,8 @@ def classify_current_ah_source(raw):
     return status, reasons or (["UNEXPLAINED_REVIEW"] if status == "review_needed" else [])
 
 
-def audit(conn, *, household_id, roots, parse_pdf, review_only=False):
+def audit(conn, *, household_id, roots, parse_pdf, review_only=False,
+          verified_financial_only_receipts=None):
     if not household_id or household_id == "0":
         raise ValueError("regular household required")
     rows = conn.execute(text("""
@@ -174,14 +176,21 @@ def audit(conn, *, household_id, roots, parse_pdf, review_only=False):
     """), {"owner": household_id, "limit": MAX_RECEIPTS + 1, "review_only": review_only}).mappings().all()
     if len(rows) > MAX_RECEIPTS:
         raise ValueError("receipt_limit_reached")
+    verified_financial_only_receipts = frozenset(verified_financial_only_receipts or ())
+    if verified_financial_only_receipts and not review_only:
+        raise ValueError("financial-only action evidence requires review scope")
+    review_actions = Counter()
+    verified_observed = set()
     counts = Counter()
     exceptions = []
     replay_statuses = Counter()
     replay_reasons = Counter()
     transitions = Counter()
     pdf_reasons = Counter()
+    pdf_integrity_counts = Counter()
     for row in rows:
         replay_status, reasons = "source_unverified", []
+        pdf_state = "source_unverified"
         try:
             path = Path(str(row["storage_path"] or ""))
             root = next((r for r in roots if path.resolve().is_relative_to(r.resolve())), None)
@@ -202,13 +211,12 @@ def audit(conn, *, household_id, roots, parse_pdf, review_only=False):
                                else "SOURCE_VALIDATION_FAILED"]
                 except Exception:
                     replay_status, reasons = "source_unverified", ["PARSER_EXECUTION_FAILED"]
-            pdf_path = Path(str(path) + ".source-preview.pdf")
-            if not pdf_path.exists() and not pdf_path.is_symlink():
-                result = {"status": "pdf_missing"}
+            pdf_state, pdf = observe_original_pdf(path, root, envelope["receipt"], str(row["sha256_hash"]))
+            if pdf_state in {"missing", "missing_expected_document"}:
+                result = {"status": "pdf_missing", "reasons": [pdf_state]}
+            elif pdf is None:
+                result = {"status": "not_comparable", "reasons": ["pdf_" + pdf_state]}
             else:
-                pdf = _read_bounded(pdf_path, root)
-                if not pdf.startswith(b"%PDF-") or not pdf.rstrip().endswith(b"%%EOF"):
-                    raise ValueError("invalid_pdf")
                 lines = conn.execute(text("""
                     SELECT rtl.raw_label, rtl.normalized_label, rtl.quantity, rtl.unit,
                            rtl.unit_price, rtl.line_total, rtl.discount_amount,
@@ -231,12 +239,24 @@ def audit(conn, *, household_id, roots, parse_pdf, review_only=False):
             # Do not disclose raw paths, credentials, PDF text or parser errors.
             code = str(exc) if isinstance(exc, ValueError) and str(exc) in _SOURCE_REASONS else "source_or_parse_unverified"
             result = {"status": "not_comparable", "reasons": [code]}
+        result["pdf_integrity_state"] = pdf_state
+        pdf_integrity_counts[pdf_state] += 1
         counts[result["status"]] += 1
         if review_only:
             replay_statuses[replay_status] += 1
             replay_reasons.update(set(reasons) or ({"SOURCE_UNVERIFIED"} if replay_status == "source_unverified" else set()))
             transitions[str(row.get("parse_status") or "unknown") + " -> " + replay_status] += 1
             pdf_reasons.update(set(result.get("reasons", [])))
+            if (str(row["id"]) in verified_financial_only_receipts
+                    and pdf_state == "verified_sha256"):
+                # The caller has already checked exact persisted financial
+                # facts, source identity and absence of downstream bookings
+                # in this same read-only snapshot. Preserve the raw parser/PDF
+                # result; this is action evidence, not receipt approval.
+                review_actions["verified_financial_only_no_physical_action"] += 1
+                verified_observed.add(str(row["id"]))
+            else:
+                review_actions["retained_review_requires_assessment"] += 1
             # Aggregate-only PO report; do not export product names, receipt IDs,
             # exact dates, amounts, PDF text, or private source payloads.
             continue
@@ -247,29 +267,36 @@ def audit(conn, *, household_id, roots, parse_pdf, review_only=False):
                 "scope": "stored_ah_review_needed", "current_parser_statuses": dict(replay_statuses),
                 "current_parser_reasons": dict(replay_reasons), "status_transitions": dict(transitions),
                 "pdf_comparison_counts": dict(counts), "pdf_comparison_reasons": dict(pdf_reasons),
+                "pdf_integrity_counts": dict(pdf_integrity_counts),
+                "review_action_counts": dict(sorted(review_actions.items())),
+                "financial_only_proof_not_observed_in_pdf_scope": len(
+                    verified_financial_only_receipts - verified_observed
+                ),
                 "writes_inventory": False, "writes_receipts": False,
                 "limitations": ["Reason counts may overlap; parser approval is not authorization to reprocess.",
                                 "PDF comparison describes stored facts, not a fully verified source.",
+                                "Verified payment-only action evidence never changes the retained canonical parser or functional receipt status.",
                                 "No network requests to AH; missing documents remain missing."]}
     return {"status": "read_only", "receipt_count": len(rows), "counts": dict(counts),
+            "pdf_integrity_counts": dict(pdf_integrity_counts),
             "exceptions": exceptions, "writes_inventory": False, "writes_receipts": False,
             "limitations": ["Comparison uses existing PDF parser, exact normalized labels and original stored line facts.",
                             "Differences are review candidates, not proven defects; corrected user facts are protected.",
                             "No full source proof for payments, returns, gift cards, or semantic label equivalence."]}
 
 
+def parse_original_pdf(data):
+    from app.services.receipt_service import parse_receipt_content
+    from app.receipt_ingestion.service_parts.text_extraction import _extract_pdf_text
+    # Original digital AH PDFs should have a text layer. No OCR fallback.
+    if not _extract_pdf_text(data).strip():
+        raise ValueError("pdf_text_unavailable")
+    return parse_receipt_content(data, "source.pdf", "application/pdf")
+
+
 def main():
     import os
     from app.db import DATASTORE_KIND, engine, get_runtime_datastore_info
-    from app.services.receipt_service import parse_receipt_content
-    from app.receipt_ingestion.service_parts.text_extraction import _extract_pdf_text
-
-    def parse_pdf(data):
-        # Original digital AH PDFs should have a text layer. No OCR fallback
-        # on documents lacking one during this read-only diagnostic.
-        if not _extract_pdf_text(data).strip():
-            raise ValueError("pdf_text_unavailable")
-        return parse_receipt_content(data, "source.pdf", "application/pdf")
     from app.maintenance.pr732_independent_stock_audit import list_audit_households
     if DATASTORE_KIND != "postgresql" or get_runtime_datastore_info().get("policy") != "postgresql-only":
         raise SystemExit("STOP: PostgreSQL runtime vereist")
@@ -293,7 +320,7 @@ def main():
             # Existing runtime's data directory and configured retailer root.
             roots = (Path("/app/data"), Path(os.getenv("RETAILER_RECEIPT_STORAGE_ROOT", "/app/data/retailer-receipts/raw")))
             selected = choices[index - 1]
-            report = audit(conn, household_id=selected["id"], roots=roots, parse_pdf=parse_pdf, review_only=review_only)
+            report = audit(conn, household_id=selected["id"], roots=roots, parse_pdf=parse_original_pdf, review_only=review_only)
             if not review_only:
                 report["household_name"] = selected["name"]
             report["runtime_receipt_count"] = selected["receipts"]
