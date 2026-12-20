@@ -10,21 +10,24 @@ POLICY = Path("quality/ci/long_running_test_contracts.json")
 
 def audit_exact_candidate_reuse(root=ROOT):
     """The decision contract is mandatory, including during the rollout."""
-    test = root / "quality/ci/test_exact_candidate_reuse.py"
-    if not test.is_file():
-        return ["Exact-candidate reuse contract tests missing"]
-    try:
-        result = subprocess.run(
-            [sys.executable, "-m", "unittest", "discover",
-             "-s", str(test.parent), "-p", test.name],
-            cwd=root, capture_output=True, text=True, timeout=15, check=False)
-        if result.returncode:
-            return ["Exact-candidate reuse contract failed: " + result.stderr[-1200:]]
-        if not re.search(r"Ran [1-9][0-9]* tests? in ", result.stderr):
-            return ["Exact-candidate reuse contract ran no tests"]
-    except (OSError, subprocess.TimeoutExpired):
-        return ["Exact-candidate reuse contract failed to run"]
-    return []
+    errors = []
+    for name in ("test_exact_candidate_reuse.py", "test_native_exact_gate.py"):
+        test = root / "quality/ci" / name
+        if not test.is_file():
+            errors.append("Exact-candidate reuse contract test missing: " + name)
+            continue
+        try:
+            result = subprocess.run(
+                [sys.executable, "-m", "unittest", "discover",
+                 "-s", str(test.parent), "-p", test.name],
+                cwd=root, capture_output=True, text=True, timeout=15, check=False)
+            if result.returncode:
+                errors.append("Exact-candidate reuse contract failed: " + result.stderr[-1200:])
+            if not re.search(r"Ran [1-9][0-9]* tests? in ", result.stderr):
+                errors.append("Exact-candidate reuse contract ran no tests")
+        except (OSError, subprocess.TimeoutExpired):
+            errors.append("Exact-candidate reuse contract failed to run")
+    return errors
 
 
 def audit(root=ROOT):
@@ -95,7 +98,9 @@ def audit(root=ROOT):
                 or not entry.get("exact_head_run_attempt_and_group_aggregation")
                 or not entry.get("source_lineage_provenance_for_carried_groups")
                 or not entry.get("fresh_group_database_app_and_session")
-                or not entry.get("final_all_independent_groups")):
+                or not entry.get("final_all_independent_groups")
+                or not entry.get("mandatory_exact_green_reuse")
+                or not entry.get("independent_native_proof_gate")):
             errors.append("Required three-shard architecture contract missing")
         for name, valid in assertions.items():
             if not valid:

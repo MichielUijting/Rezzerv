@@ -282,7 +282,7 @@ Alleen expliciet geregistreerde governancepaden en de exact herkenbare
 mechanische invoeging van de impactadapter (zonder verandering aan de
 oorspronkelijke native uitvoering) kunnen niet van toepassing zijn.
 Onbekende, gemengde of native uitvoerings-/runtimewijzigingen behouden
-volledige toepasselijke Ready-dekking. Handmatige dispatch blijft volledig;
+volledige toepasselijke Ready-dekking. Handmatige dispatch behoudt volledige toepasselijke dekking; uitsluitend volledig gecontroleerd exact-kandidaatbewijs wordt verplicht hergebruikt;
 Draft-dispatch behoudt zijn eigen bewezen selectieve groepsroute. Een
 governance-only kandidaat herstart geen oude, niet-toepasselijke native
 fout; uitstel bij echte platformimpact blijft openstaand. Niet van toepassing

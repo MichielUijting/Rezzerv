@@ -87,8 +87,11 @@ ANDROID_STALE_GUARD = """      - name: Reject stale owner-command candidate befo
             test "$REQUESTED_SHA" = "$EVENT_SHA"
           fi
 """
-GATE = """    needs: impact
+LEGACY_GATE = """    needs: impact
     if: needs.impact.outputs.required != 'false'
+"""
+GATE = """    needs: [impact, reuse-plan]
+    if: needs.impact.outputs.required == 'true' && needs.reuse-plan.outputs.action == 'execute'
 """
 
 
@@ -110,7 +113,12 @@ def execution_projection(source, job):
     """Remove only the exact adapter and the exact gate at the known entry job."""
     original = "jobs:\n" + impact_adapter(job) + f"  {job}:\n" + GATE
     if source.count(original) == 1:
-        return source.replace(original, f"jobs:\n  {job}:\n", 1)
+        # Keep the new reuse gate in the projection: it is execution logic,
+        # not a governance-only exemption. Workflow changes still require tests.
+        return source.replace(original, f"jobs:\n  {job}:\n" + GATE, 1)
+    legacy = "jobs:\n" + impact_adapter(job) + f"  {job}:\n" + LEGACY_GATE
+    if source.count(legacy) == 1:
+        return source.replace(legacy, f"jobs:\n  {job}:\n", 1)
     if "  impact:\n" in source or "needs: impact" in source:
         return None
     return source
@@ -162,8 +170,10 @@ def self_test():
             assert source.count(ANDROID_STALE_GUARD) == 2
         old = execution_projection(source, job)
         assert old is not None and old != source
-        reader = lambda ref, _: old if ref == "base" else source
+        reader = lambda ref, _: source
         assert governance_only([path, "scripts/ci/draft_workflow_router.py"], "base", "head", reader)
+        assert not governance_only([path], "base", "head",
+                                   lambda ref, _: old if ref == "base" else source)
         assert not governance_only([path], "base", "head", lambda ref, _: old if ref == "base" else source+"\n# unreviewed execution change\n")
         assert not governance_only([path], "base", "head", lambda ref, _: old if ref == "base" else source.replace(GATE, "    if: false\n", 1))
     assert governance_only(["quality/ci/draft_ci_workflow_inventory.json"], "base", "head")

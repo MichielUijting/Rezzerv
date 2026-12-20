@@ -25,7 +25,7 @@
     {
       "file": "android-inhuis-testapp.yml",
       "category": "already_routed",
-      "reason": "PR #736: centrale schedule-first Draft-router; relevante platformpaden, eerdere rode authority, directe Ready en handmatige volledige kandidaatcontrole. PR746: exact volledige kandidaatdelta bepaalt native toepasselijkheid vóór de zware jobs; bekende governance-only delta krijgt uitsluitend goedkope contractcontrole.",
+      "reason": "PR #736: centrale schedule-first Draft-router; relevante platformpaden, eerdere rode authority, directe Ready en handmatige volledige kandidaatcontrole. PR746: exact volledige kandidaatdelta bepaalt native toepasselijkheid vóór de zware jobs; bekende governance-only delta krijgt uitsluitend goedkope contractcontrole. PR748: zware native jobs vereisen execute-besluit; volledig geauthenticeerd exact PR/base/head-bewijs verplicht hergebruiken; onafhankelijke finale bewijscontrole, geen versoepeling van dekking.",
       "execution_profile": "native_atomic",
       "coverage_review": "PO-opdracht correctie Ready-impact; behoud alle oorspronkelijke native jobs en handmatige uitvoering, uitsluitend aantoonbare governance-only delta niet van toepassing. https://github.com/MichielUijting/Rezzerv/pull/746#issuecomment-7563563709"
     },
@@ -485,7 +485,7 @@
     {
       "file": "ios-inhuis-feasibility.yml",
       "category": "already_routed",
-      "reason": "PR #736: centrale schedule-first Draft-router; relevante platformpaden, eerdere rode authority, directe Ready en handmatige volledige kandidaatcontrole. PR746: exact volledige kandidaatdelta bepaalt native toepasselijkheid vóór de zware jobs; bekende governance-only delta krijgt uitsluitend goedkope contractcontrole.",
+      "reason": "PR #736: centrale schedule-first Draft-router; relevante platformpaden, eerdere rode authority, directe Ready en handmatige volledige kandidaatcontrole. PR746: exact volledige kandidaatdelta bepaalt native toepasselijkheid vóór de zware jobs; bekende governance-only delta krijgt uitsluitend goedkope contractcontrole. PR748: zware native jobs vereisen execute-besluit; volledig geauthenticeerd exact PR/base/head-bewijs verplicht hergebruiken; onafhankelijke finale bewijscontrole, geen versoepeling van dekking.",
       "execution_profile": "native_groups",
       "coverage_review": "PO-opdracht correctie Ready-impact; behoud alle oorspronkelijke native jobs en handmatige uitvoering, uitsluitend aantoonbare governance-only delta niet van toepassing. https://github.com/MichielUijting/Rezzerv/pull/746#issuecomment-7563563709"
     },
@@ -1216,8 +1216,8 @@
   "execution_profiles": {
     "shared_groups": "Geverifieerde group-evidence en gerichte heruitvoering via de bestaande shared planner; Ready volledig.",
     "frontend_specs": "Geverifieerde PR253-contract/spec-heruitvoering; geen selectieve runtimewijziging; Ready volledig.",
-    "native_groups": "Fasegebonden native vrijgave en bestaande onafhankelijke groepsbewijzen; Ready volledig.",
-    "native_atomic": "Fasegebonden Android; bestaande ondeelbare APK-/securityketen volledig uitvoeren.",
+    "native_groups": "Fasegebonden native vrijgave en bestaande onafhankelijke groepsbewijzen; Ready volledige dekking via origineel exact bewijs of uitvoering.",
+    "native_atomic": "Fasegebonden Android; ondeelbare APK-/securityketen volledig bewijzen; bestaande volledige exacte proof verplicht hergebruiken.",
     "routed_workflow": "Schedule-first en fail-first op workflowniveau; geen universeel bewezen interne carry-forward. Volledige workflow bij selectie; nieuwe of gewijzigde YAML vereist optimalisatiereview.",
     "mandatory_gate": "Directe verplichte kandidaat-/releasecontrole; geen generieke Draft-carry of afschaling.",
     "registered_exception": "Uitsluitend de geregistreerde trigger-/compatibiliteitsreden; geen impliciete nieuwe Draft-bypass."

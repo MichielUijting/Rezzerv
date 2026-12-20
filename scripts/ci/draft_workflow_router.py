@@ -437,6 +437,8 @@ def build_plan(
     before_sha: str,
     head_sha: str,
     accepted_platform: bool = False,
+    pr_number: int = 0,
+    head_ref: str = "",
 ) -> dict:
     workflows = routed_workflows()
     by_name = {str(item["name"]): item for item in workflows}
@@ -524,10 +526,15 @@ def build_plan(
     for name in sorted(selected):
         workflow = selected[name]
         existing = current_runs.get(name)
-        if existing and (
+        existing_usable = bool(existing and (
             existing.get("status") in ACTIVE_STATUSES
             or (existing.get("status") == "completed" and existing.get("conclusion") == "success")
-        ):
+        ))
+        if existing_usable and workflow["file"] in NATIVE_WORKFLOWS and pr_number:
+            from native_exact_gate import router_existing
+            existing_usable = router_existing(repo, token, workflow["path"], pr_number,
+                                              base_sha, head_sha, head_ref, existing)
+        if existing_usable:
             skipped_existing.append(
                 {
                     "name": name,
@@ -998,6 +1005,8 @@ def main() -> int:
         before_sha=args.before_sha,
         head_sha=args.head_sha,
         accepted_platform=accepted,
+        pr_number=args.pr_number,
+        head_ref=args.head_ref,
     )
     Path(args.evidence).write_text(json.dumps(plan, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
@@ -1036,7 +1045,12 @@ def main() -> int:
         if draft and args.pr_number and not current_draft(args.repo, token, args.pr_number, args.head_ref, args.head_sha):
             raise RuntimeError("Draft candidate changed before dispatch")
         existing = latest_runs_by_name(args.repo, args.head_sha, token).get(str(item["name"]), {})
-        if existing.get("status") in ACTIVE_STATUSES or existing.get("conclusion") == "success":
+        existing_usable = (existing.get("status") in ACTIVE_STATUSES or existing.get("conclusion") == "success")
+        if existing_usable and item["file"] in NATIVE_WORKFLOWS and args.pr_number:
+            from native_exact_gate import router_existing
+            existing_usable = router_existing(args.repo, token, item["path"], args.pr_number,
+                                              args.base_sha, args.head_sha, args.head_ref, existing)
+        if existing_usable:
             plan["live_reuse_confirmed"].append({"file": item["file"], "run_id": existing.get("id"),
                                                  "status": existing.get("status"), "conclusion": existing.get("conclusion")})
             Path(args.evidence).write_text(json.dumps(plan, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -1044,8 +1058,12 @@ def main() -> int:
             continue
         file_name = str(item["file"])
         inputs = incremental_dispatch_inputs(file_name, args, draft)
-        if file_name == "ios-inhuis-feasibility.yml" and draft and args.pr_number:
-            inputs = {"router_draft": "true", "router_pr": str(args.pr_number)}
+        if file_name in NATIVE_WORKFLOWS and draft and args.pr_number:
+            inputs = {"router_pr": str(args.pr_number), "router_base": args.base_sha}
+            if file_name == "ios-inhuis-feasibility.yml":
+                inputs["router_draft"] = "true"
+            elif file_name == "android-inhuis-testapp.yml":
+                inputs["candidate_sha"] = args.head_sha
         api_post(
             args.repo,
             f"actions/workflows/{urllib.parse.quote(file_name)}/dispatches",

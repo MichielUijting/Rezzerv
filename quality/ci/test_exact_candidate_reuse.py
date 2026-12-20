@@ -86,6 +86,12 @@ class ExactCandidateReuseTest(unittest.TestCase):
                 self.assertFalse(permits_expensive_execution(d))
                 self.assertEqual(self.choose(self.green, red, explicit_retry=True).action, Action.EXECUTE)
 
+    def test_incomplete_green_receipt_does_not_duplicate_still_valid_origin(self):
+        partial = replace(self.green, run_id=12, artifact_verified=False)
+        self.assertEqual(self.choose(self.green,partial).source,(10,1))
+        red = replace(self.green, run_id=11, conclusion="failure")
+        self.assertEqual(self.choose(self.green,red,partial).action,Action.EXECUTE)
+
     def test_latest_attempt_controls_evidence(self):
         red = replace(self.green, attempt=2, conclusion="failure")
         self.assertEqual(self.choose(red, self.green).action, Action.BLOCK)

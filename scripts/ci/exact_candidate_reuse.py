@@ -107,9 +107,12 @@ def decide(candidate, required, runs, *, current_run_id=None,
         if explicit_retry:
             return Decision(Action.EXECUTE, "explicit retry after non-green run", key)
         return Decision(Action.BLOCK, "latest exact run is not green", key)
-    if latest.complete(required):
-        # Even an explicit retry cannot duplicate already complete proof.
-        return Decision(Action.REUSE, "complete exact proof", key)
+    for run in reversed(list(latest_by_run.values())):
+        if run.status != "completed" or run.conclusion != "success":
+            break
+        if run.complete(required):
+            # Even an explicit retry cannot duplicate already complete proof.
+            return Decision(Action.REUSE, "complete exact proof", (run.run_id, run.attempt))
     return Decision(Action.EXECUTE, "latest success lacks complete verified proof", key)
 
 
