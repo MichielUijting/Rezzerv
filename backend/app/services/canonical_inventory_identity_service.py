@@ -175,6 +175,28 @@ def _temporal_ledger_available_for_article(conn, household_id: str, household_ar
     return bool(event_exists)
 
 
+def require_processed_purchase_import_event(conn, *, household_id: str, batch_id: str, line_id: str) -> None:
+    """Fail closed on invalid historical replay markers; never rebook by name."""
+    proven = conn.execute(text("""
+        SELECT ie.id
+        FROM purchase_import_lines pil
+        JOIN purchase_import_batches b ON b.id = pil.batch_id
+        JOIN inventory_events ie ON ie.id = pil.processed_event_id
+                                AND ie.household_id = b.household_id
+                                AND ie.event_type = 'purchase'
+        JOIN household_articles ha ON ha.id = pil.matched_household_article_id
+                                   AND ha.household_id = b.household_id
+                                   AND ha.id = COALESCE(NULLIF(ie.household_article_id, ''), ie.article_id)
+        WHERE b.id = :batch_id AND b.household_id = :household_id
+          AND pil.id = :line_id AND pil.processing_status = 'processed'
+          AND NOT EXISTS (SELECT 1 FROM purchase_import_lines other
+                          WHERE other.processed_event_id = ie.id AND other.id <> pil.id)
+    """), {'household_id': str(household_id), 'batch_id': str(batch_id),
+           'line_id': str(line_id)}).scalar()
+    if not proven:
+        raise HTTPException(status_code=409, detail="Eerdere aankoopboeking heeft geen geldige artikel- of bronkoppeling; deze poging boekt niets dubbel")
+
+
 def bind_receipt_purchase_event(
     conn, *, household_id: str, batch_id: str, line_id: str, event_id: str,
     repair_existing: bool = False,
@@ -202,6 +224,7 @@ def bind_receipt_purchase_event(
                rt.store_name, pil.external_article_code,
                pil.quantity_raw, pil.unit_raw, ie.quantity AS event_quantity,
                rtl.id AS receipt_line_id, rt.id AS receipt_id,
+               ie.household_article_id AS household_article_id,
                COALESCE(rtl.corrected_quantity, rtl.quantity) AS receipt_quantity,
                COALESCE(rtl.corrected_unit, rtl.unit) AS receipt_unit,
                ie.price AS event_price, pil.line_price_raw AS import_price,
@@ -219,6 +242,8 @@ def bind_receipt_purchase_event(
                                 AND ie.household_article_id = pil.matched_household_article_id
                                 AND ie.event_type = 'purchase'
                                 AND ie.source = 'store_import'
+        JOIN household_articles ha ON ha.id = ie.household_article_id
+                                   AND ha.household_id = b.household_id
         WHERE b.id = :batch_id AND b.household_id = :household_id
           AND pil.id = :line_id AND rt.deleted_at IS NULL
           AND rr.deleted_at IS NULL AND rr.duplicate_of_raw_receipt_id IS NULL
@@ -226,6 +251,7 @@ def bind_receipt_purchase_event(
           AND rtl.line_role = 'product' AND CAST(rtl.inventory_eligible AS INTEGER) = 1
           AND COALESCE(rtl.external_article_code, '') = COALESCE(pil.external_article_code, '')
           AND COALESCE(ie.article_number, '') = COALESCE(pil.external_article_code, '')
+          AND (rtl.matched_article_id IS NULL OR rtl.matched_article_id = '' OR rtl.matched_article_id = ha.id)
           AND (:repair_existing OR ie.source_reference IS NULL OR ie.source_reference = '' OR ie.source_reference = b.source_reference)
           AND (
                (NOT :repair_existing AND (ie.source_line_id IS NULL OR ie.source_line_id = '' OR ie.source_line_id = pil.id))
@@ -261,6 +287,23 @@ def bind_receipt_purchase_event(
         if updated.rowcount != 1 or imported.rowcount != 1:
             raise HTTPException(status_code=409, detail="Aankoopboeking is intussen gewijzigd")
         return True
+    event_price = source.get("event_price")
+    import_price = source.get("import_price")
+    if ((event_price is None) != (import_price is None) or
+            (event_price is not None and Decimal(str(event_price)) != Decimal(str(import_price)))):
+        raise HTTPException(status_code=409, detail="Aankoopbedrag wijkt af van de geboekte bonregel")
+    receipt_link = conn.execute(text("""
+        UPDATE receipt_table_lines
+        SET matched_article_id = :article_id, article_match_status = 'matched',
+            updated_at = CURRENT_TIMESTAMP
+        WHERE id = :receipt_line_id AND receipt_table_id = :receipt_id
+          AND (matched_article_id IS NULL OR matched_article_id = '' OR matched_article_id = :article_id)
+          AND EXISTS (SELECT 1 FROM receipt_tables rt
+                      WHERE rt.id = :receipt_id AND rt.household_id = :household_id)
+    """), {**params, "article_id": source["household_article_id"],
+           "receipt_line_id": source["receipt_line_id"], "receipt_id": source["receipt_id"]})
+    if receipt_link.rowcount != 1:
+        raise HTTPException(status_code=409, detail="Bonartikelkoppeling is intussen gewijzigd")
     purchase_at = str(source["purchase_at"]).strip()
     precision = "date" if source.get("purchase_at_source") == "import_default" else "datetime"
     if len(purchase_at) == 10:

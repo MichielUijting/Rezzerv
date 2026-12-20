@@ -573,7 +573,7 @@ def _inventory_alias_projection(main_module: ModuleType, payload: Any, *, househ
                     ha.household_id,
                     ha.naam,
                     ha.custom_name,
-                    ha.global_product_id,
+                    gp.id AS global_product_id,
                     ha.barcode,
                     ha.representative_image_url,
                     ha.representative_image_global_product_id,
@@ -582,6 +582,7 @@ def _inventory_alias_projection(main_module: ModuleType, payload: Any, *, househ
                     COALESCE(gp.image_url, '') AS image_url
                 FROM household_articles ha
                 LEFT JOIN global_products gp ON gp.id = ha.global_product_id
+                    AND lower(COALESCE(gp.status, 'active')) = 'active'
                 WHERE ha.id IN ({placeholders}){household_filter}
                 '''
             ),
@@ -677,9 +678,12 @@ def _install_inventory_alias_update(main_module: ModuleType) -> None:
                 inventory_row = conn.execute(
                     text(
                         '''
-                        SELECT id, naam, household_article_id
-                        FROM inventory
-                        WHERE id = :inventory_id
+                        SELECT i.id, i.naam, ha.id AS household_article_id, i.household_id
+                        FROM inventory i
+                        JOIN household_articles ha
+                          ON ha.id = i.household_article_id AND ha.household_id = i.household_id
+                         AND COALESCE(ha.status, 'active') = 'active'
+                        WHERE i.id = :inventory_id
                         LIMIT 1
                         '''
                     ),
@@ -703,12 +707,13 @@ def _install_inventory_alias_update(main_module: ModuleType) -> None:
                         UPDATE household_articles
                         SET custom_name = :custom_name,
                             updated_at = CURRENT_TIMESTAMP
-                        WHERE id = :household_article_id
+                        WHERE id = :household_article_id AND household_id = :household_id
                         '''
                     ),
                     {
                         'custom_name': custom_name,
                         'household_article_id': household_article_id,
+                        'household_id': inventory_row['household_id'],
                     },
                 )
             if isinstance(result, dict) and isinstance(result.get('row'), dict):

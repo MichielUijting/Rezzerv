@@ -5,6 +5,7 @@ from contextvars import ContextVar
 from fastapi import HTTPException
 from sqlalchemy import text
 
+from app.services.canonical_inventory_identity_service import require_processed_purchase_import_event
 from app.services.household_product_configuration_service import (
     resolve_household_product_configuration,
 )
@@ -193,12 +194,10 @@ def _prepare_receipt_batch_for_direct_inventory(
 
         # A retry must never replace a previously booked identity or event.
         if line.get("processing_status") == "processed" or line.get("processed_event_id"):
-            if not (line.get("processing_status") == "processed"
-                    and line.get("processed_event_id") and line.get("booked_event_id")):
-                raise HTTPException(
-                    status_code=409,
-                    detail=f"Eerdere aankoopboeking voor '{line.get('article_name_raw') or ''}' is niet eenduidig. Deze poging boekt niets dubbel.",
-                )
+            require_processed_purchase_import_event(
+                conn, household_id=normalized_household_id,
+                batch_id=normalized_batch_id, line_id=line_id,
+            )
             prepared_count += 1
             continue
 

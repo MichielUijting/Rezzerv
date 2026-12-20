@@ -66,6 +66,7 @@ from app.services.day_article_batch_processing_service import (
 )
 from app.services.canonical_inventory_identity_service import (
     bind_receipt_purchase_event,
+    require_processed_purchase_import_event,
     apply_inventory_purchase_by_identity,
     get_inventory_total_by_household_article,
 )
@@ -291,7 +292,7 @@ def dev_inventory_preview(
     if not include_gpc and not scoped_article_id:
         raise HTTPException(status_code=400, detail='Beperkte voorraadprojectie vereist een huishoudartikel-id')
     article_filter = (
-        ' AND i.household_article_id = :household_article_id'
+        ' AND i.household_article_id = :household_article_id AND ha.id IS NOT NULL'
         if scoped_article_id else ''
     )
     runtime_context = require_household_context(authorization)
@@ -305,12 +306,15 @@ def dev_inventory_preview(
                 i.naam AS artikel,
                 i.aantal,
                 i.household_id,
-                i.household_article_id AS household_article_id,
+                ha.id AS household_article_id,
                 i.space_id,
                 i.sublocation_id,
                 s.naam AS locatie,
                 sl.naam AS sublocatie
             FROM inventory i
+            LEFT JOIN household_articles ha
+              ON ha.id = i.household_article_id AND ha.household_id = i.household_id
+             AND COALESCE(ha.status, 'active') = 'active'
             LEFT JOIN spaces s ON s.id = i.space_id
             LEFT JOIN sublocations sl ON sl.id = i.sublocation_id
             WHERE i.household_id = :household_id
@@ -474,7 +478,7 @@ def dev_update_inventory(
         existing = conn.execute(
             text(
                 """
-                SELECT id, household_id
+                SELECT id, household_id, household_article_id, naam, aantal, space_id, sublocation_id
                 FROM inventory
                 WHERE id = :id
                   AND household_id = :household_id
@@ -491,6 +495,10 @@ def dev_update_inventory(
             raise HTTPException(status_code=404, detail="Voorraadregel niet gevonden")
 
         household_id = effective_household_id
+        if not existing.get('household_article_id') or not get_household_article_row_by_id(
+            conn, household_id, existing['household_article_id'],
+        ):
+            raise HTTPException(status_code=409, detail="Artikelkoppeling ontbreekt; voorraadregel is geblokkeerd")
         space_id = _dev_resolve_space_id(
             conn, household_id, payload.space_id, payload.space_name
         )
@@ -514,7 +522,7 @@ def dev_update_inventory(
             {
                 "id": normalized_inventory_id,
                 "household_id": effective_household_id,
-                "naam": str(payload.naam or "").strip(),
+                "naam": str(existing.get("naam") or "").strip(),
                 "aantal": int(payload.aantal or 0),
                 "space_id": space_id,
                 "sublocation_id": sublocation_id,
@@ -529,6 +537,7 @@ def dev_update_inventory(
                     i.naam AS artikel,
                     i.aantal,
                     i.household_id,
+                    i.household_article_id,
                     i.space_id,
                     i.sublocation_id,
                     s.naam AS locatie,
@@ -2245,30 +2254,30 @@ def normalize_optional_numeric_field(value: Any) -> float | None:
         raise HTTPException(status_code=400, detail='Ongeldige numerieke waarde ontvangen')
 
 
-def get_latest_external_article_link(conn, household_id: str, article_name: str) -> dict:
-    normalized_name = normalize_household_article_name(article_name)
-    if not normalized_name:
+def get_latest_external_article_link(conn, household_id: str, article_name: str, *, article_id: str | None = None) -> dict:
+    article_row = (
+        get_household_article_row_by_id(conn, household_id, article_id)
+        if article_id else get_household_article_row_by_name(conn, household_id, article_name)
+    )
+    if not article_row:
         return {'barcode': None, 'article_number': None, 'source': None}
-    article_row = get_household_article_row_by_name(conn, household_id, normalized_name)
-    if article_row and (article_row.get('barcode') or article_row.get('article_number')):
+    if article_row.get('barcode') or article_row.get('article_number'):
         return {
             'barcode': article_row.get('barcode') or None,
             'article_number': article_row.get('article_number') or None,
             'source': article_row.get('external_source') or ('household' if article_row.get('barcode') else None),
         }
     row = conn.execute(
-        text(
-            """
+        text("""
             SELECT barcode, article_number, source
             FROM inventory_events
             WHERE household_id = :household_id
-              AND lower(trim(article_name)) = lower(trim(:article_name))
+              AND COALESCE(NULLIF(household_article_id, ''), article_id) = :article_id
               AND (COALESCE(barcode, '') <> '' OR COALESCE(article_number, '') <> '')
             ORDER BY created_at DESC NULLS LAST, id DESC
             LIMIT 1
-            """
-        ),
-        {'household_id': str(household_id), 'article_name': normalized_name},
+        """),
+        {'household_id': str(household_id), 'article_id': str(article_row['id'])},
     ).mappings().first()
     return {
         'barcode': row.get('barcode') if row else None,
@@ -2319,24 +2328,21 @@ def get_household_article_row_by_id(conn, household_id: str, article_id: str | N
     ).mappings().first()
 
 
-def get_inventory_article_name_by_id(conn, household_id: str, inventory_id: str | None) -> str | None:
+def get_inventory_household_article_id_by_id(conn, household_id: str, inventory_id: str | None) -> str | None:
     normalized_inventory_id = str(inventory_id or '').strip()
     if not normalized_inventory_id:
         return None
-    row = conn.execute(
-        text(
-            """
-            SELECT naam
-            FROM inventory
-            WHERE household_id = :household_id AND id = :inventory_id
+    return conn.execute(
+        text("""
+            SELECT ha.id
+            FROM inventory i
+            JOIN household_articles ha
+              ON ha.id = i.household_article_id AND ha.household_id = i.household_id
+            WHERE i.household_id = :household_id AND i.id = :inventory_id
             LIMIT 1
-            """
-        ),
+        """),
         {'household_id': str(household_id), 'inventory_id': normalized_inventory_id},
-    ).mappings().first()
-    if row and row.get('naam'):
-        return str(row['naam']).strip()
-    return None
+    ).scalar()
 
 
 def resolve_household_article_reference(conn, household_id: str, article_id: str | None = None, article_name: str | None = None, create_if_missing: bool = False):
@@ -2347,18 +2353,13 @@ def resolve_household_article_reference(conn, household_id: str, article_id: str
         normalized_name = normalize_household_article_name(normalized_article_id.split('::', 1)[1])
 
     row = None
-    inventory_article_name = None
     if normalized_article_id and not normalized_article_id.startswith('live::'):
         row = get_household_article_row_by_id(conn, household_id, normalized_article_id)
         if row:
             return row
-        inventory_article_name = get_inventory_article_name_by_id(conn, household_id, normalized_article_id)
-        if inventory_article_name:
-            inventory_name = normalize_household_article_name(inventory_article_name)
-            if inventory_name:
-                inventory_row = get_household_article_row_by_name(conn, household_id, inventory_name)
-                if inventory_row:
-                    return inventory_row
+        linked_id = get_inventory_household_article_id_by_id(conn, household_id, normalized_article_id)
+        if linked_id:
+            return get_household_article_row_by_id(conn, household_id, linked_id)
         if create_if_missing:
             # An explicitly supplied canonical or legacy inventory ID must
             # never silently turn into a newly created name-based article.
@@ -3026,7 +3027,7 @@ def write_product_enrichment_audit(conn, household_article_id: str | None, sourc
     )
 
 
-def get_primary_product_identity(conn, household_article_id: str):
+def get_primary_product_identity(conn, household_article_id: str, *, resolve_catalog: bool = True):
     row = conn.execute(
         text(
             """
@@ -3041,6 +3042,8 @@ def get_primary_product_identity(conn, household_article_id: str):
     ).mappings().first()
     if row:
         return row
+    if not resolve_catalog:
+        return None
     article_row = conn.execute(text("SELECT barcode FROM household_articles WHERE id = :household_article_id LIMIT 1"), {'household_article_id': str(household_article_id)}).mappings().first()
     normalized_barcode = normalize_barcode_value((article_row or {}).get('barcode')) if article_row and article_row.get('barcode') else None
     if not normalized_barcode:
@@ -3270,12 +3273,22 @@ def get_current_article_barcode(conn, household_article_id: str | None) -> str |
         return None
 
 
+def read_active_household_catalog_link(conn, household_article_id: str) -> str | None:
+    """Only an already persisted, active Catalogus identity is read evidence."""
+    return conn.execute(text("""
+        SELECT gp.id FROM household_articles ha
+        JOIN global_products gp ON gp.id = ha.global_product_id
+          AND COALESCE(gp.status, 'active') = 'active'
+        WHERE ha.id = :household_article_id
+    """), {'household_article_id': str(household_article_id)}).scalar()
+
+
 def resolve_active_enrichment_row(conn, household_article_id: str):
     normalized_article_id = str(household_article_id or '').strip()
     if not normalized_article_id:
         return None
     current_barcode = get_current_article_barcode(conn, normalized_article_id)
-    global_product_id = resolve_global_product_id_for_article(conn, normalized_article_id, current_barcode)
+    global_product_id = read_active_household_catalog_link(conn, normalized_article_id)
     candidates = []
     if global_product_id and current_barcode:
         candidates.append(conn.execute(
@@ -3315,6 +3328,7 @@ def resolve_active_enrichment_row(conn, household_article_id: str):
                 SELECT *
                 FROM product_enrichments
                 WHERE household_article_id = :household_article_id
+                  AND (global_product_id IS NULL OR global_product_id = :global_product_id)
                   AND COALESCE(normalized_barcode, '') = :normalized_barcode
                 ORDER BY CASE WHEN lookup_status = 'found' THEN 0 ELSE 1 END,
                          COALESCE(last_lookup_at, fetched_at) DESC,
@@ -3322,7 +3336,7 @@ def resolve_active_enrichment_row(conn, household_article_id: str):
                 LIMIT 1
                 """
             ),
-            {'household_article_id': normalized_article_id, 'normalized_barcode': current_barcode},
+            {'household_article_id': normalized_article_id, 'normalized_barcode': current_barcode, 'global_product_id': global_product_id},
         ).mappings().first())
     candidates.append(conn.execute(
         text(
@@ -3330,13 +3344,14 @@ def resolve_active_enrichment_row(conn, household_article_id: str):
             SELECT *
             FROM product_enrichments
             WHERE household_article_id = :household_article_id
+                  AND (global_product_id IS NULL OR global_product_id = :global_product_id)
             ORDER BY CASE WHEN lookup_status = 'found' THEN 0 ELSE 1 END,
                      COALESCE(last_lookup_at, fetched_at) DESC,
                      id DESC
             LIMIT 1
             """
         ),
-        {'household_article_id': normalized_article_id},
+        {'household_article_id': normalized_article_id, 'global_product_id': global_product_id},
     ).mappings().first())
     for row in candidates:
         if row:
@@ -3355,7 +3370,7 @@ def get_article_enrichment_status(conn, household_article_id: str) -> dict:
             'lookup_attempted_at': row.get('last_lookup_at') or None,
             'normalized_barcode': row.get('normalized_barcode') or None,
         }
-    global_product_id = resolve_global_product_id_for_article(conn, household_article_id)
+    global_product_id = read_active_household_catalog_link(conn, household_article_id)
     audit = None
     if global_product_id:
         audit = conn.execute(
@@ -3511,7 +3526,7 @@ def get_latest_product_enrichment(conn, household_article_id: str):
     }
 
 def get_recent_product_enrichment_attempts(conn, household_article_id: str, limit: int = 10) -> list[dict]:
-    global_product_id = resolve_global_product_id_for_article(conn, household_article_id)
+    global_product_id = read_active_household_catalog_link(conn, household_article_id)
     rows = []
     if global_product_id:
         rows = conn.execute(
@@ -3597,20 +3612,21 @@ def get_article_product_details(conn, household_id: str, article_name: str | Non
     if not article_row:
         raise HTTPException(status_code=404, detail='Artikel niet gevonden')
     resolved_article_name = article_row.get('naam') or article_name or ''
-    external_link = get_latest_external_article_link(conn, household_id, resolved_article_name)
-    barcode_value, external_link, _catalog_entry = resolve_article_barcode_with_backfill(conn, household_id, article_row, resolved_article_name, external_link)
-    if barcode_value:
+    external_link = get_latest_external_article_link(conn, household_id, resolved_article_name, article_id=article_row['id'])
+    barcode_value = article_row.get('barcode') or external_link.get('barcode')
+    if auto_enrich and barcode_value:
         try:
             upsert_product_identity(conn, article_row.get('id'), 'gtin', barcode_value, external_link.get('source') or 'receipt', confidence_score=1.0, is_primary=True)
         except HTTPException:
             pass
-    identity = get_primary_product_identity(conn, article_row.get('id'))
+    identity = get_primary_product_identity(conn, article_row.get('id'), resolve_catalog=auto_enrich)
     enrichment = get_latest_product_enrichment(conn, article_row.get('id'))
-    if auto_enrich and barcode_value and (not enrichment or enrichment.get('lookup_status') != 'found'):
+    inactive_catalog_link = bool(article_row.get('global_product_id')) and not read_active_household_catalog_link(conn, article_row['id']) if auto_enrich else False
+    if auto_enrich and barcode_value and not inactive_catalog_link and (not enrichment or enrichment.get('lookup_status') != 'found'):
         enrichment = ensure_article_product_enrichment(conn, article_row.get('id'), barcode_value)
     enrichment_status = get_article_enrichment_status(conn, article_row.get('id'))
 
-    global_product_id = resolve_global_product_id_for_article(conn, article_row.get('id'), barcode_value)
+    global_product_id = read_active_household_catalog_link(conn, article_row['id'])
     internal_catalog = {
         'status': 'niet gevonden',
         'match_found': False,
@@ -3735,12 +3751,11 @@ def get_household_article_details(conn, household_id: str, article_name: str | N
     if not row:
         raise HTTPException(status_code=404, detail='Artikel niet gevonden')
     final_name = row.get('naam') or normalize_household_article_name(article_name) or ''
-    external_link = get_latest_external_article_link(conn, household_id, final_name)
-    barcode_value, external_link, _catalog_entry = resolve_article_barcode_with_backfill(conn, household_id, row, final_name, external_link)
-    barcode_value = row.get('barcode') or barcode_value
+    external_link = get_latest_external_article_link(conn, household_id, final_name, article_id=row['id'])
+    barcode_value = row.get('barcode') or external_link.get('barcode')
     article_number_value = row.get('article_number') or external_link.get('article_number') or None
     source_value = row.get('source') or external_link.get('source') or ('barcode_link' if barcode_value else None)
-    product_details = get_article_product_details(conn, household_id, final_name, auto_enrich=True, article_id=row.get('id'))
+    product_details = get_article_product_details(conn, household_id, final_name, auto_enrich=False, article_id=row.get('id'))
     merged_row = merge_household_article_details_with_product_defaults(dict(row or {}), product_details)
     return {
         'id': row.get('id'),
@@ -3759,7 +3774,7 @@ def get_household_article_details(conn, household_id: str, article_name: str | N
         'barcode': barcode_value or None,
         'article_number': article_number_value,
         'source': source_value,
-        'global_product_id': ensure_household_article_global_product_link(conn, row.get('id'), barcode_value),
+        'global_product_id': (product_details.get('internal_catalog') or {}).get('global_product_id'),
         'updated_at': row.get('updated_at'),
         'created_at': row.get('created_at'),
         'product_details': product_details,
@@ -3773,7 +3788,6 @@ def get_household_article_inventory_rows(conn, household_id: str, household_arti
     article_row = get_household_article_row_by_id(conn, household_id, household_article_id)
     if not article_row:
         raise HTTPException(status_code=404, detail='Artikel niet gevonden')
-    article_name = str(article_row.get('naam') or '').strip()
     rows = conn.execute(
         text(
             """
@@ -3791,13 +3805,13 @@ def get_household_article_inventory_rows(conn, household_id: str, household_arti
             LEFT JOIN spaces s ON s.id = i.space_id
             LEFT JOIN sublocations sl ON sl.id = i.sublocation_id
             WHERE i.household_id = :household_id
-              AND lower(trim(i.naam)) = lower(trim(:article_name))
+              AND i.household_article_id = :household_article_id
               AND COALESCE(i.status, 'active') = 'active'
               AND COALESCE(i.aantal, 0) > 0
             ORDER BY COALESCE(i.updated_at, i.created_at) DESC, i.id ASC
             """
         ),
-        {"household_id": str(household_id), "article_name": article_name},
+        {"household_id": str(household_id), "household_article_id": str(household_article_id)},
     ).mappings().all()
     return [
         {
@@ -3824,7 +3838,6 @@ def get_household_article_event_rows(conn, household_id: str, household_article_
     article_row = get_household_article_row_by_id(conn, household_id, household_article_id)
     if not article_row:
         raise HTTPException(status_code=404, detail='Artikel niet gevonden')
-    article_name = str(article_row.get('naam') or '').strip()
     rows = conn.execute(
         text(
             """
@@ -3843,17 +3856,13 @@ def get_household_article_event_rows(conn, household_id: str, household_article_
               created_at
             FROM inventory_events
             WHERE household_id = :household_id
-              AND (
-                article_id = :household_article_id
-                OR lower(trim(article_name)) = lower(trim(:article_name))
-              )
+              AND COALESCE(NULLIF(household_article_id, ''), article_id) = :household_article_id
             ORDER BY created_at DESC NULLS LAST, id DESC
             """
         ),
         {
             "household_id": str(household_id),
             "household_article_id": str(household_article_id),
-            "article_name": article_name,
         },
     ).mappings().all()
     return [
@@ -5109,7 +5118,7 @@ def archive_household_article_by_id(conn, household_id: str, household_article_i
         create_inventory_event(
             conn,
             household_id=household_id,
-            article_id=str(row.get('id') or ''),
+            article_id=resolved_article_id,
             article_name=str(row.get('naam') or article_row.get('naam') or ''),
             resolved_location={
                 'location_id': row.get('sublocation_id') or row.get('space_id'),
@@ -5142,14 +5151,26 @@ def delete_household_article_by_id(conn, household_id: str, household_article_id
     article_row = get_household_article_row_by_id(conn, household_id, resolved_article_id)
     if not article_row:
         raise HTTPException(status_code=404, detail='Artikel niet gevonden')
-    active_inventory = conn.execute(text("SELECT COUNT(*) FROM inventory WHERE household_id = :household_id AND household_article_id = :household_article_id AND COALESCE(status, 'active') = 'active' AND COALESCE(aantal, 0) > 0"), {'household_id': household_id, 'household_article_id': resolved_article_id}).scalar() or 0
-    if active_inventory and not force:
-        raise HTTPException(status_code=409, detail='Artikel heeft nog actieve voorraad; archiveer eerst of gebruik force')
-    history_count = conn.execute(text("SELECT COUNT(*) FROM inventory_history WHERE household_id = :household_id AND household_article_id = :household_article_id"), {'household_id': household_id, 'household_article_id': resolved_article_id}).scalar() or 0
-    if history_count and not force:
-        raise HTTPException(status_code=409, detail='Artikel heeft nog voorraadhistorie; verwijderen zonder force is niet toegestaan')
-    if active_inventory:
-        archive_household_article_by_id(conn, household_id, resolved_article_id, reason or 'Force delete voorbereiding: archiveren')
+    linked_data = conn.execute(text("""
+        SELECT 1
+        WHERE EXISTS (SELECT 1 FROM inventory
+                      WHERE household_id = :household_id AND household_article_id = :article_id)
+           OR EXISTS (SELECT 1 FROM inventory_events
+                      WHERE household_id = :household_id
+                        AND COALESCE(NULLIF(household_article_id, ''), article_id) = :article_id)
+           OR EXISTS (SELECT 1 FROM inventory_history
+                      WHERE household_id = :household_id AND household_article_id = :article_id)
+           OR EXISTS (SELECT 1 FROM purchase_import_lines pil
+                      JOIN purchase_import_batches b ON b.id = pil.batch_id
+                      WHERE b.household_id = :household_id
+                        AND (pil.matched_household_article_id = :article_id
+                             OR pil.suggested_household_article_id = :article_id))
+           OR EXISTS (SELECT 1 FROM receipt_table_lines rtl
+                      JOIN receipt_tables rt ON rt.id = rtl.receipt_table_id
+                      WHERE rt.household_id = :household_id AND rtl.matched_article_id = :article_id)
+    """), {'household_id': household_id, 'article_id': resolved_article_id}).scalar()
+    if linked_data:
+        raise HTTPException(status_code=409, detail="Artikel heeft gekoppelde voorraad, bonnen of historie; archiveer het artikel om deze gegevens te behouden")
     conn.execute(text("DELETE FROM household_article_settings WHERE household_article_id = :household_article_id"), {'household_article_id': resolved_article_id})
     conn.execute(text("DELETE FROM household_articles WHERE household_id = :household_id AND id = :household_article_id"), {'household_id': household_id, 'household_article_id': resolved_article_id})
     return {
@@ -8865,18 +8886,13 @@ def apply_manual_inventory_adjustment(
     ).scalar()
     old_household_article_id = str(existing_identity or "").strip()
     if not old_household_article_id:
-        old_household_article_id = resolve_existing_inventory_household_article_id(conn, household_id, old_article_name)
-        conn.execute(
-            text("UPDATE inventory SET household_article_id = :household_article_id WHERE id = :id AND household_id = :household_id"),
-            {"household_article_id": old_household_article_id, "id": inventory_id, "household_id": str(household_id)},
-        )
+        raise HTTPException(status_code=409, detail="Artikelkoppeling ontbreekt; voorraadregel is geblokkeerd")
+    article = get_household_article_row_by_id(conn, household_id, old_household_article_id)
+    if not article:
+        raise HTTPException(status_code=409, detail="Artikelkoppeling ontbreekt; voorraadregel is geblokkeerd")
     old_total = get_inventory_total_by_household_article(conn, household_id, old_household_article_id)
-    household_article_id = resolve_or_create_inventory_household_article(
-        conn,
-        household_id=household_id,
-        article_name=new_article_name,
-        source="manual_inventory",
-    )
+    household_article_id = old_household_article_id
+    new_article_name = str(article.get('naam') or old_article_name)
 
     conn.execute(
         text(
@@ -8888,11 +8904,12 @@ def apply_manual_inventory_adjustment(
                 space_id = :space_id,
                 sublocation_id = :sublocation_id,
                 updated_at = CURRENT_TIMESTAMP
-            WHERE id = :id
+            WHERE id = :id AND household_id = :household_id
             """
         ),
         {
             "id": inventory_id,
+            "household_id": str(household_id),
             "naam": new_article_name,
             "household_article_id": household_article_id,
             "aantal": int(new_quantity),
@@ -15996,9 +16013,7 @@ def mutate_inventory_event(payload: InventoryEventMutationRequest, authorization
             article_name = normalize_household_article_name(inventory_row.get('article_name'))
             household_article_id = str(inventory_row.get('household_article_id') or '').strip()
             if not household_article_id:
-                household_article_id = resolve_existing_inventory_household_article_id(conn, household_id, article_name)
-                conn.execute(text("UPDATE inventory SET household_article_id = :household_article_id WHERE id = :id AND household_id = :household_id"), {'household_article_id': household_article_id, 'id': str(inventory_row['id']), 'household_id': household_id})
-                inventory_row['household_article_id'] = household_article_id
+                raise HTTPException(status_code=409, detail="Artikelkoppeling ontbreekt; voorraadregel is geblokkeerd")
             resolved_location = build_location_payload_from_inventory_row(inventory_row)
         else:
             article_name = normalize_household_article_name(payload.article_name)
@@ -16102,9 +16117,7 @@ def transfer_inventory(payload: InventoryTransferRequest, authorization: Optiona
             article_name = normalize_household_article_name(source_row.get('article_name'))
             household_article_id = str(source_row.get('household_article_id') or '').strip()
             if not household_article_id:
-                household_article_id = resolve_existing_inventory_household_article_id(conn, household_id, article_name)
-                conn.execute(text("UPDATE inventory SET household_article_id = :household_article_id WHERE id = :id AND household_id = :household_id"), {'household_article_id': household_article_id, 'id': str(source_row['id']), 'household_id': household_id})
-                source_row['household_article_id'] = household_article_id
+                raise HTTPException(status_code=409, detail="Artikelkoppeling ontbreekt; voorraadregel is geblokkeerd")
             source_location = build_location_payload_from_inventory_row(source_row)
         else:
             article_name = normalize_household_article_name(payload.article_name)
@@ -19143,7 +19156,11 @@ def process_purchase_import_batch(batch_id: str, payload: ProcessBatchRequest, a
                 current_line_id = line_id
                 current_line_name = line.get("article_name_raw") or ''
                 line_reference = build_purchase_import_line_reference(conn, line_id)
-                if line["processing_status"] == "processed" and line["processed_event_id"]:
+                if line["processing_status"] == "processed" or line["processed_event_id"]:
+                    require_processed_purchase_import_event(
+                        conn, household_id=str(batch["household_id"]),
+                        batch_id=batch_id, line_id=str(line_id),
+                    )
                     results.append({"line_id": line_id, "line_reference": line_reference, "status": "processed", "event_id": line["processed_event_id"], "message": "Al eerder verwerkt"})
                     processed_count += 1
                     continue
@@ -19433,7 +19450,7 @@ def process_purchase_import_batch(batch_id: str, payload: ProcessBatchRequest, a
                 history_lookup_result_count = 0
                 history_contains_purchase_event = False
                 applied_deduction_quantity = 0
-                synonym_savepoint = conn.begin_nested() if synonym_plan is not None else None
+                synonym_savepoint = conn.begin_nested()
                 try:
                     event_id = create_inventory_purchase_event(
                         conn,

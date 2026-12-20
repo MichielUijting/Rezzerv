@@ -68,13 +68,13 @@ class _PageConnection:
         assert len(allowed) <= 10
         return _Result([
             row for row in self.stock_rows
-            if "name:" + row["artikel"].strip().lower() in allowed
+            if ("household:" + row["household_article_id"] if row["household_article_id"] else "inventory:" + row["id"]) in allowed
         ])
 
 
-def test_first_ten_desktop_name_groups_keep_all_physical_locations():
+def test_first_ten_desktop_identity_groups_keep_all_physical_locations():
     names = ["Melk"] + [f"Z-Artikel {i:02d}" for i in range(23)]
-    keys = ["name:" + name.lower() for name in names]
+    keys = ["household:ha-milk"] + [f"inventory:stock-{i}" for i in range(len(names) - 1)]
     stock = [_row("a", "Melk", "ha-milk", "Keuken", 2)]
     stock.append(_row("b", "Melk", "ha-milk", "Berging", 3))
     stock.extend(_row(i, name) for i, name in enumerate(names[1:]))
@@ -107,7 +107,8 @@ def test_first_ten_desktop_name_groups_keep_all_physical_locations():
 
 def test_empty_name_is_never_combined_with_another_unidentified_item():
     key = desktop._DESKTOP_GROUP_KEY
-    assert "THEN 'name:' || lower(TRIM(i.naam))" in key
+    assert "THEN 'household:' || CAST(ha.id AS TEXT)" in key
+    assert "i.naam" not in key
     assert "ELSE 'inventory:' || CAST(i.id AS TEXT)" in key
     assert desktop._DESKTOP_WHERE.count("i.household_id = :household_id") == 1
 
@@ -116,7 +117,7 @@ def test_http_page_uses_active_authorized_household_not_request_household(monkey
     from app import main as legacy
 
     stock = [_row("1", "Melk", "ha-1")]
-    conn = _PageConnection(["name:melk"], stock)
+    conn = _PageConnection(["household:ha-1"], stock)
 
     class _ConnectionContext:
         def __enter__(self):
@@ -197,3 +198,14 @@ def test_first_screen_sql_does_not_do_full_household_gpc_assignment():
     assert "AND " + desktop._DESKTOP_GROUP_KEY + " IN :group_keys" in (
         desktop._DESKTOP_VISIBLE_ROWS_SQL
     )
+
+def test_equal_labels_never_join_distinct_canonical_ids():
+    stock = [_row("1", "Melk", "ha-1", quantity=2),
+             _row("2", "Melk", "ha-2", quantity=4),
+             _row("3", "Andere naam", "ha-1", "Berging", 3)]
+    conn = _PageConnection(["household:ha-1", "household:ha-2"], stock)
+    first = desktop._select_desktop_page(conn, "household-1", page=1, page_size=1)
+    assert first["total"] == 2
+    assert {row["id"] for row in first["rows"]} == {"stock-1", "stock-3"}
+    second = desktop._select_desktop_page(conn, "household-1", page=2, page_size=1)
+    assert [row["id"] for row in second["rows"]] == ["stock-2"]
