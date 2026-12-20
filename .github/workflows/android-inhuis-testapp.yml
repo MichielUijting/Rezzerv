@@ -21,6 +21,10 @@ on:
       - 'frontend/tests/*jumbo*contract.mjs'
       - 'frontend/tests/onboarding-store-connections.contract.mjs'
       - 'scripts/ci/draft_workflow_router.py'
+      - 'scripts/ci/native_exact_gate.py'
+      - 'scripts/ci/exact_candidate_reuse.py'
+      - 'quality/ci/test_exact_candidate_reuse.py'
+      - 'quality/ci/test_native_exact_gate.py'
       - '.github/workflows/android-inhuis-testapp.yml'
   workflow_dispatch:
     inputs:
@@ -28,8 +32,25 @@ on:
         description: 'Optional exact candidate SHA for owner-command dispatch'
         required: false
         type: string
+      router_pr:
+        description: Exact Draft PR number
+        type: string
+        default: ''
+      router_base:
+        description: Exact Draft base SHA
+        type: string
+        default: ''
+      retry_failed:
+        description: Deliberate retry of failed exact evidence (never repeats proven green)
+        type: boolean
+        default: false
 permissions:
   contents: read
+  actions: read
+  pull-requests: read
+concurrency:
+  group: inhuis-android-exact-${{ github.event.pull_request.head.ref || github.ref_name }}-${{ github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: false
 jobs:
   impact:
     name: Decide native execution from exact candidate impact
@@ -66,8 +87,8 @@ jobs:
         if: steps.impact.outputs.required == 'false'
         run: python quality/ci/validate_long_running_test_contracts.py
   build-apk:
-    needs: impact
-    if: needs.impact.outputs.required != 'false'
+    needs: [impact, reuse-plan]
+    if: needs.impact.outputs.required == 'true' && needs.reuse-plan.outputs.action == 'execute'
     runs-on: ubuntu-latest
     timeout-minutes: 35
     defaults:
@@ -167,3 +188,80 @@ jobs:
             packaging/mobile-inhuis-app/android/app/build/outputs/apk/debug/app-debug.apk.sha256
           if-no-files-found: error
           retention-days: 7
+
+  reuse-plan:
+    name: Decide exact native evidence reuse
+    needs: impact
+    if: needs.impact.result == 'success' && needs.impact.outputs.required == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    outputs:
+      action: ${{ steps.native.outputs.action }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Verify exact candidate and choose native action
+        id: native
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NATIVE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          NATIVE_BRANCH: ${{ github.event.pull_request.head.ref || github.ref_name }}
+          NATIVE_PR: ${{ github.event.pull_request.number || inputs.router_pr || '' }}
+          NATIVE_BASE: ${{ github.event.pull_request.base.sha || inputs.router_base || '' }}
+          NATIVE_RETRY_FAILED: ${{ inputs.retry_failed || false }}
+        run: python scripts/ci/native_exact_gate.py plan --workflow .github/workflows/android-inhuis-testapp.yml --output "$RUNNER_TEMP/native-context/context.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: inhuis-native-context-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-context/context.json
+          if-no-files-found: error
+          retention-days: 90
+
+  native-proof:
+    name: Independently verify exact native authority
+    needs: [impact, reuse-plan, build-apk]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Reject failed or unknown native applicability
+        env:
+          IMPACT_RESULT: ${{ needs.impact.result }}
+          IMPACT_REQUIRED: ${{ needs.impact.outputs.required }}
+        run: |
+          set -euo pipefail
+          test "$IMPACT_RESULT" = success
+          [[ "$IMPACT_REQUIRED" == true || "$IMPACT_REQUIRED" == false ]]
+      - uses: actions/checkout@v4
+        if: needs.impact.outputs.required == 'true'
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Verify original or reused native proof
+        if: needs.impact.outputs.required == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NATIVE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          NATIVE_BRANCH: ${{ github.event.pull_request.head.ref || github.ref_name }}
+          NATIVE_PR: ${{ github.event.pull_request.number || inputs.router_pr || '' }}
+          NATIVE_BASE: ${{ github.event.pull_request.base.sha || inputs.router_base || '' }}
+          NATIVE_RETRY_FAILED: ${{ inputs.retry_failed || false }}
+          NATIVE_NEEDS: ${{ toJSON(needs) }}
+        run: python scripts/ci/native_exact_gate.py final --workflow .github/workflows/android-inhuis-testapp.yml --output "$RUNNER_TEMP/native-proof/proof.json"
+      - name: Determine whether complete proof was produced
+        id: proof-file
+        if: needs.impact.outputs.required == 'true'
+        run: |
+          if test -s "$RUNNER_TEMP/native-proof/proof.json"; then
+            echo "complete=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "complete=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Publish independently checked reusable native proof
+        if: steps.proof-file.outputs.complete == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: inhuis-native-proof-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-proof/proof.json
+          if-no-files-found: error
+          retention-days: 90

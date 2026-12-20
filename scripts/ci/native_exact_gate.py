@@ -1,0 +1,542 @@
+#!/usr/bin/env python3
+"""Native authority gate: authenticated GitHub evidence, not PR-body assertions.
+
+Both native workflows serialize runs on authority/branch/head. The initial job
+chooses an action; the terminal job independently re-reads the decision, GitHub
+job results, immutable artifacts and current PR identity. Only the original
+complete execution can be the source of a reusable proof.
+"""
+from __future__ import annotations
+
+import argparse
+from dataclasses import asdict
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import urllib.parse
+import urllib.request
+import zipfile
+
+from exact_candidate_reuse import Action, Candidate, Run, decide, accepts_final_proof
+
+ANDROID = ".github/workflows/android-inhuis-testapp.yml"
+IOS = ".github/workflows/ios-inhuis-feasibility.yml"
+GROUPS = frozenset(("account", "shopping", "inventory", "kassa", "almost", "native"))
+REQUIRED = {
+    ANDROID: frozenset(("checkout", "protocol", "bridge", "dependency-audit",
+                       "https", "version", "signed-apk", "checksum")),
+    IOS: GROUPS | {"preflight", "backend", "native-app", "simulator", "device", "aggregate"},
+}
+PLAN = "Decide exact native evidence reuse"
+FINAL = "Independently verify exact native authority"
+MAX_COMPACT = 1024 * 1024
+MAX_APK = 64 * 1024 * 1024
+HEX = re.compile(r"[0-9a-f]{64}")
+
+
+class EvidenceError(RuntimeError):
+    pass
+
+
+def require(condition, reason):
+    if not condition:
+        raise EvidenceError(reason)
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+class ArtifactRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        require(urllib.parse.urlparse(newurl).scheme == "https", "unsafe artifact redirect")
+        target = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if urllib.parse.urlparse(newurl).hostname != "api.github.com":
+            target.remove_header("Authorization")
+        return target
+
+
+class GitHub:
+    def __init__(self, repo, token):
+        require(bool(re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo)) and token,
+                "invalid repository or unavailable API token")
+        self.repo, self.token = repo, token
+        self.opener = urllib.request.build_opener(ArtifactRedirect())
+
+    def request(self, path, limit=MAX_COMPACT*8):
+        url = f"https://api.github.com/repos/{self.repo}/{path.lstrip('/')}"
+        req = urllib.request.Request(url, headers={
+            "Accept": "application/vnd.github+json", "Authorization": "Bearer " + self.token,
+            "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "inhuis-native-exact-gate"})
+        with self.opener.open(req, timeout=30) as response:
+            data = response.read(limit+1)
+        require(len(data) <= limit, "oversized API response or artifact")
+        return data
+
+    def get(self, path):
+        return json.loads(self.request(path))
+
+    def collection(self, path, key):
+        rows = []
+        sep = "&" if "?" in path else "?"
+        for page in range(1, 21):
+            data = self.get(f"{path}{sep}per_page=100&page={page}")
+            chunk = data[key]
+            require(isinstance(chunk, list), "invalid API collection")
+            rows += chunk
+            if len(chunk) < 100:
+                require(len(rows) >= data.get("total_count", len(rows)), "incomplete API collection")
+                return rows
+        raise EvidenceError("API pagination limit exceeded")
+
+    def run(self, run_id, attempt=None):
+        suffix = f"/attempts/{attempt}" if attempt else ""
+        return self.get(f"actions/runs/{run_id}{suffix}")
+
+    def jobs(self, run_id, attempt):
+        return self.collection(f"actions/runs/{run_id}/attempts/{attempt}/jobs", "jobs")
+
+    def artifacts(self, run_id):
+        return self.collection(f"actions/runs/{run_id}/artifacts", "artifacts")
+
+    def zip(self, artifact, limit):
+        data = self.request(f"actions/artifacts/{int(artifact['id'])}/zip", limit)
+        require(sha(data) == artifact_digest(artifact), "artifact ZIP digest mismatch")
+        try:
+            return zipfile.ZipFile(io.BytesIO(data))
+        except zipfile.BadZipFile as exc:
+            raise EvidenceError("invalid artifact ZIP") from exc
+
+
+def artifact_digest(a):
+    digest = a.get("digest", "")
+    require(isinstance(digest, str) and digest.startswith("sha256:")
+            and HEX.fullmatch(digest[7:]), "missing official artifact digest")
+    return digest[7:]
+
+
+def artifact_for(api, run_id, name):
+    rows = [a for a in api.artifacts(run_id) if a.get("name") == name and not a.get("expired")]
+    if not rows:
+        return None
+    require(len(rows) == 1, "ambiguous artifact name")
+    a = rows[0]
+    require((a.get("workflow_run") or {}).get("id", run_id) == run_id,
+            "artifact belongs to a different run")
+    artifact_digest(a)
+    return a
+
+
+def json_artifact(api, run_id, name, filename):
+    artifact = artifact_for(api, run_id, name)
+    if artifact is None:
+        return None, None
+    with api.zip(artifact, MAX_COMPACT) as archive:
+        require(archive.namelist() == [filename], "unexpected compact artifact members")
+        require(archive.getinfo(filename).file_size <= MAX_COMPACT, "oversized proof member")
+        data = json.loads(archive.read(filename))
+    require(isinstance(data, dict), "invalid compact proof")
+    return data, artifact
+
+
+def context_name(attempt):
+    return f"inhuis-native-context-attempt-{attempt}"
+
+
+def proof_name(attempt):
+    return f"inhuis-native-proof-attempt-{attempt}"
+
+
+def exact_run(run, c, run_id, attempt):
+    return (run.get("id") == run_id and run.get("run_attempt") == attempt
+            and run.get("head_sha") == c.head_sha and run.get("head_branch") == c.branch
+            and run.get("path") == c.workflow
+            and (run.get("head_repository") or {}).get("full_name") == c.repository
+            and (run.get("repository") or {}).get("full_name") == c.repository
+            and run.get("event") in {"pull_request", "workflow_dispatch"})
+
+
+def find_job(jobs, name):
+    found = [j for j in jobs if j.get("name") == name]
+    require(len(found) <= 1, "ambiguous job in attempt: " + name)
+    return found[0] if found else {}
+
+
+def green_job(jobs, name, steps=()):
+    job = find_job(jobs, name)
+    require(job.get("status") == "completed" and job.get("conclusion") == "success",
+            "required job not green: " + name)
+    for step in steps:
+        found = [s for s in job.get("steps", []) if s.get("name") == step]
+        require(len(found) == 1 and found[0].get("conclusion") == "success",
+                "required step not green: " + step)
+
+
+ANDROID_STEPS = (
+    "Prove exact Android checkout identity",
+    "Test native protocol and proven Jumbo/Lidl browser functions",
+    "Verify Inhuis Jumbo and Lidl bridge and context contracts",
+    "Install locked dependencies and audit",
+    "Build Inhuis Android project",
+    "Enforce Android HTTPS-only network policy",
+    "Set exact Inhuis Android version from canonical package",
+    "Assemble debug-signed test APK",
+    "Verify native APK and checksum",
+)
+
+
+def verify_apk(api, artifact):
+    with api.zip(artifact, MAX_APK) as archive:
+        require(len(archive.namelist()) == 2, "unexpected APK artifact members")
+        names = {Path(n).name:n for n in archive.namelist()}
+        require(set(names) == {"app-debug.apk", "app-debug.apk.sha256"}, "missing APK or sidecar")
+        require(all(archive.getinfo(n).file_size <= MAX_APK for n in names.values()), "oversized APK")
+        apk = archive.read(names["app-debug.apk"])
+        require(archive.getinfo(names["app-debug.apk.sha256"]).file_size <= 1024, "oversized checksum sidecar")
+        sidecar = archive.read(names["app-debug.apk.sha256"]).decode("ascii").split()
+        require(bool(sidecar) and sidecar[0] == sha(apk), "APK checksum mismatch")
+        with zipfile.ZipFile(io.BytesIO(apk)) as inner:
+            require({"AndroidManifest.xml", "classes.dex"} <= set(inner.namelist()), "invalid APK structure")
+
+
+def full_evidence(api, c, run_id, attempt, *, proof_job=False):
+    """Only original, complete execution on this run/attempt is reusable."""
+    jobs = api.jobs(run_id, attempt)
+    green_job(jobs, PLAN, ("Verify exact candidate and choose native action",))
+    if proof_job:
+        green_job(jobs, FINAL, ("Verify original or reused native proof",))
+    evidence = {}
+    if c.workflow == ANDROID:
+        green_job(jobs, "build-apk", ANDROID_STEPS)
+        names = [f"inhuis-android-{c.head_sha}"]
+    else:
+        green_job(jobs, "Cheap source, syntax and contract checks",
+                  ("Fail early on syntax or contract violations",
+                   "Check shared onboarding and platform dependency security before macOS"))
+        green_job(jobs, "Linux real backend repeated startup and API contract")
+        green_job(jobs, "Source-fingerprinted unsigned HTTPS simulator app")
+        green_job(jobs, "simulator", ("Install and launch in an available iPhone simulator",))
+        green_job(jobs, "Compile unsigned physical iPhone target (not installable)",
+                  ("Compile for physical iPhone without code signing",))
+        for slot in (1, 2, 3):
+            green_job(jobs, f"iPhone functional shard ({slot})")
+        green_job(jobs, "Aggregate exact iPhone group evidence",
+                  ("Validate every runner and all original green attestations",))
+        summary, a = json_artifact(api, run_id, "inhuis-ios-group-results", "group-results.json")
+        require(summary is not None, "missing aggregate group evidence")
+        require(summary.get("schema_version") == 2 and summary.get("head") == c.head_sha
+                and str(summary.get("run_id")) == str(run_id) and summary.get("run_attempt") == attempt
+                and set(summary.get("selected", [])) == GROUPS and summary.get("carried") == []
+                and set(summary.get("results", {})) == GROUPS
+                and set(summary.get("provenance", {})) == GROUPS, "not original full iOS candidate coverage")
+        for group in GROUPS:
+            result = summary["results"][group]
+            origin = summary["provenance"][group]
+            require(result.get("exit_code") == 0 and origin.get("head") == c.head_sha
+                    and str(origin.get("run_id")) == str(run_id)
+                    and origin.get("run_attempt") == attempt,
+                    "iOS group missing green exact attempt evidence")
+        evidence["inhuis-ios-group-results"] = [a["id"], artifact_digest(a)]
+        names = [f"inhuis-ios-simulator-{c.head_sha}", f"inhuis-ios-unsigned-device-{c.head_sha}"]
+    for name in names:
+        a = artifact_for(api, run_id, name)
+        require(a is not None, "missing required artifact: " + name)
+        if c.workflow == ANDROID:
+            verify_apk(api, a)
+        evidence[name] = [a["id"], artifact_digest(a)]
+    return evidence
+
+
+def read_context(api, c, run_id, attempt):
+    data, artifact = json_artifact(api, run_id, context_name(attempt), "context.json")
+    if data is None or data.get("candidate") != asdict(c):
+        return None
+    require(data.get("run_id") == run_id and data.get("attempt") == attempt,
+            "wrong context run identity")
+    return data
+
+
+def original_proof(api, c, run_id, attempt):
+    """Verify direct source only, never accept a synthetic/skipped job as proof."""
+    run = api.run(run_id, attempt)
+    require(exact_run(run, c, run_id, attempt) and run.get("status") == "completed"
+            and run.get("conclusion") == "success", "source run is not exact green")
+    context = read_context(api, c, run_id, attempt)
+    if not context or context.get("action") != Action.EXECUTE.value:
+        return None
+    proof, artifact = json_artifact(api, run_id, proof_name(attempt), "proof.json")
+    if proof is None:
+        return None
+    require(proof.get("candidate") == asdict(c) and proof.get("run_id") == run_id
+            and proof.get("attempt") == attempt and proof.get("origin") == [run_id, attempt],
+            "source proof identity mismatch")
+    # Expired/missing artifacts invalidate prior evidence, not the candidate.
+    for name, identity in proof.get("evidence", {}).items():
+        a = artifact_for(api, run_id, name)
+        if a is None:
+            return None
+        require([a["id"], artifact_digest(a)] == identity, "source artifact identity changed")
+    actual = full_evidence(api, c, run_id, attempt, proof_job=True)
+    require(proof.get("evidence") == actual, "source evidence differs from independently checked artifacts")
+    return {"origin": [run_id, attempt], "digest": artifact_digest(artifact), "evidence": actual}
+
+
+def verified_proof(api, c, run_id, attempt):
+    context = read_context(api, c, run_id, attempt)
+    if not context:
+        return None
+    if context.get("action") == Action.EXECUTE.value:
+        return original_proof(api, c, run_id, attempt)
+    if context.get("action") not in (Action.REUSE.value, Action.ATTACH.value):
+        return None
+    proof, artifact = json_artifact(api, run_id, proof_name(attempt), "proof.json")
+    if proof is None:
+        return None
+    require(proof.get("candidate") == asdict(c) and proof.get("run_id") == run_id
+            and proof.get("attempt") == attempt, "reuse receipt identity mismatch")
+    green_job(api.jobs(run_id, attempt), FINAL, ("Verify original or reused native proof",))
+    origin = proof.get("origin", [])
+    require(isinstance(origin, list) and len(origin) == 2
+            and all(type(x) is int and x > 0 for x in origin)
+            and tuple(origin) != (run_id, attempt), "invalid reuse origin")
+    source = original_proof(api, c, *origin)
+    if source is None:
+        return None
+    require(proof.get("source_digest") == source["digest"]
+            and proof.get("evidence") == source["evidence"], "reuse receipt source mismatch")
+    return source
+
+
+def candidate_identity(api, workflow):
+    env = os.environ
+    head = env["NATIVE_HEAD"]
+    branch = env["NATIVE_BRANCH"]
+    require(re.fullmatch(r"[0-9a-f]{40}", head) and branch
+            and subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == head,
+            "checkout not exact candidate")
+    number = env.get("NATIVE_PR", "")
+    base = env.get("NATIVE_BASE", "")
+    if number:
+        require(number.isdigit() and int(number) > 0 and re.fullmatch(r"[0-9a-f]{40}", base),
+                "incomplete PR/base identity")
+        pr = api.get(f"pulls/{number}")
+    else:
+        require(env["GITHUB_EVENT_NAME"] == "workflow_dispatch", "missing PR identity")
+        owner = api.repo.split("/")[0]
+        query = urllib.parse.urlencode({"state":"open", "head":owner+":"+branch, "per_page":100})
+        matches = [p for p in api.get("pulls?"+query)
+                   if p["head"]["repo"]["full_name"] == api.repo and p["head"]["ref"] == branch
+                   and p["head"]["sha"] == head]
+        require(len(matches) <= 1, "ambiguous manual dispatch PR")
+        pr = matches[0] if matches else None
+        if pr:
+            number, base = str(pr["number"]), pr["base"]["sha"]
+    if pr:
+        require(pr["state"] == "open" and pr["head"]["sha"] == head
+                and pr["head"]["ref"] == branch and pr["head"]["repo"]["full_name"] == api.repo
+                and pr["base"]["sha"] == base and pr["base"]["repo"]["full_name"] == api.repo,
+                "PR head/base/branch changed")
+    tree = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], text=True).strip()
+    digest = sha(("native-exact-v1\n" + tree + "\n" + workflow).encode())
+    return Candidate(api.repo, int(number or 0), branch, base, head, workflow, digest)
+
+
+def router_existing(repo, token, workflow, pr_number, base, head, branch, run):
+    """Only reuse authenticated matching native run context in the Draft router.
+
+    For active runs no success is claimed; per-candidate concurrency handles
+    early scheduling before the context artifact exists.
+    """
+    if not run:
+        return False
+    tree = subprocess.check_output(["git","rev-parse","HEAD^{tree}"],text=True).strip()
+    c = Candidate(repo,pr_number,branch,base,head,workflow,
+                  sha(("native-exact-v1\n"+tree+"\n"+workflow).encode()))
+    api = GitHub(repo,token)
+    rid, attempt = run["id"],run["run_attempt"]
+    if not exact_run(run,c,rid,attempt):
+        return False
+    if run["status"] in {"queued","in_progress","waiting","requested","pending"}:
+        # Exact branch/head and serialized; if its base differs, let it stop
+        # on independent final validation rather than schedule duplicate work.
+        return True
+    if run["status"] != "completed" or run.get("conclusion") != "success":
+        return False
+    context = read_context(api,c,rid,attempt)
+    if not context:
+        return False
+    if verified_proof(api,c,rid,attempt):
+        return True
+    if workflow == IOS and context.get("action") == "execute":
+        jobs = api.jobs(rid,attempt)
+        green_job(jobs,FINAL,("Verify original or reused native proof",))
+        # A partial Draft has no full proof. It must not be used by Ready.
+        summary,_ = json_artifact(api,rid,"inhuis-ios-group-results","group-results.json")
+        if (summary is None or summary.get("head") != head
+                or str(summary.get("run_id")) != str(rid) or summary.get("run_attempt") != attempt):
+            return False
+        return bool(summary.get("carried")) or any(
+            find_job(jobs,name).get("conclusion") == "skipped"
+            for name in ("simulator","Compile unsigned physical iPhone target (not installable)"))
+    return False
+
+
+def prior_runs(api, c, current_id, current_attempt):
+    if not c.pull_request:
+        return [], {}
+    query = urllib.parse.urlencode({"head_sha": c.head_sha})
+    path = f"actions/workflows/{urllib.parse.quote(Path(c.workflow).name)}/runs?{query}"
+    runs = api.collection(path, "workflow_runs")
+    if current_attempt > 1:
+        runs += [api.run(current_id, current_attempt-1)]
+    records, proofs = [], {}
+    for run in runs:
+        rid, attempt = run["id"], run["run_attempt"]
+        if (rid, attempt) == (current_id, current_attempt) or not exact_run(run,c,rid,attempt):
+            continue
+        context = read_context(api, c, rid, attempt)
+        if not context:
+            continue
+        proof = None
+        if run.get("status") == "completed" and run.get("conclusion") == "success":
+            proof = verified_proof(api,c,rid,attempt)
+        if proof:
+            proofs[(rid,attempt)] = proof
+        records.append(Run(c, rid, attempt, run["status"], run.get("conclusion") or "",
+                           True, bool(proof), proof["digest"] if proof else "",
+                           REQUIRED[c.workflow] if proof else frozenset()))
+    return records, proofs
+
+
+def decision(api, c, run_id, attempt):
+    records, proofs = prior_runs(api,c,run_id,attempt)
+    if not c.pull_request:
+        from exact_candidate_reuse import Decision
+        return Decision(Action.EXECUTE, "standalone manual full validation"), records, proofs
+    retry = attempt > 1 or os.environ.get("NATIVE_RETRY_FAILED") == "true"
+    return decide(c, REQUIRED[c.workflow], records, explicit_retry=retry), records, proofs
+
+
+def write_json(path, obj):
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(obj, sort_keys=True) + "\n")
+
+
+def planned(api, c, run_id, attempt, destination):
+    d, _, _ = decision(api,c,run_id,attempt)
+    context = {"candidate":asdict(c), "run_id":run_id, "attempt":attempt,
+               "action":d.action.value,"source":list(d.source) if d.source else None}
+    write_json(destination,context)
+    print(f"NATIVE_EXACT_DECISION={d.action.value}: {d.reason}; source={d.source}")
+    with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+        out.write(f"action={d.action.value}\n")
+    # Block is published in context; expensive jobs require explicit execute.
+    # The independent final job rejects block even if all heavy jobs skip.
+
+
+def final(api, c, run_id, attempt, destination):
+    context = read_context(api,c,run_id,attempt)
+    require(context is not None, "missing exact planning context (rerun all jobs if needed)")
+    d, records, proofs = decision(api,c,run_id,attempt)
+    action = context.get("action")
+    require(action in {Action.EXECUTE.value,Action.REUSE.value,Action.ATTACH.value},
+            "native authority blocked by prior exact failure")
+    needs = json.loads(os.environ["NATIVE_NEEDS"])
+    require(needs["reuse-plan"]["result"] == "success", "native decision failed")
+    expensive = ["build-apk"] if c.workflow == ANDROID else [
+        "preflight","backend-startup","simulator","device-compile",
+        "native-app","native-fullstack","aggregate-ios-proof"]
+    if action in (Action.REUSE.value,Action.ATTACH.value):
+        require(all(needs[key]["result"] == "skipped" for key in expensive),
+                "duplicate expensive jobs ran despite reuse decision")
+        source = tuple(context.get("source") or ())
+        require(d.action == Action.REUSE and d.source == source and source in proofs,
+                "attached/reused source not terminal complete green")
+        run = next(r for r in records if (r.run_id,r.attempt)==source)
+        require(accepts_final_proof(d,c,REQUIRED[c.workflow],run,current_run_id=run_id),
+                "final reuse rejected by decision contract")
+        proof = proofs[source]
+        write_json(destination, {"candidate":asdict(c),"run_id":run_id,"attempt":attempt,
+                   "origin":proof["origin"],"source_digest":proof["digest"],"evidence":proof["evidence"]})
+        print(f"NATIVE_EXACT_REUSED original={proof['origin']} no expensive jobs ran")
+        from datetime import datetime
+        original_jobs = api.jobs(*proof["origin"])
+        seconds = 0
+        count = 0
+        for job in original_jobs:
+            name = job.get("name", "")
+            if name in {PLAN, FINAL, "Decide native execution from exact candidate impact"}:
+                continue
+            if job.get("conclusion") == "success" and job.get("started_at") and job.get("completed_at"):
+                seconds += max(0, int((datetime.fromisoformat(job["completed_at"].replace("Z","+00:00"))
+                                      - datetime.fromisoformat(job["started_at"].replace("Z","+00:00"))).total_seconds()))
+                count += 1
+        print(f"NATIVE_ORIGINAL_EXECUTED_JOBS={count} NATIVE_ORIGINAL_RUNNER_SECONDS={seconds}")
+        if os.getenv("GITHUB_STEP_SUMMARY"):
+            with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as summary:
+                summary.write(f"## Exact native proof reused\nOriginal run {proof['origin'][0]}, "
+                              f"attempt {proof['origin'][1]}; {count} original jobs, {seconds} measured runner-seconds. "
+                              "No duplicate heavy jobs executed. This is original runner usage, not wall-clock savings.\n")
+        return
+    require(d.action == Action.EXECUTE, "duplicate execution: prior exact proof already required reuse")
+    if c.workflow == IOS:
+        plan = needs["preflight"]
+        require(plan["result"] == "success" and needs["aggregate-ios-proof"]["result"] == "success",
+                "iOS preflight or aggregation failed")
+        outputs = plan["outputs"]
+        complete = (set(json.loads(outputs["groups"])) == GROUPS
+                    and outputs["device"] == "true" and outputs["simulator"] == "true")
+        if not complete:
+            require(os.environ.get("NATIVE_DRAFT") == "true", "non-Draft iOS requires full coverage")
+            for key, needed in (("simulator",outputs["simulator"]=="true"),
+                                ("device-compile",outputs["device"]=="true"),
+                                ("backend-startup",json.loads(outputs["groups"])!=[]),
+                                ("native-app",json.loads(outputs["groups"])!=[]),
+                                ("native-fullstack",json.loads(outputs["groups"])!=[])):
+                require(needs[key]["result"] == ("success" if needed else "skipped"),
+                        "partial Draft dependency failed: "+key)
+            print("NATIVE_DRAFT_PARTIAL_NOT_REUSABLE_AS_FINAL_PROOF")
+            return
+    require(all(needs[key]["result"] == "success" for key in expensive),
+            "required native execution not green")
+    evidence = full_evidence(api,c,run_id,attempt)
+    if c.pull_request:
+        fresh = Run(c,run_id,attempt,"completed","success",True,True,
+                    sha(json.dumps(evidence,sort_keys=True).encode()),REQUIRED[c.workflow])
+        require(accepts_final_proof(d,c,REQUIRED[c.workflow],fresh,current_run_id=run_id),
+                "fresh proof rejected by decision contract")
+    write_json(destination, {"candidate":asdict(c),"run_id":run_id,"attempt":attempt,
+                             "origin":[run_id,attempt],"evidence":evidence})
+    print("NATIVE_EXACT_ORIGINAL_FULL_PROOF_GREEN")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("mode", choices=("plan","final"))
+    parser.add_argument("--workflow", choices=tuple(REQUIRED), required=True)
+    parser.add_argument("--output", required=True)
+    args = parser.parse_args()
+    api = GitHub(os.environ["GITHUB_REPOSITORY"],os.environ["GH_TOKEN"])
+    c = candidate_identity(api,args.workflow)
+    run_id, attempt = int(os.environ["GITHUB_RUN_ID"]), int(os.environ["GITHUB_RUN_ATTEMPT"])
+    require(exact_run(api.run(run_id),c,run_id,attempt), "current workflow identity mismatch")
+    if args.mode == "plan":
+        planned(api,c,run_id,attempt,args.output)
+    else:
+        final(api,c,run_id,attempt,args.output)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except EvidenceError as exc:
+        print("NATIVE_EXACT_REJECTED:", str(exc))
+        raise SystemExit(1)
+    except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile) as exc:
+        print("NATIVE_EXACT_REJECTED:", type(exc).__name__)
+        raise SystemExit(1)

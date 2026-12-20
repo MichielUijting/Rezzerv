@@ -199,3 +199,7 @@ De standalone workflow `.github/workflows/change-risk-classification.yml`
 publiceert machineleesbare evidence met base-SHA, head-SHA, voorlopige
 classificatie, delta-classificatie, definitief niveau en de per-pad motivatie.
 F7-02 en F7 Full gebruiken dezelfde classifier en policy.
+
+### Verplicht exact-kandidaathergebruik native authorities (PR748)
+
+Volledige oorspronkelijke groene Android/iOS-dekking op dezelfde PR, branch, base, head en workflow/bewijscontract mag nooit opnieuw zwaar worden uitgevoerd. De afzonderlijke finale native proof-job verifieert het oorspronkelijke run-/attempt-id, job- en artefactbewijs opnieuw; een overgeslagen zware job is op zichzelf geen groen bewijs. Bij ontbrekende/verlopen dekking is volledige toepasselijke uitvoering verplicht; rood exact bewijs blokkeert tot een bewuste gerichte retry. Een nieuwe kandidaat of base vereist nieuw bewijs. iOS Draft-carry van andere kandidaten is geen volledige finale proof. F7 Full en alle overige veiligheids-, release- en mergegates blijven ongewijzigd.

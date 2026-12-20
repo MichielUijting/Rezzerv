@@ -47,7 +47,7 @@
       "reusable_unsigned_build": true,
       "per_group_timing": true,
       "diagnostics": true,
-      "exception": "Mandatory direct iOS authority retains full Ready/dispatch exact-candidate coverage; Draft groups internal and fail-closed",
+      "exception": "Mandatory direct iOS authority retains full Ready/dispatch exact-candidate coverage; complete original authenticated proof for identical PR/base/head is mandatorily reused through independent native-proof; incomplete Draft coverage is not reusable as full final proof.",
       "shared_setup": "at most three independent disposable macOS runners; one migrated PostgreSQL template and CA within each runner; fresh PostgreSQL clone, app and session per group; one verified native build shared across runners; fail-closed exact candidate aggregation",
       "required_cheap_source_contract": "packaging/ios-inhuis-probe/fullstack/test_source_contracts.py",
       "ordered_checkpoint_retry": true,
@@ -64,7 +64,9 @@
       "runner_capacity_and_duration_metrics": true,
       "final_all_independent_groups": true,
       "cumulative_original_group_evidence": true,
-      "unstarted_runner_not_observation": true
+      "unstarted_runner_not_observation": true,
+      "mandatory_exact_green_reuse": true,
+      "independent_native_proof_gate": true
     }
   ]
 }
