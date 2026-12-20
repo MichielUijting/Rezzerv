@@ -1,11 +1,6 @@
 name: Draft CI targeted router
 
 on:
-  push:
-    branches:
-      - 'codex/pr749-settings-requeue-698c80b3'
-    paths:
-      - '.github/workflows/draft-ci-targeted-router.yml'
   pull_request:
     types:
       - opened
@@ -20,12 +15,11 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: draft-ci-router-${{ github.event.pull_request.number || github.ref }}
+  group: draft-ci-router-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
   route:
-    if: github.event_name == 'pull_request'
     name: Route only relevant Draft workflows
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -141,103 +135,3 @@ jobs:
             draft-ci-router-plan.json
           if-no-files-found: warn
           retention-days: 14
-
-  requeue-settings-pr749:
-    name: One-time exact PR749 Settings Help & About recovery
-    if: github.event_name == 'push' && github.ref == 'refs/heads/codex/pr749-settings-requeue-698c80b3'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      actions: write
-      pull-requests: read
-    env:
-      EXPECTED_SHA: '698c80b35ba4440e7def4f61b2bff8ee6d2f7419'
-      EXPECTED_BASE: 'bed4ae950ba606976b6b114b5f27de6523a53c02'
-      TARGET_REF: 'codex/architecture-native-ah-contract-20261220'
-      EXPECTED_REPO: 'MichielUijting/Rezzerv'
-    steps:
-      - name: Validate isolated recovery branch
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 2
-          persist-credentials: false
-      - name: Verify the only changes are the temporary router trigger and review record
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$GITHUB_REPOSITORY" = "$EXPECTED_REPO"
-          test "$(git rev-parse HEAD^)" = "$EXPECTED_SHA"
-          test "$(git diff --name-only "$EXPECTED_SHA" HEAD | sort)" = "$(printf '%s\n' '.github/workflows/draft-ci-targeted-router.yml' 'quality/ci/draft_ci_workflow_inventory.json')"
-          python scripts/ci/validate_draft_ci_workflow_inventory.py --manifest quality/ci/draft_ci_workflow_inventory.json --base-sha "$EXPECTED_SHA" --self-test
-      - name: Check out the exact unmodified PR749 candidate
-        uses: actions/checkout@v4
-        with:
-          ref: '698c80b35ba4440e7def4f61b2bff8ee6d2f7419'
-          persist-credentials: false
-      - name: Requeue only an unstarted stale run using the canonical workflow
-        shell: bash
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
-          python -B - <<'PYCODE'
-          import os, sys, urllib.parse
-          from datetime import datetime, timezone, timedelta
-          sys.path.insert(0, "scripts/ci")
-          from draft_workflow_router import api_json, api_post, current_draft, runs_for_sha, ACTIVE_STATUSES
-          repo, token = os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"]
-          sha, ref, base = os.environ["EXPECTED_SHA"], os.environ["TARGET_REF"], os.environ["EXPECTED_BASE"]
-          old_id = 50679620873
-          workflow = "settings-help-about.yml"
-          path = ".github/workflows/" + workflow
-          def live():
-              pr = api_json(repo, "pulls/749", token)
-              return (repo == os.environ["EXPECTED_REPO"]
-                      and current_draft(repo, token, 749, ref, sha)
-                      and pr.get("base", {}).get("ref") == "main"
-                      and pr.get("base", {}).get("sha") == base
-                      and api_json(repo, "branches/main", token)["commit"]["sha"] == base
-                      and api_json(repo, "branches/" + urllib.parse.quote(ref, safe=""), token)["commit"]["sha"] == sha)
-          def exact(run):
-              return (run.get("head_sha") == sha and run.get("head_branch") == ref
-                      and (run.get("head_repository") or {}).get("full_name") == repo
-                      and run.get("path") == path)
-          if not live():
-              raise SystemExit("PR749 or main changed; no dispatch")
-          wf = api_json(repo, "actions/workflows/" + workflow, token)
-          if wf.get("path") != path or wf.get("state") != "active":
-              raise SystemExit("Canonical Settings workflow is not active")
-          def check_stale():
-              runs = [r for r in runs_for_sha(repo, sha, token) if exact(r)]
-              if not any(r.get("id") == old_id for r in runs):
-                  raise SystemExit("Original exact run missing; no dispatch")
-              if any(r.get("id") != old_id for r in runs):
-                  print("SETTINGS_OTHER_EXACT_RUN_EXISTS_NO_DISPATCH")
-                  return False
-              r = api_json(repo, f"actions/runs/{old_id}", token)
-              if not (exact(r) and r.get("event") == "workflow_dispatch"
-                      and (r.get("actor") or {}).get("login") == "github-actions[bot]"
-                      and r.get("run_attempt") == 1 and r.get("id") == old_id):
-                  raise SystemExit("Original run identity or attempt changed; no dispatch")
-              if r.get("status") != "queued":
-                  print("SETTINGS_ORIGINAL_QUEUE_STATE_CHANGED_NO_DISPATCH")
-                  return False
-              created = datetime.fromisoformat(r["created_at"].replace("Z", "+00:00"))
-              if datetime.now(timezone.utc) - created < timedelta(minutes=20):
-                  raise SystemExit("Run not stale; no dispatch")
-              jobs = api_json(repo, f"actions/runs/{old_id}/jobs?filter=all&per_page=100", token)
-              if jobs.get("total_count") != 0 or jobs.get("jobs") != []:
-                  print("SETTINGS_ORIGINAL_JOB_EXISTS_NO_DISPATCH")
-                  return False
-              return True
-          if not check_stale():
-              raise SystemExit(0)
-          if not live() or not check_stale():
-              raise SystemExit("Candidate or queued state changed immediately before dispatch")
-          # Existing workflow has cancel-in-progress on the exact branch; no direct cancellation.
-          # Recheck just before dispatch. All original test assertions remain unchanged.
-          api_post(repo, "actions/workflows/" + workflow + "/dispatches", token, {"ref": ref})
-          print("SETTINGS_REQUEUE_DISPATCH_ACCEPTED=" + sha)
-          PYCODE
