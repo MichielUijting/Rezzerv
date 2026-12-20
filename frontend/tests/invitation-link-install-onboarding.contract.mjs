@@ -84,5 +84,6 @@ console.log('INVITATION_LINK_INSTALL_ONBOARDING_CONTRACT_GREEN')
 
 assert.match(installer, /invitation-android-native-hint/)
 assert.match(installer, /isAndroid && !nativeShell/)
-assert.match(installer, /nativeJumboShell\(\)/)
+assert.match(installer, /const hasNativeShell = \(\) => Boolean\(nativeRetailerShell\(\)\)/)
+assert.doesNotMatch(installer, /Boolean\(window\.__inhuisNativeShell\)/)
 assert.match(installer, /Webapp installeren/)

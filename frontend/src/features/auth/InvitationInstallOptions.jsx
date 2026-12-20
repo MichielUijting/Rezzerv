@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import Button from '../../ui/Button.jsx'
-import { nativeJumboShell } from '../storeConnections/nativeJumboTransport.js'
+import { nativeRetailerShell } from '../storeConnections/nativeRetailerTransport.js'
 import { detectMobileRetailerEnvironment } from '../storeConnections/retailerMobileEnvironment.js'
 
 // Capture before React mounts or the invitation preview finishes loading.
@@ -22,7 +22,7 @@ export default function InvitationInstallOptions({ encodedToken }) {
   const [prepared, setPrepared] = useState(false)
   const [prepareError, setPrepareError] = useState(false)
   const isAndroid = detectMobileRetailerEnvironment().device === 'android'
-  const hasNativeShell = () => isAndroid ? Boolean(nativeJumboShell()) : Boolean(window.__inhuisNativeShell)
+  const hasNativeShell = () => Boolean(nativeRetailerShell())
   const [nativeShell, setNativeShell] = useState(hasNativeShell)
   const isAppleMobile = /iPad|iPhone|iPod/.test(window.navigator.userAgent)
 

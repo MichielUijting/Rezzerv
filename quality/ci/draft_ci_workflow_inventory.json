@@ -1040,7 +1040,7 @@
       "category": "already_routed",
       "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
       "execution_profile": "routed_workflow",
-      "optimization_review": "PR745: kleinste veilige eenheden zijn de bestaande zelfstandige Node-bron/protocolcontracten en Python-scope/stagingcontracten zonder SDK, emulator of echte database; behoud de bestaande AH/Jumbo/onboardingtests in dezelfde workflow. Hergebruik alleen volledig groen bewijs bij ongewijzigde relevante dependencies volgens de canonieke Draft-router; geen hergebruik voor gewijzigde contracts, eerdere rode/actieve runs of finale F7. Echte PostgreSQL-keten en platformruntime blijven afzonderlijke authorities."
+      "optimization_review": "Platformarchitectuur, transportconsolidatie: bestaande goedkope Node-bron- en protocoltests zijn de kleinste eenheden; de interactieve gedeelde relay wordt binnen native-lidl-transport getest voor beide providers, naast bestaande AH/Jumbo/Lidl-contracten. Nieuwe dependency-paden maken de gewone gerouteerde authority ook bij een wijziging alleen aan de gedeelde adapter toepasselijk. Geen nieuwe workflow, trigger, SDK, emulator, database of verlaagde dekking. Bestaande Draft-router en exacte native bewijsreuse uit PR748 blijven ongewijzigd; F7 blijft kandidaatgebonden."
     },
     {
       "file": "superuser-foundation-validation.yml",
