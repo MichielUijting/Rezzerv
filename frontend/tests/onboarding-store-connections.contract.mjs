@@ -7,6 +7,13 @@ import {
   nextStoreForOnboarding, nextStoreForAutomaticResume, missingAutomaticStoreTransport, awaitPersonalHistoryCompletion, findResumablePersonalHistory, confirmStoreOnboardingOnce, AutoImportPausedError, awaitHistoricalStockConfirmation, isFinishedStoreResult, describeAhPartial, describeMeasuredImportActivity, describeStockConfirmation,
 } from '../src/features/onboarding/onboardingStoreConnections.js'
 import { detectMobileRetailerEnvironment } from '../src/features/storeConnections/retailerMobileEnvironment.js'
+import { validNativeAhLaunchUrl } from '../src/features/storeConnections/nativeAhLaunchPolicy.js'
+import { validNativeAhLoginUrl } from '../src/features/storeConnections/nativeAhTransport.js'
+import { validNativeAhLaunch } from '../../packaging/mobile-inhuis-app/app-contract.mjs'
+
+// The two technical security boundaries must call one policy implementation.
+assert.strictEqual(validNativeAhLoginUrl, validNativeAhLaunchUrl)
+assert.strictEqual(validNativeAhLaunch, validNativeAhLaunchUrl)
 
 function read(path) {
   return readFileSync(new URL(path, import.meta.url), 'utf8')
