@@ -240,13 +240,22 @@ class AliasUpdateConnection:
     def execute(self, statement, params=None):
         sql = str(statement)
         params = dict(params or {})
-        if 'SELECT id, naam, household_article_id' in sql and 'FROM inventory' in sql:
+        if 'SELECT i.id, i.naam, ha.id AS household_article_id, i.household_id' in sql:
+            assert 'JOIN household_articles ha' in sql
+            assert 'ha.id = i.household_article_id AND ha.household_id = i.household_id' in sql
+            assert "COALESCE(ha.status, 'active') = 'active'" in sql
+            assert 'WHERE i.id = :inventory_id' in sql
+            assert params == {'inventory_id': INVENTORY_ID}
             return Result(row={
                 'id': INVENTORY_ID,
                 'naam': self.state['inventory_name'],
                 'household_article_id': ARTICLE_ID,
+                'household_id': 'household-a',
             })
         if 'UPDATE household_articles' in sql and 'SET custom_name = :custom_name' in sql:
+            assert 'WHERE id = :household_article_id AND household_id = :household_id' in sql
+            assert params['household_article_id'] == ARTICLE_ID
+            assert params['household_id'] == 'household-a'
             self.state['custom_name'] = params.get('custom_name')
             return Result()
         raise AssertionError(f'Onverwachte alias-update-SQL: {sql}')

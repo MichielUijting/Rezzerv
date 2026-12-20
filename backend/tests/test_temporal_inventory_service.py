@@ -466,7 +466,7 @@ def test_unpacking_uses_exact_receipt_purchase_time_not_batch_date_label(tempora
         "CREATE TABLE receipt_table_lines (id TEXT PRIMARY KEY, receipt_table_id TEXT, "
         "quantity NUMERIC, corrected_quantity NUMERIC, unit TEXT, corrected_unit TEXT, "
         "external_article_code TEXT, is_deleted BOOLEAN, line_role TEXT, inventory_eligible INTEGER, "
-        "matched_article_id TEXT)"
+        "matched_article_id TEXT, article_match_status TEXT, updated_at TIMESTAMP WITH TIME ZONE)"
     ))
     conn.execute(text(
         "INSERT INTO receipt_table_lines (id,receipt_table_id,quantity,unit,line_role,inventory_eligible,matched_article_id) "
@@ -522,12 +522,23 @@ def test_unpacking_uses_exact_receipt_purchase_time_not_batch_date_label(tempora
             FROM inventory_events WHERE id='E1'
         """)).one() == before
         assert conn.execute(text("SELECT aantal FROM inventory WHERE id='I1'")).scalar_one() == 0
+        assert conn.execute(text("""
+            SELECT matched_article_id, article_match_status, updated_at
+            FROM receipt_table_lines WHERE id='RL1'
+        """)).one() == ('A1', None, None)
 
     # Same exact binding order as the canonical purchase writer; the
     # inventory projection no longer guesses an event from a pending line.
     assert bind_receipt_purchase_event(
         conn, household_id='H1', batch_id='B1', line_id='L1', event_id='E1',
     )
+    receipt_line = conn.execute(text("""
+        SELECT matched_article_id, article_match_status, updated_at
+        FROM receipt_table_lines WHERE id='RL1'
+    """)).mappings().one()
+    assert receipt_line['matched_article_id'] == 'A1'
+    assert receipt_line['article_match_status'] == 'matched'
+    assert receipt_line['updated_at'] is not None
     apply_inventory_purchase_by_identity(
         conn,
         household_id='H1',

@@ -224,17 +224,25 @@ def test_deleted_household_id_cannot_be_recreated_from_inventory_name():
 
 def test_deleted_id_with_stale_name_cannot_be_reconstructed_by_article_reference():
     created = []
+    inventory_lookups = []
+
+    def reject_name_lookup(*_):
+        raise AssertionError("A stale explicit ID may not fall back to a name")
+
     fn = production_function(
         "resolve_household_article_reference",
         normalize_household_article_name=_same_name,
         get_household_article_row_by_id=lambda *_: None,
-        get_inventory_article_name_by_id=lambda *_: None,
+        get_inventory_household_article_id_by_id=lambda _conn, household_id, inventory_id:
+            inventory_lookups.append((household_id, inventory_id)),
+        get_household_article_row_by_name=reject_name_lookup,
         ensure_household_article=lambda *_: created.append(True),
     )
     with pytest.raises(HTTPException) as error:
         fn(object(), "household-1", article_id="deleted-record",
            article_name="Aardappel iets kruimig", create_if_missing=True)
     assert error.value.status_code == 409
+    assert inventory_lookups == [("household-1", "deleted-record")]
     assert created == []
 
 
