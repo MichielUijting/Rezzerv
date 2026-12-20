@@ -8,8 +8,27 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 POLICY = Path("quality/ci/long_running_test_contracts.json")
 
+def audit_exact_candidate_reuse(root=ROOT):
+    """The decision contract is mandatory, including during the rollout."""
+    test = root / "quality/ci/test_exact_candidate_reuse.py"
+    if not test.is_file():
+        return ["Exact-candidate reuse contract tests missing"]
+    try:
+        result = subprocess.run(
+            [sys.executable, "-m", "unittest", "discover",
+             "-s", str(test.parent), "-p", test.name],
+            cwd=root, capture_output=True, text=True, timeout=15, check=False)
+        if result.returncode:
+            return ["Exact-candidate reuse contract failed: " + result.stderr[-1200:]]
+        if not re.search(r"Ran [1-9][0-9]* tests? in ", result.stderr):
+            return ["Exact-candidate reuse contract ran no tests"]
+    except (OSError, subprocess.TimeoutExpired):
+        return ["Exact-candidate reuse contract failed to run"]
+    return []
+
+
 def audit(root=ROOT):
-    errors = []
+    errors = audit_exact_candidate_reuse(root)
     try:
         data = json.loads((root / POLICY).read_text())
         if data.get("schema_version") != 1 or not data["long_running_tests"]:

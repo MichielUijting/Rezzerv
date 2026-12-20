@@ -1,0 +1,131 @@
+"""Pure, fail-closed policy for reusing authenticated CI evidence.
+
+The workflow adapter MUST verify GitHub run metadata, checkout/base identity,
+job conclusions and the proof artifact before constructing these records.
+This module is a decision contract, not an evidence reader or workflow gate.
+"""
+from dataclasses import dataclass
+from enum import Enum
+import re
+
+
+class Action(str, Enum):
+    REUSE = "reuse"
+    ATTACH = "attach"
+    EXECUTE = "execute"
+    BLOCK = "block"
+
+
+@dataclass(frozen=True)
+class Candidate:
+    repository: str
+    pull_request: int
+    branch: str
+    base_sha: str
+    head_sha: str
+    workflow: str
+    contract_sha256: str
+
+    def valid(self):
+        return bool(
+            self.repository and self.pull_request > 0 and self.branch
+            and self.workflow.startswith(".github/workflows/")
+            and re.fullmatch(r"[0-9a-f]{40}", self.base_sha)
+            and re.fullmatch(r"[0-9a-f]{40}", self.head_sha)
+            and _digest(self.contract_sha256)
+        )
+
+
+def _digest(value):
+    return bool(re.fullmatch(r"[0-9a-f]{64}", value)) and value != "0" * 64
+
+
+@dataclass(frozen=True)
+class Run:
+    candidate: Candidate
+    run_id: int
+    attempt: int
+    status: str
+    conclusion: str
+    authenticated: bool
+    artifact_verified: bool = False
+    proof_sha256: str = ""
+    passed_checks: frozenset[str] = frozenset()
+
+    def complete(self, required):
+        return (self.authenticated and self.status == "completed"
+                and self.conclusion == "success" and self.artifact_verified
+                and _digest(self.proof_sha256)
+                and required <= self.passed_checks)
+
+
+@dataclass(frozen=True)
+class Decision:
+    action: Action
+    reason: str
+    source: tuple[int, int] | None = None
+
+
+def decide(candidate, required, runs, *, current_run_id=None,
+           explicit_retry=False):
+    """Choose one action; a latest authenticated failed run cannot be masked.
+
+    Ignore the calling run itself when looking for prior evidence. A caller
+    does not acquire a runner lock merely by calling this pure function; the
+    adapter must serialize decisions/starts per candidate and authority.
+    """
+    required = frozenset(required)
+    if not candidate.valid() or not required or "" in required:
+        return Decision(Action.BLOCK, "invalid candidate or coverage contract")
+    exact = [r for r in runs if r.authenticated and r.candidate == candidate
+             and r.run_id != current_run_id]
+    if any(r.run_id <= 0 or r.attempt <= 0 for r in exact):
+        return Decision(Action.BLOCK, "invalid run identity")
+    by_identity = {}
+    for run in exact:
+        key = (run.run_id, run.attempt)
+        if key in by_identity and by_identity[key] != run:
+            return Decision(Action.BLOCK, "conflicting authenticated metadata")
+        by_identity[key] = run
+    if not by_identity:
+        return Decision(Action.EXECUTE, "no exact authenticated prior run")
+    # Ignore obsolete attempts of each run, but never start against any
+    # other current attempt that is still active, even if a newer run exists.
+    latest_by_run = {}
+    for key, run in sorted(by_identity.items()):
+        latest_by_run[run.run_id] = run
+    active = {"queued", "in_progress", "requested", "waiting", "pending"}
+    for run in reversed(list(latest_by_run.values())):
+        if run.status in active:
+            return Decision(Action.ATTACH, "exact authority already active",
+                            (run.run_id, run.attempt))
+    key = max(by_identity)
+    latest = by_identity[key]
+    if latest.status != "completed":
+        return Decision(Action.BLOCK, "unknown run status", key)
+    if latest.conclusion != "success":
+        if explicit_retry:
+            return Decision(Action.EXECUTE, "explicit retry after non-green run", key)
+        return Decision(Action.BLOCK, "latest exact run is not green", key)
+    if latest.complete(required):
+        # Even an explicit retry cannot duplicate already complete proof.
+        return Decision(Action.REUSE, "complete exact proof", key)
+    return Decision(Action.EXECUTE, "latest success lacks complete verified proof", key)
+
+
+def permits_expensive_execution(decision):
+    """A heavy runner must never start on REUSE, ATTACH or BLOCK."""
+    return decision.action == Action.EXECUTE
+
+
+def accepts_final_proof(decision, candidate, required, run, *, current_run_id):
+    """Attach/reuse is not green until its exact source has full proof."""
+    required = frozenset(required)
+    if (not candidate.valid() or not required or run.candidate != candidate
+            or run.run_id <= 0 or run.attempt <= 0 or not run.complete(required)):
+        return False
+    if decision.action in (Action.REUSE, Action.ATTACH):
+        return (run.run_id, run.attempt) == decision.source
+    if decision.action == Action.EXECUTE:
+        return run.run_id == current_run_id
+    return False
