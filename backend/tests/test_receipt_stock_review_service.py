@@ -774,8 +774,26 @@ def test_direct_receipt_uses_persisted_retailer_not_generic_batch(monkeypatch, r
     assert any("UPDATE receipt_table_lines" in sql for sql, _ in conn.queries) == digital
 
 
+def _assert_booked_event_proof_query(statement, params):
+    sql = " ".join(str(statement).split())
+    assert sql.startswith("SELECT ie.id FROM purchase_import_lines pil")
+    assert "ie.id = pil.processed_event_id" in sql
+    assert "ie.household_id = b.household_id" in sql
+    assert "ie.event_type = 'purchase'" in sql
+    assert "ha.id = pil.matched_household_article_id" in sql
+    assert "ha.household_id = b.household_id" in sql
+    assert "ha.id = COALESCE(NULLIF(ie.household_article_id, ''), ie.article_id)" in sql
+    assert "b.id = :batch_id AND b.household_id = :household_id" in sql
+    assert "pil.id = :line_id AND pil.processing_status = 'processed'" in sql
+    assert "NOT EXISTS (SELECT 1 FROM purchase_import_lines other" in sql
+    assert "other.processed_event_id = ie.id AND other.id <> pil.id" in sql
+    assert params == {"batch_id": "batch", "household_id": "house-1", "line_id": "line"}
+
+
 def test_direct_receipt_resume_never_resolves_or_rewrites_booked_event(monkeypatch):
     from app.services import receipt_direct_inventory_approval_patch as direct
+    proof = Mock(return_value=SimpleNamespace(scalar=lambda: "event"))
+
     class Conn:
         def execute(self, statement, params):
             sql = str(statement)
@@ -783,7 +801,11 @@ def test_direct_receipt_resume_never_resolves_or_rewrites_booked_event(monkeypat
                 return Rows([{"source_type": "retailer_api", "source_path": "ah"}])
             if "SELECT pil.id" in sql:
                 return Rows([{"id": "line", "processing_status": "processed", "processed_event_id": "event", "booked_event_id": "event"}])
+            if sql.lstrip().startswith("SELECT ie.id"):
+                _assert_booked_event_proof_query(statement, params)
+                return proof()
             raise AssertionError("Previously booked line was changed")
+
     resolver = Mock(side_effect=AssertionError("Already booked line was resolved again"))
     monkeypatch.setattr(direct, "resolve_stock_household_article", resolver)
     assert direct._prepare_receipt_batch_for_direct_inventory(
@@ -791,11 +813,15 @@ def test_direct_receipt_resume_never_resolves_or_rewrites_booked_event(monkeypat
         household_id="house-1", configuration=SimpleNamespace(location_tracking_level="none"),
         store_provider_code="receipt",
     ) == 1
+    proof.assert_called_once_with()
     resolver.assert_not_called()
 
 
-def test_direct_receipt_resume_refuses_unproven_existing_event(monkeypatch):
+@pytest.mark.parametrize("booked_event_id", [None, "event"])
+def test_direct_receipt_resume_refuses_unproven_existing_event(monkeypatch, booked_event_id):
     from app.services import receipt_direct_inventory_approval_patch as direct
+    proof = Mock(return_value=SimpleNamespace(scalar=lambda: None))
+
     class Conn:
         def execute(self, statement, params):
             sql = str(statement)
@@ -804,8 +830,13 @@ def test_direct_receipt_resume_refuses_unproven_existing_event(monkeypatch):
             if "SELECT pil.id" in sql:
                 return Rows([{"id": "line", "article_name_raw": "Product",
                               "processing_status": "processed",
-                              "processed_event_id": "missing", "booked_event_id": None}])
+                              "processed_event_id": booked_event_id or "missing",
+                              "booked_event_id": booked_event_id}])
+            if sql.lstrip().startswith("SELECT ie.id"):
+                _assert_booked_event_proof_query(statement, params)
+                return proof()
             raise AssertionError("An inconsistent event must not be changed")
+
     resolver = Mock(side_effect=AssertionError("Must not rebook an inconsistent event"))
     monkeypatch.setattr(direct, "resolve_stock_household_article", resolver)
     with pytest.raises(HTTPException) as exc:
@@ -815,6 +846,8 @@ def test_direct_receipt_resume_refuses_unproven_existing_event(monkeypatch):
             store_provider_code="receipt",
         )
     assert exc.value.status_code == 409
+    assert "boekt niets dubbel" in exc.value.detail
+    proof.assert_called_once_with()
     resolver.assert_not_called()
 
 
