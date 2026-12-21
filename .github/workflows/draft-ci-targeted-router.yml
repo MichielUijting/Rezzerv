@@ -1,6 +1,11 @@
 name: Draft CI targeted router
 
 on:
+  push:
+    branches:
+      - 'codex/pr749-ios-retry-698c80b3'
+    paths:
+      - '.github/workflows/draft-ci-targeted-router.yml'
   pull_request:
     types:
       - opened
@@ -15,11 +20,12 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: draft-ci-router-${{ github.event.pull_request.number }}
+  group: draft-ci-router-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
   route:
+    if: github.event_name == 'pull_request'
     name: Route only relevant Draft workflows
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -135,3 +141,119 @@ jobs:
             draft-ci-router-plan.json
           if-no-files-found: warn
           retention-days: 14
+
+  retry-ios-pr749:
+    name: One-time exact PR749 targeted iOS retry
+    if: github.event_name == 'push' && github.ref == 'refs/heads/codex/pr749-ios-retry-698c80b3'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+      pull-requests: read
+    env:
+      EXPECTED_SHA: '698c80b35ba4440e7def4f61b2bff8ee6d2f7419'
+      EXPECTED_BASE: 'bed4ae950ba606976b6b114b5f27de6523a53c02'
+      TARGET_REF: 'codex/architecture-native-ah-contract-20261220'
+      EXPECTED_REPO: 'MichielUijting/Rezzerv'
+    steps:
+      - name: Validate isolated recovery branch
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify the only changes are the temporary router trigger and review record
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = "$EXPECTED_REPO"
+          test "$(git rev-parse HEAD^)" = "$EXPECTED_SHA"
+          test "$(git diff --name-only "$EXPECTED_SHA" HEAD | sort)" = "$(printf '%s\n' '.github/workflows/draft-ci-targeted-router.yml' 'quality/ci/draft_ci_workflow_inventory.json')"
+          python scripts/ci/validate_draft_ci_workflow_inventory.py --manifest quality/ci/draft_ci_workflow_inventory.json --base-sha "$EXPECTED_SHA" --self-test
+      - name: Check out the exact unmodified PR749 candidate
+        uses: actions/checkout@v4
+        with:
+          ref: '698c80b35ba4440e7def4f61b2bff8ee6d2f7419'
+          fetch-depth: 50
+          persist-credentials: false
+      - name: Verify original group proofs and retry only through canonical Draft iOS planner
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          python -B - <<'PYCODE'
+          import os, sys, urllib.parse
+          sys.path.insert(0, "scripts/ci")
+          sys.path.insert(0, "packaging/ios-inhuis-probe/fullstack")
+          from draft_workflow_router import api_json, api_post, current_draft, current_platform_acceptance, runs_for_sha
+          from plan import partial_shard_jobs, previous_failures, GROUPS
+          repo, token = os.environ["GITHUB_REPOSITORY"], os.environ["GH_TOKEN"]
+          sha, ref, base = os.environ["EXPECTED_SHA"], os.environ["TARGET_REF"], os.environ["EXPECTED_BASE"]
+          old_id = 50685274255
+          workflow = "ios-inhuis-feasibility.yml"
+          path = ".github/workflows/" + workflow
+          def live():
+              pr = api_json(repo, "pulls/749", token)
+              return (repo == os.environ["EXPECTED_REPO"]
+                      and current_draft(repo, token, 749, ref, sha)
+                      and current_platform_acceptance(repo, token, 749, ref, base, sha)
+                      and pr.get("base", {}).get("ref") == "main"
+                      and pr.get("base", {}).get("sha") == base
+                      and api_json(repo, "branches/main", token)["commit"]["sha"] == base
+                      and api_json(repo, "branches/" + urllib.parse.quote(ref, safe=""), token)["commit"]["sha"] == sha)
+          def exact(run, workflow_path):
+              return (run.get("head_sha") == sha and run.get("head_branch") == ref
+                      and (run.get("head_repository") or {}).get("full_name") == repo
+                      and run.get("path", "").split("@")[0] == workflow_path)
+          def original_runs_only():
+              runs = [r for r in runs_for_sha(repo, sha, token) if exact(r, path)]
+              if not any(r.get("id") == old_id for r in runs):
+                  raise SystemExit("Original exact iOS run missing")
+              return not any(r.get("id") != old_id for r in runs)
+          if not live():
+              raise SystemExit("PR749 or main changed; no retry")
+          if not original_runs_only():
+              print("IOS_NEW_EXACT_RUN_EXISTS_NO_DISPATCH")
+              raise SystemExit(0)
+          wf = api_json(repo, "actions/workflows/" + workflow, token)
+          if wf.get("path") != path or wf.get("state") != "active":
+              raise SystemExit("Canonical iOS workflow not active")
+          android = api_json(repo, "actions/runs/50684941246", token)
+          if not (exact(android, ".github/workflows/android-inhuis-testapp.yml")
+                  and android.get("status") == "completed" and android.get("conclusion") == "success"):
+              raise SystemExit("Exact Android green evidence missing")
+          original = api_json(repo, f"actions/runs/{old_id}", token)
+          if not (exact(original, path) and original.get("run_attempt") == 1
+                  and original.get("status") == "completed" and original.get("conclusion") == "failure"):
+              raise SystemExit("Original iOS failure changed")
+          payload = api_json(repo, f"actions/runs/{old_id}/attempts/1/jobs?per_page=100", token)
+          jobs = payload.get("jobs")
+          if not isinstance(jobs, list) or not 0 < len(jobs) < 100:
+              raise SystemExit("Original jobs unverifiable")
+          observations = partial_shard_jobs(original, jobs)
+          if observations is None or previous_failures(observations) != {"shopping"}:
+              raise SystemExit("Exactly one original failed group must be verifiable")
+          carried = set()
+          for group in GROUPS:
+              if group == "shopping":
+                  continue
+              expected = {"head": sha, "run_id": str(old_id), "run_attempt": 1}
+              if not any(j.get("name") == f"independent group ({group})"
+                         and j.get("conclusion") == "success" and j.get("proof") == expected
+                         for j in observations):
+                  raise SystemExit("Missing original green group: " + group)
+              carried.add(group)
+          if not all(any(j.get("name", "").startswith(name) and j.get("conclusion") == "success"
+                         for j in observations) for name in ("simulator", "Compile unsigned physical iPhone")):
+              raise SystemExit("Original simulator/device evidence missing")
+          print("IOS_TARGETED_RETRY_GROUP=shopping")
+          print("IOS_VERIFIED_CARRY=" + ",".join(sorted(carried)))
+          if not live() or not original_runs_only():
+              raise SystemExit("Candidate or latest run changed immediately before dispatch")
+          api_post(repo, "actions/workflows/" + workflow + "/dispatches", token,
+                   {"ref": ref, "inputs": {"router_draft": "true", "router_pr": "749",
+                                           "router_base": base, "retry_failed": "true"}})
+          print("IOS_TARGETED_RETRY_DISPATCH_ACCEPTED=" + sha)
+          PYCODE
