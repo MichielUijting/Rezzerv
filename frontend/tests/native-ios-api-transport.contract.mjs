@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { webcrypto } from 'node:crypto'
 import { installNativeIosApiTransport } from '../src/lib/nativeIosApiTransport.js'
 import { nativeBackendOrigin, prepareSceneDelegate } from '../../packaging/ios-inhuis-probe/prepare-native-api.mjs'
+import { DISTRIBUTION_BUNDLE_ID } from '../../packaging/ios-inhuis-probe/distribution-profile.mjs'
 import { readFileSync } from 'node:fs'
 
 function mock({ platform = 'ios', native = true, href = 'capacitor://localhost/home', plugin = true } = {}) {
@@ -120,6 +121,20 @@ test('native backend configuration is explicit, HTTPS-only and never a remote ap
   }
   assert.throws(() => nativeBackendOrigin(config, {...env,INHUIS_IOS_ENV:'production'}))
   assert.throws(() => nativeBackendOrigin({...config, plugins:{CapacitorCookies:{enabled:true}}},env))
+})
+
+test('distribution bundle uses native backend origin only, never the simulator remote route', () => {
+  const distribution = {appId:DISTRIBUTION_BUNDLE_ID,appName:'Inhuis',webDir:'dist',server:{cleartext:false}}
+  assert.equal(nativeBackendOrigin(distribution,{}),'')
+  assert.throws(() => nativeBackendOrigin({...distribution,
+    server:{cleartext:false,url:'https://127.0.0.1:18443'}},ci))
+  const env = {...ci,INHUIS_IOS_ENV:'test',INHUIS_IOS_API_ORIGIN:'https://ios-test.example.com',
+    INHUIS_IOS_API_HOST:'ios-test.example.com'}
+  assert.equal(nativeBackendOrigin(distribution,env),'https://ios-test.example.com')
+  assert.throws(() => nativeBackendOrigin(distribution,{...env,INHUIS_IOS_ENV:'production'}))
+  assert.throws(() => nativeBackendOrigin(distribution,{...env,
+    INHUIS_IOS_API_ORIGIN:'https://127.0.0.1',INHUIS_IOS_API_HOST:'127.0.0.1'}))
+  assert.throws(() => nativeBackendOrigin({...distribution,appId:'nl.inhuis.unknown'},env))
 })
 
 test('generated Capacitor scene registers exactly one native transport and refuses an unknown template', () => {

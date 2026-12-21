@@ -4,25 +4,29 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { validatedTestServer } from './server-target.mjs'
+import { SIMULATOR_BUNDLE_ID, DISTRIBUTION_BUNDLE_ID, assertDistributionDeviceConfig, distributionTestOrigin } from './distribution-profile.mjs'
 
 const root = dirname(fileURLToPath(import.meta.url))
 const ci = env => env.GITHUB_ACTIONS === 'true' && env.RUNNER_OS === 'macOS'
 
 export function nativeBackendOrigin(config, env) {
-  assert.equal(config.appId, 'nl.inhuis.iosprobe')
+  assert.ok([SIMULATOR_BUNDLE_ID, DISTRIBUTION_BUNDLE_ID].includes(config.appId))
+  const distribution = config.appId === DISTRIBUTION_BUNDLE_ID
+  if (distribution) assertDistributionDeviceConfig(config)
   assert.equal(config.server?.cleartext, false)
   assert.equal(config.server?.allowNavigation, undefined)
   assert.notEqual(config.plugins?.CapacitorHttp?.enabled, true)
   assert.notEqual(config.plugins?.CapacitorCookies?.enabled, true)
   if (config.server?.url) {
     // Existing disposable fullstack simulator only. No new remote-runtime route.
-    assert.ok(ci(env) && !env.INHUIS_IOS_API_ORIGIN)
+    assert.ok(!distribution && ci(env) && !env.INHUIS_IOS_API_ORIGIN)
     assert.equal(config.server.url, 'https://127.0.0.1:18443')
     return validatedTestServer(config.server.url, '127.0.0.1', { allowCiLoopback: true })
   }
   if (!env.INHUIS_IOS_API_ORIGIN && !env.INHUIS_IOS_API_HOST) return ''
   // Explicit test-only target for the bundled build; public domain to be verified separately.
   assert.equal(env.INHUIS_IOS_ENV, 'test')
+  if (distribution) return distributionTestOrigin(env.INHUIS_IOS_API_ORIGIN, env.INHUIS_IOS_API_HOST)
   return validatedTestServer(env.INHUIS_IOS_API_ORIGIN, env.INHUIS_IOS_API_HOST)
 }
 

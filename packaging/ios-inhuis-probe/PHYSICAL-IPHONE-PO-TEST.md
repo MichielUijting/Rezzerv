@@ -9,18 +9,19 @@ Dit document is voor de Product Owner en de ontwikkelaar.
 | Bestand of actie | Wat je ermee kunt |
 | --- | --- |
 | Simulatorbuild en simulator-screenshots | Alleen iOS-simulator op een Mac; niet te installeren op een eigen iPhone |
-| Ongetekende `iphoneos`-build | Controle dat de app voor een fysiek toestel compileert; niet installeerbaar |
+| Ongetekend Xcode-archief (`.xcarchive`, zip met SHA-256) | Verpakking voor latere distributie; niet installeerbaar |
 | Met een Apple-team ondertekende iOS-app | Pas na passende provisioning op een toegestaan toestel te installeren |
 | TestFlight-testversie | Door Apple ondersteunde testdistributie na autorisatie en upload |
 | App Store-publicatie | Afzonderlijke productieactie; **niet** onderdeel van deze PR |
 
 De testapp heet gebruikerszichtbaar **Inhuis**, met het bestaande Inhuis-icoon.
-De interne technische bundelidentiteit blijft voorlopig
-`nl.inhuis.iosprobe`; voor externe distributie moet de Apple-teamregistratie
-daarop worden gecontroleerd. De simulatorproef behoudt zijn eigen versiereeks
-(`packaging/ios-inhuis-probe/package.json`); de ongetekende fysieke compilebuild
+De voorgestelde distributie-identiteit is `nl.inhuis.app`; beschikbaarheid en
+registratie bij het Apple-team zijn nog niet bevestigd. De simulator behoudt
+`nl.inhuis.iosprobe` en zijn eigen versiereeks
+(`packaging/ios-inhuis-probe/package.json`). Het ongetekende fysieke archief
 verpakt de gedeelde frontend en gebruikt de reguliere Inhuis-versie uit
-`VERSION.txt`. Dit is geen functioneel verbonden of installeerbare app.
+`VERSION.txt` en het CI-buildnummer. Dit is geen functioneel verbonden of
+installeerbare app.
 
 ## Wat de ontwikkelaar vóór een fysieke proef moet afronden
 
@@ -29,6 +30,8 @@ verpakt de gedeelde frontend en gebruikt de reguliere Inhuis-versie uit
 2. Er staat een **afzonderlijke** testserver met lege, eigen PostgreSQL-database
    klaar. Een HTTPS-servernaam, DNS en geldig vertrouwd certificaat moeten met
    die testserver overeenkomen. TLS/ATS mogen niet uitgeschakeld worden.
+   De distributieconfiguratie accepteert alleen een expliciet testorigin
+   met DNS-host en standaard HTTPS. Syntaxcontrole is geen domeinverificatie.
 3. De iOS-app wordt uitsluitend voor de **expliciete testomgeving** geconfigureerd;
    het serveradres wordt vooraf gecontroleerd en in de testbuild vastgelegd.
    Er wordt geen productiedatabase of winkelaccount gebruikt.
@@ -40,9 +43,14 @@ verpakt de gedeelde frontend en gebruikt de reguliere Inhuis-versie uit
    publicatie en andere externe acties geldt de benodigde **afzonderlijke PO-GO**.
    Een GitHub-merge is hiervoor nooit automatisch toestemming.
 
-De standaard GitHub Actions-job controleert de ongetekende iPhone-compileruitvoer
-en de gedeelde frontendbestanden in de gegenereerde app, maar voert **geen**
-ondertekening of upload uit. Het compilebewijs bewijst geen API-/sessieverbinding.
+De bestaande GitHub Actions-job maakt en controleert het ongetekende
+Xcode-archief, de identiteit, versie en gedeelde frontendbestanden in de
+gegenereerde app. Hij levert een zip met SHA-256-checksum, zonder backend,
+provisioning, ondertekening of upload. Het archiefbewijs bewijst geen
+API-/sessieverbinding. De bestaande native API-adapter blijft de enige route
+voor de gebundelde frontend; persistente sessies na procesbeëindiging en
+verbinding met de geïsoleerde server moeten nog op een echte iPhone worden
+bewezen. De macOS-archiefvalidatie van deze increment staat nog open.
 
 ## Functionele test door de Product Owner zodra TestFlight is toegestaan
 
