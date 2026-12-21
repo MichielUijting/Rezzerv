@@ -247,6 +247,40 @@ async function finish() {
   if (!response.ok) throw Error('Group completion refused')
   sessionStorage.setItem('ios-ci-stage','complete')
 }
+// Test the actual native URLSession, not a mock or the WebView cookie jar.
+// Runs only in the existing isolated account group after browser logout.
+async function assertNativeApiSession(fixture) {
+  const plugin = window.Capacitor?.Plugins?.InhuisApiTransport
+  if (typeof plugin?.request !== 'function') throw Error('Native API transport not registered')
+  async function request(path, method = 'GET', data = null) {
+    const body = data === null ? '' : btoa(JSON.stringify(data))
+    const result = await plugin.request({
+      requestId: crypto.randomUUID(), path, method, body,
+      headers: data === null ? { accept: 'application/json' } :
+        { accept: 'application/json', 'content-type': 'application/json' },
+    })
+    if (Object.keys(result.headers || {}).some(key => /^(set-cookie|cookie|authorization)$/i.test(key))) {
+      throw Error('Native API leaked session metadata')
+    }
+    return result
+  }
+  if ((await request('/api/session')).status !== 401) throw Error('Native session not anonymous')
+  let denied = false
+  try { await request('https://outside.invalid/api/session') } catch { denied = true }
+  if (!denied) throw Error('Native API accepted external destination')
+  const login = await request('/api/auth/login', 'POST', {email: fixture.email, password: fixture.password})
+  if (login.status !== 200) throw Error('Native login failed')
+  const session = await request('/api/session')
+  if (session.status !== 200) throw Error('Native session not established')
+  const context = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(session.body), c => c.charCodeAt(0))))
+  if (context.email !== fixture.email || !context.active_household_id) throw Error('Native session identity not correct')
+  if ((await fetch('/api/session', {cache:'no-store'})).status !== 401) throw Error('Native cookie crossed into web session')
+  const logout = await request('/api/auth/logout', 'POST')
+  if (![200,204].includes(logout.status) || (await request('/api/session')).status !== 401) {
+    throw Error('Native logout did not revoke session')
+  }
+}
+
 async function run() {
   if (location.origin !== 'https://127.0.0.1:18443') throw Error('Wrong origin')
   const fixture = await json('/__ios_probe/fixture')
@@ -325,6 +359,7 @@ async function run() {
     if ((await fetch('/api/session',{cache:'no-store'})).status !== 401) {
       throw Error('Server session remained active after logout')
     }
+    await assertNativeApiSession(fixture)
     await checkpoint('04-login-after-logout')
     await fill('login-email',fixture.email)
     await fill('login-password',fixture.password)

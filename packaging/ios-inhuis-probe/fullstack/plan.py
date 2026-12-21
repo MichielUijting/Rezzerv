@@ -7,8 +7,12 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 from urllib.request import Request, urlopen
 from urllib.parse import quote
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts/ci"))
+from exact_candidate_reuse import verified_retained_artifact, CI_PROOF_ONLY_PATHS
 
 GROUPS = ("account", "shopping", "inventory", "kassa", "almost", "native")
 DRIVER = "packaging/ios-inhuis-probe/fullstack/driver.js"
@@ -18,16 +22,14 @@ RUNNER = "packaging/ios-inhuis-probe/fullstack/run.sh"
 # functional group's existing runtime inputs or its persisted data.
 ORCHESTRATION_ONLY = frozenset({
     ".github/workflows/ios-inhuis-feasibility.yml",
-    "packaging/ios-inhuis-probe/fullstack/plan.py",
     "packaging/ios-inhuis-probe/fullstack/aggregate.py",
     "quality/ci/long_running_test_contracts.json",
     "quality/ci/validate_long_running_test_contracts.py",
-    "AGENTS.md", "docs/project/CHATGPT-CODEX-WORKRULES.md",
     "scripts/ci/draft_workflow_router.py",
     "quality/ci/draft_ci_workflow_inventory.json",
     # Browser-only regression spec is not imported by the native test runtime.
     "frontend/tests/e2e/store-import-progress.frontend-regression.spec.js",
-})
+}) | CI_PROOF_ONLY_PATHS
 STAGE_GROUP = {
     **dict.fromkeys(("initial", "register", "after-onboarding", "logout",
         "login-after-logout", "dashboard", "inventory", "almost-out", "settings"), "account"),
@@ -192,31 +194,16 @@ def verified_shard_origin(run_id, head, attempt, origin, slot, conclusion, jobs,
     if type(origin) is not int or not 1 <= origin <= attempt:
         return False
     name = f"iPhone functional shard ({slot})"
-    latest = [j for j in jobs if j.get("name") == name]
     artifacts = [a for a in records if a.get("name") == f"inhuis-ios-group-results-{slot}"]
-    if len(latest) != 1 or len(artifacts) != 1:
+    if len(artifacts) != 1:
         return False
-    job, artifact = latest[0], artifacts[0]
     repo = os.environ["GITHUB_REPOSITORY"]
     historical = api(f"/repos/{repo}/actions/runs/{run_id}/attempts/{origin}/jobs?per_page=100", token)
-    original = [j for j in historical["jobs"] if j.get("name") == name]
-    if historical.get("total_count", len(historical["jobs"])) >= 100 or len(original) != 1:
+    if historical.get("total_count", len(historical["jobs"])) >= 100:
         return False
-    old = original[0]
-    for item in (job, old):
-        if (str(item.get("run_id")) != str(run_id) or item.get("head_sha") != head
-                or item.get("conclusion") != conclusion or item.get("status") != "completed"
-                or not item.get("started_at") or not item.get("completed_at")):
-            return False
-    if old.get("run_attempt") != origin or job.get("run_attempt") != attempt:
-        return False
-    if any(old[k] != job[k] for k in ("started_at", "completed_at")):
-        return False
-    source = artifact.get("workflow_run") or {}
-    created = artifact.get("created_at")
-    return (not artifact.get("expired") and str(source.get("id")) == str(run_id)
-            and source.get("head_sha") == head and isinstance(created, str)
-            and old["started_at"] <= created <= old["completed_at"])
+    return verified_retained_artifact(
+        run_id, head, attempt, origin, name, conclusion, jobs,
+        historical["jobs"], artifacts[0])
 
 
 def partial_shard_jobs(run, jobs):

@@ -202,4 +202,40 @@ F7-02 en F7 Full gebruiken dezelfde classifier en policy.
 
 ### Verplicht exact-kandidaathergebruik native authorities (PR748)
 
-Volledige oorspronkelijke groene Android/iOS-dekking op dezelfde PR, branch, base, head en workflow/bewijscontract mag nooit opnieuw zwaar worden uitgevoerd. De afzonderlijke finale native proof-job verifieert het oorspronkelijke run-/attempt-id, job- en artefactbewijs opnieuw; een overgeslagen zware job is op zichzelf geen groen bewijs. Bij ontbrekende/verlopen dekking is volledige toepasselijke uitvoering verplicht; rood exact bewijs blokkeert tot een bewuste gerichte retry. Een nieuwe kandidaat of base vereist nieuw bewijs. iOS Draft-carry van andere kandidaten is geen volledige finale proof. F7 Full en alle overige veiligheids-, release- en mergegates blijven ongewijzigd.
+Volledige oorspronkelijke groene Android/iOS-dekking op dezelfde PR, branch, base, head en workflow/bewijscontract mag nooit opnieuw zwaar worden uitgevoerd. De afzonderlijke finale native proof-job verifieert het oorspronkelijke run-/attempt-id, job- en artefactbewijs opnieuw; een overgeslagen zware job is op zichzelf geen groen bewijs. Bij ontbrekende/verlopen dekking is volledige toepasselijke uitvoering verplicht; rood exact bewijs blokkeert tot een bewuste gerichte retry. Een nieuwe kandidaat of base vereist nieuw bewijs, met uitsluitend de hieronder beschreven en PO-goedgekeurde CI-only herverificatie-uitzondering voor native authorities. iOS Draft-carry van andere kandidaten is geen volledige finale proof. F7 Full en alle overige veiligheids-, release- en mergegates blijven ongewijzigd.
+
+#### Gerichte herstart binnen dezelfde native run
+
+Een failed-job-only herstart hoeft eerder geslaagde jobs niet opnieuw uit te
+voeren. De onafhankelijke eindcontrole mag de oorspronkelijke planningscontext
+en groepsattestaties uit eerdere pogingen van **dezelfde run en exacte
+kandidaat** accepteren, uitsluitend wanneer de originele en actuele
+GitHub-jobmetadata (run, head, poging, conclusie en uitvoeringstijden), de
+artefactherkomst en officiële ZIP-digest aantoonbaar overeenstemmen. Voor iOS
+blijven alle zes groepen, originele bronattestaties, technische checks en
+aggregatie verplicht. Ontbrekend, afwijkend, overschreven, verlopen of
+oncontroleerbaar bewijs blijft fail-closed. Geen gewone carry naar een andere
+head-SHA of base voor finale native proof; uitsluitend de hieronder beschreven CI-only herverificatie op dezelfde base is toegestaan. F7 blijft ongewijzigd.
+
+
+#### PO-goedgekeurde CI-only herverificatie (21 december 2026, PR752)
+
+De oorspronkelijke native uitvoeringsinputs moeten onveranderd zijn. De
+bindende beperkte allowlist `CI_PROOF_ONLY_PATHS` en de uitvoerbare
+`ci_proof_only_delta` eisen een volledige geauthenticeerde ancestor-delta op
+dezelfde PR, branch, repository, base en workflow. Geen workflow-YAML,
+runtime-, functionele-test-, versie-, dependency-, fixture- of onbekende
+wijziging. De actuele onafhankelijke gate verifieert het oorspronkelijke
+run-/attempt-id, context, alle vereiste checks, artefactdigests, en voor
+iOS alle zes groepen inclusief exacte oorspronkelijke shardherkomst.
+Een bronrun met uitsluitend een gefaalde iOS-bewijsverifier vereist een
+volledige nieuwe onafhankelijke verificatie van alle groene uitvoeringsjobs;
+de historische bronconclusie wordt niet gewijzigd. Geen oude groene receipt
+zonder directe verificatie van de oorspronkelijke uitvoering en delta.
+De receipt is gebonden aan de nieuwe exacte head en vermeldt bronhead,
+run, poging, delta en bewijsdigests. Geen nieuwe zware uitvoering indien
+de vereiste oorspronkelijke dekking aantoonbaar geldig is. Onbekend,
+incompleet of rood uitvoeringsbewijs blokkeert. De finale native verificatie,
+normale/preflightchecks en F7 Full exact-SHA blijven verplicht.
+
+De PO-marker `NATIVE_CI_REVERIFY_ONLY_SHA: <actuele head-SHA>` blokkeert zware native heruitvoering als de onafhankelijke bronverificatie niet kan slagen. De marker verleent zelf nooit groen bewijs.

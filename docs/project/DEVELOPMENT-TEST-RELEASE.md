@@ -432,3 +432,15 @@ Een onverwachte fout laat de onderhoudsregistratie onopgelost conform het
 bestaande crash-recoverycontract. Voer geen muterende onderhoudsactie uit zonder
 afzonderlijke toestemming, gevalideerde kandidaat en gecontroleerde backup.
 Complexe of onbewezen gevallen blijven geblokkeerd. Geen bronbestanden wissen.
+
+
+### CI-only native bewijsherverificatie (PO-besluit PR752, 21 december 2026)
+
+Bij een uitsluitend geregistreerde wijziging aan CI-bewijs/policy mag de
+native eindcontrole rechtstreeks het volledige oorspronkelijke testbewijs van
+een voorouder op dezelfde PR/branch/base herverifiëren, zonder zware tests
+te herhalen. Zie het bindende contract in
+`docs/project/CHANGE-RISK-AND-TEST-LEVELS.md` en de uitvoerbare
+`ci_proof_only_delta`-allowlist. De nieuwe exacte kandidaat heeft een eigen
+onafhankelijke groene receipt; uitvoeringsdekking, Ready, F7 Full exact-SHA
+en PO-merge-/releasebesluiten blijven onverminderd verplicht.

@@ -133,7 +133,7 @@ lopen zelfstandig parallel na de goedkope preflight.
 
 
 ### Platformspecifieke CI (PR #736)
-Native Android en iOS worden tijdens Draft via de centrale schedule-first router ingepland in twee fasen. Functionele ontwikkeling is de standaard: zware native authorities worden uitgesteld (ook eerder rood/actief), expliciet als openstaand en nooit als groen geregistreerd. Na expliciete functionele PO-acceptatie voor dezelfde kandidaat legt ChatGPT/Codex `DRAFT_PLATFORM_ACCEPTED_SHA: <volledige head-SHA>` vast in de PR-body; een body-edit activeert de platformfase op die exacte SHA. Elke nieuwe head maakt de vrijgave ongeldig. In de platformfase geldt de volledige toepasselijke PR-padselectie, eerdere rode/actieve authorities en de bestaande fail-closed impactselectie; de iOS-groepsplanner hergebruikt uitsluitend gecontroleerde bronbewijzen en herhaalt getroffen of mislukte groepen. Android behoudt alle protocol-, beveiligings- en APK-controles. Ready en handmatige validatie behouden volledige toepasselijke platformdekking na de fail-closed native impactbeslissing. Volledig bewezen groen origineel native bewijs op exact dezelfde PR, branch, base, head, workflow en bewijscontract moet worden hergebruikt; onafhankelijk opnieuw verifiëren, niet opnieuw zwaar uitvoeren. Draft-carry van eerdere kandidaten vervangt geen finale native proof of F7-proof. Een andere of geparkeerde PR mag nooit als blokkade voor deze kandidaat worden gebruikt. Geen automatische release of merge. Meet werkelijk bespaarde tijd en runnercapaciteit.
+Native Android en iOS worden tijdens Draft via de centrale schedule-first router ingepland in twee fasen. Functionele ontwikkeling is de standaard: zware native authorities worden uitgesteld (ook eerder rood/actief), expliciet als openstaand en nooit als groen geregistreerd. Na expliciete functionele PO-acceptatie voor dezelfde kandidaat legt ChatGPT/Codex `DRAFT_PLATFORM_ACCEPTED_SHA: <volledige head-SHA>` vast in de PR-body; een body-edit activeert de platformfase op die exacte SHA. Elke nieuwe head maakt de vrijgave ongeldig, behalve bij expliciet PO-akkoord voor voortzetting na een aantoonbaar uitsluitend CI-bewijs/policy-delta volgens de onderstaande uitzondering; registreer ook dan de nieuwe exacte SHA, nooit een oude marker. In de platformfase geldt de volledige toepasselijke PR-padselectie, eerdere rode/actieve authorities en de bestaande fail-closed impactselectie; de iOS-groepsplanner hergebruikt uitsluitend gecontroleerde bronbewijzen en herhaalt getroffen of mislukte groepen. Android behoudt alle protocol-, beveiligings- en APK-controles. Ready en handmatige validatie behouden volledige toepasselijke platformdekking na de fail-closed native impactbeslissing. Volledig bewezen groen origineel native bewijs op exact dezelfde PR, branch, base, head, workflow en bewijscontract moet worden hergebruikt; onafhankelijk opnieuw verifiëren, niet opnieuw zwaar uitvoeren. De hierna gespecificeerde CI-only uitzondering is de enige head-overstijgende finale native herverificatieroute. Gewone Draft-carry vervangt geen finale native proof of F7-proof. Een andere of geparkeerde PR mag nooit als blokkade voor deze kandidaat worden gebruikt. Geen automatische release of merge. Meet werkelijk bespaarde tijd en runnercapaciteit.
 
 
 ### Fail-first vrijgave native platformtests
@@ -196,3 +196,41 @@ bewaard voor zover GitHub-repositorybeleid dit toestaat. Deze aanpak is de
 standaard voor uitbreiding naar Android en reguliere CI; geen dekking of
 securitygate vervalt. Ready/handmatige finale validatie en F7 Full blijven
 onder hun bestaande exacte-kandidaatcontract verplicht; geen merge/release-GO.
+
+
+### PO-besluit 21 december 2026: native bewijs bij uitsluitend CI-bewijswijzigingen (PR752)
+
+Een gewijzigd head-SHA op dezelfde PR/branch/base mag bestaand volledig native
+testbewijs behouden als en alleen als de geauthenticeerde GitHub-vergelijking
+aantoont dat de oorspronkelijke kandidaat een voorouder is en de volledige
+delta uitsluitend bestaat uit expliciet geregistreerde bestaande CI-bewijs-,
+planner-, contracttest- of beleidsbestanden. De machineleesbare authority is
+`CI_PROOF_ONLY_PATHS` en `ci_proof_only_delta` in
+`scripts/ci/exact_candidate_reuse.py`. Geen generieke CI-mapuitzondering;
+gewijzigde runtime, workflow-YAML, testuitvoering, fixtures, afhankelijkheden,
+versie, base, nieuwe/verwijderde/hernoemde of onbekende bestanden maken deze
+uitzondering niet toepasbaar. Onvolledig/afwijkend bewijs blokkeert.
+
+De nieuwe kandidaat krijgt uitsluitend na onafhankelijke groene native
+herverificatie een eigen receipt op zijn exacte head met bronhead, run,
+poging, volledig delta-overzicht en origineel artefactbewijs. De nieuwe gate
+hercontroleert de oorspronkelijke context, alle toepasselijke job-/stapresultaten
+en alle vereiste digests/artefacten, inclusief origineel bewijs van eerdere
+pogingen binnen dezelfde run. Een iOS-run met alleen een gefaalde onafhankelijke
+bewijsverificatie kan worden herbeoordeeld wanneer alle echte tests, builds en
+aggregatie groen zijn en de nieuwe verifier het volledige oorspronkelijke bewijs
+zelf opnieuw valideert. De oorspronkelijke run blijft historisch rood; geen
+functionele, security- of compilerfout mag worden overgeërfd als groen.
+Een nieuwere rode exacte kandidaat wordt niet gemaskeerd; receiptketens
+worden nooit als bron gebruikt zonder directe verificatie van de oorspronkelijke
+uitvoering en de complete delta. Voer geen bewezen geldige zware tests opnieuw
+uit. Bij onbekende of verlopen dekking gelden de bestaande fail-closed gates
+en gerichte herstelregels.
+
+PO-vrijgave voor een aantoonbaar uitsluitend CI-bewijsdelta kan de lichte
+platformherverificatie op de nieuwe SHA autoriseren zonder nieuwe functionele
+PO-proef. De normale/preflightcontroles op de nieuwe SHA, Ready en F7 Full
+exact-candidate blijven verplicht; deze uitzondering is geen merge-GO, geen
+release-GO en verandert geen F7-, autorisatie- of veiligheidsdekking.
+
+De PO-marker `NATIVE_CI_REVERIFY_ONLY_SHA: <actuele head-SHA>` blokkeert zware native heruitvoering als de onafhankelijke bronverificatie niet kan slagen. De marker verleent zelf nooit groen bewijs.

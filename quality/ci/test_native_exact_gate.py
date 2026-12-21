@@ -30,6 +30,11 @@ class FakeAPI:
         self.job_rows={}
         self.artifact_rows={}
         self.payloads={}
+        self.responses={}
+    def get(self,path):
+        if path.startswith("pulls/") and path not in self.responses:
+            return {"body":""}
+        return self.responses[path]
     def run(self,rid,attempt=None):
         return self.runs[rid,attempt or max(a for r,a in self.runs if r==rid)]
     def jobs(self,rid,attempt):
@@ -166,6 +171,262 @@ class GateTest(unittest.TestCase):
         a["digest"]="sha256:"+gate.sha(self.api.payloads[a["id"]])
         with self.assertRaises(gate.EvidenceError):
             self.choose()
+
+    def add_ios_retry(self):
+        """Actual failed-job-only retry: plan and slot 1 retained, 2/3 fresh."""
+        self.c=gate.Candidate(**(gate.asdict(self.c)|{"workflow":gate.IOS}))
+        self.add_run(10,conclusion="failure")
+        self.add_run(10,attempt=2)
+        self.api.artifact_rows[10]=[a for a in self.api.artifacts(10)
+                                    if a["name"]!=gate.context_name(2)]
+        names=["Cheap source, syntax and contract checks",
+               "Linux real backend repeated startup and API contract",
+               "Source-fingerprinted unsigned HTTPS simulator app","simulator",
+               "Compile unsigned physical iPhone target (not installable)",
+               *[f"iPhone functional shard ({i})" for i in (1,2,3)],
+               "Aggregate exact iPhone group evidence"]
+        steps={
+          names[0]:("Fail early on syntax or contract violations","Check shared onboarding and platform dependency security before macOS"),
+          "simulator":("Install and launch in an available iPhone simulator",),
+          names[4]:("Compile for physical iPhone without code signing",),
+          names[-1]:("Validate every runner and all original green attestations",)}
+        self.api.job_rows[10,2]+=[job(n,steps.get(n,())) for n in names]
+        def provenance(j,attempt,day):
+            j.update(run_id=10,head_sha=self.c.head_sha,run_attempt=attempt,
+                     started_at=f"2026-12-{day:02d}T12:00:00Z",
+                     completed_at=f"2026-12-{day:02d}T12:02:00Z")
+        def mark_artifact(a,day):
+            a.update(workflow_run={"id":10,"head_sha":self.c.head_sha},
+                     created_at=f"2026-12-{day:02d}T12:01:00Z")
+        for attempt in (1,2):
+            provenance(gate.find_job(self.api.jobs(10,attempt),gate.PLAN),attempt,20)
+        mark_artifact(gate.artifact_for(self.api,10,gate.context_name(1)),20)
+        summary={"schema_version":2,"head":self.c.head_sha,"run_id":"10","run_attempt":2,
+                 "selected":sorted(gate.GROUPS),"carried":[],"results":{},"provenance":{}}
+        for slot,groups in enumerate((("account","almost"),("shopping","native"),
+                                      ("inventory","kassa")),1):
+            origin=1 if slot==1 else 2
+            name=f"iPhone functional shard ({slot})"
+            latest=gate.find_job(self.api.jobs(10,2),name)
+            provenance(latest,2,19+origin)
+            if origin==1:
+                old=job(name)
+                provenance(old,1,20)
+                self.api.job_rows[10,1].append(old)
+            results={g:{"group":g,"exit_code":0} for g in groups}
+            shard={"head":self.c.head_sha,"run_id":"10","run_attempt":origin,
+                   "slot":slot,"selected":list(groups),"carried":[],"results":results}
+            a=self.api.add(10,f"inhuis-ios-group-results-{slot}",{"group-results.json":json.dumps(shard)})
+            mark_artifact(a,19+origin)
+            summary["results"].update(results)
+            summary["provenance"].update({g:{"head":self.c.head_sha,
+                      "run_id":"10","run_attempt":origin} for g in groups})
+        self.api.add(10,"inhuis-ios-group-results",{"group-results.json":json.dumps(summary)})
+        for name in ("inhuis-ios-simulator-","inhuis-ios-unsigned-device-"):
+            self.api.add(10,name+self.c.head_sha,{"result.txt":"green"})
+        return summary
+
+    def test_targeted_retry_final_and_later_ready_reuse_without_new_heavy_jobs(self):
+        self.add_ios_retry()
+        self.assertEqual(gate.read_context(self.api,self.c,10,2)["attempt"],1)
+        needs={key:{"result":"success"} for key in ("reuse-plan","preflight",
+               "backend-startup","simulator","device-compile","native-app","native-fullstack",
+               "aggregate-ios-proof")}
+        needs["preflight"]["outputs"]={"groups":json.dumps(sorted(gate.GROUPS)),
+                                      "device":"true","simulator":"true"}
+        with patch.dict(gate.os.environ,{"NATIVE_NEEDS":json.dumps(needs)}):
+            with tempfile.TemporaryDirectory() as temp:
+                out=Path(temp)/"proof.json"
+                gate.final(self.api,self.c,10,2,out)
+                proof=json.loads(out.read_text())
+                self.assertEqual(proof["origin"],[10,2])
+                self.assertIn("inhuis-ios-group-results-1",proof["evidence"])
+                self.api.add(10,gate.proof_name(2),{"proof.json":out.read_text()})
+        self.assertEqual(self.choose().action,Action.REUSE)
+        self.assertEqual(self.choose().source,(10,2))
+
+    def test_retained_context_rejects_reexecuted_planner(self):
+        self.add_ios_retry()
+        gate.find_job(self.api.jobs(10,2),gate.PLAN)["started_at"]="2026-12-21T12:00:00Z"
+        with self.assertRaisesRegex(gate.EvidenceError,"unverified retained planning"):
+            gate.read_context(self.api,self.c,10,2)
+
+    def test_retained_context_rejects_other_candidate(self):
+        self.add_ios_retry()
+        a=gate.artifact_for(self.api,10,gate.context_name(1))
+        a["workflow_run"]["head_sha"]="f"*40
+        with self.assertRaisesRegex(gate.EvidenceError,"unverified retained planning"):
+            gate.read_context(self.api,self.c,10,2)
+
+    def test_retained_shard_rejects_reexecution_or_red_original(self):
+        self.add_ios_retry()
+        j=gate.find_job(self.api.jobs(10,2),"iPhone functional shard (1)")
+        j["started_at"]="2026-12-21T12:00:00Z"
+        with self.assertRaisesRegex(gate.EvidenceError,"unverified original iOS shard"):
+            gate.full_evidence(self.api,self.c,10,2)
+        j["started_at"]="2026-12-20T12:00:00Z"
+        gate.find_job(self.api.jobs(10,1),"iPhone functional shard (1)")["conclusion"]="failure"
+        with self.assertRaisesRegex(gate.EvidenceError,"unverified original iOS shard"):
+            gate.full_evidence(self.api,self.c,10,2)
+
+    def test_retained_shard_rejects_missing_expired_or_foreign_artifact(self):
+        self.add_ios_retry()
+        a=gate.artifact_for(self.api,10,"inhuis-ios-group-results-1")
+        a["expired"]=True
+        with self.assertRaisesRegex(gate.EvidenceError,"missing original iOS shard"):
+            gate.full_evidence(self.api,self.c,10,2)
+        a["expired"]=False
+        a["workflow_run"]["head_sha"]="f"*40
+        with self.assertRaisesRegex(gate.EvidenceError,"unverified original iOS shard"):
+            gate.full_evidence(self.api,self.c,10,2)
+
+    def register_ci_delta(self, source, paths=None):
+        target=gate.Candidate(**(gate.asdict(source)|{"head_sha":"e"*40,"contract_sha256":"d"*64}))
+        self.api.responses[f"git/commits/{source.head_sha}"]={
+            "sha":source.head_sha,"tree":{"sha":"a"*40}}
+        self.api.responses[f"compare/{source.head_sha}...{target.head_sha}"]={
+            "status":"ahead","ahead_by":2,"behind_by":0,
+            "base_commit":{"sha":source.head_sha},"merge_base_commit":{"sha":source.head_sha},
+            "files":[{"filename":name,"status":"modified"} for name in
+                     (paths or ["scripts/ci/native_exact_gate.py","AGENTS.md"])]}
+        self.c=target
+        return target
+
+    def ci_source_candidate(self, workflow=gate.ANDROID):
+        self.c=gate.Candidate(**(gate.asdict(self.c)|{"workflow":workflow,
+            "contract_sha256":gate.sha(("native-exact-v1\n"+"a"*40+"\n"+workflow).encode())}))
+        return self.c
+
+    def test_ci_delta_android_original_proof_survives_and_ready_reuses_receipt(self):
+        source=self.ci_source_candidate()
+        self.add_android()
+        target=self.register_ci_delta(source)
+        d,records,proofs=gate.decision(self.api,target,20,1)
+        self.assertEqual(d.action,Action.REUSE)
+        self.assertEqual(d.source,(10,1))
+        self.assertEqual(proofs[d.source]["source_candidate"],gate.asdict(source))
+        self.assertEqual(records,[])
+        self.add_run(20,action="reuse",source=[10,1])
+        needs={"reuse-plan":{"result":"success"},"build-apk":{"result":"skipped"}}
+        with patch.dict(gate.os.environ,{"NATIVE_NEEDS":json.dumps(needs)}):
+            with tempfile.TemporaryDirectory() as temp:
+                out=Path(temp)/"proof.json"
+                gate.final(self.api,target,20,1,out)
+                receipt=json.loads(out.read_text())
+                self.assertEqual(receipt["candidate"],gate.asdict(target))
+                self.assertEqual(receipt["origin"],[10,1])
+                self.api.add(20,gate.proof_name(1),{"proof.json":out.read_text()})
+        self.assertEqual(self.choose(30).action,Action.REUSE)
+        self.assertEqual(self.choose(30).source,(20,1))
+
+    def test_ci_delta_recovers_ios_failed_verifier_after_all_six_groups_green(self):
+        source=self.ci_source_candidate(gate.IOS)
+        self.add_ios_retry()
+        self.api.runs[10,2]["conclusion"]="failure"
+        final=gate.find_job(self.api.jobs(10,2),gate.FINAL)
+        final["conclusion"]="failure"
+        final["steps"][0]["conclusion"]="failure"
+        target=self.register_ci_delta(source)
+        d,_,proofs=gate.decision(self.api,target,20,1)
+        self.assertEqual(d.action,Action.REUSE)
+        self.assertEqual(d.source,(10,2))
+        self.assertIn("inhuis-ios-group-results-1",proofs[d.source]["evidence"])
+        self.assertEqual(self.api.run(10)["conclusion"],"failure")
+        self.add_run(20,action="reuse",source=[10,2])
+        needs={key:{"result":"skipped"} for key in ("preflight","backend-startup",
+            "simulator","device-compile","native-app","native-fullstack","aggregate-ios-proof")}
+        needs["reuse-plan"]={"result":"success"}
+        with patch.dict(gate.os.environ,{"NATIVE_NEEDS":json.dumps(needs)}):
+            with tempfile.TemporaryDirectory() as temp:
+                out=Path(temp)/"proof.json"
+                gate.final(self.api,target,20,1,out)
+                self.api.add(20,gate.proof_name(1),{"proof.json":out.read_text()})
+        self.assertEqual(self.choose(30).action,Action.REUSE)
+        # Missing original data invalidates even a later green receipt.
+        gate.artifact_for(self.api,10,"inhuis-ios-group-results-1")["expired"]=True
+        with self.assertRaises(gate.EvidenceError):
+            self.choose(30)
+
+    def test_ci_delta_refuses_runtime_change_or_other_workflow_change(self):
+        source=self.ci_source_candidate()
+        self.add_android()
+        target=self.register_ci_delta(source,["frontend/src/main.jsx"])
+        self.assertEqual(gate.decision(self.api,target,20,1)[0].action,Action.EXECUTE)
+        self.register_ci_delta(source,[".github/workflows/android-inhuis-testapp.yml"])
+        self.assertEqual(self.choose().action,Action.EXECUTE)
+
+    def test_ci_delta_source_missing_artifact_blocks_instead_of_claiming_green(self):
+        source=self.ci_source_candidate()
+        a=self.add_android()
+        self.register_ci_delta(source)
+        a["expired"]=True
+        with self.assertRaises(gate.EvidenceError):
+            self.choose()
+
+    def test_ci_delta_refuses_red_functional_shard_even_if_aggregate_green(self):
+        source=self.ci_source_candidate(gate.IOS)
+        self.add_ios_retry()
+        self.api.runs[10,2]["conclusion"]="failure"
+        final=gate.find_job(self.api.jobs(10,2),gate.FINAL)
+        final["conclusion"]="failure"
+        final["steps"][0]["conclusion"]="failure"
+        gate.find_job(self.api.jobs(10,2),"iPhone functional shard (3)")["conclusion"]="failure"
+        self.register_ci_delta(source)
+        with self.assertRaisesRegex(gate.EvidenceError,"non-verifier failure"):
+            self.choose()
+
+    def test_current_exact_failure_cannot_be_masked_by_ci_equivalent_ancestor(self):
+        source=self.ci_source_candidate()
+        self.add_android()
+        self.register_ci_delta(source)
+        self.add_run(20,conclusion="failure")
+        self.assertEqual(self.choose(30).action,Action.BLOCK)
+
+    def test_ci_reverification_only_marker_never_starts_heavy_without_proof(self):
+        target=self.c
+        self.api.responses[f"pulls/{target.pull_request}"]={
+            "body":"NATIVE_CI_REVERIFY_ONLY_SHA: "+target.head_sha}
+        self.assertEqual(self.choose().action,Action.BLOCK)
+
+    def test_explicit_retry_of_failed_light_verification_keeps_ancestor_proof(self):
+        source=self.ci_source_candidate()
+        self.add_android()
+        self.register_ci_delta(source)
+        self.add_run(20,conclusion="failure",action="reuse",source=[10,1])
+        self.assertEqual(self.choose(30).action,Action.BLOCK)
+        with patch.dict(gate.os.environ,{"NATIVE_RETRY_FAILED":"true"}):
+            self.assertEqual(self.choose(30).action,Action.REUSE)
+            self.assertEqual(self.choose(30).source,(10,1))
+
+    def test_ci_delta_requires_original_base_identity(self):
+        source=self.ci_source_candidate()
+        self.add_android()
+        self.register_ci_delta(source)
+        self.c=gate.Candidate(**(gate.asdict(self.c)|{"base_sha":"f"*40}))
+        with self.assertRaisesRegex(gate.EvidenceError,"authenticated context"):
+            self.choose()
+
+    def test_ci_only_repair_does_not_invalidate_draft_group_inputs(self):
+        sys.path.insert(0,str(ROOT/"packaging/ios-inhuis-probe/fullstack"))
+        try:
+            from plan import classify_delta
+            self.assertEqual(classify_delta([
+                "scripts/ci/native_exact_gate.py","scripts/ci/exact_candidate_reuse.py",
+                "quality/ci/test_native_exact_gate.py",
+                "docs/project/CHANGE-RISK-AND-TEST-LEVELS.md",
+                "packaging/ios-inhuis-probe/fullstack/plan.py"]),set())
+            self.assertIsNone(classify_delta(["frontend/src/main.jsx"]))
+        finally:
+            sys.path.pop(0)
+
+    def test_retained_shard_rejects_conflicting_attempt(self):
+        summary=self.add_ios_retry()
+        summary["provenance"]["native"]["run_attempt"]=1
+        a=gate.artifact_for(self.api,10,"inhuis-ios-group-results")
+        self.api.payloads[a["id"]]=zip_bytes({"group-results.json":json.dumps(summary)})
+        a["digest"]="sha256:"+gate.sha(self.api.payloads[a["id"]])
+        with self.assertRaisesRegex(gate.EvidenceError,"contradicts aggregate"):
+            gate.full_evidence(self.api,self.c,10,2)
 
 
 class WiringTest(unittest.TestCase):
