@@ -149,11 +149,8 @@
     {
       "file": "draft-ci-targeted-router.yml",
       "category": "mandatory_direct",
-      "reason": "Centrale Draft-orchestrator zelf; moet rechtstreeks op Draft-PR-events starten. Tijdelijke niet te mergen hulpbranch PR749: uitsluitend één exact gerichte iOS-herstel-dispatch bij branchgebonden push; originele PR-events en jobs blijven behouden.",
-      "execution_profile": "mandatory_gate",
-      "exception_review": "PO-opdracht 21-12-2026: voortzetten PR749 via bestaande GitHub-koppeling; eenmalige geïsoleerde iOS-herstelroute volgens PR745-patroon. https://github.com/MichielUijting/Rezzerv/pull/749#issuecomment-7906315537",
-      "coverage_review": "PO-opdracht 21-12-2026: enkel de aantoonbaar mislukte iOS-groep opnieuw inplannen met de officiële Draft-planner; geen verlaging van testdekking. https://github.com/MichielUijting/Rezzerv/pull/749#issuecomment-7906315537",
-      "optimization_review": "Kleinste veilige eenheid: één router-dispatchjob op hulpbranch; bestaande iOS-workflow met exact geverifieerde vijf oorspronkelijke groene groepen, simulator-/devicebewijs en expliciete retry. Geen Android-herhaling. Geen wijziging aan main, PR749, testinhoud of finale F7/native-bewijsvereisten."
+      "reason": "Centrale Draft-orchestrator zelf; moet rechtstreeks op Draft-PR-events starten.",
+      "execution_profile": "mandatory_gate"
     },
     {
       "file": "dynamic-home-navigation-validation.yml",
