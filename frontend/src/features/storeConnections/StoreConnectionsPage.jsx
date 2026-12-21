@@ -26,7 +26,8 @@ import { buildUniversalRetailerBookmarklet, mobileBookmarkletSetupKeys } from '.
 import { JUMBO_WEB_ORIGIN, buildJumboImportEnvelope } from './jumboReceiptImport.js'
 import { jumboDateWindow, stageJumboBatch } from './jumboReceiptBatch.js'
 import { snapshotJumboImportContext, jumboImportContextMatches, verifyJumboImportContext, verifyRetailerQueueContext } from './jumboImportContext.js'
-import { nativeJumboShell, startNativeJumboTransport } from './nativeJumboTransport.js'
+import { nativeRetailerShell } from './nativeRetailerTransport.js'
+import { startNativeJumboTransport } from './nativeJumboTransport.js'
 import { startNativeLidlTransport } from './nativeLidlTransport.js'
 import { openNativeAhLogin, validNativeAhLoginUrl } from './nativeAhTransport.js'
 import { deriveStoreConnectionRows, formatLastSync } from './storeConnectionsModel.js'
@@ -118,9 +119,9 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
   const lidlBrowserLaunchRef = useRef(null)
   const nativeJumboTransportRef = useRef(null)
   const nativeLidlTransportRef = useRef(null)
-  const [nativeJumbo, setNativeJumbo] = useState(() => Boolean(nativeJumboShell()))
+  const [nativeRetailer, setNativeRetailer] = useState(() => Boolean(nativeRetailerShell()))
   useEffect(() => {
-    const refresh = () => setNativeJumbo(Boolean(nativeJumboShell()))
+    const refresh = () => setNativeRetailer(Boolean(nativeRetailerShell()))
     window.addEventListener('inhuis-native-shell-ready', refresh)
     refresh()
     return () => window.removeEventListener('inhuis-native-shell-ready', refresh)
@@ -231,7 +232,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
   // Capability, not OS, account role or user-agent, determines whether
   // automatic retailer transport is available.
   const missingAutomaticTransport = missingAutomaticStoreTransport(
-    visibleOnboardingSelection, storeOnboarding?.results, nativeJumbo,
+    visibleOnboardingSelection, storeOnboarding?.results, nativeRetailer,
   )
 
   const receiptConnectionColumns = useMemo(() => [
@@ -658,7 +659,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
     }
     void resumeConfirmedHistory()
     return () => { cancelled = true }
-  }, [onboardingMode, storeOnboarding, activeProvider, personalImportWaiting, storeOnboardingBusy, isLoading, ahBusy, ahConnection?.full_history_confirmed, ahConnection?.initial_history_proof?.status, nativeJumbo])
+  }, [onboardingMode, storeOnboarding, activeProvider, personalImportWaiting, storeOnboardingBusy, isLoading, ahBusy, ahConnection?.full_history_confirmed, ahConnection?.initial_history_proof?.status, nativeRetailer])
 
   // Checkbox clicks never call the backend, open a browser or navigate.
   function chooseOnboardingStore(provider, checked) {
@@ -682,7 +683,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
     // Never start an automatic sequence which requires a transport that
     // is absent. The saved selection remains pending; no browser fallback,
     // fabricated result, skipped retailer or new status authority.
-    if (missingAutomaticStoreTransport(confirmed.selected, confirmed.results, Boolean(nativeJumboShell())).length) {
+    if (missingAutomaticStoreTransport(confirmed.selected, confirmed.results, Boolean(nativeRetailerShell())).length) {
       setActiveProvider('')
       return
     }
@@ -757,7 +758,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
   // Open the retailer window synchronously within its user click. Jumbo's
   // favorite will request a fresh window from THIS authenticated opener.
   function openJumboFromInhuis() {
-    if (nativeJumboShell()) {
+    if (nativeRetailerShell()) {
       nativeJumboTransportRef.current?.close()
       const transport = startNativeJumboTransport()
       if (!transport) {
@@ -834,7 +835,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
       return
     }
 
-    if (nativeJumboShell()) {
+    if (nativeRetailerShell()) {
       nativeLidlTransportRef.current?.close()
       const transport = startNativeLidlTransport()
       if (!transport) {
@@ -1629,7 +1630,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
   // receipt handlers and import period are ready. Never auto-open a popup
   // in Chrome, a PWA or the iOS probe.
   useEffect(() => {
-    if (!onboardingMode || !nativeJumbo || !nativeJumboShell() || isLoading || personalImportWaiting ||
+    if (!onboardingMode || !nativeRetailer || !nativeRetailerShell() || isLoading || personalImportWaiting ||
         !storeOnboarding?.available || storeOnboarding.auto_import_enabled === false ||
         !storeOnboarding.selected.includes(activeProvider) ||
         isFinishedStoreResult(storeOnboarding.results?.[activeProvider]) ||
@@ -1657,7 +1658,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
         }
       })
     }
-  }, [onboardingMode, nativeJumbo, isLoading, activeProvider, storeOnboarding, lidlWindow, lidlWindowSaving, personalImportWaiting])
+  }, [onboardingMode, nativeRetailer, isLoading, activeProvider, storeOnboarding, lidlWindow, lidlWindowSaving, personalImportWaiting])
 
   useEffect(() => {
     const hash = String(window.location.hash || '')
@@ -1788,7 +1789,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
     setAhBusy(true)
     try {
       const returnTo = window.location.origin + (onboardingMode ? '/onboarding/winkels' : '/instellingen/winkelkoppelingen')
-      const nativeAh = Boolean(nativeJumboShell())
+      const nativeAh = Boolean(nativeRetailerShell())
       const data = await fetchJson(
         '/api/receipts/retailers/ah/connect?return_to=' + encodeURIComponent(returnTo) +
           (onboardingMode ? '&onboarding=true' : ''),
@@ -2210,7 +2211,7 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
               ahPartialProof={storeOnboarding.ah_initial_history_proof}
               importPaused={storeOnboarding.auto_import_enabled === false}
               missingAutomaticTransport={missingAutomaticTransport}
-              busy={storeOnboardingBusy || personalImportWaiting || isLoading || ahBusy || jumboImportBusy || lidlWindowSaving || (nativeJumbo && ((activeProvider === 'jumbo' && jumboPhase !== 'failed') || (activeProvider === 'lidl' && lidlPhase !== 'failed')))}
+              busy={storeOnboardingBusy || personalImportWaiting || isLoading || ahBusy || jumboImportBusy || lidlWindowSaving || (nativeRetailer && ((activeProvider === 'jumbo' && jumboPhase !== 'failed') || (activeProvider === 'lidl' && lidlPhase !== 'failed')))}
               onSelect={chooseOnboardingStore}
               onStart={startOnboardingStore}
               onRetry={startOnboardingStore}
@@ -2312,9 +2313,9 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
           <RetailerReceiptPanel
             retailer="Jumbo"
             testId="jumbo-receipt-poc"
-            nativeAutomatic={nativeJumbo}
+            nativeAutomatic={nativeRetailer}
             importInProgress={importInProgress}
-            showSetupHelp={!nativeJumbo}
+            showSetupHelp={!nativeRetailer}
             hideDates={mobileRetailer || onboardingMode}
             isMobileViewport={isMobileViewport}
             from={jumboFrom}
@@ -2335,15 +2336,15 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
             onOpen={() => {
               setJumboPhase('waiting')
               setJumboProgress(null)
-              setJumboPocProgress(nativeJumbo ? 'Jumbo wordt geopend. Inhuis haalt de bonnen daarna automatisch op.' : 'Open op Jumbo de favoriet om de kassabonnen op te halen.')
+              setJumboPocProgress(nativeRetailer ? 'Jumbo wordt geopend. Inhuis haalt de bonnen daarna automatisch op.' : 'Open op Jumbo de favoriet om de kassabonnen op te halen.')
               setJumboPocResult(null)
               setJumboImportCandidate(null)
               openJumboFromInhuis()
             }}
             helpTestId="jumbo-help-open"
-            onHelp={nativeJumbo ? undefined : () => setSetupHelpStore('jumbo')}
+            onHelp={nativeRetailer ? undefined : () => setSetupHelpStore('jumbo')}
             periodError={!mobileRetailer && !onboardingMode && !jumboPeriodValid ? 'Kies een geldige begin- en einddatum voor Jumbo.' : ''}
-            setupHelp={!nativeJumbo ? (
+            setupHelp={!nativeRetailer ? (
               <RetailerBookmarkletHelp
                 provider="jumbo"
                 retailer="Jumbo"
@@ -2390,9 +2391,9 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
           <RetailerReceiptPanel
             retailer="Lidl"
             testId="lidl-digital-receipts"
-            nativeAutomatic={nativeJumbo}
+            nativeAutomatic={nativeRetailer}
             importInProgress={importInProgress}
-            showSetupHelp={!nativeJumbo}
+            showSetupHelp={!nativeRetailer}
             dateRangeTestId="lidl-import-window"
             isMobileViewport={isMobileViewport}
             hideDates={mobileRetailer || onboardingMode}
@@ -2408,8 +2409,8 @@ export default function StoreConnectionsPage({ onboardingMode = false, onFinish 
             openDisabled={lidlWindowSaving || !lidlWindow}
             openBusy={lidlWindowSaving}
             helpTestId="lidl-help-open"
-            onHelp={nativeJumbo ? undefined : () => setSetupHelpStore('lidl')}
-            setupHelp={!nativeJumbo ? (
+            onHelp={nativeRetailer ? undefined : () => setSetupHelpStore('lidl')}
+            setupHelp={!nativeRetailer ? (
               <RetailerBookmarkletHelp
                 provider="lidl"
                 retailer="Lidl"

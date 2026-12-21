@@ -127,3 +127,45 @@ compatibiliteitsconsumenten, acceptatiecontracten en gemeten resultaat vóór
 verwijdering of consolidatie. Open #661 (ED1 latere opruiming), #570 (standalone
 packaging) en #234 (Inzichten-prototype) blijven buiten deze kandidaat; #661 kan
 relevant zijn voor latere externe-databaseaudit. Geen wijzigingen aan deze PR's.
+
+
+## Increment A06 — gemeenschappelijke native transportgrens
+
+Technische afhankelijkheid: A01 (PR #749, kandidaat
+`698c80b35ba4440e7def4f61b2bff8ee6d2f7419`) centraliseert de AH URL-policy
+die ook A06 moet hergebruiken. A06 is een afzonderlijk increment, alvast
+voorbereid op die exacte kandidaat zonder A01 te wijzigen. Het verandert
+geen A01-besluit, backend, cookiecontract of aanname over appstorepublicatie.
+A02 (sessiecookie-authority) blijft een apart increment. Voor de volgende
+Ready-kandidaat moeten A01 in main, de actuele base/head, de volledige delta,
+versie en kandidaatgebonden tests opnieuw worden gecontroleerd.
+
+**Impact/oorzaak:** vóór A06 hadden Jumbo en Lidl aparte implementaties
+van de capability, nonce, auth-change cleanup en post/relay. AH en Login
+importeerden generieke techniek uit Jumbo. Een native post-fout kon een
+listener achterlaten; daarnaast controleerde het uitnodigingsscherm vanaf
+andere OS alleen de aanwezigheid van een globaal shellobject.
+
+**Implementatie:** `nativeRetailerTransport.js` bevat één gedeelde
+capability-/request-/relay-autoriteit. AH hergebruikt de A01 URL-policy en
+de requestbinding. Jumbo en Lidl gebruiken dezelfde relaylevenscyclus,
+met behoud van de eigen origin-, berichttype-, handshake- en request-ID-
+contracten. De frontendcaller kiest alleen de technische capability.
+Gebruiker/huishouden, geselecteerde winkelreeks, persoonlijke import, ACK,
+voorraadbewijs, API en database blijven bij de bestaande authorities.
+Geen tijdelijke browserroute, extra UI-proces of datamigratie.
+
+**Geautomatiseerde borging:** de bestaande goedkope onboarding-workflow
+test dezelfde gedragscontracten op beide relays: correcte startbinding,
+onjuiste kanaal/nonce, verkeerde command-origin, request-ID, kanaalwissel,
+huishoudwissel, idempotent sluiten, geen resterende listeners na falende
+start, AH-private HTTPS-start en ongeldige sessie. De bestaande
+onboarding-, uitnodigings- en verplichte native contracts blijven gelden.
+Dependency-paden van de bestaande gerouteerde authority worden uitsluitend
+uitgebreid, geen extra workflow of extra eventtrigger. De in PR #748
+gerealiseerde exacte native bewijsreuse en F7-inventaris blijven ongewijzigd.
+
+**Beperking:** de codeconsolidatie maakt iOS nog niet tot een werkende
+winkeltransportadapter en bewijst geen desktop-capability, App Links,
+Universal Links, distributiesigning of performanceverbetering. Echte
+praktijkproeven en kandidaatgate-evidence volgen conform de bindende regels.

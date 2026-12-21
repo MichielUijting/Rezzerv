@@ -56,6 +56,8 @@ on:
       - 'frontend/src/features/storeConnections/lidlWebReceiptBridge.js'
       - 'frontend/src/features/storeConnections/nativeLidlTransport.js'
       - 'frontend/src/features/storeConnections/nativeJumboTransport.js'
+      - 'frontend/src/features/storeConnections/nativeRetailerTransport.js'
+      - 'frontend/src/features/storeConnections/nativeAhTransport.js'
       - 'frontend/src/features/storeConnections/jumboImportContext.js'
       - 'frontend/src/features/storeConnections/HistoricalImportProgress.jsx'
       - 'frontend/src/features/stores/storeImportShared.jsx'
@@ -63,6 +65,8 @@ on:
       - 'frontend/tests/lidl-web-receipt-bridge.contract.mjs'
       - 'frontend/tests/lidl-import-feedback.contract.mjs'
       - 'frontend/tests/native-lidl-transport.contract.mjs'
+      - 'frontend/tests/native-jumbo-transport.contract.mjs'
+      - 'frontend/tests/native-ah-transport.contract.mjs'
       - 'frontend/tests/jumbo-import-context.contract.mjs'
       - 'packaging/mobile-inhuis-app/app.mjs'
       - 'packaging/mobile-inhuis-app/app-contract.mjs'
@@ -96,6 +100,8 @@ jobs:
           node frontend/tests/lidl-web-receipt-bridge.contract.mjs
           node frontend/tests/lidl-import-feedback.contract.mjs
           node frontend/tests/native-lidl-transport.contract.mjs
+          node frontend/tests/native-jumbo-transport.contract.mjs
+          node frontend/tests/native-ah-transport.contract.mjs
           node frontend/tests/jumbo-import-context.contract.mjs
           node packaging/mobile-inhuis-app/app-contract.test.mjs
       - uses: actions/setup-python@v5

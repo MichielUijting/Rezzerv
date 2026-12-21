@@ -146,3 +146,26 @@ Een nieuw via uitnodiging geregistreerd account krijgt de persoonlijke eerste wi
 ### Read-only artikelgroepen in huishoudinstellingen (PR #740)
 
 Het scherm Artikelgroepen leest de standaard voorraadverwerking via `POST /api/households/{household_id}/articles/inventory-handling/read-batch` met `articles.view`. De handler voert uitsluitend de bestaande, huishoudgeïsoleerde default-lookup uit en maakt geen Direct-locatie aan. De bestaande `/inventory-handling/batch`-route behoudt voor andere clients zijn bestaande provisioningcontract. Hierdoor leidt het bekijken van Artikelgroepen als gewoon lid niet tot wijzigingen van locaties.
+
+### Gedeelde native winkeltransportadapter
+
+De native transportcapability wordt uitsluitend vastgesteld via
+`frontend/src/features/storeConnections/nativeRetailerTransport.js`.
+Deze module is de enige eigenaar van de framework-onafhankelijke native
+shellvalidatie, de bestaande login-voorbereiding, het verzoekkanaal met nonce
+en de tijdelijke binding aan de actuele Inhuis-sessie. De interactieve Jumbo-
+en Lidl-adapters gebruiken dezelfde relaylevenscyclus; zij behouden uitsluitend
+hun eigen gecontroleerde berichttypen, origin en verzoekprotocol. AH gebruikt
+dezelfde requestbinding met zijn bestaande strikte HTTPS-startadrescontrole.
+De uitnodigingsinterface en de login gebruiken dezelfde capability, niet
+een door een user-agent afgeleide autoriteit. Er wordt geen alternatieve
+onboarding of browserfallback toegevoegd. De server blijft de enige autoriteit
+voor sessie, huishouden, winkelresultaat, bonimport en historische voorraad.
+
+De bestaande goedkope winkelonboarding-CI voert de gedragscontracten voor
+beide relays en de AH-adapter uit, ook bij wijziging van uitsluitend deze
+gedeelde module. De reguliere native gates en exacte bewijsreuse blijven
+ongewijzigd.
+
+Zie [structureel platformverbeterprogramma](../architecture/platform-architecture-improvement-20261220.md)
+voor de bevindingen, fasevolgorde en nog te bewijzen doelarchitectuur.

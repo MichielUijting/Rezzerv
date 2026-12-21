@@ -295,7 +295,7 @@ assert.match(appSource, /if \(!initialized \|\| opening \|\| inhuis\) return/)
 // The real frontend waits for a matching native preparation ACK before login.
 // Old APKs and browser users never enter the new handshake.
 {
-  const { prepareNativeRetailerSessionForLogin } = await import('../../frontend/src/features/storeConnections/nativeJumboTransport.js')
+  const { prepareNativeRetailerSessionForLogin } = await import('../../frontend/src/features/storeConnections/nativeRetailerTransport.js')
   const loginPage = (await import('node:fs')).readFileSync(
     new URL('../../frontend/src/features/auth/LoginPage.jsx', import.meta.url), 'utf8')
   assert.match(loginPage, /await prepareNativeRetailerSessionForLogin\(\)\s+const res = await apiPost\('\/api\/auth\/login'/)

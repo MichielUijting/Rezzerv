@@ -312,7 +312,7 @@ assert.match(compactStyle,/\.rz-retailer-help-dialog\{grid-template-columns:minm
 
 assert.match(connections, /startNativeLidlTransport/)
 assert.match(connections, /inhuis-lidl-native-message/)
-assert.match(connections, /nativeAutomatic=\{nativeJumbo\}/)
+assert.match(connections, /nativeAutomatic=\{nativeRetailer\}/)
 
 assert.match(connections, /if \(isFinishedStoreResult\(result\) && confirmed\.results\?\.\[provider\] !== result\)/)
 assert.match(connections, /if \(beforeAdvance\) beforeAdvance\(\)/)
@@ -321,7 +321,7 @@ assert.match(connections, /completedRun\.id, finishNative\)/)
 // Native onboarding must actually launch each retailer after the bridge and
 // persisted selection are ready, including a late bridge after AH navigation.
 const nativeAuto = connections.slice(connections.indexOf('// The Android bridge is injected'), connections.indexOf('const hash = String(window.location.hash', connections.indexOf('// The Android bridge is injected')))
-assert.match(nativeAuto, /!nativeJumboShell\(\)/)
+assert.match(nativeAuto, /!nativeRetailerShell\(\)/)
 assert.match(nativeAuto, /!storeOnboarding\.selected\.includes\(activeProvider\)/)
 assert.match(nativeAuto, /nativeAutoOpenedRef\.current === activeProvider/)
 assert.match(nativeAuto, /nativeAutoOpenedRef\.current = activeProvider/)
@@ -681,7 +681,7 @@ assert.doesNotMatch(connections, /needsNativeChoice|needsAndroidNativeOnboarding
 const resumeDecision = connections.slice(connections.indexOf('const saved = await findResumablePersonalHistory(storeOnboarding,'), connections.indexOf('const { provider, progress, key } = saved', connections.indexOf('const saved = await findResumablePersonalHistory(storeOnboarding,')))
 assert.match(resumeDecision, /nextStoreForAutomaticResume\(storeOnboarding\)/)
 assert.match(resumeDecision, /launchConfirmedOnboardingStore\(storeOnboarding, next\)/)
-assert.doesNotMatch(resumeDecision, /nativeJumbo|mobileRetailer|retailerEnvironment/)
+assert.doesNotMatch(resumeDecision, /nativeJumbo|nativeRetailer|mobileRetailer|retailerEnvironment/)
 assert.doesNotMatch(read('../src/features/storeConnections/retailerMobileEnvironment.js'), /needsAndroidNativeOnboardingChoice/)
 
 // Practice state: AH partially received, no Jumbo or Lidl run. Do not start
@@ -735,7 +735,7 @@ assert.deepEqual(missingAutomaticStoreTransport(['ah','jumbo','lidl'], {ah:'succ
 assert.deepEqual(missingAutomaticStoreTransport(['ah'], {}, false), [])
 assert.deepEqual(missingAutomaticStoreTransport(['ah','jumbo','lidl'], {}, true), [])
 assert.deepEqual(missingAutomaticStoreTransport(['jumbo','lidl'], {jumbo:'success',lidl:'empty'}, false), [])
-assert.match(connections, /missingAutomaticStoreTransport\(confirmed\.selected, confirmed\.results, Boolean\(nativeJumboShell\(\)\)\)\.length/)
+assert.match(connections, /missingAutomaticStoreTransport\(confirmed\.selected, confirmed\.results, Boolean\(nativeRetailerShell\(\)\)\)\.length/)
 assert.match(choice, /onboarding-transport-unavailable/)
 assert.doesNotMatch(mobileHelp, /Ga verder in|Open in Chrome|Kopieer Inhuis-adres|onboardingMode|retailerBrowserHandoff/)
 assert.doesNotMatch(read('../src/features/storeConnections/retailerMobileEnvironment.js'), /retailerBrowserHandoff/)
