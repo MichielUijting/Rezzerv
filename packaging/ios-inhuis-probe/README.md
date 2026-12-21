@@ -62,7 +62,7 @@ fysieke touch-/toetsenbordinteractie, camera, barcode, gevulde Voorraad of
 winkelbrowser. Een simulatorscreenshot is pas bewijs na een groene checkpoint.
 
 MacOS-serverdependencycompatibiliteit, TLS-trust, de daadwerkelijke native
-schermtests en lock-checksum moeten op de nieuwe kandidaat nog groen worden.
+schermtests en lock-checksum moeten met geldig kandidaatbewijs zijn afgedekt.
 De lokale Tailscale-/fysieke iPhone-route en Apple-distributie blijven open.
 Er wordt geen echte winkelintegratie, productieomgeving of publicatie geactiveerd.
 
@@ -138,16 +138,16 @@ scripts. WebKit toont deze foutpagina bij sommige DNS-/TLS-fouten mogelijk
 niet of pas na een systeemtimeout; dit **is nog geen bewezen fysieke offline-
 ervaring** en vereist aparte acceptatie op een echte iPhone.
 
-## TestFlight-voorbereiding: gedeelde frontend in de fysieke compilejob
+## TestFlight-voorbereiding: gedeelde frontend in de fysieke bouwjob
 
 De bestaande `device-compile`-job bouwt nu eerst `frontend/dist` uit dezelfde
 canonieke frontendbron als desktop en Android, en verpakt alle bestanden in
 de gegenereerde Capacitor-iOS-app. De job vergelijkt de bestanden in de
 uiteindelijke `.app/public` byte voor byte met de frontendbuild en controleert
-de canonieke applicatieversie uit `VERSION.txt`, de tijdelijke probe-identiteit,
+de canonieke applicatieversie uit `VERSION.txt`, de distributie-identiteit,
 het Inhuis-icoon en de afwezigheid van de proefpagina en testserver-URL.
 
-Dit is uitsluitend ongetekend compilebewijs, niet een installeerbare of
+Dit is uitsluitend ongetekend archiefbewijs, niet een installeerbare of
 functioneel verbonden app. De bestaande offline- en functionele
 simulatorroutes blijven ongewijzigd. De configuratie wordt alleen in de
 wegwerp-checkout van de fysieke compilejob gewijzigd; er is geen nieuwe
@@ -155,7 +155,8 @@ backend, bedrijfslogica, browserfallback of productieconfiguratie.
 
 Vóór TestFlight zijn nog nodig:
 - één centrale, veilige native API-/sessieroute voor de gebundelde frontend,
-  inclusief aantoonbare authenticatie, huishoudenscheiding en netwerkherstel;
+  inclusief aantoonbare authenticatie, huishoudenscheiding en netwerkherstel
+  op een fysieke iPhone (de bestaande adapter wordt hieronder beschreven);
 - een bevestigde permanente Apple-appidentiteit, Apple-team, provisioning en
   passende beveiligde signing-voorziening;
 - een geverifieerd HTTPS-testdoel en veilige Universal Links/invitation
@@ -194,3 +195,49 @@ procesbeëindiging (de ephemeral sessie overleeft die niet), eventuele
 assetverzoeken buiten fetch, herstel na netwerkverlies, een geverifieerd
 HTTPS-testdoel, permanente appidentiteit en signing. Geen productie- of
 TestFlight-upload zonder afzonderlijk PO-akkoord.
+
+
+## TestFlight-voorbereiding: ongetekend Xcode-distributiearchief
+
+De bestaande fysieke `device-compile`-job gebruikt nu het Xcode-commando
+`archive` in plaats van alleen `build`. De job levert
+`Inhuis-unsigned-iphone-archive.zip` met SHA-256-checksum en een
+statusverklaring op, binnen de bestaande kandidaatgebonden artifactnaam.
+De archive- en app-plist worden gecontroleerd op dezelfde bundelidentiteit;
+de app op canonieke versie, buildnummer, gedeelde frontend, lokale
+Capacitor-configuratie en afwezigheid van provisioning/backendconfiguratie.
+Dit is **geen** ondertekend IPA-bestand of installeerbare TestFlight-build.
+
+De voorgestelde permanente distributie-identiteit is `nl.inhuis.app`,
+centraal vastgelegd in `distribution-profile.mjs`. Het Apple-team moet
+beschikbaarheid en registratie bevestigen voordat deze voor signing wordt
+gebruikt. De simulator behoudt `nl.inhuis.iosprobe`. Beide gebruiken
+de bestaande Capacitor-generatie en dezelfde native API-adapter; er wordt
+geen apart Xcode-project of functioneel proces geïntroduceerd.
+
+De distributieconfiguratie staat alleen de lokale appbundel toe, zonder
+remote server.url, cleartext, afwijkende lokale origin of globale HTTP-/
+cookiebrug. Een ontbrekend backenddoel blijft fail-closed. Toekomstige
+testbuilds moeten de bestaande expliciete testomgevingvariabelen gebruiken
+met één DNS-host op standaard HTTPS; geen IP-adres of gereserveerde lokale
+suffix. De syntaxcontrole bewijst geen domeineigendom, DNS-resolutie,
+TLS-vertrouwen, isolatie van de testserver of bereikbaarheid. Deze moeten
+afzonderlijk aantoonbaar worden vastgesteld; geen domein is hier gekozen.
+
+Impact en borging: alleen gegenereerde fysieke verpakking en de configuratie-
+controle van de bestaande adapter veranderen. Geen wijzigingen in het
+gedeelde runtimeproces, Android, desktop, database, autorisatie, reguliere
+versie of backend. Gerichte Node-contracttests controleren de identiteiten,
+origin-beperkingen en de archiefroute. De bestaande native CI-job en
+artifactnaam worden hergebruikt; geen extra dure workflow, platformuitzondering
+of verruiming van testbewijs. De bestaande CI-router en regels voor geldig
+testbewijs blijven leidend. Het nieuwe fysieke archief moet nog op macOS
+worden gevalideerd; wijzigingen in gedeelde native voorbereidingscode kunnen
+ook bestaand simulatorbewijs raken.
+
+Vervolg: bevestigde Apple-teamregistratie, aantoonbaar geïsoleerde en
+bereikbare HTTPS-testserver, veilige signing/provisioning en gecontroleerde
+TestFlight-export/upload, uitsluitend met passende afzonderlijke PO-GO.
+De huidige ephemeral sessie overleeft geen procesbeëindiging; fysieke
+acceptatie van login, netwerkherstel, links en winkelterugkeer blijft
+open. Zie [fysieke iPhone-proef](PHYSICAL-IPHONE-PO-TEST.md).

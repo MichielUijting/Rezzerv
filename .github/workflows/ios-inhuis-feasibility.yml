@@ -269,25 +269,39 @@ jobs:
           node device-web-bundle.mjs prepare
           npx --no-install cap add ios --packagemanager SPM
           npx --no-install cap sync ios
-          bash prepare-native-assets.sh
+          # Never configure a real server in unsigned PR evidence.
+          INHUIS_IOS_ENV= INHUIS_IOS_API_ORIGIN= INHUIS_IOS_API_HOST= bash prepare-native-assets.sh
       - name: Compile for physical iPhone without code signing
         run: |
           set -euo pipefail
           APP_VERSION=$(node device-web-bundle.mjs version)
+          BUNDLE_ID=$(node device-web-bundle.mjs bundle-id)
+          BUILD_NUMBER="${GITHUB_RUN_NUMBER:-1}"
           test -n "$APP_VERSION"
-          xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/inhuis-ios-device" CODE_SIGNING_ALLOWED=NO MARKETING_VERSION="$APP_VERSION" CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER:-1}" build
-          app="$RUNNER_TEMP/inhuis-ios-device/Build/Products/Release-iphoneos/App.app"
+          [[ "$BUILD_NUMBER" =~ ^[1-9][0-9]*$ ]]
+          archive="$RUNNER_TEMP/inhuis-ios-device/Inhuis.xcarchive"
+          xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/inhuis-ios-device/DerivedData" -archivePath "$archive" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO MARKETING_VERSION="$APP_VERSION" CURRENT_PROJECT_VERSION="$BUILD_NUMBER" archive
+          app="$archive/Products/Applications/App.app"
+          test -f "$archive/Info.plist"
           test -f "$app/Info.plist"
           node device-web-bundle.mjs verify "$app/public"
-          node -e 'const c=require(process.argv[1]);if(c.appId!=="nl.inhuis.iosprobe"||c.server?.cleartext!==false||c.server?.url||c.server?.allowNavigation||c.server?.errorPath)process.exit(1)' "$app/capacitor.config.json"
+          node device-web-bundle.mjs verify-config "$app/capacitor.config.json"
           echo INHUIS_IOS_SHARED_DEVICE_BUNDLE_GREEN
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = nl.inhuis.iosprobe
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = "$BUNDLE_ID"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :ApplicationProperties:CFBundleIdentifier' "$archive/Info.plist")" = "$BUNDLE_ID"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$app/Info.plist")" = Inhuis
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")" = "$APP_VERSION"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist")" = "${GITHUB_RUN_NUMBER:-1}"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist")" = "$BUILD_NUMBER"
+          test ! -f "$app/embedded.mobileprovision"
+          if /usr/libexec/PlistBuddy -c 'Print :InhuisBackendOrigin' "$app/Info.plist" >/dev/null 2>&1; then
+            echo 'Unexpected backend in unsigned archive' >&2
+            exit 1
+          fi
           mkdir -p "$RUNNER_TEMP/inhuis-ios-device-evidence"
-          printf '%s\n' 'Unsigned iPhone compile of the shared Inhuis frontend only. NOT installable or functionally connected to a backend. Probe identity only. Apple signing, device installation and TestFlight are NOT performed.' > "$RUNNER_TEMP/inhuis-ios-device-evidence/READ-ME.txt"
-          ditto -c -k --sequesterRsrc --keepParent "$app" "$RUNNER_TEMP/inhuis-ios-device-evidence/Inhuis-unsigned-iphone-device.zip"
+          printf '%s\n' 'Unsigned Xcode distribution archive of the shared Inhuis frontend. NOT installable or functionally connected to a backend. Proposed distribution identity; Apple registration, signing, device installation and TestFlight upload are NOT performed.' > "$RUNNER_TEMP/inhuis-ios-device-evidence/READ-ME.txt"
+          ditto -c -k --sequesterRsrc --keepParent "$archive" "$RUNNER_TEMP/inhuis-ios-device-evidence/Inhuis-unsigned-iphone-archive.zip"
+          shasum -a 256 "$RUNNER_TEMP/inhuis-ios-device-evidence/Inhuis-unsigned-iphone-archive.zip" | awk '{print $1 "  Inhuis-unsigned-iphone-archive.zip"}' > "$RUNNER_TEMP/inhuis-ios-device-evidence/Inhuis-unsigned-iphone-archive.zip.sha256"
+          echo INHUIS_IOS_UNSIGNED_IPHONE_ARCHIVE_GREEN
           echo INHUIS_IOS_UNSIGNED_IPHONE_COMPILE_GREEN
       - uses: actions/upload-artifact@v4
         with:

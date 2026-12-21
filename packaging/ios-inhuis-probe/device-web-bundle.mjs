@@ -1,8 +1,9 @@
-// Unsigned device compilation only. Never configures a backend or distribution identity.
+// Unsigned distribution archive preparation; no backend configuration or signing.
 import assert from 'node:assert/strict'
 import { cpSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { DISTRIBUTION_BUNDLE_ID, distributionDeviceConfig, assertDistributionDeviceConfig } from './distribution-profile.mjs'
 
 const probe = dirname(fileURLToPath(import.meta.url))
 const root = resolve(probe, '../..')
@@ -48,16 +49,14 @@ function verify(publicDir) {
 function prepare() {
   validateSource()
   const config = JSON.parse(readFileSync(configPath, 'utf8'))
-  // Fail closed on any test server or changed identity; only a disposable generated config is modified.
-  assert.deepEqual(config, {
-    appId: 'nl.inhuis.iosprobe', appName: 'Inhuis', webDir: 'dist',
-    server: { cleartext: false, errorPath: 'offline.html' },
-  })
+  // Fail closed on changed probe config. Stage only the distribution identity
+  // in the disposable Xcode checkout; never mutate the simulator source config.
+  const distribution = distributionDeviceConfig(config)
+  assertDistributionDeviceConfig(distribution)
   rmSync(staged, { recursive: true, force: true })
   cpSync(source, staged, { recursive: true })
   verify(staged)
-  delete config.server.errorPath
-  writeFileSync(configPath, JSON.stringify(config, null, 2) + '\n')
+  writeFileSync(configPath, JSON.stringify(distribution, null, 2) + '\n')
 }
 
 const [command, publicDir] = process.argv.slice(2)
@@ -70,10 +69,18 @@ switch (command) {
     assert.ok(publicDir)
     verify(resolve(publicDir))
     break
+  case 'verify-config':
+    assert.ok(publicDir)
+    assertDistributionDeviceConfig(JSON.parse(readFileSync(resolve(publicDir), 'utf8')))
+    break
+  case 'bundle-id':
+    assert.equal(publicDir, undefined)
+    console.log(DISTRIBUTION_BUNDLE_ID)
+    break
   case 'version':
     assert.equal(publicDir, undefined)
     console.log(canonicalVersion().replace(/^Rezzerv-MVP-v0*/, ''))
     break
   default:
-    throw Error('Expected prepare, verify <app-public-directory>, or version')
+    throw Error('Expected prepare, verify <app-public-directory>, verify-config <config>, bundle-id, or version')
 }
