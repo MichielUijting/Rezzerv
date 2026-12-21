@@ -27,6 +27,8 @@ Deze map is de leesbare ingang voor product, ontwikkeling, kwaliteit, release en
 11. [Toekomstarchitectuur: hosting, Android/iOS en winkelkoppelingen](TOEKOMSTARCHITECTUUR-HOSTING-MOBIELE-APPS-WINKELKOPPELINGEN.md) —
     uitsluitend ontwerp voor later; huidige Docker/Tailscale-oplossing blijft ongewijzigd.
 
+12. [Apple Review Readiness](APPLE-REVIEW-READINESS.md) — toetsbare voorbereiding op TestFlight en App Store-review; geen publicatiebesluit.
+
 ## Bestaande formele kwaliteitsdocumenten
 
 - `docs/quality/M2C2N-CLOSURE-MATRIX.md`
