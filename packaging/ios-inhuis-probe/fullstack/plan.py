@@ -12,7 +12,7 @@ from urllib.request import Request, urlopen
 from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts/ci"))
-from exact_candidate_reuse import verified_retained_artifact
+from exact_candidate_reuse import verified_retained_artifact, CI_PROOF_ONLY_PATHS
 
 GROUPS = ("account", "shopping", "inventory", "kassa", "almost", "native")
 DRIVER = "packaging/ios-inhuis-probe/fullstack/driver.js"
@@ -22,20 +22,14 @@ RUNNER = "packaging/ios-inhuis-probe/fullstack/run.sh"
 # functional group's existing runtime inputs or its persisted data.
 ORCHESTRATION_ONLY = frozenset({
     ".github/workflows/ios-inhuis-feasibility.yml",
-    "packaging/ios-inhuis-probe/fullstack/plan.py",
     "packaging/ios-inhuis-probe/fullstack/aggregate.py",
     "quality/ci/long_running_test_contracts.json",
     "quality/ci/validate_long_running_test_contracts.py",
-    "AGENTS.md", "docs/project/CHATGPT-CODEX-WORKRULES.md",
     "scripts/ci/draft_workflow_router.py",
-    "scripts/ci/exact_candidate_reuse.py",
-    "scripts/ci/native_exact_gate.py",
-    "quality/ci/test_native_exact_gate.py",
-    "docs/project/CHANGE-RISK-AND-TEST-LEVELS.md",
     "quality/ci/draft_ci_workflow_inventory.json",
     # Browser-only regression spec is not imported by the native test runtime.
     "frontend/tests/e2e/store-import-progress.frontend-regression.spec.js",
-})
+}) | CI_PROOF_ONLY_PATHS
 STAGE_GROUP = {
     **dict.fromkeys(("initial", "register", "after-onboarding", "logout",
         "login-after-logout", "dashboard", "inventory", "almost-out", "settings"), "account"),

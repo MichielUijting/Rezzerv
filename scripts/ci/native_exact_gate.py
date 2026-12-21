@@ -23,7 +23,7 @@ import urllib.request
 import zipfile
 
 from exact_candidate_reuse import (Action, Candidate, Run, decide, accepts_final_proof,
-                                   verified_retained_artifact)
+                                   verified_retained_artifact, ci_proof_only_delta, Decision)
 
 ANDROID = ".github/workflows/android-inhuis-testapp.yml"
 IOS = ".github/workflows/ios-inhuis-feasibility.yml"
@@ -367,12 +367,118 @@ def verified_proof(api, c, run_id, attempt):
     require(isinstance(origin, list) and len(origin) == 2
             and all(type(x) is int and x > 0 for x in origin)
             and tuple(origin) != (run_id, attempt), "invalid reuse origin")
-    source = original_proof(api, c, *origin)
+    if "source_candidate" in proof or "ci_delta" in proof:
+        source = verified_ci_source(api, c, *origin)
+        require(source is not None
+                and proof.get("source_candidate") == source["source_candidate"]
+                and proof.get("ci_delta") == source["ci_delta"],
+                "CI-only source receipt identity or delta mismatch")
+    else:
+        source = original_proof(api, c, *origin)
     if source is None:
         return None
     require(proof.get("source_digest") == source["digest"]
             and proof.get("evidence") == source["evidence"], "reuse receipt source mismatch")
     return source
+
+
+def equivalent_candidate(api, target, head):
+    """Reconstruct the original candidate/tree from authenticated GitHub data."""
+    if not target.pull_request or not re.fullmatch(r"[0-9a-f]{40}", head or "") or head == target.head_sha:
+        return None, None
+    # Compare before fetching artifacts. A branch/source label is not proof.
+    comparison = api.get(f"compare/{head}...{target.head_sha}")
+    commit = api.get(f"git/commits/{head}")
+    tree = (commit.get("tree") or {}).get("sha", "")
+    require(commit.get("sha") == head and bool(re.fullmatch(r"[0-9a-f]{40}", tree)),
+            "invalid original tree identity")
+    source = Candidate(target.repository, target.pull_request, target.branch,
+                       target.base_sha, head, target.workflow,
+                       sha(("native-exact-v1\n" + tree + "\n" + target.workflow).encode()))
+    delta = ci_proof_only_delta(comparison, source, target)
+    return (source, delta) if delta is not None else (None, None)
+
+
+def original_ci_evidence(api, source, run_id, attempt):
+    """Re-attest original raw coverage; never infer green from a red/skipped test.
+
+    A source with a failed independent verifier can be recovered only when
+    every substantive job passed and the verifier was the *only* failed job.
+    Recompute the complete evidence under the repaired gate. This is not a
+    change of the source run's recorded conclusion.
+    """
+    run = api.run(run_id)
+    require(exact_run(run, source, run_id, attempt) and run.get("status") == "completed",
+            "CI-only source is not the latest completed original attempt")
+    context = read_context(api, source, run_id, attempt)
+    require(context is not None and context.get("action") == Action.EXECUTE.value,
+            "CI-only source is not original execution")
+    if run.get("conclusion") == "success":
+        proof = original_proof(api, source, run_id, attempt)
+        require(proof is not None, "missing original successful native proof")
+        return proof
+    require(source.workflow == IOS and run.get("conclusion") == "failure",
+            "CI-only source is not a recoverable verifier failure")
+    jobs = api.jobs(run_id, attempt)
+    final_job = find_job(jobs, FINAL)
+    require(final_job.get("status") == "completed" and final_job.get("conclusion") == "failure"
+            and [s.get("name") for s in final_job.get("steps", []) if s.get("conclusion") == "failure"]
+                == ["Verify original or reused native proof"]
+            and all(j.get("status") == "completed" and j.get("conclusion") == "success"
+                    for j in jobs if j.get("name") != FINAL),
+            "CI-only source has non-verifier failure or missing execution")
+    evidence = full_evidence(api, source, run_id, attempt)
+    # Bind the freshly re-verified raw source artifacts and candidate, not an
+    # invented green conclusion or an unavailable old final receipt.
+    digest = sha(json.dumps({"candidate":asdict(source),"run_id":run_id,
+                            "attempt":attempt,"evidence":evidence},sort_keys=True).encode())
+    return {"origin":[run_id,attempt],"digest":digest,"evidence":evidence}
+
+
+def verified_ci_source(api, target, run_id, attempt):
+    run = api.run(run_id)
+    source, delta = equivalent_candidate(api, target, run.get("head_sha"))
+    if source is None:
+        return None
+    proof = original_ci_evidence(api, source, run_id, attempt)
+    return proof | {"source_candidate":asdict(source),"ci_delta":delta}
+
+
+def equivalent_prior_proof(api, c, current_run_id):
+    """Find the newest compatible original/receipt, without masking newer red.
+
+    A later receipt never becomes a new origin: independently verify the
+    directly executed original and its *complete* eligible delta again.
+    """
+    query = urllib.parse.urlencode({"branch": c.branch})
+    path = f"actions/workflows/{urllib.parse.quote(Path(c.workflow).name)}/runs?{query}"
+    runs = api.collection(path, "workflow_runs")
+    for run in sorted(runs, key=lambda row: row["id"], reverse=True):
+        rid, attempt = run["id"], run["run_attempt"]
+        if (rid == current_run_id or run.get("head_sha") == c.head_sha
+                or run.get("head_branch") != c.branch or run.get("path") != c.workflow
+                or (run.get("head_repository") or {}).get("full_name") != c.repository):
+            continue
+        source, delta = equivalent_candidate(api, c, run.get("head_sha"))
+        if source is None:
+            continue
+        require(exact_run(run, source, rid, attempt) and run.get("status") == "completed",
+                "newest CI-equivalent native run is not completed")
+        context = read_context(api, source, rid, attempt)
+        require(context is not None, "newest CI-equivalent run lacks authenticated context")
+        if context.get("action") == Action.EXECUTE.value:
+            proof = original_ci_evidence(api, source, rid, attempt)
+            return proof | {"source_candidate":asdict(source),"ci_delta":delta}
+        # A previous current-candidate receipt may point to a much older
+        # original. Verify the receipt and then the original directly, not
+        # a chain of claimed compatible deltas.
+        require(run.get("conclusion") == "success", "newest CI-equivalent receipt is not green")
+        receipt = verified_proof(api, source, rid, attempt)
+        require(receipt is not None, "newest CI-equivalent receipt has no verified proof")
+        proof = verified_ci_source(api, c, *receipt["origin"])
+        require(proof is not None, "original receipt source not directly CI-equivalent")
+        return proof
+    return None
 
 
 def candidate_identity(api, workflow):
@@ -476,13 +582,51 @@ def prior_runs(api, c, current_id, current_attempt):
     return records, proofs
 
 
+def ci_reverification_only(api, c):
+    """PO marker can forbid expensive execution; it never grants evidence."""
+    pr = api.get(f"pulls/{c.pull_request}")
+    return ("NATIVE_CI_REVERIFY_ONLY_SHA: " + c.head_sha) in (pr.get("body") or "").splitlines()
+
+
+def only_reverification_attempts(api, c, records):
+    """An explicit retry may recover a failed *verification*, not hide red tests."""
+    if not records:
+        return True
+    heavy = {"build-apk","Cheap source, syntax and contract checks",
+             "Linux real backend repeated startup and API contract",
+             "Source-fingerprinted unsigned HTTPS simulator app","simulator",
+             "Compile unsigned physical iPhone target (not installable)",
+             "Aggregate exact iPhone group evidence",
+             *(f"iPhone functional shard ({slot})" for slot in (1,2,3))}
+    for record in records:
+        context = read_context(api,c,record.run_id,record.attempt)
+        if not context or context.get("action") not in {"reuse","attach","block"}:
+            return False
+        for job in api.jobs(record.run_id,record.attempt):
+            if job.get("name") in heavy and not (
+                    job.get("status") == "completed" and job.get("conclusion") == "skipped"):
+                return False
+    return True
+
+
 def decision(api, c, run_id, attempt):
     records, proofs = prior_runs(api,c,run_id,attempt)
     if not c.pull_request:
-        from exact_candidate_reuse import Decision
         return Decision(Action.EXECUTE, "standalone manual full validation"), records, proofs
     retry = attempt > 1 or os.environ.get("NATIVE_RETRY_FAILED") == "true"
-    return decide(c, REQUIRED[c.workflow], records, explicit_retry=retry), records, proofs
+    d = decide(c, REQUIRED[c.workflow], records, explicit_retry=retry)
+    # Do not let an older CI-equivalent source bypass any observed current
+    # candidate failure or active run. Exact-candidate reuse has priority.
+    if d.action == Action.EXECUTE:
+        if not records or (retry and only_reverification_attempts(api,c,records)):
+            proof = equivalent_prior_proof(api, c, run_id)
+            if proof is not None:
+                key = tuple(proof["origin"])
+                proofs[key] = proof
+                d = Decision(Action.REUSE, "verified original proof; only CI evidence files changed", key)
+        if d.action == Action.EXECUTE and ci_reverification_only(api,c):
+            d = Decision(Action.BLOCK, "PO CI-reverification-only candidate lacks complete verified source")
+    return d, records, proofs
 
 
 def write_json(path, obj):
@@ -521,12 +665,23 @@ def final(api, c, run_id, attempt, destination):
         source = tuple(context.get("source") or ())
         require(d.action == Action.REUSE and d.source == source and source in proofs,
                 "attached/reused source not terminal complete green")
-        run = next(r for r in records if (r.run_id,r.attempt)==source)
-        require(accepts_final_proof(d,c,REQUIRED[c.workflow],run,current_run_id=run_id),
-                "final reuse rejected by decision contract")
         proof = proofs[source]
-        write_json(destination, {"candidate":asdict(c),"run_id":run_id,"attempt":attempt,
-                   "origin":proof["origin"],"source_digest":proof["digest"],"evidence":proof["evidence"]})
+        run = next((r for r in records if (r.run_id,r.attempt)==source), None)
+        if run is not None:
+            require(accepts_final_proof(d,c,REQUIRED[c.workflow],run,current_run_id=run_id),
+                    "final reuse rejected by decision contract")
+        else:
+            require("source_candidate" in proof and tuple(proof["origin"]) == source
+                    and verified_ci_source(api,c,*source) == proof,
+                    "CI-only reuse rejected by independent source validation")
+        receipt = {"candidate":asdict(c),"run_id":run_id,"attempt":attempt,
+                   "origin":proof["origin"],"source_digest":proof["digest"],"evidence":proof["evidence"]}
+        if "source_candidate" in proof:
+            receipt.update(source_candidate=proof["source_candidate"],ci_delta=proof["ci_delta"])
+            print("NATIVE_CI_ONLY_SOURCE_REVERIFIED", json.dumps({
+                "head":c.head_sha, "source_head":proof["source_candidate"]["head_sha"],
+                "source":proof["origin"],"ci_delta":proof["ci_delta"]},sort_keys=True))
+        write_json(destination, receipt)
         print(f"NATIVE_EXACT_REUSED original={proof['origin']} no expensive jobs ran")
         from datetime import datetime
         original_jobs = api.jobs(*proof["origin"])

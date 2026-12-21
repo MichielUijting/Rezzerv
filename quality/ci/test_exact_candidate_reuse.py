@@ -6,7 +6,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts/ci"))
 from exact_candidate_reuse import (Action, Candidate, Run, decide,
-                                  permits_expensive_execution, accepts_final_proof)
+                                  permits_expensive_execution, accepts_final_proof, ci_proof_only_delta)
 
 
 class ExactCandidateReuseTest(unittest.TestCase):
@@ -108,6 +108,32 @@ class ExactCandidateReuseTest(unittest.TestCase):
         self.assertEqual(decide(replace(self.candidate, head_sha="bad"),self.required,[]).action,
                          Action.BLOCK)
         self.assertEqual(decide(self.candidate,[],[]).action, Action.BLOCK)
+
+    def test_ci_only_delta_is_narrow_and_ancestor_bound(self):
+        target=replace(self.candidate,head_sha="e"*40,contract_sha256="f"*64)
+        compare={"status":"ahead","behind_by":0,"ahead_by":2,
+                 "base_commit":{"sha":self.candidate.head_sha},
+                 "merge_base_commit":{"sha":self.candidate.head_sha},
+                 "files":[{"filename":"scripts/ci/native_exact_gate.py","status":"modified"}]}
+        self.assertEqual(ci_proof_only_delta(compare,self.candidate,target),
+                         ["scripts/ci/native_exact_gate.py"])
+        for path in ("frontend/src/main.jsx","backend/app/main.py",
+                     "packaging/ios-inhuis-probe/fullstack/driver.js",
+                     ".github/workflows/ios-inhuis-feasibility.yml",
+                     "VERSION.txt","frontend/tests/native-ios-api-transport.contract.mjs",
+                     "scripts/ci/unreviewed.py"):
+            with self.subTest(path=path):
+                self.assertIsNone(ci_proof_only_delta(compare|{"files":[
+                    {"filename":path,"status":"modified"}]},self.candidate,target))
+        for bad in ({"status":"diverged"},{"behind_by":1},{"ahead_by":0},
+                    {"merge_base_commit":{"sha":"f"*40}},
+                    {"files":compare["files"]*300},{"files":compare["files"]*2},
+                    {"files":[{"filename":"scripts/ci/native_exact_gate.py","status":"renamed",
+                               "previous_filename":"frontend/src/lib/other.js"}]}):
+            self.assertIsNone(ci_proof_only_delta(compare|bad,self.candidate,target))
+        for identity in ({"base_sha":"d"*40},{"branch":"other"},{"pull_request":746},
+                         {"workflow":".github/workflows/ios-inhuis-feasibility.yml"}):
+            self.assertIsNone(ci_proof_only_delta(compare,self.candidate,replace(target,**identity)))
 
     def test_fresh_execution_requires_current_exact_proof(self):
         d = self.choose()
