@@ -6,15 +6,6 @@ import Button from '../../ui/Button'
 import { useAppFeedback } from '../../ui/AppFeedbackProvider.jsx'
 import { fetchPrivacyDataSharingSettings, updatePrivacyDataSharingSettings } from './services/privacyDataSharingService'
 
-const DEFAULT_SETTINGS = {
-  share_with_retailers: false,
-  share_with_partners: false,
-  allow_smart_features: false,
-  allow_statistics: false,
-  allow_personal_offers: false,
-  allow_loyalty_import: false,
-}
-
 const SETTING_ROWS = [
   { key: 'share_with_retailers', title: 'Data delen met winkels', description: 'Sta toe dat winkelketens gegevens ontvangen wanneer jij daar expliciet gebruik van wilt maken.' },
   { key: 'share_with_partners', title: 'Data delen met servicepartners', description: 'Sta toekomstige koppelingen met serviceleveranciers alleen toe wanneer jij dat zelf inschakelt.' },
@@ -33,30 +24,31 @@ function stableStringify(value) {
 }
 
 export default function SettingsPrivacyDataSharingPage() {
-  const [settings, setSettings] = useState(DEFAULT_SETTINGS)
+  const [settings, setSettings] = useState(null)
   const [lastSavedSnapshot, setLastSavedSnapshot] = useState('')
   const [isLoading, setIsLoading] = useState(true)
+  const [loadAttempt, setLoadAttempt] = useState(0)
   const [isSaving, setIsSaving] = useState(false)
   const { showFeedback } = useAppFeedback()
   const [showLeaveModal, setShowLeaveModal] = useState(false)
   const snapshot = useMemo(() => stableStringify(settings), [settings])
-  const isDirty = !isLoading && !!lastSavedSnapshot && snapshot !== lastSavedSnapshot
+  const isDirty = settings !== null && !isLoading && !!lastSavedSnapshot && snapshot !== lastSavedSnapshot
   const blocker = useBlocker(isDirty)
 
   useEffect(() => {
     let active = true
     async function load() {
       setIsLoading(true)
+      setSettings(null)
+      setLastSavedSnapshot('')
       try {
         const payload = await fetchPrivacyDataSharingSettings()
         if (!active) return
-        const nextSettings = { ...DEFAULT_SETTINGS, ...payload }
+        const nextSettings = payload
         setSettings(nextSettings)
         setLastSavedSnapshot(stableStringify(nextSettings))
       } catch (loadError) {
         if (!active) return
-        setSettings(DEFAULT_SETTINGS)
-        setLastSavedSnapshot(stableStringify(DEFAULT_SETTINGS))
         showFeedback({ variant: 'error', message: loadError?.message || 'Privacy-instellingen konden niet worden geladen.' })
       } finally {
         if (active) setIsLoading(false)
@@ -64,7 +56,7 @@ export default function SettingsPrivacyDataSharingPage() {
     }
     load()
     return () => { active = false }
-  }, [showFeedback])
+  }, [showFeedback, loadAttempt])
 
   useEffect(() => {
     if (blocker.state === 'blocked') setShowLeaveModal(true)
@@ -81,17 +73,18 @@ export default function SettingsPrivacyDataSharingPage() {
   }, [isDirty])
 
   function updateSetting(key, checked) {
-    setSettings((current) => ({ ...current, [key]: checked }))
+    setSettings((current) => current === null ? null : ({ ...current, [key]: checked }))
   }
 
   async function handleSave() {
+    if (!isDirty || settings === null || isSaving) return false
     setIsSaving(true)
     try {
       const payload = await updatePrivacyDataSharingSettings(settings)
-      const nextSettings = { ...DEFAULT_SETTINGS, ...payload }
+      const nextSettings = payload.settings
       setSettings(nextSettings)
       setLastSavedSnapshot(stableStringify(nextSettings))
-      showFeedback({ variant: 'success', message: payload?.settings_message || 'Privacy- en datadeelrechten opgeslagen.' })
+      showFeedback({ variant: 'success', message: payload.message || 'Privacy- en datadeelrechten opgeslagen.' })
       return true
     } catch (saveError) {
       showFeedback({ variant: 'error', message: saveError?.message || 'Privacy-instellingen konden niet worden opgeslagen.' })
@@ -129,14 +122,20 @@ export default function SettingsPrivacyDataSharingPage() {
             </div>
           </div>
 
-          {isLoading ? <div>Privacy-instellingen laden…</div> : (
+          {isLoading ? <div>Privacy-instellingen laden…</div> : settings === null ? (
+            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+              <Button onClick={() => setLoadAttempt((attempt) => attempt + 1)} data-testid="privacy-settings-retry">
+                Opnieuw proberen
+              </Button>
+            </div>
+          ) : (
             <>
               <div style={{ display: 'grid', gap: '12px' }}>
                 {SETTING_ROWS.map((item) => (
                   <label key={item.key} style={{ display: 'grid', gridTemplateColumns: '24px 1fr', gap: '12px', alignItems: 'start', padding: '14px 16px', border: '1px solid #dfe4ea', borderRadius: '12px', background: '#fff' }}>
                     <input
                       type="checkbox"
-                      checked={Boolean(settings[item.key])}
+                      checked={settings[item.key]}
                       onChange={(event) => updateSetting(item.key, event.target.checked)}
                       disabled={isSaving}
                       data-testid={`privacy-setting-${item.key}`}

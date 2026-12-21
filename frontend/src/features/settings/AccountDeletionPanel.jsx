@@ -5,12 +5,12 @@ import Input from '../../ui/Input'
 import { API_BASE_URL } from '../../lib/apiClient.js'
 import { clearAuthSession } from '../../lib/authSession.js'
 import { useAppFeedback } from '../../ui/AppFeedbackProvider.jsx'
+import { requireAccountDeletionPreview, requireAccountDeletionConfirmation } from './services/accountDeletionConfirmation.js'
 
 const CONFIRMATION = 'VERWIJDER MIJN ACCOUNT'
 
 export default function AccountDeletionPanel() {
   const [preview, setPreview] = useState(null)
-  const [error, setError] = useState('')
   const [expanded, setExpanded] = useState(false)
   const [password, setPassword] = useState('')
   const [confirmation, setConfirmation] = useState('')
@@ -26,12 +26,16 @@ export default function AccountDeletionPanel() {
     }).then(async (response) => {
       const payload = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(payload.detail || 'Verwijdervoorbeeld kon niet worden geladen.')
-      if (active) { setPreview(payload); setError('') }
+      const confirmedPreview = requireAccountDeletionPreview(payload)
+      if (active) setPreview(confirmedPreview)
     }).catch((reason) => {
-      if (active) { setPreview(null); setError(reason.message || 'Verwijderen is niet beschikbaar.') }
+      if (active) {
+        setPreview(null)
+        showFeedback({ variant: 'error', message: reason.message || 'Verwijderen is niet beschikbaar.' })
+      }
     })
     return () => { active = false }
-  }, [expanded])
+  }, [expanded, showFeedback])
 
   async function deleteAccount(event) {
     event.preventDefault()
@@ -46,6 +50,16 @@ export default function AccountDeletionPanel() {
       })
       const payload = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(payload.detail || 'Account verwijderen is niet gelukt.')
+      // An ambiguous successful HTTP response must not be presented as a
+      // confirmed deletion or allow another submission with a stale preview.
+      try {
+        requireAccountDeletionConfirmation(payload)
+      } catch (reason) {
+        setPreview(null)
+        setPassword('')
+        setConfirmation('')
+        throw reason
+      }
       clearAuthSession('Je account en persoonlijke winkelkoppelingen zijn definitief verwijderd. Gegevens van gedeelde huishoudens zijn behouden.')
       window.location.replace('/login')
     } catch (reason) {
@@ -70,7 +84,6 @@ export default function AccountDeletionPanel() {
           </Button>
         ) : (
           <form onSubmit={deleteAccount} style={{ display: 'grid', gap: 12 }} data-testid="account-delete-form">
-            {error ? <p role="alert">{error}</p> : null}
             {preview ? (
               <p data-testid="account-deletion-preview">
                 {preview.households_to_keep} huishouden(s) blijven behouden;{' '}

@@ -137,3 +137,45 @@ test.describe('Mijn account frontend-regressie', () => {
     await expectNoConsoleErrors(unexpectedConsoleErrors)
   })
 })
+
+test('accountverwijdering vereist een geldig voorbeeld en expliciete serverbevestiging', async ({ page }) => {
+  await seedRegularAccountSession(page)
+  let validPreview = false
+  let deleteCalls = 0
+  await page.route('**/api/account/deletion-preview', async (route) => {
+    await route.fulfill({ json: !validPreview ? {} : {
+      account_will_be_deleted: true, households_to_keep: 1, households_to_delete: 0,
+    } })
+  })
+  // No real account or data is deleted in this browser regression.
+  await page.route('**/api/account', async (route) => {
+    expect(route.request().method()).toBe('DELETE')
+    deleteCalls += 1
+    expect(route.request().postDataJSON()).toEqual({
+      current_password: 'Testwachtwoord123!',
+      confirmation: 'VERWIJDER MIJN ACCOUNT',
+    })
+    await route.fulfill({ json: { message: 'Onbevestigde respons' } })
+  })
+  await page.goto('/instellingen/mijn-account')
+  await expect(page.getByTestId('account-deletion-panel')).toBeVisible()
+  await page.getByTestId('account-delete-open').click()
+  const overlay = page.getByTestId('app-feedback-error')
+  await expect(overlay).toContainText('konden niet worden bevestigd')
+  await overlay.getByRole('button', { name: 'OK', exact: true }).click()
+  await expect(page.getByTestId('account-delete-submit')).toBeDisabled()
+  expect(deleteCalls).toBe(0)
+  await page.getByTestId('account-delete-form').getByRole('button', { name: 'Annuleren' }).click()
+  validPreview = true
+  await page.getByTestId('account-delete-open').click()
+  await expect(page.getByTestId('account-deletion-preview')).toContainText('1 huishouden(s) blijven behouden')
+  await page.getByTestId('account-delete-password').fill('Testwachtwoord123!')
+  await page.getByTestId('account-delete-confirmation').fill('VERWIJDER MIJN ACCOUNT')
+  await page.getByTestId('account-delete-submit').click()
+  await expect(overlay).toContainText('heeft de accountverwijdering niet bevestigd')
+  await overlay.getByRole('button', { name: 'OK', exact: true }).click()
+  await expect(page).toHaveURL(/\/instellingen\/mijn-account$/)
+  await expect(page.getByTestId('account-delete-submit')).toBeDisabled()
+  await expect(page.getByTestId('account-delete-password')).toHaveValue('')
+  expect(deleteCalls).toBe(1)
+})
