@@ -1,14 +1,6 @@
-export function validNativeAhLaunch(value, appOrigin) {
-  try {
-    const app = new URL(appOrigin)
-    const url = new URL(value)
-    return app.protocol === 'https:' && app.port === '' &&
-      app.hostname.endsWith('.ts.net') && app.hostname.split('.').length >= 3 &&
-      url.protocol === 'https:' && url.hostname === app.hostname && url.port === '8443' &&
-      !url.username && !url.password && !url.search && !url.hash &&
-      /^\/ah-oauth\/launch\/[A-Za-z0-9_-]{20,100}$/.test(url.pathname)
-  } catch { return false }
-}
+// Keep the native shell's public contract while sharing the exact same
+// validator with the renderer; the native boundary still checks independently.
+export { validNativeAhLaunchUrl as validNativeAhLaunch } from '../../frontend/src/features/storeConnections/nativeAhLaunchPolicy.js'
 export function nativeAhReturn(value, appOrigin) {
   try {
     const url = new URL(value)
