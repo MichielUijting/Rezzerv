@@ -17,9 +17,10 @@ Dit document is voor de Product Owner en de ontwikkelaar.
 De testapp heet gebruikerszichtbaar **Inhuis**, met het bestaande Inhuis-icoon.
 De interne technische bundelidentiteit blijft voorlopig
 `nl.inhuis.iosprobe`; voor externe distributie moet de Apple-teamregistratie
-daarop worden gecontroleerd. De iOS-proef heeft een eigen versiereeks
-(`packaging/ios-inhuis-probe/package.json`); de reguliere Inhuis-versie staat
-in de repository-root in `VERSION.txt`.
+daarop worden gecontroleerd. De simulatorproef behoudt zijn eigen versiereeks
+(`packaging/ios-inhuis-probe/package.json`); de ongetekende fysieke compilebuild
+verpakt de gedeelde frontend en gebruikt de reguliere Inhuis-versie uit
+`VERSION.txt`. Dit is geen functioneel verbonden of installeerbare app.
 
 ## Wat de ontwikkelaar vóór een fysieke proef moet afronden
 
@@ -40,7 +41,8 @@ in de repository-root in `VERSION.txt`.
    Een GitHub-merge is hiervoor nooit automatisch toestemming.
 
 De standaard GitHub Actions-job controleert de ongetekende iPhone-compileruitvoer
-en levert bewijsbestanden, maar voert **geen** ondertekening of upload uit.
+en de gedeelde frontendbestanden in de gegenereerde app, maar voert **geen**
+ondertekening of upload uit. Het compilebewijs bewijst geen API-/sessieverbinding.
 
 ## Functionele test door de Product Owner zodra TestFlight is toegestaan
 

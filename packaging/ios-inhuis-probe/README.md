@@ -137,3 +137,31 @@ De foutpagina bevat geen login, gekoppelde retailer, API-sleutel of externe
 scripts. WebKit toont deze foutpagina bij sommige DNS-/TLS-fouten mogelijk
 niet of pas na een systeemtimeout; dit **is nog geen bewezen fysieke offline-
 ervaring** en vereist aparte acceptatie op een echte iPhone.
+
+## TestFlight-voorbereiding: gedeelde frontend in de fysieke compilejob
+
+De bestaande `device-compile`-job bouwt nu eerst `frontend/dist` uit dezelfde
+canonieke frontendbron als desktop en Android, en verpakt alle bestanden in
+de gegenereerde Capacitor-iOS-app. De job vergelijkt de bestanden in de
+uiteindelijke `.app/public` byte voor byte met de frontendbuild en controleert
+de canonieke applicatieversie uit `VERSION.txt`, de tijdelijke probe-identiteit,
+het Inhuis-icoon en de afwezigheid van de proefpagina en testserver-URL.
+
+Dit is uitsluitend ongetekend compilebewijs, niet een installeerbare of
+functioneel verbonden app. De bestaande offline- en functionele
+simulatorroutes blijven ongewijzigd. De configuratie wordt alleen in de
+wegwerp-checkout van de fysieke compilejob gewijzigd; er is geen nieuwe
+backend, bedrijfslogica, browserfallback of productieconfiguratie.
+
+Vóór TestFlight zijn nog nodig:
+- één centrale, veilige native API-/sessieroute voor de gebundelde frontend,
+  inclusief aantoonbare authenticatie, huishoudenscheiding en netwerkherstel;
+- een bevestigde permanente Apple-appidentiteit, Apple-team, provisioning en
+  passende beveiligde signing-voorziening;
+- een geverifieerd HTTPS-testdoel en veilige Universal Links/invitation
+  recovery en retailerterugkeer volgens de gedeelde functionele processen;
+- ondertekende fysieke installatie en end-to-end bewijs met een geïsoleerd
+  testhuishouden; TestFlight-upload alleen met afzonderlijke PO-GO.
+
+De huidige versie van de reguliere applicatie blijft ongewijzigd: deze
+increment verandert alleen CI-compilebewijs en geen geleverd runtimegedrag.

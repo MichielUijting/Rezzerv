@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, mkdtempSync, cpSync, rmSync } from 'node:fs'
+import { readFileSync, mkdtempSync, cpSync, rmSync, mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -91,4 +91,44 @@ test('native viewport restoration rejects reduced, displaced and zoomed viewport
   assert.equal(navigationBottomLimit(full,34),811)
   assert.equal(navigationBottomLimit({...full,visualHeight:510,offsetTop:20},34),497)
   assert.ok(812 > navigationBottomLimit(full,34))
+})
+
+test('unsigned device path stages and verifies the canonical built frontend, not the probe', () => {
+  const root = mkdtempSync(join(tmpdir(), 'inhuis-ios-device-bundle-'))
+  try {
+    const probe = join(root, 'packaging', 'ios-inhuis-probe')
+    const frontend = join(root, 'frontend', 'dist')
+    mkdirSync(join(frontend, 'assets'), { recursive: true })
+    mkdirSync(join(probe, 'dist'), { recursive: true })
+    cpSync(new URL('./device-web-bundle.mjs', import.meta.url), join(probe, 'device-web-bundle.mjs'))
+    cpSync(new URL('./capacitor.config.json', import.meta.url), join(probe, 'capacitor.config.json'))
+    const configPath = join(probe, 'capacitor.config.json')
+    const version = 'Rezzerv-MVP-v01.12.563'
+    writeFileSync(join(root, 'VERSION.txt'), version + '\n')
+    writeFileSync(join(frontend, 'version.json'), JSON.stringify({ version }))
+    writeFileSync(join(frontend, 'index.html'), '<script type="module" src="/assets/app-test.js"></script>')
+    writeFileSync(join(frontend, 'assets', 'app-test.js'), 'export {}')
+    writeFileSync(join(probe, 'dist', 'offline.html'), 'stale fixture')
+    const run = (...args) => spawnSync(process.execPath, [join(probe, 'device-web-bundle.mjs'), ...args], { encoding: 'utf8' })
+    assert.equal(run('version').stdout.trim(), '1.12.563')
+    const original = readFileSync(configPath, 'utf8')
+    const invalid = JSON.parse(original)
+    invalid.server.url = 'https://other.example.com'
+    writeFileSync(configPath, JSON.stringify(invalid))
+    assert.notEqual(run('prepare').status, 0)
+    writeFileSync(configPath, original)
+    writeFileSync(join(frontend, 'version.json'), JSON.stringify({ version: 'wrong' }))
+    assert.notEqual(run('prepare').status, 0)
+    writeFileSync(join(frontend, 'version.json'), JSON.stringify({ version }))
+    const prepared = run('prepare')
+    assert.equal(prepared.status, 0, prepared.stderr)
+    assert.deepEqual(JSON.parse(readFileSync(configPath, 'utf8')).server, { cleartext: false })
+    const dist = join(probe, 'dist')
+    assert.equal(run('verify', dist).status, 0)
+    writeFileSync(join(dist, 'offline.html'), 'fixture')
+    assert.notEqual(run('verify', dist).status, 0)
+    rmSync(join(dist, 'offline.html'))
+    writeFileSync(join(dist, 'assets', 'app-test.js'), 'different')
+    assert.notEqual(run('verify', dist).status, 0)
+  } finally { rmSync(root, { recursive: true, force: true }) }
 })
