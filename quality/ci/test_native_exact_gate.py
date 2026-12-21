@@ -167,6 +167,136 @@ class GateTest(unittest.TestCase):
         with self.assertRaises(gate.EvidenceError):
             self.choose()
 
+    def add_ios_retry(self):
+        """Actual failed-job-only retry: plan and slot 1 retained, 2/3 fresh."""
+        self.c=gate.Candidate(**(gate.asdict(self.c)|{"workflow":gate.IOS}))
+        self.add_run(10,conclusion="failure")
+        self.add_run(10,attempt=2)
+        self.api.artifact_rows[10]=[a for a in self.api.artifacts(10)
+                                    if a["name"]!=gate.context_name(2)]
+        names=["Cheap source, syntax and contract checks",
+               "Linux real backend repeated startup and API contract",
+               "Source-fingerprinted unsigned HTTPS simulator app","simulator",
+               "Compile unsigned physical iPhone target (not installable)",
+               *[f"iPhone functional shard ({i})" for i in (1,2,3)],
+               "Aggregate exact iPhone group evidence"]
+        steps={
+          names[0]:("Fail early on syntax or contract violations","Check shared onboarding and platform dependency security before macOS"),
+          "simulator":("Install and launch in an available iPhone simulator",),
+          names[4]:("Compile for physical iPhone without code signing",),
+          names[-1]:("Validate every runner and all original green attestations",)}
+        self.api.job_rows[10,2]+=[job(n,steps.get(n,())) for n in names]
+        def provenance(j,attempt,day):
+            j.update(run_id=10,head_sha=self.c.head_sha,run_attempt=attempt,
+                     started_at=f"2026-12-{day:02d}T12:00:00Z",
+                     completed_at=f"2026-12-{day:02d}T12:02:00Z")
+        def mark_artifact(a,day):
+            a.update(workflow_run={"id":10,"head_sha":self.c.head_sha},
+                     created_at=f"2026-12-{day:02d}T12:01:00Z")
+        for attempt in (1,2):
+            provenance(gate.find_job(self.api.jobs(10,attempt),gate.PLAN),attempt,20)
+        mark_artifact(gate.artifact_for(self.api,10,gate.context_name(1)),20)
+        summary={"schema_version":2,"head":self.c.head_sha,"run_id":"10","run_attempt":2,
+                 "selected":sorted(gate.GROUPS),"carried":[],"results":{},"provenance":{}}
+        for slot,groups in enumerate((("account","almost"),("shopping","native"),
+                                      ("inventory","kassa")),1):
+            origin=1 if slot==1 else 2
+            name=f"iPhone functional shard ({slot})"
+            latest=gate.find_job(self.api.jobs(10,2),name)
+            provenance(latest,2,19+origin)
+            if origin==1:
+                old=job(name)
+                provenance(old,1,20)
+                self.api.job_rows[10,1].append(old)
+            results={g:{"group":g,"exit_code":0} for g in groups}
+            shard={"head":self.c.head_sha,"run_id":"10","run_attempt":origin,
+                   "slot":slot,"selected":list(groups),"carried":[],"results":results}
+            a=self.api.add(10,f"inhuis-ios-group-results-{slot}",{"group-results.json":json.dumps(shard)})
+            mark_artifact(a,19+origin)
+            summary["results"].update(results)
+            summary["provenance"].update({g:{"head":self.c.head_sha,
+                      "run_id":"10","run_attempt":origin} for g in groups})
+        self.api.add(10,"inhuis-ios-group-results",{"group-results.json":json.dumps(summary)})
+        for name in ("inhuis-ios-simulator-","inhuis-ios-unsigned-device-"):
+            self.api.add(10,name+self.c.head_sha,{"result.txt":"green"})
+        return summary
+
+    def test_targeted_retry_final_and_later_ready_reuse_without_new_heavy_jobs(self):
+        self.add_ios_retry()
+        self.assertEqual(gate.read_context(self.api,self.c,10,2)["attempt"],1)
+        needs={key:{"result":"success"} for key in ("reuse-plan","preflight",
+               "backend-startup","simulator","device-compile","native-app","native-fullstack",
+               "aggregate-ios-proof")}
+        needs["preflight"]["outputs"]={"groups":json.dumps(sorted(gate.GROUPS)),
+                                      "device":"true","simulator":"true"}
+        with patch.dict(gate.os.environ,{"NATIVE_NEEDS":json.dumps(needs)}):
+            with tempfile.TemporaryDirectory() as temp:
+                out=Path(temp)/"proof.json"
+                gate.final(self.api,self.c,10,2,out)
+                proof=json.loads(out.read_text())
+                self.assertEqual(proof["origin"],[10,2])
+                self.assertIn("inhuis-ios-group-results-1",proof["evidence"])
+                self.api.add(10,gate.proof_name(2),{"proof.json":out.read_text()})
+        self.assertEqual(self.choose().action,Action.REUSE)
+        self.assertEqual(self.choose().source,(10,2))
+
+    def test_retained_context_rejects_reexecuted_planner(self):
+        self.add_ios_retry()
+        gate.find_job(self.api.jobs(10,2),gate.PLAN)["started_at"]="2026-12-21T12:00:00Z"
+        with self.assertRaisesRegex(gate.EvidenceError,"unverified retained planning"):
+            gate.read_context(self.api,self.c,10,2)
+
+    def test_retained_context_rejects_other_candidate(self):
+        self.add_ios_retry()
+        a=gate.artifact_for(self.api,10,gate.context_name(1))
+        a["workflow_run"]["head_sha"]="f"*40
+        with self.assertRaisesRegex(gate.EvidenceError,"unverified retained planning"):
+            gate.read_context(self.api,self.c,10,2)
+
+    def test_retained_shard_rejects_reexecution_or_red_original(self):
+        self.add_ios_retry()
+        j=gate.find_job(self.api.jobs(10,2),"iPhone functional shard (1)")
+        j["started_at"]="2026-12-21T12:00:00Z"
+        with self.assertRaisesRegex(gate.EvidenceError,"unverified original iOS shard"):
+            gate.full_evidence(self.api,self.c,10,2)
+        j["started_at"]="2026-12-20T12:00:00Z"
+        gate.find_job(self.api.jobs(10,1),"iPhone functional shard (1)")["conclusion"]="failure"
+        with self.assertRaisesRegex(gate.EvidenceError,"unverified original iOS shard"):
+            gate.full_evidence(self.api,self.c,10,2)
+
+    def test_retained_shard_rejects_missing_expired_or_foreign_artifact(self):
+        self.add_ios_retry()
+        a=gate.artifact_for(self.api,10,"inhuis-ios-group-results-1")
+        a["expired"]=True
+        with self.assertRaisesRegex(gate.EvidenceError,"missing original iOS shard"):
+            gate.full_evidence(self.api,self.c,10,2)
+        a["expired"]=False
+        a["workflow_run"]["head_sha"]="f"*40
+        with self.assertRaisesRegex(gate.EvidenceError,"unverified original iOS shard"):
+            gate.full_evidence(self.api,self.c,10,2)
+
+    def test_ci_only_repair_does_not_invalidate_draft_group_inputs(self):
+        sys.path.insert(0,str(ROOT/"packaging/ios-inhuis-probe/fullstack"))
+        try:
+            from plan import classify_delta
+            self.assertEqual(classify_delta([
+                "scripts/ci/native_exact_gate.py","scripts/ci/exact_candidate_reuse.py",
+                "quality/ci/test_native_exact_gate.py",
+                "docs/project/CHANGE-RISK-AND-TEST-LEVELS.md",
+                "packaging/ios-inhuis-probe/fullstack/plan.py"]),set())
+            self.assertIsNone(classify_delta(["frontend/src/main.jsx"]))
+        finally:
+            sys.path.pop(0)
+
+    def test_retained_shard_rejects_conflicting_attempt(self):
+        summary=self.add_ios_retry()
+        summary["provenance"]["native"]["run_attempt"]=1
+        a=gate.artifact_for(self.api,10,"inhuis-ios-group-results")
+        self.api.payloads[a["id"]]=zip_bytes({"group-results.json":json.dumps(summary)})
+        a["digest"]="sha256:"+gate.sha(self.api.payloads[a["id"]])
+        with self.assertRaisesRegex(gate.EvidenceError,"contradicts aggregate"):
+            gate.full_evidence(self.api,self.c,10,2)
+
 
 class WiringTest(unittest.TestCase):
     def test_mandatory_direct_validation_runs_independent_contract(self):

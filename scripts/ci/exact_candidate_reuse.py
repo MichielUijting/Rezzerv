@@ -132,3 +132,32 @@ def accepts_final_proof(decision, candidate, required, run, *, current_run_id):
     if decision.action == Action.EXECUTE:
         return run.run_id == current_run_id
     return False
+
+
+def verified_retained_artifact(run_id, head, attempt, origin, name, conclusion,
+                               current_jobs, original_jobs, artifact):
+    """Pure check of original execution timestamps and same-run artifact provenance."""
+    if (type(origin) is not int or type(attempt) is not int
+            or not 1 <= origin <= attempt):
+        return False
+    current = [j for j in current_jobs if j.get("name") == name]
+    original = [j for j in original_jobs if j.get("name") == name]
+    if len(current) != 1 or len(original) != 1:
+        return False
+    job, old = current[0], original[0]
+    for item in (job, old):
+        if (str(item.get("run_id")) != str(run_id) or item.get("head_sha") != head
+                or item.get("conclusion") != conclusion or item.get("status") != "completed"
+                or not isinstance(item.get("started_at"), str) or not item["started_at"]
+                or not isinstance(item.get("completed_at"), str) or not item["completed_at"]
+                or item["started_at"] > item["completed_at"]):
+            return False
+    if old.get("run_attempt") != origin or job.get("run_attempt") != attempt:
+        return False
+    if any(old[k] != job[k] for k in ("started_at", "completed_at")):
+        return False
+    source = artifact.get("workflow_run") or {}
+    created = artifact.get("created_at")
+    return (not artifact.get("expired") and str(source.get("id")) == str(run_id)
+            and source.get("head_sha") == head and isinstance(created, str)
+            and old["started_at"] <= created <= old["completed_at"])

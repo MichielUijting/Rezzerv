@@ -203,3 +203,16 @@ F7-02 en F7 Full gebruiken dezelfde classifier en policy.
 ### Verplicht exact-kandidaathergebruik native authorities (PR748)
 
 Volledige oorspronkelijke groene Android/iOS-dekking op dezelfde PR, branch, base, head en workflow/bewijscontract mag nooit opnieuw zwaar worden uitgevoerd. De afzonderlijke finale native proof-job verifieert het oorspronkelijke run-/attempt-id, job- en artefactbewijs opnieuw; een overgeslagen zware job is op zichzelf geen groen bewijs. Bij ontbrekende/verlopen dekking is volledige toepasselijke uitvoering verplicht; rood exact bewijs blokkeert tot een bewuste gerichte retry. Een nieuwe kandidaat of base vereist nieuw bewijs. iOS Draft-carry van andere kandidaten is geen volledige finale proof. F7 Full en alle overige veiligheids-, release- en mergegates blijven ongewijzigd.
+
+#### Gerichte herstart binnen dezelfde native run
+
+Een failed-job-only herstart hoeft eerder geslaagde jobs niet opnieuw uit te
+voeren. De onafhankelijke eindcontrole mag de oorspronkelijke planningscontext
+en groepsattestaties uit eerdere pogingen van **dezelfde run en exacte
+kandidaat** accepteren, uitsluitend wanneer de originele en actuele
+GitHub-jobmetadata (run, head, poging, conclusie en uitvoeringstijden), de
+artefactherkomst en officiële ZIP-digest aantoonbaar overeenstemmen. Voor iOS
+blijven alle zes groepen, originele bronattestaties, technische checks en
+aggregatie verplicht. Ontbrekend, afwijkend, overschreven, verlopen of
+oncontroleerbaar bewijs blijft fail-closed. Geen carry naar een andere
+head-SHA of base voor finale native proof; F7 blijft ongewijzigd.

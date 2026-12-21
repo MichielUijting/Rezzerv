@@ -4,7 +4,8 @@
 Both native workflows serialize runs on authority/branch/head. The initial job
 chooses an action; the terminal job independently re-reads the decision, GitHub
 job results, immutable artifacts and current PR identity. Only the original
-complete execution can be the source of a reusable proof.
+complete execution (including independently verified retained jobs in a
+targeted retry of that same run) can be the source of a reusable proof.
 """
 from __future__ import annotations
 
@@ -21,7 +22,8 @@ import urllib.parse
 import urllib.request
 import zipfile
 
-from exact_candidate_reuse import Action, Candidate, Run, decide, accepts_final_proof
+from exact_candidate_reuse import (Action, Candidate, Run, decide, accepts_final_proof,
+                                   verified_retained_artifact)
 
 ANDROID = ".github/workflows/android-inhuis-testapp.yml"
 IOS = ".github/workflows/ios-inhuis-feasibility.yml"
@@ -204,7 +206,7 @@ def verify_apk(api, artifact):
 
 
 def full_evidence(api, c, run_id, attempt, *, proof_job=False):
-    """Only original, complete execution on this run/attempt is reusable."""
+    """Only complete original execution on this exact run is reusable."""
     jobs = api.jobs(run_id, attempt)
     green_job(jobs, PLAN, ("Verify exact candidate and choose native action",))
     if proof_job:
@@ -233,13 +235,21 @@ def full_evidence(api, c, run_id, attempt, *, proof_job=False):
                 and set(summary.get("selected", [])) == GROUPS and summary.get("carried") == []
                 and set(summary.get("results", {})) == GROUPS
                 and set(summary.get("provenance", {})) == GROUPS, "not original full iOS candidate coverage")
+        mixed_attempts = False
         for group in GROUPS:
             result = summary["results"][group]
             origin = summary["provenance"][group]
-            require(result.get("exit_code") == 0 and origin.get("head") == c.head_sha
+            source_attempt = origin.get("run_attempt")
+            require(type(result.get("exit_code")) is int and result["exit_code"] == 0
+                    and origin.get("head") == c.head_sha
                     and str(origin.get("run_id")) == str(run_id)
-                    and origin.get("run_attempt") == attempt,
-                    "iOS group missing green exact attempt evidence")
+                    and type(source_attempt) is int and 1 <= source_attempt <= attempt,
+                    "iOS group missing green exact run evidence")
+            mixed_attempts |= source_attempt != attempt
+        if mixed_attempts:
+            # The aggregator authenticates retained shards; independently reread
+            # their actual original jobs and digested artifacts here, too.
+            evidence.update(retained_ios_shards(api, c, run_id, attempt, jobs, summary))
         evidence["inhuis-ios-group-results"] = [a["id"], artifact_digest(a)]
         names = [f"inhuis-ios-simulator-{c.head_sha}", f"inhuis-ios-unsigned-device-{c.head_sha}"]
     for name in names:
@@ -251,13 +261,67 @@ def full_evidence(api, c, run_id, attempt, *, proof_job=False):
     return evidence
 
 
+def retained_ios_shards(api, c, run_id, attempt, jobs, summary):
+    evidence, observed = {}, set()
+    historical = {attempt: jobs}
+    for slot in (1, 2, 3):
+        name = f"inhuis-ios-group-results-{slot}"
+        shard, artifact = json_artifact(api, run_id, name, "group-results.json")
+        require(shard is not None, "missing original iOS shard artifact")
+        origin = shard.get("run_attempt")
+        groups = shard.get("selected")
+        require(shard.get("head") == c.head_sha and shard.get("run_id") == str(run_id)
+                and shard.get("slot") == slot and shard.get("carried") == []
+                and type(origin) is int and 1 <= origin <= attempt
+                and isinstance(groups, list) and bool(groups)
+                and len(groups) == len(set(groups)) and set(groups) <= GROUPS
+                and not (set(groups) & observed)
+                and isinstance(shard.get("results"), dict)
+                and set(shard["results"]) == set(groups),
+                "invalid original iOS shard identity or coverage")
+        if origin not in historical:
+            run = api.run(run_id, origin)
+            require(exact_run(run, c, run_id, origin) and run.get("status") == "completed",
+                    "original iOS shard run is not exact")
+            historical[origin] = api.jobs(run_id, origin)
+        require(verified_retained_artifact(
+            run_id, c.head_sha, attempt, origin, f"iPhone functional shard ({slot})",
+            "success", jobs, historical[origin], artifact),
+            "unverified original iOS shard job or artifact")
+        for group in groups:
+            require(shard["results"][group] == summary["results"][group]
+                    and summary["provenance"][group]["run_attempt"] == origin,
+                    "original iOS shard contradicts aggregate")
+        observed.update(groups)
+        evidence[name] = [artifact["id"], artifact_digest(artifact)]
+    require(observed == GROUPS, "original iOS shard coverage incomplete")
+    return evidence
+
+
 def read_context(api, c, run_id, attempt):
-    data, artifact = json_artifact(api, run_id, context_name(attempt), "context.json")
-    if data is None or data.get("candidate") != asdict(c):
-        return None
-    require(data.get("run_id") == run_id and data.get("attempt") == attempt,
-            "wrong context run identity")
-    return data
+    # A failed-job-only retry copies the successful planner job, rather than
+    # executing it again. Its authentic context keeps the original attempt.
+    for origin in range(attempt, 0, -1):
+        data, artifact = json_artifact(api, run_id, context_name(origin), "context.json")
+        if data is None:
+            continue
+        if data.get("candidate") != asdict(c):
+            return None
+        require(data.get("run_id") == run_id and data.get("attempt") == origin,
+                "wrong context run identity")
+        if origin != attempt:
+            original = api.run(run_id, origin)
+            require(exact_run(original, c, run_id, origin)
+                    and original.get("status") == "completed",
+                    "original planning run is not exact")
+            jobs, old = api.jobs(run_id, attempt), api.jobs(run_id, origin)
+            for batch in (jobs, old):
+                green_job(batch, PLAN, ("Verify exact candidate and choose native action",))
+            require(verified_retained_artifact(
+                run_id, c.head_sha, attempt, origin, PLAN, "success", jobs, old, artifact),
+                "unverified retained planning context")
+        return data
+    return None
 
 
 def original_proof(api, c, run_id, attempt):
@@ -441,7 +505,7 @@ def planned(api, c, run_id, attempt, destination):
 
 def final(api, c, run_id, attempt, destination):
     context = read_context(api,c,run_id,attempt)
-    require(context is not None, "missing exact planning context (rerun all jobs if needed)")
+    require(context is not None, "missing authenticated exact planning context")
     d, records, proofs = decision(api,c,run_id,attempt)
     action = context.get("action")
     require(action in {Action.EXECUTE.value,Action.REUSE.value,Action.ATTACH.value},
