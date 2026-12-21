@@ -18,6 +18,10 @@ import ReactDOM from 'react-dom/client'
 import App from './App.jsx'
 import { initializePrimaryColorPreference } from './ui/primaryColorPreference.js'
 import { initializeFontScalePreference } from './ui/fontScalePreference.js'
+import { installNativeIosApiTransport } from './lib/nativeIosApiTransport.js'
+
+// Install the technical transport before any API-using UI initialization.
+installNativeIosApiTransport()
 
 // Enable edge-to-edge safe-area values only in the native iOS WebView.
 if (window.Capacitor?.isNativePlatform?.() && window.Capacitor?.getPlatform?.() === "ios") {

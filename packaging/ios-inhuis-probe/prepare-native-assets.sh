@@ -17,3 +17,18 @@ sips -g pixelWidth -g pixelHeight "$icons/$filename" | grep -q 'pixelHeight: 102
 /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName Inhuis" "$app/Info.plist" ||
   /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string Inhuis" "$app/Info.plist"
 echo INHUIS_IOS_CANONICAL_ICON_AND_NAME_GREEN
+
+# Capacitor 8.6 creates the root controller in SceneDelegate, not the storyboard.
+# Register the tightly scoped API plugin in the existing generated app.
+origin=$(node "$root/packaging/ios-inhuis-probe/prepare-native-api.mjs")
+if [[ -n "$origin" ]]; then
+  /usr/libexec/PlistBuddy -c "Add :InhuisBackendOrigin string $origin" "$app/Info.plist"
+  test "$(/usr/libexec/PlistBuddy -c 'Print :InhuisBackendOrigin' "$app/Info.plist")" = "$origin"
+else
+  # An unsigned compile is not a configured/testable backend connection.
+  if /usr/libexec/PlistBuddy -c 'Print :InhuisBackendOrigin' "$app/Info.plist" >/dev/null 2>&1; then
+    echo 'Unexpected native backend configuration' >&2
+    exit 1
+  fi
+fi
+echo INHUIS_IOS_NATIVE_API_PLUGIN_PREPARED

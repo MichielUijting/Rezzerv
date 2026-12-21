@@ -165,3 +165,32 @@ Vóór TestFlight zijn nog nodig:
 
 De huidige versie van de reguliere applicatie blijft ongewijzigd: deze
 increment verandert alleen CI-compilebewijs en geen geleverd runtimegedrag.
+
+
+## Native API- en sessieadapter voor de gebundelde iOS-app
+
+De lokaal gebundelde iOS-frontend (`capacitor://localhost`) gebruikt dezelfde
+API-aanroepen, autorisatie, gegevensverwerking en UI als desktop en Android.
+Bij de bestaande frontend-bootstrap wordt uitsluitend voor dit origin en
+platform een technische fetch-adapter geïnstalleerd. De native Capacitor-plugin
+gebruikt één door de build vastgelegd HTTPS-backendorigin, geen door JavaScript
+gekozen server, geen HTTP of doorgestuurde redirects. Sessiecookies blijven in
+de eigen ephemeral URLSession; de server blijft verantwoordelijk voor
+authenticatie en huishoudenscheiding. De bridge retourneert geen cookie- of
+autorisatieheaders. Er is geen tweede functioneel inlogproces of browserfallback.
+De adapter begrenst verzoek- en antwoordbody's tot 32 MiB en ondersteunt
+annulering; annulering garandeert geen rollback van een servermutatie.
+
+Impact: desktop, Android, externe winkelvensters en de bestaande HTTPS
+simulator gebruiken hun bestaande fetch-transport. De fysieke compilejob
+blijft zonder expliciet testorigin fail-closed. Het bestaande geïsoleerde
+accountscenario controleert aanvullend de werkelijke native URLSession
+(login, geldige sessie, gescheiden browsercookie-opslag en logout).
+Geen nieuwe zware workflow; gebruik de bestaande CI-router en bewijsregels.
+
+Nog te valideren: native compilatie en simulatorbewijs, daadwerkelijke
+gebundelde UI op een fysieke iPhone, veilige persistente login na
+procesbeëindiging (de ephemeral sessie overleeft die niet), eventuele
+assetverzoeken buiten fetch, herstel na netwerkverlies, een geverifieerd
+HTTPS-testdoel, permanente appidentiteit en signing. Geen productie- of
+TestFlight-upload zonder afzonderlijk PO-akkoord.
