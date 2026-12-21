@@ -17,12 +17,12 @@ uiteindelijke daadwerkelijk gedistribueerde app slaagt.
 | --- | --- | --- | --- |
 | AR-01 / 2.1, 2.2 | App installeerbaar, start, stabiliteit | PR #753 ongetekend archief gebouwd en gecontroleerd | Apple-team, signing, upload-GO, fysieke TestFlight-installatie |
 | AR-02 / 2.1 | Bereikbare backend en demo-account | Bestaande iOS fullstack geïsoleerde CI-backend en canonieke accounts | Publiek vertrouwde HTTPS-testhost, aparte testdatabase, reviewer-account zonder echte gegevens; niet kiezen of publiceren zonder passende PO-toestemming |
-| AR-03 / 5.1.1(v) | Account aanmaken én verwijderen | SettingsMyAccountPage/AccountDeletionPanel, consumer_account_deletion_service; bestaande route-, DB- en filesystemtests. Baseline accepteert onvolledig verwijdervoorbeeld en onbevestigde HTTP-200-verwijderrespons; deze increment repareert dit. | Drie lokale contracttests groen; Playwright-reviewtest nog in CI. Controleer fysieke self-service delete, gedeelde huishouddata, credentials, sessies en bewaartermijnen; geen herimplementatie |
+| AR-03 / 5.1.1(v) | Account aanmaken én verwijderen | SettingsMyAccountPage/AccountDeletionPanel, consumer_account_deletion_service; bestaande route-, DB- en filesystemtests. Baseline accepteert onvolledig verwijdervoorbeeld en onbevestigde HTTP-200-verwijderrespons; deze increment repareert dit. | PR #754: drie contracttests, Playwright-review en finale kandidaatvalidatie groen. Controleer fysieke self-service delete, gedeelde huishouddata, credentials, sessies en bewaartermijnen; geen herimplementatie |
 | AR-04 / 5.1.1(i) | Privacyverklaring vanuit app, publiek URL en dataretentie | SettingsHelpAboutPage linkt naar instellingen, geen privacyverklaring op die route; privacy-instellingen zijn geen privacybeleid | Inventaris van daadwerkelijke gegevens/ontvangers/retentie, bevestigde verantwoordelijke/contact, gedragen privacytekst en bereikbare officiële URL |
-| AR-05 / 5.1.1(ii) | Vrije toestemming, correcte status, intrekken | Baselinefout gereproduceerd: mislukte GET toont defaults; service accepteert ongeldige JSON bij HTTP 200; PUT schrijft alle zes keuzes. Deze increment repareert dit. | Vijf lokale contracttests groen; Playwright-herstel/intrekking nog te valideren in CI. Controleer later ook de daadwerkelijke toepassing van toestemmingen door de centrale backend |
+| AR-05 / 5.1.1(ii) | Vrije toestemming, correcte status, intrekken | Baselinefout gereproduceerd: mislukte GET toont defaults; service accepteert ongeldige JSON bij HTTP 200; PUT schrijft alle zes keuzes. Deze increment repareert dit. | PR #754: vijf contracttests, Playwright-herstel/intrekking en finale kandidaatvalidatie groen. Controleer later ook de daadwerkelijke toepassing van toestemmingen door de centrale backend |
 | AR-06 / 4.2 | Voldoende zelfstandige functionaliteit | Native iOS-groepen account, shopping, inventory, kassa, almost, native; bestaande bronfixtures | Hergebruik bestaande groepen; fysieke navigatie, toetsenbord, camera/barcodes, voorraad en bonketen; geen website-wrapper als terugvalroute |
 | AR-07 / 5.2.2 | Toegestane winkelkoppelingen | AH/Jumbo/Lidl integraties; #753 sluit echte winkelaccounts expliciet uit | Per dienst autorisatie/gebruiksvoorwaarden aantonen; normale fout-/annuleer-/terugkeerroute beproeven met toestemming; geen onrechtmatige toegang of reviewer-specifieke bypass |
-| AR-08 / 5.1, 2.1 | iOS-permissieteksten, privacy manifest en SDK-inventaris | Capacitor iOS 8.6.0; gegenereerd Xcode-project | Analyse van gebundelde SDK's, gebruikte required-reason APIs, werkelijk datagebruik en plist/pakket; geen onbewezen manifestverklaringen |
+| AR-08 / 5.1, 2.1 | iOS-permissieteksten, privacy manifest en SDK-inventaris | Capacitor iOS 8.6.0; gegenereerd Xcode-project | PR #754-archief: beide SDK-manifesten aantoonbaar aanwezig; cameratekst ontbreekt. Dit increment voegt de cameratekst en fail-closed archiefcontrole toe. App-level gegevensinventaris/required-reason-audit, SDK-signing en werkelijke toesteltest blijven open. |
 | AR-09 / 2.1, 5.1 | Sessies, netwerkherstel, gescheiden huishoudens | #752 native adapter en bestaande account-/network-checkpoints; ephemeral sessie overleeft procesbeëindiging niet | Fysieke test van echte lokale WebView met de toegestane HTTPS-testorigin, logout, hervatten, isolatie en netwerkherstel; geen automatische login-bypass |
 | AR-10 / 2.1 | Uitnodigingen, App/Universal Links | Bestaande gemeenschappelijke onboarding | Geverifieerde domein-association, veilige linkhervatting na installatie, bestaand huishouden toetreden; geen geïmproviseerde browserroute |
 | AR-11 / 2.3 | Metadata, screenshots, support, leeftijdsclassificatie, privacygegevens en export | Nog geen App Store Connect-kandidaat | Alleen daadwerkelijke versie beschrijven; verifieer Apple-account, contact en relevante gegevens; geen claims voor niet-werkende functionaliteit |
@@ -54,8 +54,8 @@ voor nieuwe kandidaten. Het is geen bewijs van een ondertekende fysieke app.
 | Voorraad | Zoek en open artikel, pagineer, pas aantallen aan | Bestaande inventory/native-groepen, correcte PostgreSQL-state | Simulatorbaseline groen; echte camera/barcode en toetsengedrag open |
 | Bonketen | Verwerk fictieve bon via Kassa en Uitpakken | Bestaande kassa/voorraad- en P0-ketenautoriteiten | Simulator/F7-baseline groen; echte winkelretour en camera open |
 | Bijna op | Wijzig drempel, onderbreek en herstel netwerk, controleer aantallen | Bestaande almost-groep, netwerkherstel | Simulatorbaseline groen; echte lokale native API-route en procesherstart open |
-| Privacy | Open Hulp & Over, lees actuele keuzes, simuleer 503 en onvolledig HTTP 200, herlaad, trek toestemming in | Bestaande Help/About Playwright-test uitgebreid; service weigert onvolledige antwoorden en requests | Vijf lokale contracttests groen; UI-CI nog open; echte privacyverklaring en beleidsafdwinging open |
-| Account | Open Mijn account, bekijk verwijderimpact, bevestig met wachtwoord; test uitsluitend fictieve accounts | Bestaande deletion-preview, delete-service, route-, DB- en filesystemtests; bij gedeeld huishouden behoud overige gegevens | Drie lokale contracttests groen; UI-CI, fysieke review en retentie-inventaris open |
+| Privacy | Open Hulp & Over, lees actuele keuzes, simuleer 503 en onvolledig HTTP 200, herlaad, trek toestemming in | Bestaande Help/About Playwright-test uitgebreid; service weigert onvolledige antwoorden en requests | PR #754: vijf contracttests en UI-CI groen; echte privacyverklaring en beleidsafdwinging open |
+| Account | Open Mijn account, bekijk verwijderimpact, bevestig met wachtwoord; test uitsluitend fictieve accounts | Bestaande deletion-preview, delete-service, route-, DB- en filesystemtests; bij gedeeld huishouden behoud overige gegevens | PR #754: drie contracttests en UI-CI groen; fysieke review en retentie-inventaris open |
 | iOS-omgeving | Verifieer archief, permission strings, manifest en SDK's; start op echte iPhone | Bestaande Capacitor-build; expliciet testorigin, geen productiehost of signing zonder akkoord | Ongetekend archief groen; verdere pakketanalyse, signing en toesteltest open |
 | Externe diensten | Koppel echte winkel alleen na bevestigde toestemming, annuleer en hervat | Gedeelde winkeladapter, geen reviewer-specifieke uitzondering | Open; toestemming en veilige end-to-end proef nodig |
 
@@ -104,3 +104,56 @@ zonder een geschikte, geautoriseerde build én veilige geïsoleerde testomgeving
   TestFlight upload of publicatie. Er is geen voltooiingsclaim voor de
   volledige gesimuleerde review of App Store-acceptatie zolang genoemd
   restbewijs openstaat.
+
+
+## Increment: aantoonbare iPhone-pakketprivacy en cameratoestemming
+
+PR #754 is gemerged op main `66be9152e7b4a801e254a03571ed316de9fec6ce`,
+versie 1.12.565. Finale kandidaat `5c207abc02faac1c7bed0ef4f434e4a1eb534c8a`:
+[exact F7](https://github.com/MichielUijting/Rezzerv/actions/runs/50916281465)
+21/21 authorities groen; oorspronkelijke native iOS run
+[50908421719, poging 2](https://github.com/MichielUijting/Rezzerv/actions/runs/50908421719)
+met alle zes groepen en oorspronkelijke Android run
+[50906409399, poging 2](https://github.com/MichielUijting/Rezzerv/actions/runs/50906409399)
+zijn onafhankelijk hergebruikt bij Ready. Geen nieuw fysiek bewijs.
+
+De SHA-256-check van het daadwerkelijke ongetekende PR #754-archief (artifact
+17484439854) is geslaagd. Inspectie van `App.app` toont twee Swift PM-frameworks:
+
+| Gebundelde SDK | Bundle-ID | PrivacyInfo.xcprivacy (SHA-256) |
+| --- | --- | --- |
+| Capacitor | com.capacitorjs.ios.Capacitor | 1bac827f49b2b8a5358491b9698203bf191791a6f1ba3a3ace3b1285d52d2d17 |
+| Cordova | com.getcapacitor.ios.CapacitorCordova | 5a9b8fc0cddb10201bb47cc2804b3f004c7251476622d25bfc4eb54ed46e1084 |
+
+Beide SDK-manifesten verklaren bij deze specifieke SDK-versie geen tracking,
+trackingdomeinen, verzamelde datatypes of required-reason APIs. Dit zijn
+**uitsluitend SDK-verklaringen**, geen verklaringen over Inhuis of de centrale
+backend. Apple noemt beide SDK's in de
+[SDK-manifestvereisten](https://developer.apple.com/support/third-party-SDK-requirements/).
+Ondertekende SDK- en appdistributie is niet door dit ongetekende archief bewezen.
+
+Dezelfde inspectie toont dat `NSCameraUsageDescription` ontbreekt, terwijl
+`frontend/src/features/kassa/receiptCamera.js` en
+`frontend/src/lib/barcodeScanner.js` video zonder audio aanvragen en
+`ArticleBarcodeScanAction.jsx` de camera via de bestaande file-input gebruikt.
+Risico: een ontbrekende iOS-permissietekst kan camera-aanvragen onbruikbaar
+maken en app-review/gebruik blokkeren. De bestaande native projectgeneratie
+krijgt één Nederlandstalige cameratekst; geen nieuwe bedrijfslogica, geen
+microfoon- of extra fotobibliotheektoestemming zonder aangetoonde noodzaak.
+
+De bestaande device-compile valideert SDK-identiteit, beide daadwerkelijk
+gebundelde manifesten, hun gecontroleerde semantische inhoud en de cameratekst
+vóór publicatie van het ongetekende CI-artefact. Bij een gewijzigde SDK-verklaring
+is nieuwe inhoudelijke beoordeling vereist; het script schrijft geen SDK-manifest.
+Het bestaande artefact bevat voortaan `privacy-evidence.json` met SDK-paden,
+hashes en cameratekst. Zeven goedkope negatieve/positieve contracttests draaien
+in de bestaande preflight; op het originele PR #754-archief faalt de nieuwe
+controle aantoonbaar op de ontbrekende cameratekst. Het nieuwe macOS-archief
+moet nog bewijzen dat de reparatie daadwerkelijk in de build zit.
+
+Open voor volgende review-incrementen: app-eigen gegevensstromen, ontvangers,
+retentie, formele App Privacy-antwoorden en onderzoek van app-eigen
+required-reason APIs (geen leeg appmanifest op basis van SDK-manifesten);
+verificatie van de publieke privacy-URL; veilige testhost en reviewer-account;
+Universal Links en uitnodigingshervatting; Apple-team, signing, TestFlight en
+fysieke camera-/reviewproef. Geen inzending of productieactie zonder afzonderlijke GO.

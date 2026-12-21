@@ -298,6 +298,7 @@ jobs:
             exit 1
           fi
           mkdir -p "$RUNNER_TEMP/inhuis-ios-device-evidence"
+          python3 verify_device_privacy.py "$app" "$RUNNER_TEMP/inhuis-ios-device-evidence/privacy-evidence.json"
           printf '%s\n' 'Unsigned Xcode distribution archive of the shared Inhuis frontend. NOT installable or functionally connected to a backend. Proposed distribution identity; Apple registration, signing, device installation and TestFlight upload are NOT performed.' > "$RUNNER_TEMP/inhuis-ios-device-evidence/READ-ME.txt"
           ditto -c -k --sequesterRsrc --keepParent "$archive" "$RUNNER_TEMP/inhuis-ios-device-evidence/Inhuis-unsigned-iphone-archive.zip"
           shasum -a 256 "$RUNNER_TEMP/inhuis-ios-device-evidence/Inhuis-unsigned-iphone-archive.zip" | awk '{print $1 "  Inhuis-unsigned-iphone-archive.zip"}' > "$RUNNER_TEMP/inhuis-ios-device-evidence/Inhuis-unsigned-iphone-archive.zip.sha256"

@@ -18,6 +18,14 @@ sips -g pixelWidth -g pixelHeight "$icons/$filename" | grep -q 'pixelHeight: 102
   /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string Inhuis" "$app/Info.plist"
 echo INHUIS_IOS_CANONICAL_ICON_AND_NAME_GREEN
 
+# The shared receipt and barcode workflows request video, never audio.
+# Use one canonical purpose string, also checked on the actual device archive.
+camera_purpose=$(python3 "$root/packaging/ios-inhuis-probe/verify_device_privacy.py" --camera-purpose)
+/usr/libexec/PlistBuddy -c "Set :NSCameraUsageDescription $camera_purpose" "$app/Info.plist" ||
+  /usr/libexec/PlistBuddy -c "Add :NSCameraUsageDescription string $camera_purpose" "$app/Info.plist"
+test "$(/usr/libexec/PlistBuddy -c 'Print :NSCameraUsageDescription' "$app/Info.plist")" = "$camera_purpose"
+echo INHUIS_IOS_CAMERA_PURPOSE_GREEN
+
 # Capacitor 8.6 creates the root controller in SceneDelegate, not the storyboard.
 # Register the tightly scoped API plugin in the existing generated app.
 origin=$(node "$root/packaging/ios-inhuis-probe/prepare-native-api.mjs")
