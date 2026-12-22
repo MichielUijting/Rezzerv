@@ -158,7 +158,12 @@ class GateTest(unittest.TestCase):
                  "selected":sorted(gate.GROUPS),"carried":[],
                  "results":{g:{"exit_code":0} for g in gate.GROUPS},
                  "provenance":{g:{"head":self.c.head_sha,"run_id":"10","run_attempt":1} for g in gate.GROUPS}}
-        self.api.add(10,"inhuis-ios-group-results",{"group-results.json":json.dumps(summary)})
+        artifact = self.api.add(10,"inhuis-ios-group-results",{"group-results.json":json.dumps(summary)})
+        gate.find_job(self.api.jobs(10,1),gate.AGGREGATE_JOB).update(
+            run_id=10,head_sha=self.c.head_sha,run_attempt=1,
+            started_at="2026-12-20T12:00:00Z",completed_at="2026-12-20T12:02:00Z")
+        artifact.update(workflow_run={"id":10,"head_sha":self.c.head_sha},
+                        created_at="2026-12-20T12:01:00Z")
         for name in ("inhuis-ios-simulator-","inhuis-ios-unsigned-device-"):
             self.api.add(10,name+self.c.head_sha,{"result.txt":"green"})
         evidence=gate.full_evidence(self.api,self.c,10,1)
@@ -221,10 +226,67 @@ class GateTest(unittest.TestCase):
             summary["results"].update(results)
             summary["provenance"].update({g:{"head":self.c.head_sha,
                       "run_id":"10","run_attempt":origin} for g in groups})
-        self.api.add(10,"inhuis-ios-group-results",{"group-results.json":json.dumps(summary)})
+        artifact = self.api.add(10,"inhuis-ios-group-results",{"group-results.json":json.dumps(summary)})
+        provenance(gate.find_job(self.api.jobs(10,2),gate.AGGREGATE_JOB),2,21)
+        mark_artifact(artifact,21)
         for name in ("inhuis-ios-simulator-","inhuis-ios-unsigned-device-"):
             self.api.add(10,name+self.c.head_sha,{"result.txt":"green"})
         return summary
+
+    def add_second_aggregate(self, rerun=True):
+        """One original aggregate and a retry or a retained copy, same exact run."""
+        summary = self.add_ios_retry()
+        # Copy the second attempt to a third; no new native execution.
+        import copy
+        self.api.runs[10,3] = copy.deepcopy(self.api.runs[10,2])
+        self.api.runs[10,3]["run_attempt"] = 3
+        self.api.job_rows[10,3] = copy.deepcopy(self.api.jobs(10,2))
+        for row in self.api.jobs(10,3):
+            if "run_attempt" in row:
+                row["run_attempt"] = 3
+        if rerun:
+            summary = dict(summary,run_attempt=3)
+            gate.find_job(self.api.jobs(10,3),gate.AGGREGATE_JOB).update(
+                started_at="2026-12-22T12:00:00Z",completed_at="2026-12-22T12:02:00Z")
+            a=self.api.add(10,gate.AGGREGATE_NAME,{"group-results.json":json.dumps(summary)})
+            a.update(workflow_run={"id":10,"head_sha":self.c.head_sha},
+                     created_at="2026-12-22T12:01:00Z")
+        return summary
+
+    def test_select_latest_authenticated_aggregate_not_artifact_order(self):
+        self.add_second_aggregate()
+        self.api.artifact_rows[10].reverse()
+        summary,a=gate.ios_aggregate_artifact(self.api,self.c,10,3)
+        self.assertEqual(summary["run_attempt"],3)
+        self.assertEqual(gate.full_evidence(self.api,self.c,10,3)[gate.AGGREGATE_NAME][0],a["id"])
+
+    def test_retained_aggregate_accepted_after_only_device_or_simulator_retry(self):
+        self.add_second_aggregate(rerun=False)
+        summary,a=gate.ios_aggregate_artifact(self.api,self.c,10,3)
+        self.assertEqual(summary["run_attempt"],2)
+        self.assertEqual(gate.full_evidence(self.api,self.c,10,3)[gate.AGGREGATE_NAME][0],a["id"])
+
+    def test_same_attempt_duplicate_aggregate_is_rejected(self):
+        summary=self.add_second_aggregate()
+        a=self.api.add(10,gate.AGGREGATE_NAME,{"group-results.json":json.dumps(summary)})
+        a.update(workflow_run={"id":10,"head_sha":self.c.head_sha},
+                 created_at="2026-12-22T12:01:00Z")
+        with self.assertRaisesRegex(gate.EvidenceError,"same attempt"):
+            gate.ios_aggregate_artifact(self.api,self.c,10,3)
+
+    def test_wrong_aggregate_creation_window_or_reexecuted_job_rejected(self):
+        self.add_second_aggregate(rerun=False)
+        gate.find_job(self.api.jobs(10,3),gate.AGGREGATE_JOB).update(
+            started_at="2026-12-22T12:00:00Z",completed_at="2026-12-22T12:02:00Z")
+        with self.assertRaisesRegex(gate.EvidenceError,"does not match selected original"):
+            gate.ios_aggregate_artifact(self.api,self.c,10,3)
+
+    def test_foreign_or_untrusted_aggregate_is_not_silently_ignored(self):
+        self.add_second_aggregate()
+        a=next(x for x in self.api.artifacts(10) if x["name"]==gate.AGGREGATE_NAME)
+        a["workflow_run"]["head_sha"]="a"*40
+        with self.assertRaisesRegex(gate.EvidenceError,"unverified original iOS aggregate"):
+            gate.ios_aggregate_artifact(self.api,self.c,10,3)
 
     def test_targeted_retry_final_and_later_ready_reuse_without_new_heavy_jobs(self):
         self.add_ios_retry()
@@ -346,6 +408,35 @@ class GateTest(unittest.TestCase):
         gate.artifact_for(self.api,10,"inhuis-ios-group-results-1")["expired"]=True
         with self.assertRaises(gate.EvidenceError):
             self.choose(30)
+
+    def test_ci_delta_recovers_multiple_aggregate_attempts_after_verifier_failure(self):
+        source=self.ci_source_candidate(gate.IOS)
+        self.add_second_aggregate()
+        self.api.runs[10,3]["conclusion"]="failure"
+        final=gate.find_job(self.api.jobs(10,3),gate.FINAL)
+        final["conclusion"]="failure"
+        final["steps"][0]["conclusion"]="failure"
+        target=self.register_ci_delta(source,["scripts/ci/native_exact_gate.py",
+                                              "quality/ci/test_native_exact_gate.py"])
+        d,_,proofs=gate.decision(self.api,target,20,1)
+        self.assertEqual(d.action,Action.REUSE)
+        self.assertEqual(d.source,(10,3))
+        self.assertEqual(len([a for a in self.api.artifacts(10)
+                             if a["name"]==gate.AGGREGATE_NAME]),2)
+        self.assertEqual(len(proofs[d.source]["evidence"]),6)
+        self.assertEqual(self.api.run(10)["conclusion"],"failure")
+        self.add_run(20,action="reuse",source=[10,3])
+        needs={key:{"result":"skipped"} for key in ("preflight","backend-startup",
+            "simulator","device-compile","native-app","native-fullstack","aggregate-ios-proof")}
+        needs["reuse-plan"]={"result":"success"}
+        with patch.dict(gate.os.environ,{"NATIVE_NEEDS":json.dumps(needs)}):
+            with tempfile.TemporaryDirectory() as temp:
+                out=Path(temp)/"proof.json"
+                gate.final(self.api,target,20,1,out)
+                receipt=json.loads(out.read_text())
+                self.assertEqual(receipt["origin"],[10,3])
+                self.api.add(20,gate.proof_name(1),{"proof.json":out.read_text()})
+        self.assertEqual(self.choose(30).action,Action.REUSE)
 
     def test_ci_delta_refuses_runtime_change_or_other_workflow_change(self):
         source=self.ci_source_candidate()
