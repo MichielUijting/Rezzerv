@@ -1,10 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, mkdtempSync, cpSync, rmSync, mkdirSync, writeFileSync } from 'node:fs'
+import { readFileSync, mkdtempSync, cpSync, rmSync, mkdirSync, writeFileSync, realpathSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { runInNewContext } from 'node:vm'
+import { EventEmitter } from 'node:events'
+import { PassThrough } from 'node:stream'
+import { publicAddress, qualifyReviewTarget, readTargetJson } from './review-target.mjs'
+import { qualifiedNativeBackendOrigin } from './prepare-native-api.mjs'
 import { nextScreen, platformEvidence } from './probe.mjs'
 import { validatedTestServer } from './server-target.mjs'
 import { SIMULATOR_BUNDLE_ID, DISTRIBUTION_BUNDLE_ID, distributionDeviceConfig, assertDistributionDeviceConfig, distributionTestOrigin } from './distribution-profile.mjs'
@@ -188,4 +192,171 @@ test('existing device job produces an unsigned archive, not an uploaded or signe
   assert.match(device,/INHUIS_IOS_ENV= INHUIS_IOS_API_ORIGIN= INHUIS_IOS_API_HOST=/)
   assert.match(device,/Inhuis-unsigned-iphone-archive\.zip\.sha256/)
   assert.doesNotMatch(device,/-exportArchive|notarytool|altool|upload-app|app-store-connect|security import/)
+})
+
+test('review target rejects private, special-purpose and mapped addresses', () => {
+  for (const [address,family] of [
+    ['0.0.0.0',4], ['10.0.0.1',4], ['100.64.0.1',4], ['127.0.0.1',4],
+    ['169.254.169.254',4], ['172.31.0.1',4], ['192.0.2.1',4], ['192.168.1.1',4],
+    ['198.18.0.1',4], ['198.51.100.1',4], ['203.0.113.1',4],
+    ['224.0.0.1',4], ['255.255.255.255',4], ['::',6], ['::1',6],
+    ['::ffff:8.8.8.8',6], ['fc00::1',6], ['fe80::1',6], ['2001:db8::1',6],
+    ['2002:7f00:1::1',6], ['3fff::1',6], ['8.8.8.8',6],
+  ]) assert.equal(publicAddress(address,family),false,address)
+  assert.equal(publicAddress('8.8.8.8',4),true)
+  assert.equal(publicAddress('2606:4700::1111',6),true)
+})
+
+const reviewEnv = {
+  INHUIS_IOS_ENV:'test', INHUIS_IOS_API_HOST:'ios-review.example.com',
+  INHUIS_IOS_API_ORIGIN:'https://ios-review.example.com',
+  INHUIS_IOS_REVIEW_DATABASE:'inhuis_testflight_abc123def456',
+}
+const reviewVersion = 'Rezzerv-MVP-v01.12.567'
+const reviewAddresses = [{address:'8.8.8.8',family:4},{address:'2606:4700::1111',family:6}]
+const successfulReviewJson = path => path === '/api/health'
+  ? {status:'ok',datastore:'postgresql',database:reviewEnv.INHUIS_IOS_REVIEW_DATABASE}
+  : {version:reviewVersion,source:'VERSION.txt'}
+
+test('review qualification uses both existing read-only endpoints on every vetted DNS address', async () => {
+  const calls=[]
+  const result=await qualifyReviewTarget(reviewEnv.INHUIS_IOS_API_ORIGIN,reviewEnv,reviewVersion,{
+    resolveHost:async (host,options)=>{
+      assert.equal(host,reviewEnv.INHUIS_IOS_API_HOST)
+      assert.equal(options.all,true)
+      return reviewAddresses
+    },
+    getJson:async (host,address,path)=>{
+      assert.equal(host,reviewEnv.INHUIS_IOS_API_HOST)
+      calls.push([address.address,path])
+      return successfulReviewJson(path)
+    },
+  })
+  assert.equal(result,reviewEnv.INHUIS_IOS_API_ORIGIN)
+  assert.deepEqual(calls,reviewAddresses.flatMap(a=>['/api/health','/api/version'].map(p=>[a.address,p])))
+})
+
+test('incomplete configuration and non-public DNS fail closed before any HTTP request', async () => {
+  const origin=reviewEnv.INHUIS_IOS_API_ORIGIN
+  const never=()=>assert.fail('unexpected HTTP call')
+  for (const env of [
+    {...reviewEnv,INHUIS_IOS_ENV:'production'},
+    {...reviewEnv,INHUIS_IOS_REVIEW_DATABASE:undefined},
+    {...reviewEnv,INHUIS_IOS_REVIEW_DATABASE:'rezzerv'},
+    {...reviewEnv,INHUIS_IOS_REVIEW_DATABASE:'inhuis_ios_ci'},
+    {...reviewEnv,INHUIS_IOS_API_HOST:'wrong.example.com'},
+  ]) await assert.rejects(qualifyReviewTarget(origin,env,reviewVersion,{resolveHost:never,getJson:never}))
+  for (const addresses of [
+    [], [{address:'127.0.0.1',family:4}],
+    [...reviewAddresses,{address:'192.168.1.1',family:4}],
+    Array(9).fill(reviewAddresses[0]),
+  ]) await assert.rejects(qualifyReviewTarget(origin,reviewEnv,reviewVersion,{
+    resolveHost:async()=>addresses,getJson:never,
+  }))
+})
+
+test('review target health, database and exact backend version must all match', async () => {
+  for (const [path,bad] of [
+    ['/api/health',null], ['/api/health',{status:'ok'}],
+    ['/api/health',{status:'ok',datastore:'sqlite',database:reviewEnv.INHUIS_IOS_REVIEW_DATABASE}],
+    ['/api/health',{status:'ok',datastore:'postgresql',database:'rezzerv'}],
+    ['/api/version',{version:'different',source:'VERSION.txt'}],
+    ['/api/version',{version:reviewVersion}],
+  ]) await assert.rejects(qualifyReviewTarget(reviewEnv.INHUIS_IOS_API_ORIGIN,reviewEnv,reviewVersion,{
+    resolveHost:async()=>reviewAddresses,
+    getJson:async (_host,_address,p)=>p===path?bad:successfulReviewJson(p),
+  }))
+  await assert.rejects(qualifyReviewTarget(reviewEnv.INHUIS_IOS_API_ORIGIN,reviewEnv,reviewVersion,{
+    resolveHost:async()=>reviewAddresses,getJson:async()=>{throw Error('TLS failure')},
+  }))
+})
+
+test('review HTTPS transport pins DNS, preserves hostname validation and rejects redirects or invalid bodies', async () => {
+  const host=reviewEnv.INHUIS_IOS_API_HOST
+  const target=reviewAddresses[0]
+  function fake(status,body,type='application/json') {
+    return (options,callback)=>{
+      assert.equal(options.hostname,host)
+      assert.equal(options.servername,host)
+      assert.equal(options.rejectUnauthorized,true)
+      assert.equal(options.agent,false)
+      assert.equal(options.minVersion,'TLSv1.2')
+      assert.equal(options.method,'GET')
+      assert.equal(options.path,'/api/health')
+      options.lookup(host,{},(error,address,family)=>{
+        assert.equal(error,null); assert.equal(address,target.address); assert.equal(family,target.family)
+      })
+      const response=new PassThrough()
+      response.statusCode=status
+      response.headers={'content-type':type}
+      queueMicrotask(()=>{ callback(response); response.end(Buffer.from(body)) })
+      return new EventEmitter()
+    }
+  }
+  assert.deepEqual(await readTargetJson(host,target,'/api/health',fake(200,'{"status":"ok"}')),{status:'ok'})
+  for (const fakeRequest of [
+    fake(302,'{}'),fake(503,'{}'),fake(200,'{}','text/html'),fake(200,'not JSON'),
+    fake(200,'x'.repeat(32769)),
+  ]) await assert.rejects(readTargetJson(host,target,'/api/health',fakeRequest))
+})
+
+test('only configured physical builds invoke live qualification, before writing or emitting the origin', async () => {
+  const probe=JSON.parse(readFileSync(new URL('./capacitor.config.json',import.meta.url),'utf8'))
+  const distribution=distributionDeviceConfig(probe)
+  const never=()=>assert.fail('unexpected qualification or version read')
+  assert.equal(await qualifiedNativeBackendOrigin(distribution,{},never,never),'')
+  assert.equal(await qualifiedNativeBackendOrigin(probe,reviewEnv,never,never),reviewEnv.INHUIS_IOS_API_ORIGIN)
+  let calls=0
+  assert.equal(await qualifiedNativeBackendOrigin(distribution,reviewEnv,()=>reviewVersion,
+    async (origin,env,version)=>{
+      assert.equal(origin,reviewEnv.INHUIS_IOS_API_ORIGIN)
+      assert.equal(env,reviewEnv)
+      assert.equal(version,reviewVersion)
+      calls++
+    }),reviewEnv.INHUIS_IOS_API_ORIGIN)
+  assert.equal(calls,1)
+  await assert.rejects(qualifiedNativeBackendOrigin(distribution,reviewEnv,()=>reviewVersion,
+    async()=>{throw Error('unqualified target')}))
+  const cli=readFileSync(new URL('./prepare-native-api.mjs',import.meta.url),'utf8')
+  assert.ok(cli.indexOf('await qualifiedNativeBackendOrigin(config, process.env') <
+    cli.indexOf('writeFileSync(scene, prepareSceneDelegate'))
+})
+
+test('actual native preparation CLI refuses an unqualified distribution target without changing its project', () => {
+  const temp=realpathSync(mkdtempSync(join(tmpdir(),'inhuis-review-target-')))
+  try {
+    const dir=join(temp,'actual')
+    const probe=join(dir,'packaging','ios-inhuis-probe')
+    const scene=join(probe,'ios','App','App','SceneDelegate.swift')
+    mkdirSync(join(probe,'ios','App','App'),{recursive:true})
+    for (const file of ['prepare-native-api.mjs','distribution-profile.mjs','server-target.mjs','review-target.mjs']) {
+      cpSync(new URL('./'+file,import.meta.url),join(probe,file))
+    }
+    const canonical=JSON.parse(readFileSync(new URL('./capacitor.config.json',import.meta.url),'utf8'))
+    writeFileSync(join(probe,'capacitor.config.json'),JSON.stringify(distributionDeviceConfig(canonical)))
+    writeFileSync(join(dir,'VERSION.txt'),reviewVersion+'\n')
+    const source='window?.rootViewController = CAPBridgeViewController()'
+    writeFileSync(scene,source)
+    writeFileSync(join(probe,'InhuisApiTransport.swift'),'class InhuisBridgeViewController: CAPBridgeViewController {}')
+    // macOS's temporary directory may use a symlink (/var -> /private/var).
+    // Exercise both real and aliased paths on every CI platform, not just macOS.
+    const alias=join(temp,'alias')
+    symlinkSync(dir,alias,'junction')
+    for (const entry of [join(probe,'prepare-native-api.mjs'),
+      join(alias,'packaging','ios-inhuis-probe','prepare-native-api.mjs')]) {
+      writeFileSync(scene,source)
+      const run=env=>spawnSync(process.execPath,[entry],{
+        env:{...process.env,GITHUB_ACTIONS:'true',RUNNER_OS:'macOS',...env},encoding:'utf8',
+      })
+      const blocked=run({...reviewEnv,INHUIS_IOS_REVIEW_DATABASE:''})
+      assert.notEqual(blocked.status,0,entry)
+      assert.equal(blocked.stdout,'')
+      assert.match(blocked.stderr,/Explicit dedicated TestFlight database name required/)
+      assert.equal(readFileSync(scene,'utf8'),source)
+      const offline=run({INHUIS_IOS_ENV:'',INHUIS_IOS_API_ORIGIN:'',INHUIS_IOS_API_HOST:''})
+      assert.equal(offline.status,0,offline.stderr)
+      assert.equal(offline.stdout.trim(),'')
+      assert.match(readFileSync(scene,'utf8'),/window\?\.rootViewController = InhuisBridgeViewController\(\)/)
+    }
+  } finally { rmSync(temp,{recursive:true,force:true}) }
 })
