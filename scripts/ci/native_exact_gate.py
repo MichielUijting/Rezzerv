@@ -205,6 +205,65 @@ def verify_apk(api, artifact):
             require({"AndroidManifest.xml", "classes.dex"} <= set(inner.namelist()), "invalid APK structure")
 
 
+AGGREGATE_NAME = "inhuis-ios-group-results"
+AGGREGATE_JOB = "Aggregate exact iPhone group evidence"
+AGGREGATE_STEP = "Validate every runner and all original green attestations"
+
+
+def ios_aggregate_artifact(api, c, run_id, attempt, jobs=None):
+    """Select the unique authentic aggregate of the actual retained/executed job.
+
+    A retry of an aggregate can leave multiple same-named compact artifacts.
+    They are not interchangeable. Verify every candidate's attempt identity,
+    original successful job and creation window; reject duplicate attempts.
+    Select the newest authenticated attempt only, and if retained, prove the
+    current job is a copy of that exact execution. Never use name/id order.
+    """
+    artifacts = [a for a in api.artifacts(run_id)
+                 if a.get("name") == AGGREGATE_NAME and not a.get("expired")]
+    if not artifacts:
+        return None, None
+    current = jobs if jobs is not None else api.jobs(run_id, attempt)
+    green_job(current, AGGREGATE_JOB, (AGGREGATE_STEP,))
+    sources = {}
+    historical = {attempt: current}
+    for artifact in artifacts:
+        artifact_digest(artifact)
+        with api.zip(artifact, MAX_COMPACT) as archive:
+            require(archive.namelist() == ["group-results.json"],
+                    "unexpected iOS aggregate members")
+            require(archive.getinfo("group-results.json").file_size <= MAX_COMPACT,
+                    "oversized iOS aggregate")
+            summary = json.loads(archive.read("group-results.json"))
+        require(isinstance(summary, dict) and summary.get("schema_version") == 2
+                and summary.get("head") == c.head_sha
+                and str(summary.get("run_id")) == str(run_id),
+                "iOS aggregate belongs to a different candidate")
+        origin = summary.get("run_attempt")
+        require(type(origin) is int and 1 <= origin <= attempt,
+                "invalid iOS aggregate attempt")
+        require(origin not in sources, "ambiguous iOS aggregate for the same attempt")
+        if origin not in historical:
+            run = api.run(run_id, origin)
+            require(exact_run(run, c, run_id, origin) and run.get("status") == "completed",
+                    "original iOS aggregate run is not exact")
+            historical[origin] = api.jobs(run_id, origin)
+        original = historical[origin]
+        green_job(original, AGGREGATE_JOB, (AGGREGATE_STEP,))
+        require(verified_retained_artifact(
+            run_id, c.head_sha, origin, origin, AGGREGATE_JOB,
+            "success", original, original, artifact),
+            "unverified original iOS aggregate job or artifact")
+        sources[origin] = (summary, artifact)
+    origin = max(sources)
+    summary, artifact = sources[origin]
+    require(verified_retained_artifact(
+        run_id, c.head_sha, attempt, origin, AGGREGATE_JOB,
+        "success", current, historical[origin], artifact),
+        "current iOS aggregate job does not match selected original")
+    return summary, artifact
+
+
 def full_evidence(api, c, run_id, attempt, *, proof_job=False):
     """Only complete original execution on this exact run is reusable."""
     jobs = api.jobs(run_id, attempt)
@@ -228,10 +287,11 @@ def full_evidence(api, c, run_id, attempt, *, proof_job=False):
             green_job(jobs, f"iPhone functional shard ({slot})")
         green_job(jobs, "Aggregate exact iPhone group evidence",
                   ("Validate every runner and all original green attestations",))
-        summary, a = json_artifact(api, run_id, "inhuis-ios-group-results", "group-results.json")
+        summary, a = ios_aggregate_artifact(api, c, run_id, attempt, jobs)
         require(summary is not None, "missing aggregate group evidence")
         require(summary.get("schema_version") == 2 and summary.get("head") == c.head_sha
-                and str(summary.get("run_id")) == str(run_id) and summary.get("run_attempt") == attempt
+                and str(summary.get("run_id")) == str(run_id)
+                and type(summary.get("run_attempt")) is int and 1 <= summary["run_attempt"] <= attempt
                 and set(summary.get("selected", [])) == GROUPS and summary.get("carried") == []
                 and set(summary.get("results", {})) == GROUPS
                 and set(summary.get("provenance", {})) == GROUPS, "not original full iOS candidate coverage")
@@ -340,7 +400,10 @@ def original_proof(api, c, run_id, attempt):
             "source proof identity mismatch")
     # Expired/missing artifacts invalidate prior evidence, not the candidate.
     for name, identity in proof.get("evidence", {}).items():
-        a = artifact_for(api, run_id, name)
+        if c.workflow == IOS and name == AGGREGATE_NAME:
+            _, a = ios_aggregate_artifact(api, c, run_id, attempt)
+        else:
+            a = artifact_for(api, run_id, name)
         if a is None:
             return None
         require([a["id"], artifact_digest(a)] == identity, "source artifact identity changed")
@@ -545,9 +608,9 @@ def router_existing(repo, token, workflow, pr_number, base, head, branch, run):
         jobs = api.jobs(rid,attempt)
         green_job(jobs,FINAL,("Verify original or reused native proof",))
         # A partial Draft has no full proof. It must not be used by Ready.
-        summary,_ = json_artifact(api,rid,"inhuis-ios-group-results","group-results.json")
+        summary,_ = ios_aggregate_artifact(api,c,rid,attempt,jobs)
         if (summary is None or summary.get("head") != head
-                or str(summary.get("run_id")) != str(rid) or summary.get("run_attempt") != attempt):
+                or str(summary.get("run_id")) != str(rid)):
             return False
         return bool(summary.get("carried")) or any(
             find_job(jobs,name).get("conclusion") == "skipped"
