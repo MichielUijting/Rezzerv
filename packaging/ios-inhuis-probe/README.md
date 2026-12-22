@@ -241,3 +241,42 @@ TestFlight-export/upload, uitsluitend met passende afzonderlijke PO-GO.
 De huidige ephemeral sessie overleeft geen procesbeëindiging; fysieke
 acceptatie van login, netwerkherstel, links en winkelterugkeer blijft
 open. Zie [fysieke iPhone-proef](PHYSICAL-IPHONE-PO-TEST.md).
+
+
+## TestFlight-reviewdoel
+
+Een geconfigureerde fysieke distributiebuild (niet de offline compile of
+de disposable iOS-simulator) moet in de bestaande native projectgeneratie
+het expliciete reviewdoel kwalificeren voordat het origin in Info.plist
+wordt geschreven. Gebruik in de afzonderlijk toegestane, beveiligde
+buildomgeving de bestaande variabelen `INHUIS_IOS_ENV=test`,
+`INHUIS_IOS_API_ORIGIN` en `INHUIS_IOS_API_HOST`, aangevuld met
+`INHUIS_IOS_REVIEW_DATABASE`: de vooraf onafhankelijk toegewezen
+PostgreSQL-databasenaam `inhuis_testflight_<12–40 kleine letters/cijfers>`.
+Geen standaardnaam, CI-database of echte productiegegevens.
+
+De controle gebruikt DNS en alleen de bestaande ongewijzigde read-only
+`GET /api/health` en `GET /api/version` van dezelfde centrale backend.
+Alle DNS-adressen moeten publiek zijn (maximaal acht). Iedere HTTPS-request
+wordt aan het gecontroleerde adres gebonden, met de oorspronkelijke
+hostnaam voor SNI/certificaatvalidatie, TLS 1.2 of hoger, geen redirects,
+geen credentials, begrensde JSON en een deadline. Health moet PostgreSQL
+en de aangewezen database rapporteren; de backendversie moet exact gelijk
+zijn aan de canonieke kandidaatversie in VERSION.txt. Geen verbinding met
+een willekeurige alternatieve host na een fout. De ongetekende reguliere
+CI blijft bewust zonder backend; de nieuwe goedkope contracttests gebruiken
+alleen fixtures, geen publieke verbinding.
+
+**Veiligheidsgrens:** dit verifieert de gerapporteerde serverconfiguratie en
+HTTPS-bereikbaarheid vanaf de buildrunner, niet de inhoud of fysieke
+isolatie van de database, de echtheid van een reviewaccount of de
+bereikbaarheid vanaf Apple's netwerk of een iPhone. Voor het daadwerkelijk
+openen van een reviewomgeving moet de beheerder vooraf, onafhankelijk van
+deze controle, de eigen PostgreSQL-instance/volume en rollen, lege
+synthetische data, willekeurige unieke beheerderscredentials (geen
+standaard testwachtwoord), veilige servercookies, afwezige live
+winkel-/mailcredentials en passende netwerk-/toegangsbeperkingen
+aantonen. De lokale Compose- en CI-testdefaults zijn geen publiek
+hostingprofiel. Geen browserfallback, uitgeschakelde TLS of
+productiedata. Geen provisionering, signing, upload of publicatie zonder
+afzonderlijke PO-GO.

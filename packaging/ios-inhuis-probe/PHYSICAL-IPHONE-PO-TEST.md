@@ -31,9 +31,12 @@ installeerbare app.
    klaar. Een HTTPS-servernaam, DNS en geldig vertrouwd certificaat moeten met
    die testserver overeenkomen. TLS/ATS mogen niet uitgeschakeld worden.
    De distributieconfiguratie accepteert alleen een expliciet testorigin
-   met DNS-host en standaard HTTPS. Syntaxcontrole is geen domeinverificatie.
+   met DNS-host en standaard HTTPS. De build kwalificeert daarna het aangewezen openbare HTTPS-doel via de
+   bestaande read-only serverroutes. Dit is geen zelfstandig bewijs van
+   domeineigendom, werkelijk geïsoleerde gegevens of Apple-associatie.
 3. De iOS-app wordt uitsluitend voor de **expliciete testomgeving** geconfigureerd;
    het serveradres wordt vooraf gecontroleerd en in de testbuild vastgelegd.
+   De technische configuratie en voorwaarden staan in het [reviewdoelcontract](README.md#testflight-reviewdoel).
    Er wordt geen productiedatabase of winkelaccount gebruikt.
 4. Voor fysieke installatie zijn een beschikbaar Apple Developer-team, een
    geregistreerde appidentiteit, signing/provisioning en een ondersteunde iPhone
@@ -50,7 +53,9 @@ provisioning, ondertekening of upload. Het archiefbewijs bewijst geen
 API-/sessieverbinding. De bestaande native API-adapter blijft de enige route
 voor de gebundelde frontend; persistente sessies na procesbeëindiging en
 verbinding met de geïsoleerde server moeten nog op een echte iPhone worden
-bewezen. De macOS-archiefvalidatie van deze increment staat nog open.
+bewezen. PR #755 heeft het ongetekende archief, de cameratekst en de SDK-manifesten
+met groen kandidaatbewijs gevalideerd. Voor een volgende kandidaat gelden
+de normale repositorygates.
 
 ## Functionele test door de Product Owner zodra TestFlight is toegestaan
 

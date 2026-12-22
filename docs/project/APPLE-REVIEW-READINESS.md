@@ -16,7 +16,7 @@ uiteindelijke daadwerkelijk gedistribueerde app slaagt.
 | ID / Apple-richtlijn | Controle | Bestaande autoriteit / bevinding | Restbewijs of reparatie |
 | --- | --- | --- | --- |
 | AR-01 / 2.1, 2.2 | App installeerbaar, start, stabiliteit | PR #753 ongetekend archief gebouwd en gecontroleerd | Apple-team, signing, upload-GO, fysieke TestFlight-installatie |
-| AR-02 / 2.1 | Bereikbare backend en demo-account | Bestaande iOS fullstack geïsoleerde CI-backend en canonieke accounts | Publiek vertrouwde HTTPS-testhost, aparte testdatabase, reviewer-account zonder echte gegevens; niet kiezen of publiceren zonder passende PO-toestemming |
+| AR-02 / 2.1 | Bereikbare backend en demo-account | Bestaande iOS fullstack geïsoleerde CI-backend en canonieke accounts | Build-time kwalificatie van expliciet reviewdoel in deze increment; publieke host, daadwerkelijk afzonderlijke testdatabase en reviewer-account zonder echte gegevens nog niet ingericht |
 | AR-03 / 5.1.1(v) | Account aanmaken én verwijderen | SettingsMyAccountPage/AccountDeletionPanel, consumer_account_deletion_service; bestaande route-, DB- en filesystemtests. Baseline accepteert onvolledig verwijdervoorbeeld en onbevestigde HTTP-200-verwijderrespons; deze increment repareert dit. | PR #754: drie contracttests, Playwright-review en finale kandidaatvalidatie groen. Controleer fysieke self-service delete, gedeelde huishouddata, credentials, sessies en bewaartermijnen; geen herimplementatie |
 | AR-04 / 5.1.1(i) | Privacyverklaring vanuit app, publiek URL en dataretentie | SettingsHelpAboutPage linkt naar instellingen, geen privacyverklaring op die route; privacy-instellingen zijn geen privacybeleid | Inventaris van daadwerkelijke gegevens/ontvangers/retentie, bevestigde verantwoordelijke/contact, gedragen privacytekst en bereikbare officiële URL |
 | AR-05 / 5.1.1(ii) | Vrije toestemming, correcte status, intrekken | Baselinefout gereproduceerd: mislukte GET toont defaults; service accepteert ongeldige JSON bij HTTP 200; PUT schrijft alle zes keuzes. Deze increment repareert dit. | PR #754: vijf contracttests, Playwright-herstel/intrekking en finale kandidaatvalidatie groen. Controleer later ook de daadwerkelijke toepassing van toestemmingen door de centrale backend |
@@ -157,3 +157,45 @@ required-reason APIs (geen leeg appmanifest op basis van SDK-manifesten);
 verificatie van de publieke privacy-URL; veilige testhost en reviewer-account;
 Universal Links en uitnodigingshervatting; Apple-team, signing, TestFlight en
 fysieke camera-/reviewproef. Geen inzending of productieactie zonder afzonderlijke GO.
+
+
+## Increment na PR #755: kwalificatie van het TestFlight-reviewdoel
+
+PR #755 is gemerged op main `d1825eb52c7853a500ae7f40790461e59c5fd987`,
+versie 1.12.566. Finale kandidaat `be10015c9dc723f09d60b8e78cbe60443e0efc20`:
+[exact F7](https://github.com/MichielUijting/Rezzerv/actions/runs/51028035765)
+21/21 authorities groen. Oorspronkelijk Android-bewijs run
+[51007558572](https://github.com/MichielUijting/Rezzerv/actions/runs/51007558572)
+poging 1 en iOS-bewijs
+[51008085651](https://github.com/MichielUijting/Rezzerv/actions/runs/51008085651)
+poging 4 zijn bij Ready onafhankelijk hergebruikt. Het ongetekende fysieke
+archief met cameratekst en SDK-manifesten is daadwerkelijk gecontroleerd;
+geen Apple-signing of fysieke installatie.
+
+**AR-02 oorzaak en risico:** de bestaande distributie-origincontrole
+controleert syntactisch een HTTPS-host, maar een geldige hostnaam kon
+ook een intern DNS-adres, verkeerd databasemilieu of onjuiste serverversie
+opleveren. Een build met zo'n doel kan onbruikbaar zijn of in het verkeerde
+milieu gebruikersgegevens verwerken.
+
+**Impact / oplossing:** de bestaande fysieke native generatie weigert een
+geconfigureerde build totdat de read-only kwalificatie van het expliciete
+reviewdoel slaagt. Via de al bestaande centrale /api/health en /api/version
+worden exact de aangewezen afzonderlijk benoemde PostgreSQL-database en
+kandidaatversie gecontroleerd, met normale HTTPS-certificaatvalidatie,
+DNS-adrescontrole en -pinning, geen redirects, begrensde respons en deadline.
+Geen wijziging aan backendroutes, bedrijfslogica, desktop, Android,
+simulatorproces of gebruikersdata; geen nieuwe zware CI-authoriteit.
+De offline ongetekende device-build blijft ongewijzigd in doel en gedrag.
+Zie het [reviewdoelcontract](../../packaging/ios-inhuis-probe/README.md#testflight-reviewdoel).
+
+**Verwachte uitkomst en restbewijs:** de build faalt gecontroleerd vóór
+het vastleggen van een ongeschikt origin; de contracttests gebruiken
+synthetische responses, niet een werkelijke reviewhost. Database-identiteit
+is niet hetzelfde als gegevensisolatie. Voor een echte review moeten nog
+een apart leeg datamilieu en veilig publiek hostingprofiel worden aangelegd
+en gecontroleerd, een synthetisch reviewer-account via de bestaande
+accountvoorziening beschikbaar zijn, de host daadwerkelijk kwalificeren en
+de fysieke app alle genoemde scenario's doorlopen. Apple-team, signing,
+Universal Links, privacyverklaring en daadwerkelijke TestFlight-/reviewactie
+blijven open. Geen productie- of externe actie geautoriseerd door deze PR.
