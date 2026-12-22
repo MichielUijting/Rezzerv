@@ -246,9 +246,28 @@ def test_off_brand_conflict_does_not_overwrite_store_product(monkeypatch):
     assert result['results'][0]['brand'] == 'AH'
 
 
-@pytest.mark.parametrize('retailer', ['ah', 'Albert Heijn', 'albert-heijn-digitaal'])
+@pytest.mark.parametrize('retailer', ['ah', 'Albert Heijn', 'albert-heijn-digitaal', 'AlbertHeijn'])
 def test_digital_ah_retailer_alias_preserves_private_label_guard(retailer):
     source = item()
     source['retailer_code'] = retailer
     assert retail.compatible(source, 'AH Halfvolle melk', 'AH')
     assert not retail.compatible(source, 'Campina Halfvolle melk', 'Campina')
+
+
+@pytest.mark.parametrize("status", ["not_found", "external_source_unavailable"])
+def test_unique_store_barcode_can_be_reviewed_manually_without_off(monkeypatch, status):
+    service_fixture(monkeypatch, 'barcode_found', [candidate(exact=True)])
+    monkeypatch.setattr(service.off, 'resolve_receipt_item', lambda _: {
+        **item(), 'retailer_code': 'AlbertHeijn'})
+    monkeypatch.setattr(service.off, 'lookup_off_product_by_gtin', lambda _: {'status': status})
+    result = service.search_article_candidates({})
+    assert result['results'][0]['manual_barcode_suggestion'] is True
+    assert result['results'][0]['gtin'] == GTIN
+    assert result['mutated'] is False
+    assert 'selection_proof' not in result['results'][0]
+
+
+def test_short_ah_variant_hint_only_vetoes_conflict():
+    source = dict(item(), receipt_line_text='AH HV MELK')
+    assert retail.compatible(source, 'AH Halfvolle melk', 'AH')
+    assert not retail.compatible(source, 'AH Volle melk', 'AH')

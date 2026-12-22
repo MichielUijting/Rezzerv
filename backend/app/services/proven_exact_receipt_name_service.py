@@ -29,6 +29,8 @@ from app.services.external_article_product_link_service import (
 )
 from app.services.external_unlinked_articles_service import list_all_external_articles
 from app.services.gtin_validation_service import is_valid_gtin
+from app.services.barcode_identity_service import strict_receipt_gtin_key
+from app.services.barcode_scope_service import classify_barcode_scope
 
 MAX_EXACT_NAME_BATCH = 50
 
@@ -98,6 +100,19 @@ def _has_pending_catalog_claim(row):
             or bool(row.get("pending_global_product_id")))
 
 
+def _barcode_conflict(row):
+    """Only proven literal, globally scoped GTIN equivalence may clear a conflict."""
+    saved = str(row.get("manual_barcode") or "").strip()
+    linked = str(row.get("article_code") or "").strip()
+    if not saved or not linked or saved == linked:
+        return False
+    saved_key = strict_receipt_gtin_key(saved)
+    linked_key = strict_receipt_gtin_key(linked)
+    return not (saved_key and saved_key == linked_key
+                and classify_barcode_scope(saved)["scope"] == "global_candidate"
+                and classify_barcode_scope(linked)["scope"] == "global_candidate")
+
+
 def _confirmed_catalog_barcode(row):
     """One verified barcode for this receipt identity, never inferred by name.
 
@@ -109,7 +124,7 @@ def _confirmed_catalog_barcode(row):
         return ""
     saved = str(row.get("manual_barcode") or "").strip()
     linked = str(row.get("article_code") or "").strip()
-    if saved and linked and saved != linked:
+    if _barcode_conflict(row):
         return ""  # Existing conflict guard rejects inconsistent source.
     for barcode in (saved, linked):
         if barcode and is_valid_gtin(barcode):
@@ -146,8 +161,7 @@ def _proven_name_targets(rows):
         central = str(row.get("catalog_product_id") or "").strip()
         if ((explicit and central and explicit != central) or
                 not (explicit or central) or
-                (row.get("article_code") and row.get("manual_barcode") and
-                 str(row["article_code"]) != str(row["manual_barcode"]))):
+                _barcode_conflict(row)):
             disputed.add(name)
             continue
         product_id = explicit or central
@@ -192,8 +206,7 @@ def confirmed_product_variant_review_reasons(rows):
             continue
         # Mirror the witness requirements of the manual confirmation route:
         # only genuinely selectable confirmed receipt identities count.
-        if (row.get("article_code") and row.get("manual_barcode")
-                and str(row["article_code"]) != str(row["manual_barcode"])):
+        if _barcode_conflict(row):
             continue
         barcode = _confirmed_catalog_barcode(row)
         if not (key[2] or barcode):
@@ -313,8 +326,7 @@ def same_sku_variant_review_reasons(rows):
             state = row.get("identity_status")
             explicit = str(row.get("identity_catalog_product_id") or "").strip()
             central = str(row.get("catalog_product_id") or "").strip()
-            barcode_conflict = bool(row.get("manual_barcode") and row.get("article_code")
-                                    and row["manual_barcode"] != row["article_code"])
+            barcode_conflict = _barcode_conflict(row)
             if (state == "catalog_linked" and (explicit or central)
                     and not _has_pending_catalog_claim(row) and not (
                         explicit and central and explicit != central or barcode_conflict)):
@@ -695,8 +707,7 @@ def manually_match_confirmed_receipt(
     explicit = str(target.get("identity_catalog_product_id") or "").strip()
     central = str(target.get("catalog_product_id") or "").strip()
     if (not (explicit or central) or (explicit and central and explicit != central)
-            or (target.get("manual_barcode") and target.get("article_code")
-                and target["manual_barcode"] != target["article_code"])):
+            or _barcode_conflict(target)):
         raise ValueError("De rechter Catalogusidentiteit is niet eenduidig.")
     product_id = explicit or central
     confirmed_barcode = _confirmed_catalog_barcode(target)

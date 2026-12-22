@@ -6,7 +6,15 @@ import re
 import urllib.parse
 import urllib.request
 import uuid
-from typing import Any
+from functools import lru_cache
+from pathlib import Path
+from typing import Any, Callable
+
+from app.receipt_ingestion.package_label_extraction import PACKAGE_LABEL_RE, extract_package_from_label
+from app.services.synonym_product_family_rules import normalized_package_quantity
+from app.services.barcode_scope_service import classify_barcode_scope
+from app.services.catalog_retailer_identity_keys import canonical_catalog_retailer
+from app.services.lidl_product_lookup import name_compatible
 
 from sqlalchemy import inspect, text
 
@@ -331,7 +339,7 @@ def _resolve_receipt_table_line(conn, source_id: str) -> dict[str, Any] | None:
                 COALESCE(NULLIF(rtl.corrected_raw_label, ''), NULLIF(rtl.normalized_label, ''), NULLIF(rtl.raw_label, ''), '') AS receipt_line_text,
                 COALESCE(CAST(rtl.quantity AS TEXT), '') AS quantity,
                 COALESCE(rtl.unit, '') AS unit,
-                COALESCE(rt.store_name, '') AS retailer_code
+                COALESCE(NULLIF(rt.store_chain, ''), rt.store_name, '') AS retailer_code
             FROM receipt_table_lines rtl
             JOIN receipt_tables rt ON rt.id = rtl.receipt_table_id
             WHERE rtl.id = :source_id
@@ -463,62 +471,39 @@ def _query_legacy_cgi(query: str, page_size: int) -> tuple[list[dict[str, Any]],
     return _extract_products(payload), "legacy_cgi"
 
 
-def _query_off(query: str, page_size: int) -> tuple[list[dict[str, Any]], str]:
-    errors: list[str] = []
-    successful_provider = ""
-
-    # OFF is aantoonbaar incidenteel onbereikbaar. Elke provider krijgt daarom
-    # maximaal twee directe pogingen. Er wordt niet gewacht en er vindt geen
-    # databasewijziging plaats.
-    for provider in (_query_search_a_licious, _query_legacy_cgi):
-        for attempt in (1, 2):
-            try:
-                products, provider_name = provider(query, page_size)
-                successful_provider = successful_provider or provider_name
-                if products:
-                    return products, provider_name
-                break
-            except Exception as exc:
-                errors.append(
-                    f"{provider.__name__} poging {attempt}: {exc}"
-                )
-
-    if successful_provider:
-        return [], successful_provider
-
-    raise OffSearchError(
-        "Open Food Facts is niet beschikbaar"
-        + (f" ({'; '.join(errors)})" if errors else "")
-    )
-
-
-def _query_off_manual_text(query: str, page_size: int) -> tuple[list[dict[str, Any]], str]:
-    """Combine both OFF full-text providers before applying relevance filters.
-
-    An upstream provider returning unrelated hits must not suppress a relevant
-    candidate from the other provider. This read-only search never confirms a
-    link or weakens manual candidate identity checks.
-    """
+def _query_off(
+    query: str, page_size: int, *,
+    relevant: Callable[[dict[str, Any]], bool] | None = None,
+    combine: bool = False,
+) -> tuple[list[dict[str, Any]], str]:
+    """Bounded shared provider traversal; raw hits alone are not usable proof."""
     products: list[dict[str, Any]] = []
     providers: list[str] = []
     errors: list[str] = []
-
+    # At most two attempts per provider, no extra query variants or waits.
     for provider in (_query_search_a_licious, _query_legacy_cgi):
         for attempt in (1, 2):
             try:
                 hits, provider_name = provider(query, page_size)
-                providers.append(provider_name)
-                products.extend(hits)
-                break
             except Exception as exc:
                 errors.append(f"{provider.__name__} poging {attempt}: {exc}")
-
+                continue
+            providers.append(provider_name)
+            products.extend(hits)
+            if not combine and hits and (relevant is None or any(relevant(hit) for hit in hits)):
+                return products, "+".join(providers)
+            break
     if not providers:
         raise OffSearchError(
             "Open Food Facts is niet beschikbaar"
             + (f" ({'; '.join(errors)})" if errors else "")
         )
     return products, "+".join(providers)
+
+
+def _query_off_manual_text(query: str, page_size: int) -> tuple[list[dict[str, Any]], str]:
+    """Manual text search deliberately combines both full-text providers."""
+    return _query_off(query, page_size, combine=True)
 
 
 def _name_score(query: str, product_name: str) -> float:
@@ -556,6 +541,22 @@ def _manual_relevance_query(query: str, retailer_code: str) -> str:
     return " ".join(normalized.split())
 
 
+def _package_signature(label: str) -> tuple | None:
+    """Compare explicit package facts only; never purchase counts or prices."""
+    if len(list(PACKAGE_LABEL_RE.finditer(label))) != 1:
+        return None  # absent or ambiguous composition
+    package = extract_package_from_label("product " + label)
+    if not package:
+        return None
+    normalized = normalized_package_quantity({
+        "size_value": package["package_quantity"],
+        "size_unit": package["package_unit"],
+    })
+    if not normalized:
+        return None
+    return (package["package_count"], *normalized)
+
+
 def _score_product(
     *,
     query: str,
@@ -579,13 +580,10 @@ def _score_product(
 
     brand = _retailer_brand_affinity(retailer_code, product)
 
-    requested_quantity = _tokens(quantity_label)
-    product_quantity = _tokens(product.get("quantity"))
-    quantity = (
-        len(requested_quantity & product_quantity) / len(requested_quantity)
-        if requested_quantity
-        else 0.0
-    )
+    requested_quantity = _package_signature(quantity_label)
+    product_quantity = _package_signature(_text(product.get("quantity")))
+    quantity = float(bool(requested_quantity and product_quantity
+                          and requested_quantity == product_quantity))
 
     country_tokens = _tokens(product.get("countries")) | _tokens(product.get("countries_tags"))
     market = 1.0 if {"netherlands", "nederland"} & country_tokens else 0.0
@@ -613,6 +611,18 @@ def _score_product(
     }
 
 
+def _candidate_gtin_key(gtin: str) -> str | None:
+    # Deferred import: barcode_identity_service already uses this OFF service.
+    from app.services.barcode_identity_service import strict_receipt_gtin_key
+    if not gtin.isascii() or set(gtin) == {"0"}:
+        return None
+    key = strict_receipt_gtin_key(gtin)
+    if not key:
+        return None
+    # Restricted barcodes must not acquire scope-free equivalence.
+    return key if classify_barcode_scope(gtin)["scope"] == "global_candidate" else gtin
+
+
 def _normalize_result(
     *,
     query: str,
@@ -624,7 +634,7 @@ def _normalize_result(
     product_name = _text(product.get("product_name_nl") or product.get("product_name"))
     if not gtin or not product_name:
         return None
-    if not (gtin.isdigit() and len(gtin) in {8, 12, 13, 14}):
+    if not _candidate_gtin_key(gtin):
         return None
 
     score, breakdown = _score_product(
@@ -664,6 +674,27 @@ AUTO_QUERY_STOPWORDS = {
 }
 
 
+@lru_cache(maxsize=1)
+def _exact_receipt_search_hints() -> dict[tuple[str, str], str]:
+    """Reuse the existing curated suggestions, never as identity evidence."""
+    records = json.loads(Path(__file__).with_name("product_name_enrichment_rules.json").read_text(encoding="utf-8"))
+    return {
+        (retailer, _normalize(row["label"])): _normalize(row["suggested_product_name"])
+        for row in records
+        if row.get("match_type") == "exact_normalized_label"
+        and row.get("source") == "curated_receipt_label_mapping"
+        and row.get("confidence") == "high"
+        for retailer in row.get("search_hint_retailers", [])
+    }
+
+
+def _curated_search_hint(item: dict[str, Any]) -> str:
+    label = _normalize(item.get("receipt_line_text"))
+    retailer = canonical_catalog_retailer(item.get("retailer_code"))
+    hint = _exact_receipt_search_hints().get((retailer, label), "")
+    return _manual_relevance_query(hint, retailer) if hint else ""
+
+
 def _automatic_query_variants(item: dict[str, Any]) -> list[dict[str, Any]]:
     source_receipt_text = _text(item.get("receipt_line_text", ""))
     receipt_text = _strip_retailer_prefix(
@@ -673,7 +704,7 @@ def _automatic_query_variants(item: dict[str, Any]) -> list[dict[str, Any]]:
     raw_tokens = [token for token in _normalize(receipt_text).split() if len(token) >= 3]
     core_tokens = [token for token in raw_tokens if token not in AUTO_QUERY_STOPWORDS]
     private_label_marker = leading_private_label_marker(
-        retailer_code=item.get("retailer_code", ""),
+        retailer_code=canonical_catalog_retailer(item.get("retailer_code")),
         receipt_text=source_receipt_text,
     )
 
@@ -690,6 +721,9 @@ def _automatic_query_variants(item: dict[str, Any]) -> list[dict[str, Any]]:
             variant["score_query"] = _normalize(score_query)
         variants.append(variant)
 
+    hint = _curated_search_hint(item)
+    if hint:
+        add("curated_phrase", hint, 1.2)
     if private_label_marker:
         add("private_label_phrase", source_receipt_text, 1.2)
     if len(core_tokens) >= 2:
@@ -801,6 +835,27 @@ def _automatic_candidate_is_acceptable(candidate: dict[str, Any]) -> bool:
     return False
 
 
+def _automatic_result(item, variant, product):
+    result = _normalize_result(
+        query=variant.get("score_query", variant["query"]),
+        retailer_code=item.get("retailer_code", ""),
+        quantity_label=_text(item.get("receipt_line_text")),
+        product=product,
+    )
+    if result is None:
+        return None, False
+    hint = _curated_search_hint(item)
+    if hint and not name_compatible(hint, result["product_name"]):
+        return None, True
+    identity_check = external_product_identity_compatibility(
+        retailer_code=canonical_catalog_retailer(item.get("retailer_code")),
+        receipt_text=item.get("receipt_line_text", ""),
+        candidate_brand=result.get("brand"),
+        candidate_name=result.get("product_name"),
+    )
+    return (result, False) if identity_check.get("ok") else (None, True)
+
+
 def _automatic_search(item: dict[str, Any], limit: int) -> tuple[str, str, list[dict[str, Any]], list[dict[str, Any]]]:
     variants = _automatic_query_variants(item)
     if not variants:
@@ -814,8 +869,26 @@ def _automatic_search(item: dict[str, Any], limit: int) -> tuple[str, str, list[
     for variant in variants:
         query = variant["query"]
 
+        evaluated = {}
+
+        def evaluate(product):
+            # Each hit is normalized/scored once, even during provider fallback.
+            key = id(product)
+            if key not in evaluated:
+                evaluated[key] = _automatic_result(item, variant, product)
+            return evaluated[key]
+
+        def relevant(product):
+            result, _ = evaluate(product)
+            if not result:
+                return False
+            name_score = result["score_breakdown"]["name"]
+            if variant["kind"] == "single_core":
+                return name_score >= 1.0 and result["score"] >= .80
+            return name_score >= .80 and result["score"] >= .70
+
         try:
-            products, provider = _query_off(query, max(limit * 3, 10))
+            products, provider = _query_off(query, max(limit * 3, 10), relevant=relevant)
             successful_queries += 1
         except OffSearchError as exc:
             diagnostics.append(
@@ -835,28 +908,23 @@ def _automatic_search(item: dict[str, Any], limit: int) -> tuple[str, str, list[
 
         identity_rejected_count = 0
         accepted_count = 0
+        # Duplicate rows/codes from a provider or across providers count as
+        # one hit per query, not as independent recognition evidence.
+        best_for_query = {}
         for product in products:
-            result = _normalize_result(
-                query=variant.get("score_query", query),
-                retailer_code=item.get("retailer_code", ""),
-                quantity_label=item.get("quantity_label", ""),
-                product=product,
-            )
-            if result is None:
+            result, identity_rejected = evaluate(product)
+            identity_rejected_count += int(identity_rejected)
+            if result is None or result["score"] <= 0:
                 continue
-
-            identity_check = external_product_identity_compatibility(
-                retailer_code=item.get("retailer_code", ""),
-                receipt_text=item.get("receipt_line_text", ""),
-                candidate_brand=result.get("brand"),
-                candidate_name=result.get("product_name"),
-            )
-            if not identity_check.get("ok"):
-                identity_rejected_count += 1
+            gtin = _candidate_gtin_key(result["gtin"])
+            if not gtin:
                 continue
+            current = best_for_query.get(gtin)
+            if current is None or result["score"] > current["score"]:
+                best_for_query[gtin] = result
 
-            accepted_count += 1
-            gtin = result["gtin"]
+        accepted_count = len(best_for_query)
+        for gtin, result in best_for_query.items():
             entry = aggregate.setdefault(
                 gtin,
                 {
@@ -872,7 +940,7 @@ def _automatic_search(item: dict[str, Any], limit: int) -> tuple[str, str, list[
             )
 
             entry["query_hits"] += 1
-            if variant["kind"] in {"private_label_phrase", "core_phrase", "clean_phrase", "retailer_phrase"}:
+            if variant["kind"] in {"curated_phrase", "private_label_phrase", "core_phrase", "clean_phrase", "retailer_phrase"}:
                 entry["phrase_hits"] += 1
 
             current_name_score = float(
@@ -988,7 +1056,7 @@ def search_off_candidates_for_item(payload: dict[str, Any], item: dict[str, Any]
             results = []
             if lookup.get("status") == "found" and _text(product.get("product_name")):
                 identity_check = external_product_identity_compatibility(
-                    retailer_code=item.get("retailer_code", ""),
+                    retailer_code=canonical_catalog_retailer(item.get("retailer_code")),
                     receipt_text=item.get("receipt_line_text", ""),
                     candidate_brand=product.get("brand"),
                     candidate_name=product.get("product_name"),
@@ -1028,13 +1096,13 @@ def search_off_candidates_for_item(payload: dict[str, Any], item: dict[str, Any]
             result = _normalize_result(
                 query=relevance_query,
                 retailer_code=item.get("retailer_code", ""),
-                quantity_label=item.get("quantity_label", ""),
+                quantity_label=_text(item.get("receipt_line_text")),
                 product=product,
             )
             if result is None or float(result.get('score') or 0) <= 0:
                 continue
             identity_check = external_product_identity_compatibility(
-                retailer_code=item.get("retailer_code", ""),
+                retailer_code=canonical_catalog_retailer(item.get("retailer_code")),
                 receipt_text=item.get("receipt_line_text", ""),
                 candidate_brand=result.get("brand"),
                 candidate_name=result.get("product_name"),
@@ -1042,9 +1110,12 @@ def search_off_candidates_for_item(payload: dict[str, Any], item: dict[str, Any]
             result["identity_compatible"] = bool(identity_check.get("ok"))
             result["identity_conflict_reason"] = str(identity_check.get("reason") or "")
             result["identity_conflict_message"] = str(identity_check.get("message") or "")
-            existing = best_by_gtin.get(result["gtin"])
+            key = _candidate_gtin_key(result["gtin"])
+            if not key:
+                continue
+            existing = best_by_gtin.get(key)
             if existing is None or result["score"] > existing["score"]:
-                best_by_gtin[result["gtin"]] = result
+                best_by_gtin[key] = result
 
         results = sorted(
             best_by_gtin.values(),

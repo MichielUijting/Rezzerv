@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import importlib
 import logging
 import sys
 from functools import wraps
@@ -252,27 +251,11 @@ def _patch_module_function(module: Any, function_name: str, wrapper_factory: Cal
 def install_receipt_auto_candidate_coverage() -> dict[str, Any]:
     """Installeer runtime hooks voor nieuwe bonnen.
 
-    FastAPI importeert `ingest_receipt` en `reparse_receipt` ook rechtstreeks in
-    route-modules. Daarom patchen we zowel de oorspronkelijke modules als reeds
-    geladen route-modules die callable referenties bevatten.
+    Behoud uitsluitend de compatibiliteit voor reeds geladen API-modules.
+    De oude receipt_ingestion.service- en receipt_reparse_service-modules
+    bestaan niet meer; de actuele ingest-service heeft eigen post-commit-dispatch.
     """
     patched: list[str] = []
-
-    targets = [
-        ("app.receipt_ingestion.service", ["ingest_receipt"]),
-        ("app.receipt_ingestion.receipt_reparse_service", ["reparse_receipt"]),
-    ]
-
-    for module_name, function_names in targets:
-        try:
-            module = importlib.import_module(module_name)
-        except Exception as exc:  # pragma: no cover
-            LOGGER.warning("Module %s kon niet worden geladen voor kandidaatdekking: %s", module_name, exc)
-            continue
-        for function_name in function_names:
-            wrapper_factory = _with_reparse_auto_coverage if function_name == "reparse_receipt" else _with_receipt_auto_coverage
-            if _patch_module_function(module, function_name, wrapper_factory):
-                patched.append(f"{module_name}.{function_name}")
 
     for module_name, module in list(sys.modules.items()):
         if not module_name.startswith("app.api"):

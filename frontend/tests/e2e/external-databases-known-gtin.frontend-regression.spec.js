@@ -548,6 +548,66 @@ test.describe('Externe databases 2: overzicht en OFF-kandidaten', () => {
 
 test.describe('Externe databases 2 bekende GTIN regressie', () => {
   for (const width of [390, 1280]) {
+    test('unieke winkelbarcode zonder OFF gebruikt bestaande barcodebevestiging op ' + width + 'px', async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 })
+      const gtin = '4006381333931'
+      const item = { id: 'receipt-table-line:store-only', receipt_line_text: 'Halfvolle melk',
+        retailer_code: 'ah', receipt_article_number: '123', link_status: 'unlinked' }
+      const writes = [], offLookups = []
+      let saved = false
+      await page.route('**/api/**', async (route) => {
+        const request = route.request()
+        const path = new URL(request.url()).pathname
+        if (path === '/api/session') return route.fulfill({ json: {
+          user_id: 'store-test', active_household_id: '0', context_type: 'system', role: 'owner',
+          is_platform_superuser: true, permissions: { 'platform.system_household.access': true, 'platform.external_products.link_existing': true },
+        } })
+        if (path === '/api/maintenance/status') return route.fulfill({ json: { state: 'normal' } })
+        if (path === '/api/onboarding') return route.fulfill({ json: { onboarding_status: 'completed' } })
+        if (path === '/api/features') return route.fulfill({ json: { features: {} } })
+        if (path === '/api/action-buttons') return route.fulfill({ json: { items: [] } })
+        if (path === '/api/external-databases/articles-overview') return route.fulfill({ json: {
+          items: [{ ...item, link_status: saved ? 'linked' : 'unlinked', article_code: saved ? gtin : '' }], total: 1,
+          counts: { unlinked: saved ? 0 : 1, classification_pending: 0, linked: saved ? 1 : 0 },
+        } })
+        if (path === '/api/external-databases/products/search-preview') return route.fulfill({ json: {
+          provider: 'retailer_catalog', mutated: false, results: [{ gtin, product_name: 'AH Halfvolle melk',
+            brand: 'AH', source: 'Albert Heijn', score: 1, receipt_code_match: true,
+            manual_barcode_suggestion: true }],
+        } })
+        if (path === '/api/external-products/off/search' || path === '/api/external-databases/off/link-selected') {
+          offLookups.push(path)
+          return route.fulfill({ json: { results: [] } })
+        }
+        if (path === '/api/catalog/ed2/manual-barcodes') {
+          writes.push(request.postDataJSON())
+          saved = true
+          return route.fulfill({ json: { saved: true, catalog_linked: true, catalog_product_created: true } })
+        }
+        return route.fulfill({ json: {} })
+      })
+      await page.goto('/externe-databases-2')
+      await page.getByTestId('classification-work-monitor').getByRole('button', { name: 'Identificeren' }).click()
+      const article = page.getByTestId('external-databases-2-table').locator('tbody tr').first()
+      if (width <= 720) await article.click()
+      else await article.dblclick()
+      const candidate = page.getByTestId('external-databases-2-off-candidates').locator('tbody tr').first()
+      const select = async () => width <= 720 ? candidate.click() : candidate.dblclick()
+      await select()
+      await expect(page.getByRole('alertdialog')).toContainText(gtin)
+      await expect(page.getByRole('alertdialog')).toContainText('AH Halfvolle melk')
+      expect(writes).toEqual([])
+      await page.getByRole('alertdialog').getByRole('button', { name: 'Annuleren' }).click()
+      expect(writes).toEqual([])
+      await select()
+      await page.getByRole('alertdialog').getByRole('button', { name: 'OK' }).click()
+      await expect(page.getByTestId('app-feedback-success')).toContainText('Barcode opgeslagen')
+      expect(writes).toEqual([{ receipt_item_id: item.id, gtin }])
+      expect(offLookups).toEqual([])
+    })
+  }
+
+  for (const width of [390, 1280]) {
     test('directe ED2-kandidaat bevestigen op ' + width + 'px', async ({ page }) => {
       await page.setViewportSize({ width, height: 900 })
       const item = { id: 'receipt-table-line:direct', receipt_line_text: 'Aardappel iets kruimig',

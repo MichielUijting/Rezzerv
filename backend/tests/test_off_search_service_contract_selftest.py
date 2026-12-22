@@ -91,7 +91,7 @@ def run_automatic_search_contract() -> None:
             "quantity_label": "",
         }
 
-        def fake_query(query, page_size):
+        def fake_query(query, page_size, **kwargs):
             captured["query"] = query
             captured["queries"].append(query)
             return [], "test_provider"
@@ -106,13 +106,13 @@ def run_automatic_search_contract() -> None:
         )
 
         assert_equal(captured.get("query"), "passata", "automatische providerzoekterm gebruikt essentieel producttoken")
-        assert_equal(captured["queries"], ["jumbo passata rust", "passata rust", "passata"],
+        assert_equal(captured["queries"], ["jumbo passata rust", "passata rust", "passata jumbo", "passata"],
                      "bestaande huismerkzoekterm wordt gevolgd door ruimere suggestiezoektermen")
         assert_equal(result["query"], "jumbo passata rust", "automatische gerapporteerde zoekterm behoudt huismerkevidence")
         assert_equal(result["results"], [], "automatische lege resultaatset")
         assert_equal(result["mutated"], False, "automatische zoekactie muteert niet")
 
-        def broader_query(query, page_size):
+        def broader_query(query, page_size, **kwargs):
             if query == "jumbo passata rust":
                 return [], "test_provider"
             return [{"code": "8718452504435", "product_name": "Passata", "brands": "Jumbo"}], "test_provider"
@@ -124,7 +124,7 @@ def run_automatic_search_contract() -> None:
         assert_equal([row["gtin"] for row in suggestions["results"]], ["8718452504435"],
                      "geen exacte eerste hit levert bestaande ruimere OFF-suggestie op")
         assert_equal(suggestions["results"][0]["automatic_evidence"]["matched_queries"],
-                     ["passata rust", "passata"], "suggestie behoudt bewijs van ruimere zoekvarianten")
+                     ["passata rust", "passata jumbo", "passata"], "suggestie behoudt bewijs van ruimere zoekvarianten")
         for flag in ("mutated", "creates_global_product", "creates_household_article",
                      "creates_inventory_event", "creates_external_candidate"):
             assert_equal(suggestions[flag], False, f"suggesties zoeken zonder {flag}")
@@ -298,6 +298,70 @@ def run_zero_padded_gtin_search_contract() -> None:
         service.urllib.request.urlopen = original_urlopen
 
 
+def run_bounded_automatic_fallback_and_valid_gtin_contract() -> None:
+    primary, fallback = service._query_search_a_licious, service._query_legacy_cgi
+    calls = []
+    code = "4006381333931"
+    item = {"receipt_item_id": "receipt-table-line:synthetic",
+            "receipt_line_text": "Melk", "retailer_code": "jumbo",
+            "quantity_label": "2 stuks"}
+    try:
+        def first(query, size):
+            calls.append(("first", query))
+            return [{"code": "12345678", "product_name": "Melk"},
+                    {"code": "8718452504435", "product_name": "Koekjes"}], "primary"
+
+        def second(query, size):
+            calls.append(("second", query))
+            return [{"code": code, "product_name": "Melk"},
+                    {"code": "0" + code, "product_name": "Melk"}], "fallback"
+
+        service._query_search_a_licious, service._query_legacy_cgi = first, second
+        response = service.search_off_candidates_for_item({"mode": "automatic", "limit": 1}, item)
+        assert_equal([r["gtin"] for r in response["results"]], [code],
+                     "ongeldige en dubbele GTIN verdringen juiste kandidaat niet")
+        assert any(p == "second" for p, _ in calls)
+        evidence = response["results"][0]["automatic_evidence"]
+        assert_equal(evidence["query_hits"], len(set(evidence["matched_queries"])),
+                     "dezelfde GTIN telt slechts eenmaal per query")
+        calls.clear()
+        service._query_search_a_licious = second
+        service._query_legacy_cgi = lambda *a: (calls.append(("unexpected", "")) or [], "fallback")
+        result = service.search_off_candidates_for_item({"mode": "automatic", "limit": 1}, item)
+        assert_equal(len(result["results"]), 1, "relevante eerste provider volstaat")
+        assert not any(p == "unexpected" for p, _ in calls)
+        # Manual text search deduplicates before creating signed proof.
+        service._query_search_a_licious, service._query_legacy_cgi = first, second
+        manual = service.search_off_candidates_for_item({"mode": "manual", "query": "Melk", "limit": 2}, item)
+        assert_equal([r["gtin"] for r in manual["results"]], [code], "handmatige lijst ontdubbelt")
+        assert manual["results"][0]["selection_proof"]
+    finally:
+        service._query_search_a_licious, service._query_legacy_cgi = primary, fallback
+
+
+def run_explicit_package_and_curated_search_contract() -> None:
+    def quantity_score(requested, actual):
+        return service._score_product(query="melk", retailer_code="", quantity_label=requested,
+                                      product={"product_name": "Melk", "quantity": actual})[1]["quantity"]
+    assert_equal(quantity_score("Melk 500 ml", "0,5 l"), 1.0, "equivalente inhoud")
+    assert_equal(quantity_score("Melk 500 ml", "500 g"), 0.0, "volume versus massa")
+    assert_equal(quantity_score("Melk 2 x 250 ml", "500 ml"), 0.0, "multipack versus enkel")
+    assert_equal(quantity_score("Melk", "500 ml"), 0.0, "geen aankoophoeveelheid als inhoud")
+    assert_equal(quantity_score("Melk 500 ml 250 ml", "500 ml"), 0.0, "ambigu pakket")
+    source = {"receipt_line_text": "AH HV MELK", "retailer_code": "AlbertHeijn"}
+    variants = service._automatic_query_variants(source)
+    assert_equal(variants[0]["query"], "halfvolle melk", "bestaande AH-afkorting als zoekhint")
+    assert_equal(service._curated_search_hint(dict(source, retailer_code="lidl")), "",
+                 "geen AH-afkorting bij andere winkel")
+    variant = variants[0]
+    wrong = {"code": "4006381333931", "product_name": "AH Volle melk", "brands": "AH"}
+    right = dict(wrong, product_name="AH Halfvolle melk")
+    assert_equal(service._automatic_result(source, variant, wrong)[0], None, "expliciete variant verschilt")
+    assert service._automatic_result(source, variant, right)[0]
+    assert_equal(service._curated_search_hint({"retailer_code": "lidl",
+                 "receipt_line_text": "KASTANJE CHAMPIG"}), "kastanjechampignons", "bestaande exacte zoekhint")
+
+
 def main() -> int:
     checks = [
         ("manual_search_contract", run_manual_search_contract),
@@ -305,6 +369,8 @@ def main() -> int:
         ("exact_gtin_image_contract", run_exact_gtin_image_contract),
         ("zero_padded_gtin_search_contract", run_zero_padded_gtin_search_contract),
         ("waldkorn_manual_text_search_contract", run_waldkorn_manual_text_search_contract),
+        ("bounded_automatic_fallback_and_valid_gtin", run_bounded_automatic_fallback_and_valid_gtin_contract),
+        ("explicit_package_and_curated_search", run_explicit_package_and_curated_search_contract),
     ]
     failures = []
 
