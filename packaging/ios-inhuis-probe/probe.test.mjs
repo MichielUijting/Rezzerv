@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, mkdtempSync, cpSync, rmSync, mkdirSync, writeFileSync } from 'node:fs'
+import { readFileSync, mkdtempSync, cpSync, rmSync, mkdirSync, writeFileSync, realpathSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -323,8 +323,9 @@ test('only configured physical builds invoke live qualification, before writing 
 })
 
 test('actual native preparation CLI refuses an unqualified distribution target without changing its project', () => {
-  const dir=mkdtempSync(join(tmpdir(),'inhuis-review-target-'))
+  const temp=realpathSync(mkdtempSync(join(tmpdir(),'inhuis-review-target-')))
   try {
+    const dir=join(temp,'actual')
     const probe=join(dir,'packaging','ios-inhuis-probe')
     const scene=join(probe,'ios','App','App','SceneDelegate.swift')
     mkdirSync(join(probe,'ios','App','App'),{recursive:true})
@@ -337,17 +338,25 @@ test('actual native preparation CLI refuses an unqualified distribution target w
     const source='window?.rootViewController = CAPBridgeViewController()'
     writeFileSync(scene,source)
     writeFileSync(join(probe,'InhuisApiTransport.swift'),'class InhuisBridgeViewController: CAPBridgeViewController {}')
-    const run=env=>spawnSync(process.execPath,[join(probe,'prepare-native-api.mjs')],{
-      env:{...process.env,GITHUB_ACTIONS:'true',RUNNER_OS:'macOS',...env},encoding:'utf8',
-    })
-    const blocked=run({...reviewEnv,INHUIS_IOS_REVIEW_DATABASE:''})
-    assert.notEqual(blocked.status,0)
-    assert.equal(blocked.stdout,'')
-    assert.match(blocked.stderr,/Explicit dedicated TestFlight database name required/)
-    assert.equal(readFileSync(scene,'utf8'),source)
-    const offline=run({INHUIS_IOS_ENV:'',INHUIS_IOS_API_ORIGIN:'',INHUIS_IOS_API_HOST:''})
-    assert.equal(offline.status,0,offline.stderr)
-    assert.equal(offline.stdout.trim(),'')
-    assert.match(readFileSync(scene,'utf8'),/window\?\.rootViewController = InhuisBridgeViewController\(\)/)
-  } finally { rmSync(dir,{recursive:true,force:true}) }
+    // macOS's temporary directory may use a symlink (/var -> /private/var).
+    // Exercise both real and aliased paths on every CI platform, not just macOS.
+    const alias=join(temp,'alias')
+    symlinkSync(dir,alias,'junction')
+    for (const entry of [join(probe,'prepare-native-api.mjs'),
+      join(alias,'packaging','ios-inhuis-probe','prepare-native-api.mjs')]) {
+      writeFileSync(scene,source)
+      const run=env=>spawnSync(process.execPath,[entry],{
+        env:{...process.env,GITHUB_ACTIONS:'true',RUNNER_OS:'macOS',...env},encoding:'utf8',
+      })
+      const blocked=run({...reviewEnv,INHUIS_IOS_REVIEW_DATABASE:''})
+      assert.notEqual(blocked.status,0,entry)
+      assert.equal(blocked.stdout,'')
+      assert.match(blocked.stderr,/Explicit dedicated TestFlight database name required/)
+      assert.equal(readFileSync(scene,'utf8'),source)
+      const offline=run({INHUIS_IOS_ENV:'',INHUIS_IOS_API_ORIGIN:'',INHUIS_IOS_API_HOST:''})
+      assert.equal(offline.status,0,offline.stderr)
+      assert.equal(offline.stdout.trim(),'')
+      assert.match(readFileSync(scene,'utf8'),/window\?\.rootViewController = InhuisBridgeViewController\(\)/)
+    }
+  } finally { rmSync(temp,{recursive:true,force:true}) }
 })
