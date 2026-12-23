@@ -837,8 +837,8 @@ test.describe('Superuser barcode-import: zelfstandige tabel met bulkacties', () 
     await expect(table).toContainText('Goedgekeurd')
   })
 
-  test('extern verrijkingsbestand blijft leesbaar en kan niet worden goedgekeurd', async ({ page }) => {
-    let writes = 0
+  test('extern verrijkingsbestand vereist broncontrole en verwerkt alleen goedkeurbare regels', async ({ page }) => {
+    const writes = []
     let lookups = 0
     await page.route('**/api/**', async (route) => {
       const path = new URL(route.request().url()).pathname
@@ -851,15 +851,25 @@ test.describe('Superuser barcode-import: zelfstandige tabel met bulkacties', () 
       if (path === '/api/features') return route.fulfill({ json: { features: {} } })
       if (path === '/api/action-buttons') return route.fulfill({ json: { items: [] } })
       if (path === '/api/catalog/ed2/barcode-import/preview') return route.fulfill({ json: {
-        format: 'inhuis-artikelverrijking-v1', total: 1, skipped: 0, ready: 0, blocked: 0, review_only: 1,
+        format: 'inhuis-artikelverrijking-v1', total: 2, skipped: 0, ready: 1, blocked: 0, review_only: 1,
         items: [{ line: 2, article: 'TEST BONNAAM', retailer: 'lidl', article_number: '0001234',
           gtin: '04006381333931', product_name: 'Testproduct', status: 'review_only',
           reason: 'Extern voorstel; alleen beoordeling, geen opslag.', external_proposal: {
             'Gevonden productnaam': 'Testproduct', Bewijsstatus: 'bewezen',
             'Bron-URL': 'https://example.test/product', Onderbouwing: 'Voorbeeldbewijs',
+          } }, { line: 3, article: 'EXACT BONNAAM', retailer: 'ah', article_number: '12345',
+          gtin: '04006381333931', product_name: 'Bewezen product', status: 'klaar',
+          reason: 'Controle door Superuser vereist.', external_proposal: {
+            'Gevonden productnaam': 'Bewezen product', Bewijsstatus: 'bewezen',
+            'Bron-URL': 'https://example.test/exact', Onderbouwing: '12345; 04006381333931',
           } }],
       } })
-      if (path === '/api/catalog/ed2/barcode-import/approve') writes += 1
+      if (path === '/api/catalog/ed2/barcode-import/approve') throw new Error('Legacy approval must not be used')
+      if (path === '/api/catalog/ed2/barcode-import/approve-enrichment') {
+        writes.push(route.request().postDataJSON())
+        return route.fulfill({ json: { saved: true, processed: 1, catalog_products_created: 1,
+          items: [{ line: 3, global_product_id: 'p' }] } })
+      }
       if (path === '/api/catalog/ed2/barcode-import/off-names') lookups += 1
       return route.fulfill({ json: {} })
     })
@@ -872,7 +882,15 @@ test.describe('Superuser barcode-import: zelfstandige tabel met bulkacties', () 
     await expect(table).toContainText('https://example.test/product')
     await table.getByRole('checkbox', { name: 'Selecteer TEST BONNAAM (regel 2)' }).check()
     await expect(page.getByRole('button', { name: 'Goedkeuren', exact: true })).toBeDisabled()
-    expect(writes).toBe(0)
+    expect(writes).toEqual([])
+    await page.getByRole('button', { name: 'Selecteer alle goedkeurbare voorstellen' }).click()
+    await page.getByRole('button', { name: 'Goedkeuren', exact: true }).click()
+    const confirmation = page.getByTestId('barcode-import-enrichment-confirmation')
+    await expect(confirmation).toBeVisible()
+    expect(writes).toEqual([])
+    await confirmation.getByRole('button', { name: 'Goedkeuren en verwerken' }).click()
+    await expect(page.getByTestId('app-feedback-success-overlay')).toContainText('1 artikelidentiteiten bevestigd')
+    expect(writes).toEqual([{ csv_text: 'Exportformaat;Artikelreferentie\n', lines: [3], confirm_evidence: true }])
     expect(lookups).toBe(0)
   })
 

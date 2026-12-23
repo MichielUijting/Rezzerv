@@ -442,3 +442,119 @@ def test_enrichment_v1_refuses_missing_format_and_duplicate_references(monkeypat
     assert err.value.status_code == 422
     result = imports.preview_barcode_import(imports.PreviewRequest(csv_text="\n".join([header, line, line]) + "\n"))
     assert result["blocked"] == 2 and result["ready"] == 0
+
+
+def _exact_proposal(**overrides):
+    proposal = _external_proposal(Onderbouwing="Winkelartikelnummer 12345; GTIN 04006381333931.")
+    proposal.update(overrides)
+    return proposal
+
+
+def test_exact_external_evidence_is_approvable_but_preview_never_writes(monkeypatch):
+    _superuser(monkeypatch)
+    item = _item(identity_status="not_identified")
+    monkeypatch.setattr(imports, "list_all_external_articles", lambda: {"items": [item]})
+    monkeypatch.setattr(imports, "materialize_saved_ed2_barcode", lambda *a, **k: pytest.fail("preview wrote"))
+    result = imports.preview_barcode_import(imports.PreviewRequest(csv_text=_enrichment_csv(item, **_exact_proposal())))
+    assert (result["ready"], result["review_only"], result["blocked"]) == (1, 0, 0)
+
+
+@pytest.mark.parametrize("override", [
+    {"Bewijsstatus": "kandidaat"}, {"Voorgestelde Catalogusreferentie": "unverified"},
+    {"Onderbouwing": "GTIN 04006381333931, artikelnummer 123456"},
+])
+def test_external_evidence_without_exact_proof_is_not_approvable(monkeypatch, override):
+    _superuser(monkeypatch)
+    item = _item(identity_status="not_identified")
+    monkeypatch.setattr(imports, "list_all_external_articles", lambda: {"items": [item]})
+    result = imports.preview_barcode_import(imports.PreviewRequest(csv_text=_enrichment_csv(item, **_exact_proposal(**override))))
+    assert result["ready"] == 0
+
+
+def test_external_approval_requires_superuser_and_confirmation(monkeypatch):
+    request = imports.ApproveEnrichmentRequest(csv_text="unused", lines=[2])
+    _superuser(monkeypatch, False)
+    with pytest.raises(HTTPException) as err:
+        imports.approve_enrichment(request)
+    assert err.value.status_code == 403
+    _superuser(monkeypatch)
+    monkeypatch.setattr(imports, "require_platform_permission_from_session", lambda _: SimpleNamespace(user_id="actor"))
+    with pytest.raises(HTTPException) as err:
+        imports.approve_enrichment(request)
+    assert err.value.status_code == 422
+
+
+def test_external_approval_uses_canonical_writer_and_audit_atomically(monkeypatch):
+    from contextlib import contextmanager
+    from app.services import article_recognition_background_worker as worker
+    _superuser(monkeypatch)
+    first = _item(identity_status="not_identified")
+    second = _item(id="receipt-table-line:2", receipt_line_text="Bon 2", receipt_article_number="12346",
+                   identity_status="not_identified")
+    first_csv = _enrichment_csv(first, **_exact_proposal())
+    second_csv = _enrichment_csv(second, **_exact_proposal(Onderbouwing="Winkelartikelnummer 12346; GTIN 04006381333931."))
+    data = first_csv + second_csv.splitlines(keepends=True)[1]
+    calls, committed, signals = [], [], []
+
+    class Transaction(list):
+        def execute(self, statement, params):
+            assert "pg_advisory_xact_lock" in str(statement)
+
+    @contextmanager
+    def begin():
+        pending = Transaction()
+        yield pending
+        committed.extend(pending)
+
+    monkeypatch.setattr(imports, "engine", SimpleNamespace(begin=begin))
+    monkeypatch.setattr(imports, "require_platform_permission_from_session", lambda _: SimpleNamespace(user_id="actor"))
+    monkeypatch.setattr(imports, "list_all_external_articles", lambda *, conn: {"items": [first, second]})
+    monkeypatch.setattr(imports, "resolve_external_article_identity", lambda conn, ref: {
+        "retailer_code": "ah", "receipt_text": first["receipt_line_text"] if ref == first["id"] else second["receipt_line_text"],
+        "external_article_code": "12345" if ref == first["id"] else "12346",
+    })
+    def write(conn, **kwargs):
+        calls.append(kwargs)
+        assert kwargs["require_unlinked"] and kwargs["confirmed_by"] == "actor"
+        conn.append(("writer", kwargs))
+        return {"status": "confirmed", "barcode": kwargs["barcode"], "global_product_id": "product",
+                "catalog_product_created": True}
+    def audit(conn, **kwargs):
+        assert kwargs["actor_user_id"] == "actor" and kwargs["new_value"]["proof"]["Bron-URL"]
+        conn.append(("audit", kwargs))
+    monkeypatch.setattr(imports, "materialize_saved_ed2_barcode", write)
+    monkeypatch.setattr(imports, "write_authorization_audit", audit)
+    monkeypatch.setattr(worker, "signal_receipt_committed", lambda: signals.append(True))
+    request = imports.ApproveEnrichmentRequest(csv_text=data, lines=[2, 3], confirm_evidence=True)
+    result = imports.approve_enrichment(request)
+    assert result["saved"] and result["processed"] == 2
+    assert [kind for kind, _ in committed] == ["writer", "audit", "writer", "audit"]
+    assert signals == [True]
+    assert all(call["confirmed_product_name"] == "Testartikel" for call in calls)
+    committed.clear()
+    signals.clear()
+
+    def fail_audit(conn, **kwargs):
+        if kwargs["object_id"].endswith("12346"):
+            raise ValueError("conflict")
+        audit(conn, **kwargs)
+    monkeypatch.setattr(imports, "write_authorization_audit", fail_audit)
+    with pytest.raises(HTTPException) as err:
+        imports.approve_enrichment(request)
+    assert err.value.status_code == 409
+    assert committed == signals == []
+    second["manual_barcode"] = "04006381333931"
+    calls.clear()
+    with pytest.raises(HTTPException) as err:
+        imports.approve_enrichment(request)
+    assert err.value.status_code == 409
+    assert calls == committed == signals == []
+
+
+def test_external_approval_blocks_competing_barcode_for_same_sku(monkeypatch):
+    _superuser(monkeypatch)
+    item = _item(identity_status="not_identified")
+    known = _item(id="receipt-table-line:2", receipt_line_text="Andere naam", article_code="8712345678906")
+    monkeypatch.setattr(imports, "list_all_external_articles", lambda: {"items": [item, known]})
+    result = imports.preview_barcode_import(imports.PreviewRequest(csv_text=_enrichment_csv(item, **_exact_proposal())))
+    assert result["blocked"] == 1 and result["ready"] == 0

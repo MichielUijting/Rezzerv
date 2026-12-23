@@ -1,4 +1,4 @@
-# PR 758 — externe artikelverrijking, besluit en eerste increment (23 december 2026)
+# PR 758 — externe artikelverrijking, besluit, export en goedkeuring (23 december 2026)
 
 TEST_LEVEL_PROVISIONAL: L — gedeelde Artikelbeheer- en barcode-importgrens, frontend, identiteit en autorisatie. De bestaande L-gates van PR 758 blijven gelden. Geen zwaar exact-candidatebewijs tijdens deze Draft-fase.
 
@@ -11,10 +11,10 @@ PO-besluit: vervolg de externe verrijkingsroute binnen dezelfde PR 758, niet in 
 | Bestaande autoriteit | Hergebruik en begrenzing |
 | --- | --- |
 | `ExternalDatabases2Page.jsx` / centrale ED2-overzichtsprojectie | Eén selectie, dezelfde bronrecords, één gedeelde CSV-builder; gewone zevenkoloms-export blijft bytecompatibel. Nieuw formaat uitsluitend via expliciete Superuser-desktopactie na volledig laden. |
-| `barcode_import_routes.py` + `BarcodeImportReview.jsx` | Zelfde bestaande beveiligde preview en tabel. Legacy imports (inclusief vierkolomsbestand en Aanvulstatus) ongewijzigd. Versiegebonden externe resultaten uitsluitend read-only en niet goedkeurbaar. |
+| `barcode_import_routes.py` + `BarcodeImportReview.jsx` | Zelfde bestaande beveiligde preview en tabel. Legacy imports (inclusief vierkolomsbestand en Aanvulstatus) ongewijzigd. Preview blijft read-only; expliciete batchgoedkeuring van exact bewijs is aangesloten op de bestaande writer. |
 | `external_unlinked_articles_service.list_all_external_articles` | Eén actueel bronoverzicht per preview; geen extra DB-query per rij, geen alternatief artikelregister. |
 | `barcode_identity_service` en bestaande afgeleide-boncodeblokkade | Bestaande GTIN-validatie hergebruikt; een geldige checksum is geen bewijs van productidentiteit. |
-| `catalog_routes.save_ed2_manual_barcode` | Bestaande canonieke handmatige writer blijft ongewijzigd. V1 roept deze niet aan. Een afzonderlijke bewezen overdracht naar deze autoriteit is vervolgincrement, geen tweede writer. |
+| `catalog_routes.save_ed2_manual_barcode` | Zelfde onderliggende canonieke writer: materialize_saved_ed2_barcode. De bestaande handmatige route blijft beschikbaar; geen tweede Cataloguswriter. |
 | PR 691/692 `catalog_classification_export_service` / import | Catalogusreferenties kunnen als afzonderlijk ondersteunend exportbestand worden gebruikt; GS1/CBS, classificatie en bevestiging blijven de bestaande aparte processen. Geen wijziging in die code. |
 
 Vastgestelde resterende legacy-beperkingen: brononderbouwing uit het huidige CSV-bestand wordt niet als bewijs doorgegeven aan de schrijver; bulkgoedkeuren herleest het volledige overzicht per regel. Geen opportunistische wijziging van deze werkende legacy-route in dit eerste read-only increment. De oude inline CSV-builder is vervangen, niet parallel behouden.
@@ -26,7 +26,7 @@ In Artikelbeheer → Identificeren selecteert de Superuser artikelen en kiest **
 - exportformaat, bestaande artikelreferentie, winkelcode, gescheiden bestaande Catalogus- en handmatige barcode, Catalogusreferentie en -naam, technische identificatie- en koppelingstatus, bestaande controlereden;
 - lege voorstelkolommen: `Voorgestelde barcode`, `Gevonden productnaam`, `Merk`, `Variant`, `Verpakking`, `Voorgestelde Catalogusreferentie`, `Bron-URL`, `Onderbouwing`, `Bewijsstatus`.
 
-De artikelreferentie is een bestaande opake bron-ID; de server herleest en vergelijkt die plus bron- en identiteitsvelden exact. Dit is een actuele-gegevenscontrole, geen ondertekend bewijs van oorspronkelijke export of productidentiteit. Bij een veranderde/stale referentie, afwijkende bronvelden, dubbel voorkomen, ongeldige/afgeleide code of ontbrekend bewijs volgt een zichtbare blokkade. De nieuwe velden worden niet naar de database geschreven. Bron-URLs zijn onbetrouwbare tekst, geen automatische server-request; geen credentials, huishoudgegevens, privékassabonnen, volledige aankoopregels, voorraad of gebruikersinformatie in de export. Bestanden rechtstreeks uitwisselen als CSV; codes zijn tekst, open ze niet in een spreadsheet die voorloopnullen verwijdert. Bestaande limieten: 3.000 regels / 2 MB per import; kies kleinere selecties wanneer nodig.
+De artikelreferentie is een bestaande opake bron-ID; de server herleest en vergelijkt die plus bron- en identiteitsvelden exact. Dit is een actuele-gegevenscontrole, geen ondertekend bewijs van oorspronkelijke export of productidentiteit. Bij een veranderde/stale referentie, afwijkende bronvelden, dubbel voorkomen, ongeldige/afgeleide code of ontbrekend bewijs volgt een zichtbare blokkade. Preview schrijft niets naar de database; expliciete goedkeuring registreert het bewijs in de bestaande autorisatie-audit. Bron-URLs zijn onbetrouwbare tekst, geen automatische server-request; geen credentials, huishoudgegevens, privékassabonnen, volledige aankoopregels, voorraad of gebruikersinformatie in de export. Bestanden rechtstreeks uitwisselen als CSV; codes zijn tekst, open ze niet in een spreadsheet die voorloopnullen verwijdert. Bestaande limieten: 3.000 regels / 2 MB per import; kies kleinere selecties wanneer nodig.
 
 ### Vaste instructie voor externe verrijking (praktijkproef)
 
@@ -44,3 +44,12 @@ Gebruik uitsluitend de opgegeven bronrecords. Laat alle exportkolommen onverande
 - Uitgevoerde lokale Node-contracttest: bestaande zevenkoloms CSV exact behouden, nieuwe 26-koloms export met opake referentie, ruwe barcodes en voorloopnullen, lege voorstellen, formulebescherming en expliciete veldallowlist. Geïntegreerd in bestaand frontendcontract.
 - 37 bestaande/nieuwe backend-testgevallen uitgevoerd met een lokale geïsoleerde harness (werkelijke route en pure canonical validators, DB/actor/netwerkgrenzen gemockt; pytest/SQLAlchemy lokaal niet geïnstalleerd). Dit is geen PostgreSQL/CI-bewijs. Compilecontrole backend en syntaxcontrole van de gewijzigde JS/Playwright-contracten.
 - Toegevoegd Playwright-scenario voor zichtbaar extern bewijs en geblokkeerde goedkeuring/geen OFF-requests; echte browser- en integratievalidatie volgt via CI. Geen nieuwe F7 of platformvrijgave.
+
+
+## Goedkeuring en verwerking
+
+- Het PO-besluit van 23 december autoriseert implementatie, niet automatische goedkeuring van AI-claims. De Superuser selecteert uitsluitend goedkeurbare voorstellen en bevestigt na controle van elke bron-URL, retailerartikelnummer en GTIN. Alleen een exact nog ongeïdentificeerd bronartikel met letterlijke SKU/GTIN in de onderbouwing, geldige wereldwijde GTIN, productnaam en bron-URL komt in aanmerking. Kandidaten, niet gevonden, restricted codes en voorstellen met een Catalogusreferentie blijven ter beoordeling; bestaande koppelingen en tegenstrijdige SKU-barcodes worden geblokkeerd.
+- Eén batch van maximaal 100 regels, originele CSV opnieuw ingelezen, één actuele ED2-projectie in de transactie, centrale bronresolver en bestaande canonieke writer. Alle geselecteerde regels worden samen gecommitteerd of teruggedraaid. Een herhaling met inmiddels gewijzigde identiteiten wordt vóór nieuwe writes geweigerd. Geen OFF-verzoek in deze route.
+- De writer hergebruikt de bestaande strict_receipt_gtin_key voor GTIN-13/14-equivalentie, ook in de owner-lookup en lock. Bij nieuw product wordt de gecontroleerde productnaam gebruikt; merk/variant/verpakking blijven bewijsmetadata, bestaande Catalogusmetadata wordt niet overschreven.
+- Het bestaande auth_audit_log bevat per aanvaarde identiteit de serveractor, datum, bronbewijs, GTIN en Catalogusproduct-ID, in dezelfde transactie. Geen nieuw bewijsregister, geen migratie. De bestaande herkenningsworker wordt pas na succesvolle commit gesignaleerd; geen directe huishoud-, bon-, voorraad-, synoniem- of classificatiewrites.
+- Praktijkacceptatie: export/import van dezelfde 60 artikelen, controleer goedkeurbaarheid, annuleer eerst een bevestiging, controleer bronbewijzen en verwerk daarna uitsluitend bevestigde regels. Verifieer na verwerking de werkelijke Catalogusidentiteiten, audit, bestaande 351 referentiekoppelingen en matchscore; de preview alleen is geen bewezen matchwinst.

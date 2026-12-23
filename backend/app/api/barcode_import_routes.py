@@ -14,9 +14,15 @@ from collections import Counter
 from typing import Any
 from concurrent.futures import ThreadPoolExecutor
 
-from fastapi import APIRouter, Body, HTTPException
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
+from sqlalchemy import text
 from app.api.catalog_routes import save_ed2_manual_barcode, Ed2ManualBarcodeRequest
+from app.db import engine
+from app.services.ed2_confirmed_barcode_service import materialize_saved_ed2_barcode
+from app.services.external_article_confirmation_service import resolve_external_article_identity
+from app.services.authorization_foundation_service import write_authorization_audit
+from app.services.barcode_scope_service import classify_barcode_scope
 from app.services.external_unlinked_articles_service import (
     list_all_external_articles, _overview_retailer_code,
 )
@@ -24,8 +30,8 @@ from app.services.external_article_product_link_service import (
     normalize_external_link_receipt_text,
     normalize_external_link_article_code,
 )
-from app.services.barcode_identity_service import validate_barcode, calculate_gtin_check_digit
-from app.services.session_request_context import resolve_current_server_session
+from app.services.barcode_identity_service import validate_barcode, calculate_gtin_check_digit, strict_receipt_gtin_key
+from app.services.session_request_context import resolve_current_server_session, require_platform_permission_from_session
 from app.services.off_search_service import lookup_off_product_by_gtin
 
 router = APIRouter(prefix="/api/catalog/ed2/barcode-import", tags=["catalog"])
@@ -33,11 +39,11 @@ HEADERS = ("Artikel", "Winkelketen", "Bonartikelnummer", "Art./Barcode")
 MAX_BYTES = 2_000_000
 MAX_ROWS = 3000
 MAX_OFF_NAMES = 10
+MAX_ENRICHMENT_APPROVAL = 100
 
 
-# Versioned external proposals are a read-only research result, not a saved
-# barcode or permission to write. The legacy four-column/manual import remains
-# unchanged until the evidence-to-writer contract is explicitly implemented.
+# Preview never writes. Only explicit Superuser approval of exact external
+# GTIN evidence may enter the existing central barcode writer.
 ENRICHMENT_FORMAT = "inhuis-artikelverrijking-v1"
 ENRICHMENT_SOURCE_FIELDS = (
     "Exportformaat", "Artikelreferentie", "Winkelcode", "Bestaande Catalogusbarcode",
@@ -91,7 +97,23 @@ def _preview_enrichment_rows(source_rows: list[dict], index: dict) -> dict:
     for items in index.values():
         for item in items:
             by_id.setdefault(_export_cell(item.get("id")), []).append(item)
+    # An exact SKU must not claim competing worldwide GTINs. Compare using
+    # the existing GTIN equivalence rule, not a second normalization policy.
+    sku_gtins: dict[tuple[str, str], set[str]] = {}
+    for (retailer, _label, number), items in index.items():
+        if number:
+            for item in items:
+                for value in (item.get("article_code"), item.get("manual_barcode")):
+                    gtin_key = strict_receipt_gtin_key(value)
+                    if gtin_key:
+                        sku_gtins.setdefault((retailer, number), set()).add(gtin_key)
     duplicate_refs = Counter(row.get("Artikelreferentie") for row in source_rows)
+    proposal_gtins: dict[tuple[str, str], set[str]] = {}
+    for row in source_rows:
+        key = _key(row.get("Winkelcode"), row.get("Artikel"), row.get("Bonartikelnummer"))
+        value = strict_receipt_gtin_key(row.get("Voorgestelde barcode"))
+        if key[2] and value and str(row.get("Bewijsstatus") or "").strip().lower() == "bewezen":
+            proposal_gtins.setdefault((key[0], key[2]), set()).add(value)
     results = []
     skipped = 0
     for line, row in enumerate(source_rows, start=2):
@@ -112,6 +134,7 @@ def _preview_enrichment_rows(source_rows: list[dict], index: dict) -> dict:
         evidence_status = proposal["Bewijsstatus"].lower()
         status = "review_only"
         reason = "Extern voorstel; alleen beoordeling, geen opslag."
+        key = _key(identity.get("retailer_code"), identity.get("receipt_line_text"), identity.get("receipt_article_number"))
         if not ref or len(matches) != 1 or duplicate_refs[ref] != 1:
             status, reason = "geblokkeerd", "Artikelreferentie ontbreekt, is dubbel of bestaat niet meer."
         elif any(row.get(name) != value for name, value in _enrichment_snapshot(identity).items()):
@@ -130,6 +153,27 @@ def _preview_enrichment_rows(source_rows: list[dict], index: dict) -> dict:
         elif gtin and (identity.get("article_code") or identity.get("manual_barcode")):
             # Never offer an external proposal as a replacement of existing evidence.
             status, reason = "geblokkeerd", "Er is al een barcode; geen vervanging via deze import."
+        elif evidence_status == "bewezen" and gtin and not proposal["Voorgestelde Catalogusreferentie"]:
+            # External assertions are not independent verification. Require
+            # literal SKU + GTIN evidence and let the Superuser check the source.
+            gtin_key = strict_receipt_gtin_key(raw_gtin)
+            sku = (key[0], key[2])
+            note = proposal["Onderbouwing"]
+            if (identity.get("link_status") != "unlinked"
+                    or identity.get("identity_status") != "not_identified"
+                    or identity.get("catalog_product_id") or identity.get("identity_catalog_product_id")
+                    or identity.get("pending_global_product_id")
+                    or len(index.get(key, [])) != 1):
+                status, reason = "geblokkeerd", "Geen unieke, nog ongeïdentificeerde artikelidentiteit."
+            elif (gtin_key and (sku_gtins.get(sku, set()) | proposal_gtins.get(sku, set())) - {gtin_key}):
+                status, reason = "geblokkeerd", "Tegenstrijdige barcodes voor hetzelfde winkelartikelnummer."
+            elif (key[2] and gtin_key and classify_barcode_scope(gtin)["scope"] == "global_candidate"
+                    and len(proposal["Gevonden productnaam"]) <= 200
+                    and re.search(r"(?<![\w])" + re.escape(key[2]) + r"(?![\w])", note)
+                    and re.search(r"(?<![0-9])" + re.escape(raw_gtin) + r"(?![0-9])", note)):
+                status, reason = "klaar", "Exacte winkelcode en GTIN in bronverantwoording; controle door Superuser vereist."
+            else:
+                reason = "Alleen beoordelen: exact bewijs van winkelartikelnummer en wereldwijde GTIN ontbreekt."
         results.append({
             "line": line, "article": row["Artikel"], "retailer": row["Winkelcode"],
             "article_number": row["Bonartikelnummer"], "gtin": gtin,
@@ -143,7 +187,7 @@ def _preview_enrichment_rows(source_rows: list[dict], index: dict) -> dict:
             "has_barcode_conflict": False,
         })
     return {"format": ENRICHMENT_FORMAT, "items": results, "skipped": skipped,
-            "ready": 0, "review_only": sum(item["status"] == "review_only" for item in results),
+            "ready": sum(item["status"] == "klaar" for item in results), "review_only": sum(item["status"] == "review_only" for item in results),
             "blocked": sum(item["status"] == "geblokkeerd" for item in results), "total": len(source_rows)}
 
 
@@ -189,9 +233,9 @@ def _is_derived_receipt_barcode(article_number: Any, barcode: Any) -> bool:
     return value == body + str(calculate_gtin_check_digit(body))
 
 
-def _live_index() -> dict[tuple[str, str, str], list[dict]]:
+def _live_index(conn=None) -> dict[tuple[str, str, str], list[dict]]:
     index: dict[tuple[str, str, str], list[dict]] = {}
-    for item in list_all_external_articles().get("items", []):
+    for item in (list_all_external_articles() if conn is None else list_all_external_articles(conn=conn)).get("items", []):
         key = _key(item.get("retailer_code"), item.get("receipt_line_text"),
                    item.get("receipt_article_number"))
         index.setdefault(key, []).append(item)
@@ -224,10 +268,8 @@ def _matches_for_import(
     return same_name
 
 
-@router.post("/preview")
-def preview_barcode_import(payload: PreviewRequest):
-    _require_superuser()
-    raw = payload.csv_text.lstrip("\ufeff")
+def _parse_import_file(csv_text: str):
+    raw = csv_text.lstrip("\ufeff")
     if not raw or len(raw.encode("utf-8")) > MAX_BYTES or "\x00" in raw:
         raise HTTPException(status_code=422, detail="CSV ontbreekt, is te groot of is ongeldig.")
     try:
@@ -249,6 +291,13 @@ def preview_barcode_import(payload: PreviewRequest):
         raise HTTPException(status_code=422, detail=f"CSV kon niet worden gelezen: {exc}") from exc
     if len(source_rows) > MAX_ROWS:
         raise HTTPException(status_code=422, detail="Maximaal 3000 artikelregels per import.")
+    return source_rows, enrichment, reader.fieldnames
+
+
+@router.post("/preview")
+def preview_barcode_import(payload: PreviewRequest):
+    _require_superuser()
+    source_rows, enrichment, fieldnames = _parse_import_file(payload.csv_text)
     index = _live_index()
     if enrichment:
         return _preview_enrichment_rows(source_rows, index)
@@ -259,11 +308,11 @@ def preview_barcode_import(payload: PreviewRequest):
         if None in row:
             raise HTTPException(status_code=422, detail=f"Extra kolommen op regel {line}.")
         barcode = str(row.get("Art./Barcode") or "").strip()
-        if not barcode and "Aanvulstatus" not in reader.fieldnames:
+        if not barcode and "Aanvulstatus" not in fieldnames:
             skipped += 1
             continue
         # Keep explicit provenance filtering for enhanced spreadsheets.
-        if "Aanvulstatus" in reader.fieldnames and (
+        if "Aanvulstatus" in fieldnames and (
             (row.get("Aanvulstatus") or "").strip().lower() != "aangevuld: officieel artikelnummer"
         ):
             skipped += 1
@@ -382,7 +431,7 @@ def lookup_barcode_import_off_names(payload: OffNamesRequest):
 def approve_barcode_import(payload: ApproveRequest):
     _require_superuser()
     if payload.export_format is not None:
-        raise HTTPException(status_code=422, detail="Externe verrijkingsvoorstellen zijn nog alleen ter beoordeling.")
+        raise HTTPException(status_code=422, detail="Gebruik de afzonderlijke bewijsgoedkeuring voor externe verrijkingsvoorstellen.")
     validation = validate_barcode(payload.gtin, "gtin")
     if not validation["valid"]:
         raise HTTPException(status_code=422, detail="Ongeldige barcode.")
@@ -405,3 +454,67 @@ def approve_barcode_import(payload: ApproveRequest):
                                 allow_off_mismatch=payload.allow_off_mismatch,
                                 import_off_product_override=payload.allow_off_mismatch)
     )
+
+
+class ApproveEnrichmentRequest(BaseModel):
+    csv_text: str
+    lines: list[int]
+    confirm_evidence: bool = False
+
+
+@router.post("/approve-enrichment")
+def approve_enrichment(payload: ApproveEnrichmentRequest):
+    """Revalidate the original evidence and apply one atomic, audited batch."""
+    _require_superuser()
+    actor = require_platform_permission_from_session("platform.external_products.link_existing")
+    if not payload.confirm_evidence:
+        raise HTTPException(status_code=422, detail="Bevestig eerst de gecontroleerde bronbewijzen.")
+    if not payload.lines or len(payload.lines) > MAX_ENRICHMENT_APPROVAL or len(set(payload.lines)) != len(payload.lines):
+        raise HTTPException(status_code=422, detail="Selecteer 1 tot 100 unieke goedkeurbare regels.")
+    source_rows, enrichment, _ = _parse_import_file(payload.csv_text)
+    if not enrichment:
+        raise HTTPException(status_code=422, detail="Gebruik het versiegebonden verrijkingsbestand.")
+    results = []
+    try:
+        with engine.begin() as conn:
+            # Serialize external batches before the live projection, so two
+            # imports cannot concurrently approve conflicting claims for a SKU.
+            conn.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 677))"),
+                         {"key": "ed2-external-enrichment-approval"})
+            preview = _preview_enrichment_rows(source_rows, _live_index(conn))
+            by_line = {item["line"]: item for item in preview["items"]}
+            if any(line not in by_line or by_line[line]["status"] != "klaar" for line in payload.lines):
+                raise ValueError("Een gekozen regel is niet (meer) goedkeurbaar. Niets opnieuw verwerkt; exporteer opnieuw.")
+            selected = sorted((by_line[line] for line in payload.lines),
+                              key=lambda row: _key(row["retailer"], row["article"], row["article_number"]))
+            for row in selected:
+                source = resolve_external_article_identity(conn, row["receipt_item_id"])
+                identity = _key(source["retailer_code"], source["receipt_text"], source["external_article_code"])
+                if identity != _key(row["retailer"], row["article"], row["article_number"]):
+                    raise ValueError("Bonartikelidentiteit is intussen gewijzigd.")
+                proposal = row["external_proposal"]
+                result = materialize_saved_ed2_barcode(
+                    conn, retailer_code=source["retailer_code"], receipt_text=source["receipt_text"],
+                    external_article_code=source["external_article_code"], barcode=row["gtin"],
+                    confirmed_by=actor.user_id, require_unlinked=True,
+                    confirmed_product_name=proposal["Gevonden productnaam"],
+                )
+                if result["status"] != "confirmed":
+                    raise ValueError("Bonartikel is intussen bevestigd; niets opnieuw verwerkt.")
+                write_authorization_audit(
+                    conn, actor_user_id=actor.user_id, actor_type="platform_superuser",
+                    action="external_article_enrichment.approve", object_type="external_article_identity",
+                    object_id="|".join(identity),
+                    new_value={"format": ENRICHMENT_FORMAT, "proof": proposal,
+                               "barcode": result["barcode"], "global_product_id": str(result["global_product_id"])},
+                    reason="Superuser heeft de externe bron, winkelartikelnummer en GTIN gecontroleerd.",
+                )
+                results.append({"line": row["line"], "global_product_id": str(result["global_product_id"]),
+                                "catalog_product_created": result["catalog_product_created"]})
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    from app.services.article_recognition_background_worker import signal_receipt_committed
+    signal_receipt_committed()
+    return {"saved": True, "processed": len(results), "items": results,
+            "catalog_products_created": sum(item["catalog_product_created"] for item in results),
+            "household_changes": 0, "stock_changes": 0}
