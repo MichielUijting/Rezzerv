@@ -31,6 +31,8 @@ on:
       - 'backend/app/testflight_review_runtime.py'
       - 'scripts/ci/validate_testflight_review_config.py'
       - 'scripts/ci/test_testflight_review_config.py'
+      - 'scripts/ci/validate_testflight_review_runtime.py'
+      - 'scripts/ci/test_testflight_review_runtime.py'
       - 'frontend/src/features/externalDatabases/**'
       - 'frontend/src/ui/Table.jsx'
       - 'frontend/src/ui/components/table.css'
@@ -110,7 +112,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python -m unittest discover -s scripts/ci -p 'test_testflight_review_config.py'
+          python -m unittest discover -s scripts/ci -p 'test_testflight_review_*.py'
           python scripts/ci/validate_testflight_review_config.py --ci-fixture
 
       - name: Build frontend production output

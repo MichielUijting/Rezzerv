@@ -16,7 +16,7 @@ uiteindelijke daadwerkelijk gedistribueerde app slaagt.
 | ID / Apple-richtlijn | Controle | Bestaande autoriteit / bevinding | Restbewijs of reparatie |
 | --- | --- | --- | --- |
 | AR-01 / 2.1, 2.2 | App installeerbaar, start, stabiliteit | PR #753 ongetekend archief gebouwd en gecontroleerd | Apple-team, signing, upload-GO, fysieke TestFlight-installatie |
-| AR-02 / 2.1 | Bereikbare backend en demo-account | Bestaande iOS fullstack geïsoleerde CI-backend en canonieke accounts | PR #756 build-time kwalificatie groen; nieuw opt-in geïsoleerd reviewprofiel en read-only configuratiebewijs; publieke host, fysieke testdatabase en reviewaccount nog niet ingericht |
+| AR-02 / 2.1 | Bereikbare backend en demo-account | Bestaande iOS fullstack geïsoleerde CI-backend en canonieke accounts | PR #756 build-time kwalificatie groen; nieuw opt-in geïsoleerd reviewprofiel en read-only configuratiebewijs; read-only lokale runtimecontrole beschikbaar; publieke host, bewijs van synthetische dataprovenance en reviewaccount nog niet ingericht |
 | AR-03 / 5.1.1(v) | Account aanmaken én verwijderen | SettingsMyAccountPage/AccountDeletionPanel, consumer_account_deletion_service; bestaande route-, DB- en filesystemtests. Baseline accepteert onvolledig verwijdervoorbeeld en onbevestigde HTTP-200-verwijderrespons; deze increment repareert dit. | PR #754: drie contracttests, Playwright-review en finale kandidaatvalidatie groen. Controleer fysieke self-service delete, gedeelde huishouddata, credentials, sessies en bewaartermijnen; geen herimplementatie |
 | AR-04 / 5.1.1(i) | Privacyverklaring vanuit app, publiek URL en dataretentie | SettingsHelpAboutPage linkt naar instellingen, geen privacyverklaring op die route; privacy-instellingen zijn geen privacybeleid | Inventaris van daadwerkelijke gegevens/ontvangers/retentie, bevestigde verantwoordelijke/contact, gedragen privacytekst en bereikbare officiële URL |
 | AR-05 / 5.1.1(ii) | Vrije toestemming, correcte status, intrekken | Baselinefout gereproduceerd: mislukte GET toont defaults; service accepteert ongeldige JSON bij HTTP 200; PUT schrijft alle zes keuzes. Deze increment repareert dit. | PR #754: vijf contracttests, Playwright-herstel/intrekking en finale kandidaatvalidatie groen. Controleer later ook de daadwerkelijke toepassing van toestemmingen door de centrale backend |
@@ -232,3 +232,40 @@ netwerk, modelassets en runtime-acceptatie (geen warmup-bypass), synthetisch
 reviewaccount, werkelijk HTTPS-doel, signing en TestFlight-proef. De
 privacyverklaring, Universal Links, app-eigen gegevensinventaris en overige
 reviewmatrixpunten blijven afzonderlijk open.
+
+## Increment na PR #757: werkelijk gekoppelde review-runtime controleren
+
+PR #757 is gemerged op main `1c24e6c4272604f584c364f96a100a7f9a62663a`,
+versie 1.12.568, gecontroleerde kandidaat `e5a0089989c77e5d7c9b4545dd8aed350568580e`.
+[Exact F7](https://github.com/MichielUijting/Rezzerv/actions/runs/51288550462)
+21/21 groen; alle 41 Ready-workflows groen. iOS
+[51176284943/poging 7](https://github.com/MichielUijting/Rezzerv/actions/runs/51176284943)
+en Android [51175617901/poging 1](https://github.com/MichielUijting/Rezzerv/actions/runs/51175617901)
+zijn bij Ready onafhankelijk hergebruikt; geen zware native heruitvoering.
+De ongetekende fysieke iPhone-build en HTTPS-simulatorbuild zijn groen,
+net als de zes functionele iOS-groepen. Geen bewijs van Apple-signing of
+installatie via TestFlight.
+
+**AR-02 oorzaak en risico:** de configuratievalidator kan geen afwijkende
+bestaande containers, gekoppelde volumes, gedeelde netwerken, stiekeme
+environment-overrides of een oude runtime constateren. Alleen een geldige
+Compose-configuratie of database-naam is dus onvoldoende.
+
+**Impact / oplossing:** het reviewprofiel krijgt expliciete kandidaatlabels
+op de bestaande backend- en frontend-images. De nieuwe read-only
+runtime-inspectie gebruikt dezelfde configuratievalidator en dezelfde
+project-/volume-/netwerkcontracten; zij inspecteert uitsluitend het expliciete
+reviewproject op een lokale Docker-context, geen startup of mutaties.
+Het daadwerkelijke netwerk, de mounts en de versie/commit via de bestaande
+loopback-API en het frontend-buildmarker worden fail-closed gecontroleerd.
+Geen nieuwe bedrijfslogica, API, databasewijziging of platformadapter.
+Zie [het reviewcontract](../deployment/TESTFLIGHT-REVIEW-ENVIRONMENT.md).
+De bestaande release-CI rendert het overlay-model en draait dertien goedkope
+contracttests met synthetische Docker-metadata en negatieve varianten.
+
+**Restbewijs:** deze controle bewijst actuele configuratie/attachment en
+gerapporteerde kandidaatidentiteit, niet de inhoud of herkomst van de
+volumes, cryptografische imageherkomst, bescherming tegen een beheerder op de
+host, echte runtimeacceptatie, publieke HTTPS, egress-beleid of Apple-signing.
+Het gecontroleerde provisioning-/startplan, modelassets, demonstratieaccount
+en de fysieke praktijkproef blijven open; geen host gekozen of gestart.

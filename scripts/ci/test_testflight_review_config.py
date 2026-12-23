@@ -59,12 +59,12 @@ def fixture():
             ] + [{"type": "bind", "source": str(source), "target": target, "read_only": True}
                  for target, source in review.BIND_MOUNTS[key].items()],
         }
-    services["backend"].update(environment=backend, build={"context": str(review.ROOT / "backend")},
+    services["backend"].update(environment=backend, build={"context": str(review.ROOT / "backend"), "labels": review.candidate_image_labels(values)},
                                depends_on={"postgres": {"condition": "service_healthy"}})
     services["postgres"].update(environment=db, image="postgres:17-alpine")
     services["frontend"].update(
         ports=[{"host_ip": "127.0.0.1", "target": 80, "published": "18180", "protocol": "tcp"}],
-        build={"context": str(review.ROOT / "frontend"), "args": {
+        build={"context": str(review.ROOT / "frontend"), "labels": review.candidate_image_labels(values), "args": {
             "REZZERV_VERSION": values["INHUIS_REVIEW_VERSION"], "REZZERV_COMMIT": values["INHUIS_REVIEW_COMMIT"],
         }},
     )
@@ -120,6 +120,7 @@ class ReviewConfigTests(unittest.TestCase):
             lambda m: m["services"]["postgres"]["volumes"].append({"type": "bind", "source": "/prod", "target": "/copy"}),
             lambda m: m["services"]["backend"].update(privileged=True),
             lambda m: m["services"]["frontend"]["build"]["args"].update(REZZERV_COMMIT="wrong"),
+            lambda m: m["services"]["backend"]["build"]["labels"].update({"org.opencontainers.image.revision": "wrong"}),
             lambda m: m["services"]["postgres"]["environment"].update(POSTGRES_PASSWORD="default"),
         ):
             model, values = fixture()
