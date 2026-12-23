@@ -359,6 +359,111 @@ class GateTest(unittest.TestCase):
             "contract_sha256":gate.sha(("native-exact-v1\n"+"a"*40+"\n"+workflow).encode())}))
         return self.c
 
+    def merged_fixture(self):
+        source = self.ci_source_candidate()
+        self.add_android()
+        target = gate.Candidate(**(gate.asdict(source) | {"pull_request": 760,
+                    "branch": "codex/new", "base_sha": "f"*40, "head_sha": "e"*40,
+                    "contract_sha256": "d"*64}))
+        merge = "9"*40
+        self.api.responses[f"pulls/{source.pull_request}"] = {
+            "number": source.pull_request, "state": "closed", "merged": True,
+            "merge_commit_sha": merge,
+            "head": {"sha": source.head_sha, "ref": source.branch,
+                     "repo": {"full_name": source.repository}},
+            "base": {"repo": {"full_name": source.repository}}}
+        self.api.responses[f"pulls/{target.pull_request}"] = {
+            "body": "NATIVE_MERGED_SOURCE_ANDROID: 10"}
+        self.api.responses[f"git/commits/{source.head_sha}"] = {
+            "sha": source.head_sha, "tree": {"sha": "a"*40}}
+        def compare(head, files):
+            return {"status": "ahead", "ahead_by": 2, "behind_by": 0,
+                    "base_commit": {"sha": head}, "merge_base_commit": {"sha": head},
+                    "files": files}
+        self.api.responses[f"compare/{merge}...{target.base_sha}"] = compare(merge, [])
+        self.api.responses[f"compare/{source.head_sha}...{target.head_sha}"] = compare(
+            source.head_sha, [{"filename": "AGENTS.md", "status": "modified"}])
+        self.c = target
+        return source, target
+
+    def test_merged_source_independent_receipt_and_exact_reuse(self):
+        source, target = self.merged_fixture()
+        proof = gate.merged_prior_proof(self.api, target, 20)
+        self.assertEqual(proof["reuse_scope"], "merged-source")
+        self.assertEqual(proof["origin"], [10, 1])
+        self.assertEqual(self.choose().action, Action.REUSE)
+        self.add_run(20, action="reuse", source=[10, 1])
+        needs = {"reuse-plan": {"result": "success"}, "build-apk": {"result": "skipped"}}
+        with patch.dict(gate.os.environ, {"NATIVE_NEEDS": json.dumps(needs)}):
+            with tempfile.TemporaryDirectory() as temp:
+                out = Path(temp)/"proof.json"
+                gate.final(self.api, target, 20, 1, out)
+                self.api.add(20, gate.proof_name(1), {"proof.json":out.read_text()})
+        self.assertEqual(self.choose(30).action, Action.REUSE)
+        self.assertEqual(self.choose(30).source, (20, 1))
+
+    def test_merged_source_rejects_runtime_version_and_workflow_changes(self):
+        source, target = self.merged_fixture()
+        delta = self.api.responses[f"compare/{source.head_sha}...{target.head_sha}"]
+        for path in ("version.json", "frontend/src/App.jsx", gate.ANDROID,
+                     "packaging/ios-inhuis-probe/fullstack/driver.js"):
+            with self.subTest(path=path):
+                delta["files"] = [{"filename":path, "status":"modified"}]
+                with self.assertRaises(gate.EvidenceError):
+                    gate.merged_prior_proof(self.api, target, 20)
+
+    def test_merged_source_rejects_open_pr_and_red_or_expired_evidence(self):
+        source, target = self.merged_fixture()
+        pr = self.api.responses[f"pulls/{source.pull_request}"]
+        pr["merged"] = False
+        with self.assertRaises(gate.EvidenceError):
+            gate.merged_prior_proof(self.api, target, 20)
+        pr["merged"] = True
+        self.api.runs[10,1]["conclusion"] = "failure"
+        with self.assertRaises(gate.EvidenceError):
+            gate.merged_prior_proof(self.api, target, 20)
+        self.api.runs[10,1]["conclusion"] = "success"
+        gate.artifact_for(self.api, 10, "inhuis-android-"+source.head_sha)["expired"] = True
+        with self.assertRaises(gate.EvidenceError):
+            gate.merged_prior_proof(self.api, target, 20)
+
+    def test_atomic_group_artifacts_all_required(self):
+        summary = self.add_ios_retry()
+        # Replace v2 shards by v3, keeping original plan/build proof and two attempts.
+        self.api.artifact_rows[10] = [a for a in self.api.artifacts(10)
+              if not a["name"].startswith("inhuis-ios-group-results")]
+        for attempt in (1, 2):
+            self.api.job_rows[10,attempt] = [j for j in self.api.jobs(10,attempt)
+                  if not j["name"].startswith("iPhone functional shard")]
+        summary.update(schema_version=3, results={}, provenance={})
+        for slot, group in enumerate(gate.IOS_GROUP_ORDER, 1):
+            origin = 1 if slot == 1 else 2
+            name = f"iPhone functional shard ({slot})"
+            day = 19 + origin
+            result = {group: {"group":group,"exit_code":0}}
+            for attempt in ([1,2] if origin==1 else [2]):
+                row = job(name)
+                row.update(run_id=10,head_sha=self.c.head_sha,run_attempt=attempt,
+                           started_at=f"2026-12-{day}T12:00:00Z",
+                           completed_at=f"2026-12-{day}T12:02:00Z")
+                self.api.job_rows[10,attempt].append(row)
+            shard = {"head":self.c.head_sha,"run_id":"10","run_attempt":origin,
+                      "slot":slot,"selected":[group],"carried":[],"results":result}
+            a = self.api.add(10,f"inhuis-ios-group-results-{slot}",
+                             {"group-results.json":json.dumps(shard)})
+            a.update(workflow_run={"id":10,"head_sha":self.c.head_sha},
+                     created_at=f"2026-12-{day}T12:01:00Z")
+            summary["results"].update(result)
+            summary["provenance"][group] = {"head":self.c.head_sha,"run_id":"10","run_attempt":origin}
+        a = self.api.add(10,gate.AGGREGATE_NAME,{"group-results.json":json.dumps(summary)})
+        a.update(workflow_run={"id":10,"head_sha":self.c.head_sha},
+                 created_at="2026-12-21T12:01:00Z")
+        proof = gate.full_evidence(self.api,self.c,10,2)
+        self.assertEqual(len([k for k in proof if k.startswith("inhuis-ios-group-results-")]),6)
+        gate.artifact_for(self.api,10,"inhuis-ios-group-results-6")["expired"]=True
+        with self.assertRaises(gate.EvidenceError):
+            gate.full_evidence(self.api,self.c,10,2)
+
     def test_ci_delta_android_original_proof_survives_and_ready_reuses_receipt(self):
         source=self.ci_source_candidate()
         self.add_android()

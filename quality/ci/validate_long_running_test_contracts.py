@@ -84,24 +84,26 @@ def audit(root=ROOT):
           "disposable database": "mktemp -d" in runner and "initdb -D" in runner,
           "complete group gate": "completed != STEPS" in server and "/__ios_probe/finish" in driver,
           "timings": "group-timing.json" in runner and "functional_start=$SECONDS" in runner,
-          "parallel three-shard ceiling": "fail-fast: false" in workflow and "fromJSON(needs.preflight.outputs.matrix)" in workflow and "def shard_matrix(groups)" in planner,
-          "no empty functional runner": '"include": [' in planner and "if row" in planner,
+          "atomic serial group jobs": "max-parallel: 1" in workflow and "fail-fast: false" in workflow and "fromJSON(needs.preflight.outputs.matrix)" in workflow and "def shard_matrix(groups)" in planner,
+          "no empty functional runner": '"include": [' in planner and "if group in chosen" in planner and '"groups": [group]' in planner,
           "independent technical validations": "native-app:" in workflow and "needs: preflight" in workflow,
           "cumulative original evidence": "def cumulative_evidence(" in planner and "partial_shard_jobs(run, jobs)" in planner and "proof_impact(" in planner and "not_executed" in planner and "retention-days: 90" in workflow,
           "exact evidence aggregator": "aggregate-ios-proof:" in workflow and "aggregate.py" in workflow and "carry_proofs" in planner,
           "runner-specific result identity": "inhuis-ios-group-results-${{ matrix.slot }}" in workflow and "IOS_CI_RUNNER_SLOT" in runner,
+          "explicit alternate native runner pool": "macos-26-intel" in workflow and "inputs.runner_pool" in workflow and "lipo -verify_arch" in workflow and "runner.arch" in workflow,
           "no workflow hash in native build inputs": 'shasum -a 256 "$GITHUB_WORKSPACE/.github/workflows/ios-inhuis-feasibility.yml"' not in workflow,
           "error diagnostics": "native-stall.png" in runner and "native-driver-error.json" in server,
           "real authentication": "await authenticated(" in driver and "HTTPConnection" in server,
         }
-        if (entry.get("max_parallel_functional_runners") != 3
+        if (entry.get("max_parallel_functional_runners") != 1
+                or entry.get("atomic_functional_group_count") != 6
                 or not entry.get("exact_head_run_attempt_and_group_aggregation")
                 or not entry.get("source_lineage_provenance_for_carried_groups")
                 or not entry.get("fresh_group_database_app_and_session")
                 or not entry.get("final_all_independent_groups")
                 or not entry.get("mandatory_exact_green_reuse")
                 or not entry.get("independent_native_proof_gate")):
-            errors.append("Required three-shard architecture contract missing")
+            errors.append("Required atomic six-group architecture contract missing")
         for name, valid in assertions.items():
             if not valid:
                 errors.append("Required architecture missing: "+name)

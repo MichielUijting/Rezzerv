@@ -22,6 +22,7 @@ NATIVE_JOBS = {
 # Reviewed, explicit CI governance files: no native runtime/build/test inputs.
 # A new, unclassified path is not automatically included.
 GOVERNANCE_ONLY = frozenset({
+    ".github/workflows/ios-runner-capacity-probe.yml",
     ".github/workflows/cbs-classification-authority.yml",
     ".github/workflows/draft-ci-targeted-router.yml",
     ".github/workflows/f7-full-regression-gate.yml",

@@ -217,7 +217,7 @@ def partial_shard_jobs(run, jobs):
     records = api(f"/repos/{repo}/actions/runs/{run['id']}/artifacts?per_page=100", token)["artifacts"]
     passed, seen, failed = {}, set(), set()
     uncertain = False
-    for slot in range(1, 4):
+    for slot in range(1, len(GROUPS) + 1):
         matching = [j for j in jobs if j.get("name") == f"iPhone functional shard ({slot})"]
         if not matching:
             continue
@@ -292,7 +292,7 @@ def partial_shard_jobs(run, jobs):
 
 
 def batch_jobs(run, jobs):
-    """Accept legacy one-runner proof or a validated three-shard aggregation.
+    """Accept legacy one-runner proof or a validated legacy or atomic-group aggregation.
 
     A carried name by itself is never green. New carried proof references must
     identify a previously executed successful group on an unchanged lineage.
@@ -302,7 +302,7 @@ def batch_jobs(run, jobs):
     aggregation = [j for j in jobs if j.get("name") == "Aggregate exact iPhone group evidence"]
     if not old and not shards and not aggregation:
         return jobs
-    if len(old) > 1 or len(shards) > 3 or (old and shards):
+    if len(old) > 1 or len(shards) > len(GROUPS) or (old and shards):
         return None
     # An interrupted shard cannot have complete aggregate proof. Recover only
     # independently verified successful shards from this same attempt instead.
@@ -509,18 +509,12 @@ def git(*args):
     return subprocess.check_output(["git", *args], text=True, stderr=subprocess.DEVNULL).strip()
 
 def shard_matrix(groups):
-    """At most three non-empty macOS runners, with two fixes run concurrently."""
+    """One stable slot per verified functional group; never rerun a green sibling."""
     chosen = set(groups)
     if not chosen <= set(GROUPS) or len(chosen) != len(groups):
         raise ValueError("Invalid group selection")
-    if len(groups) <= 3:
-        allocations = [[g] for g in groups]
-    else:
-        allocations = [[g for g in slot if g in chosen]
-                       for slot in (("account", "almost"), ("shopping", "native"),
-                                    ("inventory", "kassa"))]
-    return {"include": [{"slot": i + 1, "groups": row}
-                        for i, row in enumerate(allocations) if row]}
+    return {"include": [{"slot": i + 1, "groups": [group]}
+                        for i, group in enumerate(GROUPS) if group in chosen]}
 
 
 def verified_draft():
@@ -594,9 +588,7 @@ def main():
     if set(carried) != set(proof):
         raise RuntimeError("Carried groups require exact provenance")
     matrix = shard_matrix(groups)
-    if [g for row in matrix["include"] for g in row["groups"]] != (
-            [g for row in (("account", "almost"), ("shopping", "native"), ("inventory", "kassa"))
-             for g in row if g in groups] if len(groups) > 3 else list(groups)):
+    if [g for row in matrix["include"] for g in row["groups"]] != [g for g in GROUPS if g in groups]:
         raise RuntimeError("Incomplete matrix")
     values = dict(groups=json.dumps(groups, separators=(",", ":")),
                   carried=json.dumps(carried, separators=(",", ":")),

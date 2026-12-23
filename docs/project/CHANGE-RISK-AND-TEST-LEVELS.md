@@ -202,7 +202,7 @@ F7-02 en F7 Full gebruiken dezelfde classifier en policy.
 
 ### Verplicht exact-kandidaathergebruik native authorities (PR748)
 
-Volledige oorspronkelijke groene Android/iOS-dekking op dezelfde PR, branch, base, head en workflow/bewijscontract mag nooit opnieuw zwaar worden uitgevoerd. De afzonderlijke finale native proof-job verifieert het oorspronkelijke run-/attempt-id, job- en artefactbewijs opnieuw; een overgeslagen zware job is op zichzelf geen groen bewijs. Bij ontbrekende/verlopen dekking is volledige toepasselijke uitvoering verplicht; rood exact bewijs blokkeert tot een bewuste gerichte retry. Een nieuwe kandidaat of base vereist nieuw bewijs, met uitsluitend de hieronder beschreven en PO-goedgekeurde CI-only herverificatie-uitzondering voor native authorities. iOS Draft-carry van andere kandidaten is geen volledige finale proof. F7 Full en alle overige veiligheids-, release- en mergegates blijven ongewijzigd.
+Volledige oorspronkelijke groene Android/iOS-dekking op dezelfde PR, branch, base, head en workflow/bewijscontract mag nooit opnieuw zwaar worden uitgevoerd. De afzonderlijke finale native proof-job verifieert het oorspronkelijke run-/attempt-id, job- en artefactbewijs opnieuw; een overgeslagen zware job is op zichzelf geen groen bewijs. Bij ontbrekende/verlopen dekking is volledige toepasselijke uitvoering verplicht; rood exact bewijs blokkeert tot een bewuste gerichte retry. Een nieuwe kandidaat of base vereist nieuw bewijs, met uitsluitend de hieronder beschreven en PO-goedgekeurde CI-only en merged-source herverificatie-uitzonderingen voor native authorities. iOS Draft-carry van andere kandidaten is geen volledige finale proof. F7 Full en alle overige veiligheids-, release- en mergegates blijven ongewijzigd.
 
 #### Gerichte herstart binnen dezelfde native run
 
@@ -239,3 +239,37 @@ incompleet of rood uitvoeringsbewijs blokkeert. De finale native verificatie,
 normale/preflightchecks en F7 Full exact-SHA blijven verplicht.
 
 De PO-marker `NATIVE_CI_REVERIFY_ONLY_SHA: <actuele head-SHA>` blokkeert zware native heruitvoering als de onafhankelijke bronverificatie niet kan slagen. De marker verleent zelf nooit groen bewijs.
+
+
+### PO-besluit 23 december 2026: native CI-resilience en merged-source bewijs
+
+- Een groep is één stabiele iOS-job; maximaal één gelijktijdige functionele groep
+  per workflow. De oorspronkelijke zes groepen, onafhankelijke Linux- en native
+  buildcontroles, exacte aggregatie en F7 blijven verplicht. Herhaal alleen
+  mislukte of ontbrekende jobs; groen bewijs uit een eerdere poging wordt
+  onafhankelijk geverifieerd. Bestaande volledige v2-bewijzen blijven geldig
+  volgens hun oorspronkelijke contract; nieuwe aggregatie gebruikt v3.
+- Een korte afzonderlijke capaciteitsprobe inspecteert beide standaard macOS 26
+  runnerpools. Dit is geen native testbewijs. De standaard ARM-pool blijft
+  actief; een nieuwe handmatige uitvoering kan expliciet Intel kiezen na
+  toolchaincontrole. Geen automatische poolwisseling, geen betaalde runner,
+  geen wijziging van een lopende uitvoering. De app-buildfingerprint bevat de
+  werkelijke architectuur. Queue/cancel is geen functioneel testresultaat.
+- Uitsluitend volledige oorspronkelijke groene native uitvoering uit een andere
+  **gemergde** PR kan worden herverifieerd. De bron-PR, branch, head, repo,
+  originele run/attempt, originele jobs, artefactdigests, contract en werkelijke
+  source-tree moeten worden geauthenticeerd. De merge moet een voorouder van
+  de actuele base zijn, de bron-head een voorouder van de doel-head, en de
+  volledige delta moet tree-identiek zijn of uitsluitend wijzigingen aan de
+  bestaande expliciete CI-bewijsallowlist bevatten. Geen runtime-, test-,
+  versie-, dependency-, workflow- of onbekende wijziging; geen open PR,
+  squash zonder aantoonbare voorouder, ontbrekende/expired/rode bronproof,
+  cross-PR partiële carry of bewijsreeks. F7 blijft exact kandidaatgebonden.
+- ChatGPT/Codex kan voor de betreffende authority de geauthenticeerde bronrun
+  lokaliseren via `NATIVE_MERGED_SOURCE_IOS: <run-id>` of
+  `NATIVE_MERGED_SOURCE_ANDROID: <run-id>` in de PR-body. Dit is uitsluitend
+  een locator; de onafhankelijke proof gate controleert opnieuw de originele
+  bron en volledige delta. Exact huidig rood bewijs wordt niet verborgen.
+  Ongeldig bewijs blokkeert; geen groenverklaring op basis van een marker.
+  Zonder geschikte bron blijft de normale kandidaatvalidatie gelden.
+- Geen wijziging aan merge-, F7-, release-, productie- of PO-acceptatiegates.

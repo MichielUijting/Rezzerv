@@ -444,3 +444,37 @@ te herhalen. Zie het bindende contract in
 `ci_proof_only_delta`-allowlist. De nieuwe exacte kandidaat heeft een eigen
 onafhankelijke groene receipt; uitvoeringsdekking, Ready, F7 Full exact-SHA
 en PO-merge-/releasebesluiten blijven onverminderd verplicht.
+
+
+### PO-besluit 23 december 2026: native CI-resilience en merged-source bewijs
+
+- Een groep is één stabiele iOS-job; maximaal één gelijktijdige functionele groep
+  per workflow. De oorspronkelijke zes groepen, onafhankelijke Linux- en native
+  buildcontroles, exacte aggregatie en F7 blijven verplicht. Herhaal alleen
+  mislukte of ontbrekende jobs; groen bewijs uit een eerdere poging wordt
+  onafhankelijk geverifieerd. Bestaande volledige v2-bewijzen blijven geldig
+  volgens hun oorspronkelijke contract; nieuwe aggregatie gebruikt v3.
+- Een korte afzonderlijke capaciteitsprobe inspecteert beide standaard macOS 26
+  runnerpools. Dit is geen native testbewijs. De standaard ARM-pool blijft
+  actief; een nieuwe handmatige uitvoering kan expliciet Intel kiezen na
+  toolchaincontrole. Geen automatische poolwisseling, geen betaalde runner,
+  geen wijziging van een lopende uitvoering. De app-buildfingerprint bevat de
+  werkelijke architectuur. Queue/cancel is geen functioneel testresultaat.
+- Uitsluitend volledige oorspronkelijke groene native uitvoering uit een andere
+  **gemergde** PR kan worden herverifieerd. De bron-PR, branch, head, repo,
+  originele run/attempt, originele jobs, artefactdigests, contract en werkelijke
+  source-tree moeten worden geauthenticeerd. De merge moet een voorouder van
+  de actuele base zijn, de bron-head een voorouder van de doel-head, en de
+  volledige delta moet tree-identiek zijn of uitsluitend wijzigingen aan de
+  bestaande expliciete CI-bewijsallowlist bevatten. Geen runtime-, test-,
+  versie-, dependency-, workflow- of onbekende wijziging; geen open PR,
+  squash zonder aantoonbare voorouder, ontbrekende/expired/rode bronproof,
+  cross-PR partiële carry of bewijsreeks. F7 blijft exact kandidaatgebonden.
+- ChatGPT/Codex kan voor de betreffende authority de geauthenticeerde bronrun
+  lokaliseren via `NATIVE_MERGED_SOURCE_IOS: <run-id>` of
+  `NATIVE_MERGED_SOURCE_ANDROID: <run-id>` in de PR-body. Dit is uitsluitend
+  een locator; de onafhankelijke proof gate controleert opnieuw de originele
+  bron en volledige delta. Exact huidig rood bewijs wordt niet verborgen.
+  Ongeldig bewijs blokkeert; geen groenverklaring op basis van een marker.
+  Zonder geschikte bron blijft de normale kandidaatvalidatie gelden.
+- Geen wijziging aan merge-, F7-, release-, productie- of PO-acceptatiegates.

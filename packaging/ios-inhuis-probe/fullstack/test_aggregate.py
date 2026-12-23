@@ -1,4 +1,4 @@
-"""Cheap exact-candidate tests for the three-shard iPhone proof aggregator."""
+"""Cheap exact-candidate tests for the atomic six-group iPhone proof aggregator."""
 import json
 from pathlib import Path
 import tempfile
@@ -16,8 +16,8 @@ class AggregateContracts(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        self.matrix = {"include": [{"slot": 1, "groups": ["inventory"]},
-                                   {"slot": 2, "groups": ["kassa"]}]}
+        self.matrix = {"include": [{"slot": 3, "groups": ["inventory"]},
+                                   {"slot": 4, "groups": ["kassa"]}]}
         self.selected = ["inventory", "kassa"]
         self.carried = [g for g in GROUPS if g not in self.selected]
         self.proofs = {g: {"head": "b" * 40, "run_id": "123", "run_attempt": 1}
@@ -70,9 +70,9 @@ class AggregateContracts(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing"):
             self.check()
         self.write(self.matrix["include"][1])
-        matrix = {"include": [{"slot": 1, "groups": ["inventory"]},
-                              {"slot": 2, "groups": ["inventory", "kassa"]}]}
-        with self.assertRaisesRegex(ValueError, "duplicated"):
+        matrix = {"include": [{"slot": 3, "groups": ["inventory"]},
+                              {"slot": 3, "groups": ["inventory"]}]}
+        with self.assertRaisesRegex(ValueError, "duplicate"):
             self.check(matrix=matrix)
         with self.assertRaisesRegex(ValueError, "unverified prior attempt"):
             self.check(attempt=2)
@@ -82,7 +82,7 @@ class AggregateContracts(unittest.TestCase):
         data = json.loads(file.read_text())
         data["run_attempt"] = 5
         file.write_text(json.dumps(data))
-        summary, failed = self.check(attempt=5, verify_origin=lambda a, s, c: (a, s, c) == (1, 1, "success"))
+        summary, failed = self.check(attempt=5, verify_origin=lambda a, s, c: (a, s, c) == (1, 3, "success"))
         self.assertFalse(failed)
         self.assertEqual(summary["provenance"]["inventory"]["run_attempt"], 1)
         self.assertEqual(summary["provenance"]["kassa"]["run_attempt"], 5)
@@ -101,11 +101,7 @@ class AggregateContracts(unittest.TestCase):
 
     def test_full_final_coverage_only_with_all_six(self):
         groups = list(GROUPS)
-        matrix = {"include": [
-            {"slot": 1, "groups": ["account", "almost"]},
-            {"slot": 2, "groups": ["shopping", "native"]},
-            {"slot": 3, "groups": ["inventory", "kassa"]},
-        ]}
+        matrix = {"include": [{"slot": i+1, "groups": [g]} for i,g in enumerate(GROUPS)]}
         for shard in matrix["include"]:
             self.write(shard)
         summary, failed = self.check(selected=groups, carried=[], proofs={}, matrix=matrix)

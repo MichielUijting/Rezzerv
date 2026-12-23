@@ -31,6 +31,13 @@ on:
         description: Exact Draft base SHA
         type: string
         default: ''
+      runner_pool:
+        description: Explicit compatible runner pool for a new native execution (no reuse override)
+        type: choice
+        options:
+          - arm64
+          - intel
+        default: arm64
       retry_failed:
         description: Deliberate retry of failed exact evidence (never repeats proven green)
         type: boolean
@@ -168,12 +175,20 @@ jobs:
   simulator:
     needs: preflight
     if: needs.preflight.outputs.simulator == 'true'
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner_pool == 'intel' && 'macos-26-intel' || 'macos-26' }}
     timeout-minutes: 35
     defaults:
       run:
         working-directory: packaging/ios-inhuis-probe
     steps:
+      - name: Record actual native runner and compatible Xcode
+        working-directory: .
+        run: |
+          set -euo pipefail
+          echo "INHUIS_IOS_RUNNER_ARCH=$(uname -m)"
+          sw_vers
+          xcodebuild -version | awk '/^Xcode / {print; split($2,v,"."); if (v[1] >= 26) ok=1} END {exit !ok}'
+          xcrun --sdk iphonesimulator --show-sdk-version
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -239,12 +254,20 @@ jobs:
     needs: preflight
     if: needs.preflight.outputs.device == 'true'
     name: Compile unsigned physical iPhone target (not installable)
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner_pool == 'intel' && 'macos-26-intel' || 'macos-26' }}
     timeout-minutes: 35
     defaults:
       run:
         working-directory: packaging/ios-inhuis-probe
     steps:
+      - name: Record actual native runner and compatible Xcode
+        working-directory: .
+        run: |
+          set -euo pipefail
+          echo "INHUIS_IOS_RUNNER_ARCH=$(uname -m)"
+          sw_vers
+          xcodebuild -version | awk '/^Xcode / {print; split($2,v,"."); if (v[1] >= 26) ok=1} END {exit !ok}'
+          xcrun --sdk iphonesimulator --show-sdk-version
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -315,12 +338,20 @@ jobs:
     name: Source-fingerprinted unsigned HTTPS simulator app
     needs: preflight
     if: needs.preflight.outputs.groups != '[]'
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner_pool == 'intel' && 'macos-26-intel' || 'macos-26' }}
     timeout-minutes: 40
     defaults:
       run:
         working-directory: packaging/ios-inhuis-probe
     steps:
+      - name: Record actual native runner and compatible Xcode
+        working-directory: .
+        run: |
+          set -euo pipefail
+          echo "INHUIS_IOS_RUNNER_ARCH=$(uname -m)"
+          sw_vers
+          xcodebuild -version | awk '/^Xcode / {print; split($2,v,"."); if (v[1] >= 26) ok=1} END {exit !ok}'
+          xcrun --sdk iphonesimulator --show-sdk-version
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -334,6 +365,7 @@ jobs:
         run: |
           set -euo pipefail
           {
+            uname -m
             xcodebuild -version
             xcrun --sdk iphonesimulator --show-sdk-version
             printf '%s\n' 'unsigned-https-loopback-debug' 'https://127.0.0.1:18443'
@@ -349,7 +381,7 @@ jobs:
         id: native-cache
         with:
           path: ${{ runner.temp }}/inhuis-ios-native/App.zip
-          key: inhuis-ios-ci-macos26-${{ steps.fingerprint.outputs.key }}
+          key: inhuis-ios-ci-macos26-${{ runner.arch }}-${{ steps.fingerprint.outputs.key }}
       - name: Build and archive app on cache miss
         if: steps.native-cache.outputs.cache-hit != 'true'
         run: |
@@ -371,6 +403,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/check-ios"
           ditto -x -k "$RUNNER_TEMP/inhuis-ios-native/App.zip" "$RUNNER_TEMP/check-ios"
           app="$RUNNER_TEMP/check-ios/App.app"
+          lipo -verify_arch "$(uname -m)" "$app/App"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = nl.inhuis.iosprobe
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")" = "$(node -p "require('./package.json').version")"
           echo "INHUIS_IOS_SOURCE_FINGERPRINT=${{ steps.fingerprint.outputs.key }} cache_hit=${{ steps.native-cache.outputs.cache-hit }}"
@@ -379,7 +412,7 @@ jobs:
           name: inhuis-ios-shared-app
           path: ${{ runner.temp }}/inhuis-ios-native/App.zip
           if-no-files-found: error
-          retention-days: 2
+          retention-days: 7
 
   native-fullstack:
     name: iPhone functional shard (${{ matrix.slot }})
@@ -387,10 +420,19 @@ jobs:
     if: needs.preflight.outputs.groups != '[]'
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix: ${{ fromJSON(needs.preflight.outputs.matrix) }}
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner_pool == 'intel' && 'macos-26-intel' || 'macos-26' }}
     timeout-minutes: 65
     steps:
+      - name: Record actual native runner and compatible Xcode
+        working-directory: .
+        run: |
+          set -euo pipefail
+          echo "INHUIS_IOS_RUNNER_ARCH=$(uname -m)"
+          sw_vers
+          xcodebuild -version | awk '/^Xcode / {print; split($2,v,"."); if (v[1] >= 26) ok=1} END {exit !ok}'
+          xcrun --sdk iphonesimulator --show-sdk-version
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -442,7 +484,7 @@ jobs:
       - name: Install native and server test dependencies
         run: |
           set -euo pipefail
-          groups='${{ needs.preflight.outputs.groups }}'
+          groups='${{ toJSON(matrix.groups) }}'
           if [[ "$groups" == *'"native"'* || "$groups" == *'"full"'* ]]; then
             npm ci --prefix packaging/ios-inhuis-probe --no-audit --no-fund
           else
@@ -472,6 +514,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: inhuis-ios-group-results-${{ matrix.slot }}
+          overwrite: true
           path: ${{ runner.temp }}/inhuis-ios-fullstack-evidence/group-results.json
           if-no-files-found: warn
           retention-days: 90

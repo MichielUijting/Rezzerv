@@ -47,14 +47,14 @@
       "reusable_unsigned_build": true,
       "per_group_timing": true,
       "diagnostics": true,
-      "exception": "Mandatory direct iOS authority retains full Ready/dispatch exact-candidate coverage; complete original authenticated proof for identical PR/base/head is mandatorily reused through independent native-proof; incomplete Draft coverage is not reusable as full final proof.",
-      "shared_setup": "at most three independent disposable macOS runners; one migrated PostgreSQL template and CA within each runner; fresh PostgreSQL clone, app and session per group; one verified native build shared across runners; fail-closed exact candidate aggregation",
+      "exception": "Mandatory full Ready/dispatch exact-candidate coverage; authenticated original proof reused through independent native-proof, including explicitly verified merged-source CI-only equivalence; incomplete Draft coverage is never full final proof.",
+      "shared_setup": "Six independent atomic functional jobs, maximum one concurrent functional runner; one verified architecture-specific compiled app shared across jobs; fresh migrated disposable database, CA, app and session per group; fail-closed exact candidate aggregation",
       "required_cheap_source_contract": "packaging/ios-inhuis-probe/fullstack/test_source_contracts.py",
       "ordered_checkpoint_retry": true,
       "redacted_operation_diagnostics": true,
       "required_linux_backend_gate": "backend-startup",
       "shared_backend_runtime": "packaging/ios-inhuis-probe/fullstack/backend_runtime.sh",
-      "max_parallel_functional_runners": 3,
+      "max_parallel_functional_runners": 1,
       "nonempty_dynamic_matrix": true,
       "runner_local_shared_setup": true,
       "fresh_group_database_app_and_session": true,
@@ -66,7 +66,8 @@
       "cumulative_original_group_evidence": true,
       "unstarted_runner_not_observation": true,
       "mandatory_exact_green_reuse": true,
-      "independent_native_proof_gate": true
+      "independent_native_proof_gate": true,
+      "atomic_functional_group_count": 6
     }
   ]
 }
