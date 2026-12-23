@@ -53,3 +53,21 @@ Gebruik uitsluitend de opgegeven bronrecords. Laat alle exportkolommen onverande
 - De writer hergebruikt de bestaande strict_receipt_gtin_key voor GTIN-13/14-equivalentie, ook in de owner-lookup en lock. Bij nieuw product wordt de gecontroleerde productnaam gebruikt; merk/variant/verpakking blijven bewijsmetadata, bestaande Catalogusmetadata wordt niet overschreven.
 - Het bestaande auth_audit_log bevat per aanvaarde identiteit de serveractor, datum, bronbewijs, GTIN en Catalogusproduct-ID, in dezelfde transactie. Geen nieuw bewijsregister, geen migratie. De bestaande herkenningsworker wordt pas na succesvolle commit gesignaleerd; geen directe huishoud-, bon-, voorraad-, synoniem- of classificatiewrites.
 - Praktijkacceptatie: export/import van dezelfde 60 artikelen, controleer goedkeurbaarheid, annuleer eerst een bevestiging, controleer bronbewijzen en verwerk daarna uitsluitend bevestigde regels. Verifieer na verwerking de werkelijke Catalogusidentiteiten, audit, bestaande 351 referentiekoppelingen en matchscore; de preview alleen is geen bewezen matchwinst.
+
+
+## Vereenvoudiging goedkeuringsroute
+
+- Beide importformaten gebruiken de bestaande publieke goedkeuringsroute
+  `POST /api/catalog/ed2/barcode-import/approve`, dezelfde Superuser-grens,
+  dezelfde frontend-requestfunctie en dezelfde verwerking van goedgekeurde
+  selecties. De tijdelijke tweede endpoint en zijn frontend-call zijn
+  verwijderd; geen compatibiliteitsalias voor een nog niet uitgebrachte route.
+- De bestaande enkelvoudige payload en respons (inclusief expliciete OFF-
+  afwijkingsbevestiging) blijven ongewijzigd. De versiegebonden batch bevat
+  expliciet `export_format`, de originele CSV, de geselecteerde regels en de
+  bewijsbevestiging. Onbekend formaat of gemengde payload kan niet via de
+  gewone barcodegoedkeuring aan het bewijscontract ontsnappen.
+- De specifieke bewijscontroles, audit en atomaire batchtransactie blijven
+  onderscheiden van de bestaande per-regel/OFF-verwerking. Beide gebruiken
+  dezelfde canonieke ED2-opslag; geen wijziging in die opslagservice, schema,
+  matchingbeslissingen, gegevens of UI-interactie.

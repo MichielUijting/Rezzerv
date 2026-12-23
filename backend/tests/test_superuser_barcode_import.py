@@ -472,15 +472,15 @@ def test_external_evidence_without_exact_proof_is_not_approvable(monkeypatch, ov
 
 
 def test_external_approval_requires_superuser_and_confirmation(monkeypatch):
-    request = imports.ApproveEnrichmentRequest(csv_text="unused", lines=[2])
+    request = imports.ApproveEnrichmentRequest(export_format=imports.ENRICHMENT_FORMAT, csv_text="unused", lines=[2])
     _superuser(monkeypatch, False)
     with pytest.raises(HTTPException) as err:
-        imports.approve_enrichment(request)
+        imports.approve_barcode_import(request)
     assert err.value.status_code == 403
     _superuser(monkeypatch)
     monkeypatch.setattr(imports, "require_platform_permission_from_session", lambda _: SimpleNamespace(user_id="actor"))
     with pytest.raises(HTTPException) as err:
-        imports.approve_enrichment(request)
+        imports.approve_barcode_import(request)
     assert err.value.status_code == 422
 
 
@@ -526,8 +526,8 @@ def test_external_approval_uses_canonical_writer_and_audit_atomically(monkeypatc
     monkeypatch.setattr(imports, "materialize_saved_ed2_barcode", write)
     monkeypatch.setattr(imports, "write_authorization_audit", audit)
     monkeypatch.setattr(worker, "signal_receipt_committed", lambda: signals.append(True))
-    request = imports.ApproveEnrichmentRequest(csv_text=data, lines=[2, 3], confirm_evidence=True)
-    result = imports.approve_enrichment(request)
+    request = imports.ApproveEnrichmentRequest(export_format=imports.ENRICHMENT_FORMAT, csv_text=data, lines=[2, 3], confirm_evidence=True)
+    result = imports.approve_barcode_import(request)
     assert result["saved"] and result["processed"] == 2
     assert [kind for kind, _ in committed] == ["writer", "audit", "writer", "audit"]
     assert signals == [True]
@@ -541,13 +541,13 @@ def test_external_approval_uses_canonical_writer_and_audit_atomically(monkeypatc
         audit(conn, **kwargs)
     monkeypatch.setattr(imports, "write_authorization_audit", fail_audit)
     with pytest.raises(HTTPException) as err:
-        imports.approve_enrichment(request)
+        imports.approve_barcode_import(request)
     assert err.value.status_code == 409
     assert committed == signals == []
     second["manual_barcode"] = "04006381333931"
     calls.clear()
     with pytest.raises(HTTPException) as err:
-        imports.approve_enrichment(request)
+        imports.approve_barcode_import(request)
     assert err.value.status_code == 409
     assert calls == committed == signals == []
 
@@ -559,3 +559,75 @@ def test_external_approval_blocks_competing_barcode_for_same_sku(monkeypatch):
     monkeypatch.setattr(imports, "list_all_external_articles", lambda: {"items": [item, known]})
     result = imports.preview_barcode_import(imports.PreviewRequest(csv_text=_enrichment_csv(item, **_exact_proposal())))
     assert result["blocked"] == 1 and result["ready"] == 0
+
+
+def test_both_approval_formats_share_one_public_route_and_keep_distinct_payload_contracts():
+    from pydantic import TypeAdapter, ValidationError
+    from typing import get_type_hints
+
+    routes = [route for route in imports.router.routes if route.path.startswith(
+        "/api/catalog/ed2/barcode-import/approve")]
+    assert [route.path for route in routes] == ["/api/catalog/ed2/barcode-import/approve"]
+    assert routes[0].endpoint is imports.approve_barcode_import
+    adapter = TypeAdapter(get_type_hints(routes[0].endpoint)["payload"])
+    original = _request().model_dump(exclude_none=True)
+    evidence = {"export_format": imports.ENRICHMENT_FORMAT, "csv_text": "versioned CSV",
+                "lines": [2], "confirm_evidence": True}
+    assert isinstance(adapter.validate_python(original), imports.ApproveRequest)
+    assert isinstance(adapter.validate_python(evidence), imports.ApproveEnrichmentRequest)
+    with pytest.raises(ValidationError):
+        adapter.validate_python({key: value for key, value in evidence.items() if key != "export_format"})
+    with pytest.raises(ValidationError):
+        adapter.validate_python({**evidence, "allow_off_mismatch": True})
+
+
+def test_mixed_or_unknown_approval_format_cannot_bypass_proof(monkeypatch):
+    from pydantic import TypeAdapter
+    from typing import get_type_hints
+
+    _superuser(monkeypatch)
+    monkeypatch.setattr(imports, "save_ed2_manual_barcode", lambda *a: pytest.fail("unexpected legacy write"))
+    monkeypatch.setattr(imports, "materialize_saved_ed2_barcode", lambda *a, **k: pytest.fail("unexpected batch write"))
+    adapter = TypeAdapter(get_type_hints(imports.approve_barcode_import)["payload"])
+    evidence = {"export_format": imports.ENRICHMENT_FORMAT, "csv_text": "unused",
+                "lines": [2], "confirm_evidence": True}
+    mixed = {**_request().model_dump(exclude_none=True), **evidence, "allow_off_mismatch": True}
+    for data in (mixed, {**evidence, "export_format": "unknown"}):
+        with pytest.raises(HTTPException) as err:
+            imports.approve_barcode_import(adapter.validate_python(data))
+        assert err.value.status_code == 422
+
+
+def test_legacy_and_evidence_http_approval_use_the_same_endpoint(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    _superuser(monkeypatch)
+    monkeypatch.setattr(imports, "list_all_external_articles", lambda: {"items": [_item()]})
+    observed = []
+    def legacy_writer(payload):
+        observed.append(("legacy", payload.gtin, payload.allow_off_mismatch))
+        return {"saved": True, "source": "off", "off_found": True}
+    def evidence_writer(payload):
+        observed.append(("evidence", payload.lines, payload.confirm_evidence))
+        return {"saved": True, "processed": len(payload.lines), "items": [{"line": 2}]}
+    monkeypatch.setattr(imports, "save_ed2_manual_barcode", legacy_writer)
+    monkeypatch.setattr(imports, "_approve_enrichment_batch", evidence_writer)
+    app = FastAPI()
+    app.include_router(imports.router)
+    endpoint = "/api/catalog/ed2/barcode-import/approve"
+    original = _request().model_dump(exclude_none=True)
+    evidence = {"export_format": imports.ENRICHMENT_FORMAT, "csv_text": "versioned CSV",
+                "lines": [2], "confirm_evidence": True}
+    with TestClient(app) as client:
+        assert client.post(endpoint, json=original).json() == {"saved": True, "source": "off", "off_found": True}
+        assert client.post(endpoint, json={**original, "allow_off_mismatch": True}).status_code == 200
+        assert client.post(endpoint, json=evidence).json() == {
+            "saved": True, "processed": 1, "items": [{"line": 2}]}
+        assert client.post(endpoint, json={**original, **evidence}).status_code == 422
+        assert client.post(endpoint, json={**evidence, "allow_off_mismatch": True}).status_code == 422
+        _superuser(monkeypatch, False)
+        assert client.post(endpoint, json=original).status_code == 403
+        assert client.post(endpoint, json=evidence).status_code == 403
+    assert observed == [("legacy", original["gtin"], False), ("legacy", original["gtin"], True),
+                        ("evidence", [2], True)]

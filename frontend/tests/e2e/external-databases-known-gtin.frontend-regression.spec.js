@@ -864,8 +864,7 @@ test.describe('Superuser barcode-import: zelfstandige tabel met bulkacties', () 
             'Bron-URL': 'https://example.test/exact', Onderbouwing: '12345; 04006381333931',
           } }],
       } })
-      if (path === '/api/catalog/ed2/barcode-import/approve') throw new Error('Legacy approval must not be used')
-      if (path === '/api/catalog/ed2/barcode-import/approve-enrichment') {
+      if (path === '/api/catalog/ed2/barcode-import/approve') {
         writes.push(route.request().postDataJSON())
         return route.fulfill({ json: { saved: true, processed: 1, catalog_products_created: 1,
           items: [{ line: 3, global_product_id: 'p' }] } })
@@ -888,9 +887,13 @@ test.describe('Superuser barcode-import: zelfstandige tabel met bulkacties', () 
     const confirmation = page.getByTestId('barcode-import-enrichment-confirmation')
     await expect(confirmation).toBeVisible()
     expect(writes).toEqual([])
+    await confirmation.getByRole('button', { name: 'Annuleren' }).click()
+    await expect(confirmation).not.toBeVisible()
+    expect(writes).toEqual([])
+    await page.getByRole('button', { name: 'Goedkeuren', exact: true }).click()
     await confirmation.getByRole('button', { name: 'Goedkeuren en verwerken' }).click()
     await expect(page.getByTestId('app-feedback-success-overlay')).toContainText('1 artikelidentiteiten bevestigd')
-    expect(writes).toEqual([{ csv_text: 'Exportformaat;Artikelreferentie\n', lines: [3], confirm_evidence: true }])
+    expect(writes).toEqual([{ export_format: 'inhuis-artikelverrijking-v1', csv_text: 'Exportformaat;Artikelreferentie\n', lines: [3], confirm_evidence: true }])
     expect(lookups).toBe(0)
   })
 

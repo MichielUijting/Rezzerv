@@ -30,6 +30,22 @@ async function readResponse(response) {
   return result
 }
 
+async function submitApproval(payload) {
+  const response = await fetchJsonWithAuth('/api/catalog/ed2/barcode-import/approve', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  return readResponse(response)
+}
+
+function barcodeApprovalPayload(row) {
+  return {
+    receipt_item_id: row.receipt_item_id, retailer: row.retailer,
+    article: row.article, article_number: row.article_number, gtin: row.gtin,
+  }
+}
+
 export default function BarcodeImportReview() {
   const { showFeedback } = useAppFeedback()
   const [preview, setPreview] = useState(null)
@@ -225,6 +241,11 @@ export default function BarcodeImportReview() {
     })
   }
 
+  function markApproved(ids) {
+    setApproved((current) => [...new Set([...current, ...ids])])
+    setSelectedIds((current) => current.filter((id) => !ids.includes(id)))
+  }
+
   function offerOffMismatchOverride(rows, index = 0) {
     const row = rows[index]
     if (!row) return
@@ -246,21 +267,11 @@ export default function BarcodeImportReview() {
       secondaryActionLabel: 'Annuleren',
       testId: 'barcode-import-off-mismatch',
       onPrimaryAction: async () => {
-        const response = await fetchJsonWithAuth('/api/catalog/ed2/barcode-import/approve', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            receipt_item_id: row.receipt_item_id, retailer: row.retailer,
-            article: row.article, article_number: row.article_number, gtin: row.gtin,
-            allow_off_mismatch: true,
-          }),
-        })
-        const result = await readResponse(response)
+        const result = await submitApproval({ ...barcodeApprovalPayload(row), allow_off_mismatch: true })
         if (!result.saved || result.source !== 'off' || !result.off_found) {
           throw new Error('De volledige OFF-productkoppeling is niet bevestigd.')
         }
-        setApproved((current) => [...new Set([...current, row.line])])
-        setSelectedIds((current) => current.filter((id) => id !== row.line))
+        markApproved([row.line])
         setFailures((current) => {
           const next = { ...current }
           delete next[row.line]
@@ -288,18 +299,9 @@ export default function BarcodeImportReview() {
       const row = selectedRows.find((item) => item.line === id)
       if (!row) continue
       try {
-        const response = await fetchJsonWithAuth('/api/catalog/ed2/barcode-import/approve', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            receipt_item_id: row.receipt_item_id, retailer: row.retailer,
-            article: row.article, article_number: row.article_number, gtin: row.gtin,
-          }),
-        })
-        const result = await readResponse(response)
+        const result = await submitApproval(barcodeApprovalPayload(row))
         if (!result.saved) throw new Error('De barcode is niet opgeslagen.')
-        setApproved((current) => [...current, id])
-        setSelectedIds((current) => current.filter((currentId) => currentId !== id))
+        markApproved([id])
         succeeded += 1
       } catch (err) {
         if (err.offMismatch) {
@@ -336,18 +338,14 @@ export default function BarcodeImportReview() {
       message: `${ids.length} gecontroleerde voorstellen worden gezamenlijk verwerkt.`,
       dismissMode: 'blocked', key: 'barcode-import-processing', dedupeMs: 0 })
     try {
-      const response = await fetchJsonWithAuth('/api/catalog/ed2/barcode-import/approve-enrichment', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ csv_text: csvText, lines: ids, confirm_evidence: true }),
+      const result = await submitApproval({
+        export_format: ARTICLE_ENRICHMENT_FORMAT, csv_text: csvText, lines: ids, confirm_evidence: true,
       })
-      const result = await readResponse(response)
       if (!result.saved || result.processed !== ids.length || result.items?.length !== ids.length ||
           !ids.every((id) => result.items.some((item) => item.line === id))) {
         throw new Error('De verwerking kon niet worden bevestigd. Exporteer opnieuw voordat je het nogmaals probeert.')
       }
-      setApproved((current) => [...new Set([...current, ...ids])])
-      setSelectedIds((current) => current.filter((id) => !ids.includes(id)))
+      markApproved(ids)
       showFeedback({ variant: 'success', title: 'Artikelverrijking verwerkt',
         message: `${result.processed} artikelidentiteiten bevestigd · ${result.catalog_products_created} nieuwe Catalogusproducten.`,
         detail: 'Bestaande productgegevens zijn niet overschreven. De normale matching kan nu de bevestigde identiteiten gebruiken.', dedupeMs: 0 })

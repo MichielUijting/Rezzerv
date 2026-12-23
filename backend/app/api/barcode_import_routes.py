@@ -15,7 +15,7 @@ from typing import Any
 from concurrent.futures import ThreadPoolExecutor
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy import text
 from app.api.catalog_routes import save_ed2_manual_barcode, Ed2ManualBarcodeRequest
 from app.db import engine
@@ -427,11 +427,26 @@ def lookup_barcode_import_off_names(payload: OffNamesRequest):
     return {"items": items, "mutated": False}
 
 
+class ApproveEnrichmentRequest(BaseModel):
+    # The versioned batch must be distinguishable from the unchanged, single-row
+    # import contract. Do not silently accept the other contract's fields.
+    model_config = ConfigDict(extra="forbid")
+    export_format: str
+    csv_text: str
+    lines: list[int]
+    confirm_evidence: bool = False
+
+
 @router.post("/approve")
-def approve_barcode_import(payload: ApproveRequest):
+def approve_barcode_import(payload: ApproveRequest | ApproveEnrichmentRequest):
+    """One approval entry point; retain each input format's evidence contract."""
     _require_superuser()
+    if isinstance(payload, ApproveEnrichmentRequest):
+        if payload.export_format != ENRICHMENT_FORMAT:
+            raise HTTPException(status_code=422, detail="Onbekend exportformaat.")
+        return _approve_enrichment_batch(payload)
     if payload.export_format is not None:
-        raise HTTPException(status_code=422, detail="Gebruik de afzonderlijke bewijsgoedkeuring voor externe verrijkingsvoorstellen.")
+        raise HTTPException(status_code=422, detail="Gebruik het volledige verrijkingsbestand en bevestigde bronbewijzen.")
     validation = validate_barcode(payload.gtin, "gtin")
     if not validation["valid"]:
         raise HTTPException(status_code=422, detail="Ongeldige barcode.")
@@ -456,16 +471,8 @@ def approve_barcode_import(payload: ApproveRequest):
     )
 
 
-class ApproveEnrichmentRequest(BaseModel):
-    csv_text: str
-    lines: list[int]
-    confirm_evidence: bool = False
-
-
-@router.post("/approve-enrichment")
-def approve_enrichment(payload: ApproveEnrichmentRequest):
+def _approve_enrichment_batch(payload: ApproveEnrichmentRequest):
     """Revalidate the original evidence and apply one atomic, audited batch."""
-    _require_superuser()
     actor = require_platform_permission_from_session("platform.external_products.link_existing")
     if not payload.confirm_evidence:
         raise HTTPException(status_code=422, detail="Bevestig eerst de gecontroleerde bronbewijzen.")
