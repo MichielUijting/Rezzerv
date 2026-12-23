@@ -35,6 +35,8 @@ REQUIRED = {
 }
 PLAN = "Decide exact native evidence reuse"
 FINAL = "Independently verify exact native authority"
+IOS_DEPENDENCIES_JOB = "Prepare verified macOS backend dependency wheels"
+IOS_DEPENDENCIES_STEP = "Prepare and smoke-test the complete backend wheelhouse"
 MAX_COMPACT = 1024 * 1024
 MAX_APK = 64 * 1024 * 1024
 HEX = re.compile(r"[0-9a-f]{64}")
@@ -275,7 +277,7 @@ def ios_proof_slots(summary):
     return range(1, 4 if version == 2 else 7)
 
 
-def full_evidence(api, c, run_id, attempt, *, proof_job=False):
+def full_evidence(api, c, run_id, attempt, *, proof_job=False, require_macos_dependencies=False):
     """Only complete original execution on this exact run is reusable."""
     jobs = api.jobs(run_id, attempt)
     green_job(jobs, PLAN, ("Verify exact candidate and choose native action",))
@@ -291,6 +293,10 @@ def full_evidence(api, c, run_id, attempt, *, proof_job=False):
                    "Check shared onboarding and platform dependency security before macOS"))
         green_job(jobs, "Linux real backend repeated startup and API contract")
         green_job(jobs, "Source-fingerprinted unsigned HTTPS simulator app")
+        # New workflow executions require this dependency via the final job's
+        # exact needs; historical pre-wheelhouse proofs retain their old contract.
+        if require_macos_dependencies or find_job(jobs, IOS_DEPENDENCIES_JOB):
+            green_job(jobs, IOS_DEPENDENCIES_JOB, (IOS_DEPENDENCIES_STEP,))
         green_job(jobs, "simulator", ("Install and launch in an available iPhone simulator",))
         green_job(jobs, "Compile unsigned physical iPhone target (not installable)",
                   ("Compile for physical iPhone without code signing",))
@@ -763,7 +769,7 @@ def only_reverification_attempts(api, c, records):
         return True
     heavy = {"build-apk","Cheap source, syntax and contract checks",
              "Linux real backend repeated startup and API contract",
-             "Source-fingerprinted unsigned HTTPS simulator app","simulator",
+             "Source-fingerprinted unsigned HTTPS simulator app",IOS_DEPENDENCIES_JOB,"simulator",
              "Compile unsigned physical iPhone target (not installable)",
              "Aggregate exact iPhone group evidence",
              *(f"iPhone functional shard ({slot})" for slot in range(1, 7))}
@@ -829,7 +835,7 @@ def final(api, c, run_id, attempt, destination):
     require(needs["reuse-plan"]["result"] == "success", "native decision failed")
     expensive = ["build-apk"] if c.workflow == ANDROID else [
         "preflight","backend-startup","simulator","device-compile",
-        "native-app","native-fullstack","aggregate-ios-proof"]
+        "native-app","native-dependencies","native-fullstack","aggregate-ios-proof"]
     if action in (Action.REUSE.value,Action.ATTACH.value):
         require(all(needs[key]["result"] == "skipped" for key in expensive),
                 "duplicate expensive jobs ran despite reuse decision")
@@ -891,6 +897,7 @@ def final(api, c, run_id, attempt, destination):
                                 ("device-compile",outputs["device"]=="true"),
                                 ("backend-startup",json.loads(outputs["groups"])!=[]),
                                 ("native-app",json.loads(outputs["groups"])!=[]),
+                                ("native-dependencies",json.loads(outputs["groups"])!=[]),
                                 ("native-fullstack",json.loads(outputs["groups"])!=[])):
                 require(needs[key]["result"] == ("success" if needed else "skipped"),
                         "partial Draft dependency failed: "+key)
@@ -898,7 +905,7 @@ def final(api, c, run_id, attempt, destination):
             return
     require(all(needs[key]["result"] == "success" for key in expensive),
             "required native execution not green")
-    evidence = full_evidence(api,c,run_id,attempt)
+    evidence = full_evidence(api,c,run_id,attempt, require_macos_dependencies=c.workflow == IOS)
     if c.pull_request:
         fresh = Run(c,run_id,attempt,"completed","success",True,True,
                     sha(json.dumps(evidence,sort_keys=True).encode()),REQUIRED[c.workflow])

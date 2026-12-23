@@ -291,8 +291,9 @@ class GateTest(unittest.TestCase):
     def test_targeted_retry_final_and_later_ready_reuse_without_new_heavy_jobs(self):
         self.add_ios_retry()
         self.assertEqual(gate.read_context(self.api,self.c,10,2)["attempt"],1)
+        self.api.job_rows[10,2].append(job(gate.IOS_DEPENDENCIES_JOB, (gate.IOS_DEPENDENCIES_STEP,)))
         needs={key:{"result":"success"} for key in ("reuse-plan","preflight",
-               "backend-startup","simulator","device-compile","native-app","native-fullstack",
+               "backend-startup","simulator","device-compile","native-app","native-dependencies","native-fullstack",
                "aggregate-ios-proof")}
         needs["preflight"]["outputs"]={"groups":json.dumps(sorted(gate.GROUPS)),
                                       "device":"true","simulator":"true"}
@@ -306,6 +307,16 @@ class GateTest(unittest.TestCase):
                 self.api.add(10,gate.proof_name(2),{"proof.json":out.read_text()})
         self.assertEqual(self.choose().action,Action.REUSE)
         self.assertEqual(self.choose().source,(10,2))
+
+    def test_red_macos_dependency_gate_cannot_be_original_proof(self):
+        self.add_ios_retry()
+        with self.assertRaisesRegex(gate.EvidenceError, "required job not green"):
+            gate.full_evidence(self.api,self.c,10,2,require_macos_dependencies=True)
+        dependency = job(gate.IOS_DEPENDENCIES_JOB, (gate.IOS_DEPENDENCIES_STEP,))
+        dependency["conclusion"] = "failure"
+        self.api.job_rows[10,2].append(dependency)
+        with self.assertRaisesRegex(gate.EvidenceError, "required job not green"):
+            gate.full_evidence(self.api,self.c,10,2)
 
     def test_retained_context_rejects_reexecuted_planner(self):
         self.add_ios_retry()
@@ -501,7 +512,7 @@ class GateTest(unittest.TestCase):
         self.assertEqual(self.api.run(10)["conclusion"],"failure")
         self.add_run(20,action="reuse",source=[10,2])
         needs={key:{"result":"skipped"} for key in ("preflight","backend-startup",
-            "simulator","device-compile","native-app","native-fullstack","aggregate-ios-proof")}
+            "simulator","device-compile","native-app","native-dependencies","native-fullstack","aggregate-ios-proof")}
         needs["reuse-plan"]={"result":"success"}
         with patch.dict(gate.os.environ,{"NATIVE_NEEDS":json.dumps(needs)}):
             with tempfile.TemporaryDirectory() as temp:
@@ -532,7 +543,7 @@ class GateTest(unittest.TestCase):
         self.assertEqual(self.api.run(10)["conclusion"],"failure")
         self.add_run(20,action="reuse",source=[10,3])
         needs={key:{"result":"skipped"} for key in ("preflight","backend-startup",
-            "simulator","device-compile","native-app","native-fullstack","aggregate-ios-proof")}
+            "simulator","device-compile","native-app","native-dependencies","native-fullstack","aggregate-ios-proof")}
         needs["reuse-plan"]={"result":"success"}
         with patch.dict(gate.os.environ,{"NATIVE_NEEDS":json.dumps(needs)}):
             with tempfile.TemporaryDirectory() as temp:
@@ -634,7 +645,7 @@ class WiringTest(unittest.TestCase):
     def test_both_workflows_guard_heavy_and_always_verify(self):
         for workflow,entry,heavy in ((gate.ANDROID,"build-apk",["build-apk"]),
             (gate.IOS,"preflight",["preflight","backend-startup","simulator","device-compile",
-                                  "native-app","native-fullstack","aggregate-ios-proof"])):
+                                  "native-app","native-dependencies","native-fullstack","aggregate-ios-proof"])):
             with self.subTest(workflow=workflow):
                 s=(ROOT/workflow).read_text()
                 self.assertIn("cancel-in-progress: false",s)

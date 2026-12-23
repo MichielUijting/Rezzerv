@@ -54,6 +54,7 @@ def audit(root=ROOT):
             runtime = (root/"packaging/ios-inhuis-probe/fullstack/backend_runtime.sh").read_text()
             linux = (root/"packaging/ios-inhuis-probe/fullstack/linux_backend_startup.sh").read_text()
             planner = (root/"packaging/ios-inhuis-probe/fullstack/plan.py").read_text()
+            wheels = (root/"packaging/ios-inhuis-probe/fullstack/backend_wheels.sh").read_text()
         except OSError:
             errors.append("Registered suite has missing runner or workflow: "+path)
             continue
@@ -70,7 +71,7 @@ def audit(root=ROOT):
           "syntax checks": "node --check packaging/ios-inhuis-probe/fullstack/driver.js" in workflow,
           "independent groups": "run_group()" in runner and "batch_failed=0" in runner and "group-result.json" in runner,
           "shared migrated test database": "inhuis_ios_template" in runtime and "createdb -U" in runtime and "dropdb -U" in runtime and "prepare_ci_template" in runner,
-          "Linux real backend gate": "needs: [preflight, backend-startup, native-app]" in workflow and "linux_backend_startup.sh" in workflow and "start_ci_backend" in linux and "maintenance_operations" in linux and "linux_api_contract.py" in linux,
+          "Linux real backend gate": "needs: [preflight, backend-startup, native-app, native-dependencies]" in workflow and "linux_backend_startup.sh" in workflow and "start_ci_backend" in linux and "maintenance_operations" in linux and "linux_api_contract.py" in linux,
           "clean app group isolation": "simctl uninstall" in runner and "get_app_container" in runner,
           "group selection": "IOS_CI_GROUPS_JSON: ${{ toJSON(matrix.groups) }}" in workflow and "fromJSON(needs.preflight.outputs.matrix)" in workflow,
           "shared setup evidence": "shared_setup_seconds" in runner and "inhuis-ios-group-results-" in workflow,
@@ -86,6 +87,18 @@ def audit(root=ROOT):
           "timings": "group-timing.json" in runner and "functional_start=$SECONDS" in runner,
           "atomic serial group jobs": "max-parallel: 1" in workflow and "fail-fast: false" in workflow and "fromJSON(needs.preflight.outputs.matrix)" in workflow and "def shard_matrix(groups)" in planner,
           "no empty functional runner": '"include": [' in planner and "if group in chosen" in planner and '"groups": [group]' in planner,
+          "single fail-closed macOS dependency gate": (
+              "native-dependencies:" in workflow
+              and workflow.count("backend_wheels.sh build") == 1
+              and workflow.count("backend_wheels.sh install") == 1
+              and workflow.count("name: inhuis-ios-backend-wheels") == 2
+              and "--only-binary=pikepdf,numba,llvmlite" in wheels
+              and "--no-index --only-binary=:all:" in wheels
+              and 'cmp - "$wheelhouse/identity.txt"' in wheels
+              and "cmp - SHA256SUMS" in wheels
+              and "pip check" in wheels and "numba.njit" in wheels
+              and 'pikepdf.Pdf.open' in wheels
+              and "native-app, native-dependencies, native-fullstack, aggregate-ios-proof" in workflow),
           "independent technical validations": "native-app:" in workflow and "needs: preflight" in workflow,
           "cumulative original evidence": "def cumulative_evidence(" in planner and "partial_shard_jobs(run, jobs)" in planner and "proof_impact(" in planner and "not_executed" in planner and "retention-days: 90" in workflow,
           "exact evidence aggregator": "aggregate-ios-proof:" in workflow and "aggregate.py" in workflow and "carry_proofs" in planner,

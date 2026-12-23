@@ -109,6 +109,7 @@ jobs:
           node --check packaging/ios-inhuis-probe/fullstack/article_trace.js
           node --test frontend/tests/native-ios-api-transport.contract.mjs
           bash -n packaging/ios-inhuis-probe/fullstack/run.sh
+          bash -n packaging/ios-inhuis-probe/fullstack/backend_wheels.sh
           cd packaging/ios-inhuis-probe
           npm test
       - name: Check shared onboarding and platform dependency security before macOS
@@ -414,9 +415,35 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  native-dependencies:
+    name: Prepare verified macOS backend dependency wheels
+    needs: preflight
+    if: needs.preflight.outputs.groups != '[]'
+    runs-on: ${{ inputs.runner_pool == 'intel' && 'macos-26-intel' || 'macos-26' }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Prepare and smoke-test the complete backend wheelhouse
+        run: bash packaging/ios-inhuis-probe/fullstack/backend_wheels.sh build "$RUNNER_TEMP/inhuis-ios-backend-wheels"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: inhuis-ios-backend-wheels
+          path: ${{ runner.temp }}/inhuis-ios-backend-wheels/
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 7
+
   native-fullstack:
     name: iPhone functional shard (${{ matrix.slot }})
-    needs: [preflight, backend-startup, native-app]
+    needs: [preflight, backend-startup, native-app, native-dependencies]
     if: needs.preflight.outputs.groups != '[]'
     strategy:
       fail-fast: false
@@ -450,8 +477,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-          cache: pip
-          cache-dependency-path: backend/requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: inhuis-ios-backend-wheels
+          path: ${{ runner.temp }}/inhuis-ios-backend-wheels
       - name: Verify CI isolation guard and script syntax
         run: |
           python -m unittest discover -s packaging/ios-inhuis-probe/fullstack -p 'test_*.py'
@@ -490,8 +519,7 @@ jobs:
           else
             echo 'INHUIS_IOS_NATIVE_BUILD_DEPENDENCIES_SKIPPED_PREBUILT_APP'
           fi
-          python -m pip install --upgrade pip
-          python -m pip install -r backend/requirements.txt
+          bash packaging/ios-inhuis-probe/fullstack/backend_wheels.sh install "$RUNNER_TEMP/inhuis-ios-backend-wheels"
           if ! test -x "$(brew --prefix postgresql@17)/bin/initdb"; then brew install postgresql@17; fi
       - name: Run selected independent groups with one shared CI setup
         env:
@@ -592,7 +620,7 @@ jobs:
 
   native-proof:
     name: Independently verify exact native authority
-    needs: [impact, reuse-plan, preflight, backend-startup, simulator, device-compile, native-app, native-fullstack, aggregate-ios-proof]
+    needs: [impact, reuse-plan, preflight, backend-startup, simulator, device-compile, native-app, native-dependencies, native-fullstack, aggregate-ios-proof]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
