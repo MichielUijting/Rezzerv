@@ -495,7 +495,7 @@
       "category": "other_exception",
       "reason": "PO 23 december: onafhankelijke korte runnerdiagnose voor beide standaard macOS 26 pools; geen native bewijs of release. Alleen eigen workflowpad en handmatige dispatch.",
       "execution_profile": "registered_exception",
-      "optimization_review": "Geen repo-checkout, app-build, simulatorboot of backend. Twee beperkte onafhankelijke runnerproeven, max één tegelijk; geen herhaling van native bewijs en geen automatische poolwisseling.",
+      "optimization_review": "Geen repo-checkout, app-build, simulatorboot of backend. Twee beperkte onafhankelijke runnerproeven, max één tegelijk; geen herhaling van native bewijs en geen automatische poolwisseling. PO-implementatie: de eerste echte proef bevestigde een niet-toegewezen ARM-runner en succesvolle Intel-toolchain; begin-/heropenproef en expliciete handmatige dispatch blijven, geen automatische herhaling bij iedere kandidaatpush. Diagnostiek, geen testgate.",
       "exception_kind": "self_change_diagnostic",
       "exception_review": "PO GO 23 december 2026 vastgelegd: korte onafhankelijke self-change diagnose vóór merge, geen native bewijs of productieactie. https://github.com/MichielUijting/Rezzerv/pull/759#issuecomment-8008376909"
     },

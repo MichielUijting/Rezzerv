@@ -250,10 +250,17 @@ De PO-marker `NATIVE_CI_REVERIFY_ONLY_SHA: <actuele head-SHA>` blokkeert zware n
   onafhankelijk geverifieerd. Bestaande volledige v2-bewijzen blijven geldig
   volgens hun oorspronkelijke contract; nieuwe aggregatie gebruikt v3.
 - Een korte afzonderlijke capaciteitsprobe inspecteert beide standaard macOS 26
-  runnerpools. Dit is geen native testbewijs. De standaard ARM-pool blijft
+  runnerpools. Dit is geen native testbewijs; start bij openen/heropenen van
+  de eigen diagnose-PR of expliciet handmatig, niet bij elke kandidaatpush.
+  Bij gewijzigde diagnose-inhoud of een nieuwe operationele vraag is een
+  gerichte nieuwe diagnose vereist. De standaard ARM-pool blijft
   actief; een nieuwe handmatige uitvoering kan expliciet Intel kiezen na
-  toolchaincontrole. Geen automatische poolwisseling, geen betaalde runner,
-  geen wijziging van een lopende uitvoering. De app-buildfingerprint bevat de
+  toolchaincontrole. De bestaande Draft-router ondersteunt eveneens de
+  expliciete kandidaatmarker `DRAFT_IOS_RUNNER_POOL: <head-SHA> intel`
+  (of `arm64`), uitsluitend na de bestaande exacte platformacceptatie.
+  Een ontbrekende marker behoudt ARM64; dubbel, onbekend of stale blokkeert
+  dispatch. Geldig of actief exact bewijs houdt voorrang; de marker wijzigt
+  nooit een lopende uitvoering. Geen automatische poolwisseling of betaalde runner. De app-buildfingerprint bevat de
   werkelijke architectuur. Queue/cancel is geen functioneel testresultaat.
 - Uitsluitend volledige oorspronkelijke groene native uitvoering uit een andere
   **gemergde** PR kan worden herverifieerd. De bron-PR, branch, head, repo,

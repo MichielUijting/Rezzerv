@@ -1,7 +1,7 @@
 name: iOS standard runner capacity probe
 on:
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, reopened]
     paths:
       - '.github/workflows/ios-runner-capacity-probe.yml'
   workflow_dispatch:
