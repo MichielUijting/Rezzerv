@@ -1,0 +1,55 @@
+# Opt-in review isolation overlay. Never add to the normal PO/production route.
+# Requires Compose !override support. Validate the fully resolved model first.
+name: inhuis_testflight_${INHUIS_REVIEW_ID:?explicit review instance required}
+services:
+  backend:
+    ports: !reset []
+    networks: !override [review_private]
+    environment:
+      REZZERV_ENV: testflight-review
+      REZZERV_REVIEW_INSTANCE_ID: ${INHUIS_REVIEW_ID:?explicit review instance required}
+      REZZERV_DATASTORE_POLICY: postgresql-only
+      DATABASE_URL: postgresql://inhuis_review_app:${INHUIS_REVIEW_RUNTIME_PASSWORD:?review runtime password required}@postgres:5432/inhuis_testflight_${INHUIS_REVIEW_ID:?explicit review instance required}
+      MIGRATION_DATABASE_URL: postgresql://inhuis_review_migrator:${INHUIS_REVIEW_MIGRATION_PASSWORD:?review migration password required}@postgres:5432/inhuis_testflight_${INHUIS_REVIEW_ID:?explicit review instance required}
+      REZZERV_SUPERGEBRUIKER_PASSWORD: ${INHUIS_REVIEW_ADMIN_PASSWORD:?unique review administrator password required}
+      REZZERV_SESSION_COOKIE_SECURE: "true"
+      REZZERV_SESSION_COOKIE_SAMESITE: lax
+      REZZERV_PROVISION_TEST_HOUSEHOLD_ZERO: "true"
+      REZZERV_APP_BASE_URL: ${INHUIS_REVIEW_ORIGIN:?review HTTPS origin required}
+      REZZERV_INVITATION_BASE_URL: ${INHUIS_REVIEW_ORIGIN:?review HTTPS origin required}
+      REZZERV_INVITATION_AUTO_BASE_URL: ${INHUIS_REVIEW_ORIGIN:?review HTTPS origin required}
+      REZZERV_BACKEND_PUBLIC_URL: ${INHUIS_REVIEW_ORIGIN:?review HTTPS origin required}
+      REZZERV_RECEIPT_EMAIL_DOMAIN: example.invalid
+      REZZERV_EMAIL_ENABLED: "false"
+      REZZERV_RESEND_API_KEY: ""
+      REZZERV_RESEND_WEBHOOK_SECRET: ""
+      REZZERV_NOTIFICATION_FROM_EMAIL: ""
+      REZZERV_GS1_MPM_SHARE_BASE_URL: ""
+      REZZERV_GS1_MPM_SHARE_API_KEY: ""
+      REZZERV_RETAILER_ACCOUNT_KEY: ""
+      REZZERV_IN_HUIS_DEMO_SCANNER_BASE_URL: ""
+      REZZERV_IN_HUIS_DEMO_SCANNER_API_KEY: ""
+  postgres:
+    ports: !reset []
+    networks: !override [review_private]
+    environment:
+      POSTGRES_DB: inhuis_testflight_${INHUIS_REVIEW_ID:?explicit review instance required}
+      POSTGRES_USER: inhuis_review_bootstrap
+      POSTGRES_PASSWORD: ${INHUIS_REVIEW_BOOTSTRAP_PASSWORD:?review bootstrap password required}
+      REZZERV_POSTGRES_MIGRATION_USER: inhuis_review_migrator
+      REZZERV_POSTGRES_MIGRATION_PASSWORD: ${INHUIS_REVIEW_MIGRATION_PASSWORD:?review migration password required}
+      REZZERV_POSTGRES_RUNTIME_USER: inhuis_review_app
+      REZZERV_POSTGRES_RUNTIME_PASSWORD: ${INHUIS_REVIEW_RUNTIME_PASSWORD:?review runtime password required}
+  frontend:
+    # Only an explicitly approved host-side HTTPS listener may expose this.
+    ports: !override
+      - "127.0.0.1:${INHUIS_REVIEW_FRONTEND_PORT:?review loopback port required}:80"
+    networks: !override [review_private, review_edge]
+    build:
+      args:
+        REZZERV_VERSION: ${INHUIS_REVIEW_VERSION:?exact review version required}
+        REZZERV_COMMIT: ${INHUIS_REVIEW_COMMIT:?exact review commit required}
+networks:
+  review_private:
+    internal: true
+  review_edge: {}

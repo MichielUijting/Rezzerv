@@ -280,3 +280,7 @@ aantonen. De lokale Compose- en CI-testdefaults zijn geen publiek
 hostingprofiel. Geen browserfallback, uitgeschakelde TLS of
 productiedata. Geen provisionering, signing, upload of publicatie zonder
 afzonderlijke PO-GO.
+
+Het opt-in infrastructuurprofiel voor de afzonderlijke testbackend staat in
+[TESTFLIGHT-REVIEW-ENVIRONMENT.md](../../docs/deployment/TESTFLIGHT-REVIEW-ENVIRONMENT.md).
+De read-only configuratiecontrole vervangt niet de werkelijke reviewdoelkwalificatie.
