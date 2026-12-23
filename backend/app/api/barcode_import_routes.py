@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import csv
 import io
+import re
+from urllib.parse import urlsplit
 from collections import Counter
 from typing import Any
 from concurrent.futures import ThreadPoolExecutor
@@ -33,6 +35,118 @@ MAX_ROWS = 3000
 MAX_OFF_NAMES = 10
 
 
+# Versioned external proposals are a read-only research result, not a saved
+# barcode or permission to write. The legacy four-column/manual import remains
+# unchanged until the evidence-to-writer contract is explicitly implemented.
+ENRICHMENT_FORMAT = "inhuis-artikelverrijking-v1"
+ENRICHMENT_SOURCE_FIELDS = (
+    "Exportformaat", "Artikelreferentie", "Winkelcode", "Bestaande Catalogusbarcode",
+    "Bestaande handmatige barcode", "Catalogusreferentie", "Catalogusnaam",
+    "Identificatiestatus", "Koppelingstatus", "Omvang / gewicht",
+    "Identificatie", "GS1-class.", "Reden controle",
+)
+ENRICHMENT_PROPOSAL_FIELDS = (
+    "Voorgestelde barcode", "Gevonden productnaam", "Merk", "Variant", "Verpakking",
+    "Voorgestelde Catalogusreferentie", "Bron-URL", "Onderbouwing", "Bewijsstatus",
+)
+ENRICHMENT_HEADERS = (*HEADERS, *ENRICHMENT_SOURCE_FIELDS, *ENRICHMENT_PROPOSAL_FIELDS)
+ENRICHMENT_STATUSES = {"bewezen", "kandidaat", "conflict", "niet_gevonden"}
+
+
+def _export_cell(value: Any) -> str:
+    """Existing CSV spreadsheet-safe representation; compare, never unescape blindly."""
+    value = str(value if value is not None else "")
+    return "'" + value if re.match(r"^\s*[=+@-]", value) else value
+
+
+def _enrichment_snapshot(item: dict) -> dict[str, str]:
+    return {name: _export_cell(value) for name, value in {
+        "Artikelreferentie": item.get("id"),
+        "Artikel": item.get("receipt_line_text"),
+        "Winkelcode": item.get("retailer_code"),
+        "Bonartikelnummer": item.get("receipt_article_number"),
+        "Bestaande Catalogusbarcode": item.get("article_code"),
+        "Bestaande handmatige barcode": item.get("manual_barcode"),
+        "Catalogusreferentie": item.get("identity_catalog_product_id") or item.get("catalog_product_id"),
+        "Catalogusnaam": item.get("catalog_product_name"),
+        "Identificatiestatus": item.get("identity_status"),
+        "Koppelingstatus": item.get("link_status"),
+        "Omvang / gewicht": item.get("quantity_label"),
+    }.items()}
+
+
+def _valid_evidence_url(value: str) -> bool:
+    # The URL is displayed as untrusted text; never request it server-side.
+    try:
+        parsed = urlsplit(value)
+        return (parsed.scheme in {"http", "https"} and bool(parsed.hostname)
+                and parsed.username is None and parsed.password is None
+                and not any(ch.isspace() for ch in value))
+    except ValueError:
+        return False
+
+
+def _preview_enrichment_rows(source_rows: list[dict], index: dict) -> dict:
+    by_id: dict[str, list[dict]] = {}
+    for items in index.values():
+        for item in items:
+            by_id.setdefault(_export_cell(item.get("id")), []).append(item)
+    duplicate_refs = Counter(row.get("Artikelreferentie") for row in source_rows)
+    results = []
+    skipped = 0
+    for line, row in enumerate(source_rows, start=2):
+        if None in row or any(row.get(name) is None for name in ENRICHMENT_HEADERS):
+            raise HTTPException(status_code=422, detail=f"Onvolledige of extra velden op regel {line}.")
+        if row.get("Exportformaat") != ENRICHMENT_FORMAT:
+            raise HTTPException(status_code=422, detail=f"Onbekend exportformaat op regel {line}.")
+        proposal = {name: str(row[name]).strip() for name in ENRICHMENT_PROPOSAL_FIELDS}
+        if not any(proposal.values()):
+            skipped += 1
+            continue
+        ref = row["Artikelreferentie"]
+        matches = by_id.get(ref, [])
+        identity = matches[0] if len(matches) == 1 else {}
+        raw_gtin = proposal["Voorgestelde barcode"]
+        barcode_validation = validate_barcode(raw_gtin, "gtin") if raw_gtin else None
+        gtin = barcode_validation["normalized_value"] if barcode_validation and barcode_validation["valid"] else raw_gtin
+        evidence_status = proposal["Bewijsstatus"].lower()
+        status = "review_only"
+        reason = "Extern voorstel; alleen beoordeling, geen opslag."
+        if not ref or len(matches) != 1 or duplicate_refs[ref] != 1:
+            status, reason = "geblokkeerd", "Artikelreferentie ontbreekt, is dubbel of bestaat niet meer."
+        elif any(row.get(name) != value for name, value in _enrichment_snapshot(identity).items()):
+            status, reason = "geblokkeerd", "Bronartikel of bestaande identiteit is gewijzigd; exporteer opnieuw."
+        elif evidence_status not in ENRICHMENT_STATUSES:
+            status, reason = "geblokkeerd", "Ongeldige of ontbrekende bewijsstatus."
+        elif barcode_validation and (not barcode_validation["valid"] or
+                       _is_derived_receipt_barcode(row["Bonartikelnummer"], gtin)):
+            status, reason = "geblokkeerd", "Ongeldige of afgeleide voorgestelde barcode."
+        elif evidence_status == "niet_gevonden" and (gtin or proposal["Voorgestelde Catalogusreferentie"]):
+            status, reason = "geblokkeerd", "Niet gevonden is niet verenigbaar met een voorgestelde identiteit."
+        elif evidence_status == "bewezen" and (not _valid_evidence_url(proposal["Bron-URL"])
+                or not proposal["Onderbouwing"] or not proposal["Gevonden productnaam"]
+                or not (gtin or proposal["Voorgestelde Catalogusreferentie"])):
+            status, reason = "geblokkeerd", "Voor bewijs ontbreken product, identiteit, bron-URL of onderbouwing."
+        elif gtin and (identity.get("article_code") or identity.get("manual_barcode")):
+            # Never offer an external proposal as a replacement of existing evidence.
+            status, reason = "geblokkeerd", "Er is al een barcode; geen vervanging via deze import."
+        results.append({
+            "line": line, "article": row["Artikel"], "retailer": row["Winkelcode"],
+            "article_number": row["Bonartikelnummer"], "gtin": gtin,
+            "source": proposal["Bron-URL"], "product_name": proposal["Gevonden productnaam"],
+            "external_proposal": proposal, "receipt_item_id": str(identity.get("id") or ""),
+            "status": status, "reason": reason,
+            "existing_catalog_gtin": str(identity.get("article_code") or ""),
+            "existing_manual_gtin": str(identity.get("manual_barcode") or ""),
+            "existing_catalog_product": str(identity.get("catalog_product_name") or ""),
+            "existing_link_status": str(identity.get("link_status") or ""),
+            "has_barcode_conflict": False,
+        })
+    return {"format": ENRICHMENT_FORMAT, "items": results, "skipped": skipped,
+            "ready": 0, "review_only": sum(item["status"] == "review_only" for item in results),
+            "blocked": sum(item["status"] == "geblokkeerd" for item in results), "total": len(source_rows)}
+
+
 class PreviewRequest(BaseModel):
     csv_text: str
 
@@ -48,6 +162,7 @@ class ApproveRequest(BaseModel):
     article_number: str
     gtin: str
     allow_off_mismatch: bool = False
+    export_format: str | None = None
 
 
 def _require_superuser() -> None:
@@ -124,12 +239,19 @@ def preview_barcode_import(payload: PreviewRequest):
         missing = [column for column in HEADERS if column not in reader.fieldnames]
         if missing:
             raise ValueError("De volgende kolommen ontbreken: " + ", ".join(missing) + ".")
+        enrichment = bool({"Exportformaat", "Artikelreferentie", "Voorgestelde barcode"}
+                          & set(reader.fieldnames))
+        if enrichment and (len(reader.fieldnames) != len(set(reader.fieldnames))
+                           or any(name not in reader.fieldnames for name in ENRICHMENT_HEADERS)):
+            raise ValueError("Het versiegebonden verrijkingsbestand is onvolledig of heeft dubbele kolommen.")
         source_rows = list(reader)
     except (csv.Error, ValueError) as exc:
         raise HTTPException(status_code=422, detail=f"CSV kon niet worden gelezen: {exc}") from exc
     if len(source_rows) > MAX_ROWS:
         raise HTTPException(status_code=422, detail="Maximaal 3000 artikelregels per import.")
     index = _live_index()
+    if enrichment:
+        return _preview_enrichment_rows(source_rows, index)
     seen: set[tuple[str, str, str]] = set()
     results: list[dict] = []
     skipped = 0
@@ -259,6 +381,8 @@ def lookup_barcode_import_off_names(payload: OffNamesRequest):
 @router.post("/approve")
 def approve_barcode_import(payload: ApproveRequest):
     _require_superuser()
+    if payload.export_format is not None:
+        raise HTTPException(status_code=422, detail="Externe verrijkingsvoorstellen zijn nog alleen ter beoordeling.")
     validation = validate_barcode(payload.gtin, "gtin")
     if not validation["valid"]:
         raise HTTPException(status_code=422, detail="Ongeldige barcode.")

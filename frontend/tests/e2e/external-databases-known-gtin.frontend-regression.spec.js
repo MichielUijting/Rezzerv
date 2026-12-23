@@ -837,6 +837,45 @@ test.describe('Superuser barcode-import: zelfstandige tabel met bulkacties', () 
     await expect(table).toContainText('Goedgekeurd')
   })
 
+  test('extern verrijkingsbestand blijft leesbaar en kan niet worden goedgekeurd', async ({ page }) => {
+    let writes = 0
+    let lookups = 0
+    await page.route('**/api/**', async (route) => {
+      const path = new URL(route.request().url()).pathname
+      if (path === '/api/session') return route.fulfill({ json: {
+        user_id: 'test-superuser', email: 'superuser@example.test', active_household_id: '0',
+        context_type: 'system', role: 'owner', is_platform_superuser: true,
+        permissions: { 'platform.system_household.access': true, 'platform.external_products.link_existing': true },
+      } })
+      if (path === '/api/onboarding') return route.fulfill({ json: { onboarding_status: 'completed' } })
+      if (path === '/api/features') return route.fulfill({ json: { features: {} } })
+      if (path === '/api/action-buttons') return route.fulfill({ json: { items: [] } })
+      if (path === '/api/catalog/ed2/barcode-import/preview') return route.fulfill({ json: {
+        format: 'inhuis-artikelverrijking-v1', total: 1, skipped: 0, ready: 0, blocked: 0, review_only: 1,
+        items: [{ line: 2, article: 'TEST BONNAAM', retailer: 'lidl', article_number: '0001234',
+          gtin: '04006381333931', product_name: 'Testproduct', status: 'review_only',
+          reason: 'Extern voorstel; alleen beoordeling, geen opslag.', external_proposal: {
+            'Gevonden productnaam': 'Testproduct', Bewijsstatus: 'bewezen',
+            'Bron-URL': 'https://example.test/product', Onderbouwing: 'Voorbeeldbewijs',
+          } }],
+      } })
+      if (path === '/api/catalog/ed2/barcode-import/approve') writes += 1
+      if (path === '/api/catalog/ed2/barcode-import/off-names') lookups += 1
+      return route.fulfill({ json: {} })
+    })
+    await page.goto('/externe-databases-2/importeren')
+    await page.getByLabel('CSV-bestand').setInputFiles({ name: 'inhuis-artikelverrijking-v1.csv',
+      mimeType: 'text/csv', buffer: Buffer.from('Exportformaat;Artikelreferentie\n') })
+    await page.getByTestId('app-feedback-success-overlay').getByRole('button', { name: 'OK' }).click()
+    const table = page.getByTestId('barcode-import-review-table')
+    await expect(table).toContainText('Testproduct')
+    await expect(table).toContainText('https://example.test/product')
+    await table.getByRole('checkbox', { name: 'Selecteer TEST BONNAAM (regel 2)' }).check()
+    await expect(page.getByRole('button', { name: 'Goedkeuren', exact: true })).toBeDisabled()
+    expect(writes).toBe(0)
+    expect(lookups).toBe(0)
+  })
+
   test('geblokkeerde voorstellen kunnen alleen uit de importlijst verwijderd worden', async ({ page }) => {
     let saves = 0
     await page.route('**/api/**', async (route) => {
@@ -926,3 +965,4 @@ test.describe('Superuser barcode-import: zelfstandige tabel met bulkacties', () 
     await expect(count).toContainText('Totaal: 0')
   })
 })
+

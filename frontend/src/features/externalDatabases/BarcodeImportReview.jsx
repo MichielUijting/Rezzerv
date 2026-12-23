@@ -6,6 +6,7 @@ import Button from '../../ui/Button'
 import { fetchJsonWithAuth } from '../../lib/authSession'
 import { useAppFeedback } from '../../ui/AppFeedbackProvider.jsx'
 import './externalDatabases.css'
+import { ARTICLE_ENRICHMENT_FORMAT } from './articleEnrichmentCsv.js'
 
 const columns = [
   { key: 'select', label: '', width: 56 },
@@ -59,7 +60,7 @@ export default function BarcodeImportReview() {
   // Enrich only the visible rows. The CSV never needs a product-name column,
   // and reading OFF must not persist or approve any product information.
   useEffect(() => {
-    if (!preview?.items?.length || !pageIds.length) return
+    if (!preview?.items?.length || !pageIds.length || preview.format === ARTICLE_ENRICHMENT_FORMAT) return
     const visible = new Set(pageIds)
     const gtins = [...new Set(preview.items
       .filter((row) => visible.has(row.line) && /^[0-9]{8,14}$/.test(String(row.gtin || '')))
@@ -106,6 +107,7 @@ export default function BarcodeImportReview() {
   }, [preview, pageIds, offNames])
 
   function offNameFor(row) {
+    if (row.external_proposal) return row.external_proposal['Gevonden productnaam'] || 'Geen product voorgesteld'
     const entry = offNames[row.gtin]
     if (entry?.status === 'found') return entry.product_name
     if (foundProducts[row.line]) return foundProducts[row.line]
@@ -120,6 +122,7 @@ export default function BarcodeImportReview() {
     .map((row) => ({
       ...row,
       product_name: offNameFor(row),
+      preview_status: row.status,
       status: approved.includes(row.line) ? 'Goedgekeurd'
         : failures[row.line] ? `Niet opgeslagen: ${failures[row.line]}`
           : row.status === 'klaar' ? 'Te beoordelen'
@@ -136,8 +139,8 @@ export default function BarcodeImportReview() {
   const selectedCount = selectedRows.length
   const selectedOnPageCount = selectedRows.filter((row) => pageIds.includes(row.line)).length
   const selectedElsewhereCount = selectedCount - selectedOnPageCount
-  const canApproveSelection = selectedCount > 0 && selectedRows.every((row) =>
-    row.status === 'Te beoordelen' || row.status.startsWith('Niet opgeslagen:'))
+  const canApproveSelection = preview?.format !== ARTICLE_ENRICHMENT_FORMAT && selectedCount > 0 && selectedRows.every((row) =>
+    !row.external_proposal && (row.status === 'Te beoordelen' || row.status.startsWith('Niet opgeslagen:')))
   const selectablePageIds = pageIds.filter((id) => selectableIds.has(id))
   const allPageSelected = selectablePageIds.length > 0 && selectablePageIds.every((id) => selectedIds.includes(id))
   const selectableFilteredIds = filteredIds.filter((id) => selectableIds.has(id))
@@ -185,8 +188,10 @@ export default function BarcodeImportReview() {
       const result = await readResponse(response)
       setPreview(result)
       showFeedback({ variant: 'success', title: 'Importbestand ingelezen',
-        message: `${result.items.length} barcodevoorstellen ingelezen.`,
-        detail: `${result.ready} te beoordelen · ${result.blocked} geblokkeerd · ${result.skipped} overgeslagen.`,
+        message: `${result.items.length} voorstellen ingelezen.`,
+        detail: result.format === ARTICLE_ENRICHMENT_FORMAT
+          ? `${result.review_only} alleen beoordelen · ${result.blocked} geblokkeerd · ${result.skipped} overgeslagen. Er wordt niets opgeslagen.`
+          : `${result.ready} te beoordelen · ${result.blocked} geblokkeerd · ${result.skipped} overgeslagen.`,
         dedupeMs: 0 })
     } catch (err) {
       showFeedback({ variant: 'error', title: 'Importbestand niet ingelezen',
@@ -333,17 +338,21 @@ export default function BarcodeImportReview() {
         <p>Importeer een CSV met Artikel, Winkelketen, Bonartikelnummer en Art./Barcode. Bonartikelnummer mag leeg zijn:
           InHuis gebruikt dan uitsluitend een unieke combinatie van winkelketen en exacte bonomschrijving.
           Een kolom Aanvulstatus mag ook. Afgeleide codes uit bonartikelnummers worden ter controle getoond maar niet opgeslagen.
-          Goedkeuren slaat alleen toegestane geselecteerde barcodes op; Verwijderen verwijdert alleen voorstellen uit deze lijst.</p>
+          Goedkeuren slaat alleen toegestane geselecteerde barcodes op; Verwijderen verwijdert alleen voorstellen uit deze lijst.
+          Het versiegebonden artikelverrijkingsbestand van ChatGPT kan hier ook worden beoordeeld. Dat bestand wijzigt nog geen artikelen.</p>
         <label className="rz-input-field">
           <span className="rz-label">CSV-bestand</span>
           <input type="file" className="rz-input" accept=".csv,text/csv"
             onChange={loadFile} disabled={busy} />
         </label>
         {preview ? <>
-          <p role="status">Ingelezen: {preview.total} · Overgeslagen: {preview.skipped} ·
+          {preview.format === ARTICLE_ENRICHMENT_FORMAT ? <p role="status">
+            Ingelezen: {preview.total} · Overgeslagen: {preview.skipped} · In importlijst: {items.length} ·
+            Alleen beoordelen: {items.filter((row) => row.preview_status === 'review_only').length} ·
+            Geblokkeerd: {items.filter((row) => row.preview_status === 'geblokkeerd').length} · Geen opslag van externe voorstellen.</p> : <p role="status">Ingelezen: {preview.total} · Overgeslagen: {preview.skipped} ·
             In importlijst: {items.length} · Geblokkeerd: {items.filter((row) => row.status !== 'Te beoordelen'
               && row.status !== 'Goedgekeurd' && !row.status.startsWith('Niet opgeslagen:')).length} ·
-            Goedgekeurd: {approved.length}</p>
+            Goedgekeurd: {approved.length}</p>}
           <div className="rz-mobile-table-select-row">
             <label><input type="checkbox" aria-label="Alle gefilterde importvoorstellen selecteren"
               checked={allFilteredSelected} disabled={busy || !selectableFilteredIds.length}
@@ -377,7 +386,16 @@ export default function BarcodeImportReview() {
               <td>{row.article_number}</td>
               <td>{row.gtin}</td>
               <td title={offNames[row.gtin]?.status === 'found' ? [row.product_name,
-                offNames[row.gtin]?.brand, offNames[row.gtin]?.quantity].filter(Boolean).join(' · ') : row.product_name}>{row.product_name}</td>
+                offNames[row.gtin]?.brand, offNames[row.gtin]?.quantity].filter(Boolean).join(' · ') : row.product_name}>
+                {row.product_name}
+                {row.external_proposal ? <div>
+                  <small>{[row.external_proposal.Merk, row.external_proposal.Variant, row.external_proposal.Verpakking].filter(Boolean).join(' · ')}</small>
+                  <div><small>Bewijsstatus (extern): {row.external_proposal.Bewijsstatus || 'Onbekend'}</small></div>
+                  {row.external_proposal['Voorgestelde Catalogusreferentie'] ? <div><small>Catalogusvoorstel: {row.external_proposal['Voorgestelde Catalogusreferentie']}</small></div> : null}
+                  {row.external_proposal['Bron-URL'] ? <div><small>Bron: {row.external_proposal['Bron-URL']}</small></div> : null}
+                  {row.external_proposal.Onderbouwing ? <div><small>{row.external_proposal.Onderbouwing}</small></div> : null}
+                </div> : null}
+              </td>
               <td title={[
                 row.reason,
                 row.existing_catalog_product ? `Catalogusproduct: ${row.existing_catalog_product}` : '',

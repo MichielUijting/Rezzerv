@@ -363,3 +363,82 @@ def test_jumbo_blank_article_name_still_blocked(monkeypatch):
     ))
     assert (preview["ready"], preview["blocked"]) == (0, 1)
     assert "artikelnaam ontbreekt" in preview["items"][0]["reason"]
+
+
+# Versioned exports keep source fields separate from untrusted research proposals.
+def _enrichment_csv(item, **proposal):
+    import csv
+    import io
+    row = {key: "" for key in imports.ENRICHMENT_HEADERS}
+    row.update({"Exportformaat": imports.ENRICHMENT_FORMAT, "Winkelketen": "Lidl",
+                **imports._enrichment_snapshot(item)})
+    row.update(proposal)
+    out = io.StringIO(newline="")
+    writer = csv.DictWriter(out, fieldnames=imports.ENRICHMENT_HEADERS, delimiter=";")
+    writer.writeheader()
+    writer.writerow(row)
+    return out.getvalue()
+
+
+def _external_proposal(**overrides):
+    result = {"Voorgestelde barcode": "04006381333931", "Gevonden productnaam": "Testartikel",
+              "Bron-URL": "https://example.test/product", "Onderbouwing": "Voorbeeldbewijs",
+              "Bewijsstatus": "bewezen"}
+    result.update(overrides)
+    return result
+
+
+def test_enrichment_v1_is_read_only_even_with_evidence(monkeypatch):
+    _superuser(monkeypatch)
+    item = _item(retailer_code="lidl", receipt_article_number="0001234", identity_status="not_identified")
+    monkeypatch.setattr(imports, "list_all_external_articles", lambda: {"items": [item]})
+    monkeypatch.setattr(imports, "save_ed2_manual_barcode", lambda *a: pytest.fail("unexpected write"))
+    result = imports.preview_barcode_import(imports.PreviewRequest(csv_text=_enrichment_csv(item, **_external_proposal())))
+    assert (result["ready"], result["review_only"], result["blocked"]) == (0, 1, 0)
+    assert result["items"][0]["gtin"] == "04006381333931"
+    assert result["items"][0]["receipt_item_id"] == item["id"]
+    assert result["items"][0]["source"] == "https://example.test/product"
+    with pytest.raises(HTTPException) as err:
+        imports.approve_barcode_import(imports.ApproveRequest(
+            receipt_item_id=item["id"], retailer="Lidl", article=item["receipt_line_text"],
+            article_number=item["receipt_article_number"], gtin="04006381333931",
+            export_format=imports.ENRICHMENT_FORMAT))
+    assert err.value.status_code == 422
+
+
+@pytest.mark.parametrize("overrides", [
+    {"Artikelreferentie": "invented"}, {"Bonartikelnummer": "1234"},
+    {"Identificatiestatus": "catalog_linked"}, {"Voorgestelde barcode": "1234567890123"},
+    {"Bron-URL": "javascript:alert(1)"}, {"Onderbouwing": ""}, {"Bewijsstatus": "zeker"},
+])
+def test_enrichment_v1_blocks_stale_or_invalid_claims(monkeypatch, overrides):
+    _superuser(monkeypatch)
+    item = _item(retailer_code="lidl", receipt_article_number="0001234", identity_status="not_identified")
+    monkeypatch.setattr(imports, "list_all_external_articles", lambda: {"items": [item]})
+    result = imports.preview_barcode_import(imports.PreviewRequest(csv_text=_enrichment_csv(item, **_external_proposal(**overrides))))
+    assert (result["ready"], result["review_only"], result["blocked"]) == (0, 0, 1)
+
+
+def test_enrichment_v1_preserves_existing_barcode_and_explicit_no_result(monkeypatch):
+    _superuser(monkeypatch)
+    item = _item(retailer_code="lidl", article_code="04006381333931", identity_status="catalog_linked")
+    monkeypatch.setattr(imports, "list_all_external_articles", lambda: {"items": [item]})
+    result = imports.preview_barcode_import(imports.PreviewRequest(csv_text=_enrichment_csv(item, **_external_proposal())))
+    assert result["blocked"] == 1 and result["ready"] == 0
+    result = imports.preview_barcode_import(imports.PreviewRequest(csv_text=_enrichment_csv(item, Bewijsstatus="niet_gevonden")))
+    assert result["review_only"] == 1 and result["ready"] == 0
+    result = imports.preview_barcode_import(imports.PreviewRequest(csv_text=_enrichment_csv(item)))
+    assert result["skipped"] == 1 and result["ready"] == 0
+
+
+def test_enrichment_v1_refuses_missing_format_and_duplicate_references(monkeypatch):
+    _superuser(monkeypatch)
+    item = _item(retailer_code="lidl")
+    monkeypatch.setattr(imports, "list_all_external_articles", lambda: {"items": [item]})
+    data = _enrichment_csv(item, **_external_proposal())
+    header, line = data.splitlines()
+    with pytest.raises(HTTPException) as err:
+        imports.preview_barcode_import(imports.PreviewRequest(csv_text=data.replace("Exportformaat", "Wrong format")))
+    assert err.value.status_code == 422
+    result = imports.preview_barcode_import(imports.PreviewRequest(csv_text="\n".join([header, line, line]) + "\n"))
+    assert result["blocked"] == 2 and result["ready"] == 0

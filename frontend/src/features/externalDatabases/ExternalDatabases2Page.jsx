@@ -20,6 +20,7 @@ import CombinedClassificationWorkspace from './CombinedClassificationWorkspace'
 import ArticleSynonymsPage from '../articleSynonyms/ArticleSynonymsPage'
 import ArticleRelationshipOverview from './ArticleRelationshipOverview'
 import './externalDatabases.css'
+import { buildArticleEnrichmentCsv } from './articleEnrichmentCsv.js'
 
 const RETAILERS = { ah: 'Albert Heijn', albert_heijn: 'Albert Heijn', lidl: 'Lidl', jumbo: 'Jumbo', aldi: 'Aldi', plus: 'PLUS', picnic: 'Picnic' }
 const STATUSES = { unlinked: 'Niet gekoppeld', classification_pending: 'Classificatie ontbreekt', linked: 'Gekoppeld' }
@@ -79,19 +80,6 @@ const columns = [
     renderCell: (row) => STATUSES[row.link_status] || STATUSES.unlinked },
   { key: 'quantity_label', label: 'Omvang / gewicht', width: 170, sortable: true, filterable: true },
 ]
-
-const exportColumns = [
-  ['receipt_line_text', 'Artikel'], ['retailer', 'Winkelketen'],
-  ['receipt_article_number', 'Bonartikelnummer'], ['article_code', 'Art./Barcode'],
-  ['identity_status_label', 'Identificatie'], ['link_status', 'GS1-class.'], ['quantity_label', 'Omvang / gewicht'],
-]
-
-function csvCell(value) {
-  const content = String(value ?? '')
-  // Spreadsheets must not execute formulas from externally supplied bontekst.
-  const safe = /^\s*[=+@-]/.test(content) ? `'${content}` : content
-  return `"${safe.replaceAll('"', '""')}"`
-}
 
 export default function ExternalDatabases2Page() {
   const location = useLocation()
@@ -227,17 +215,13 @@ export default function ExternalDatabases2Page() {
     })
   }
 
-  function exportSelected() {
-    if (!selectedRows.length) return
-    const content = [exportColumns.map(([, label]) => label),
-      ...selectedRows.map((row) => exportColumns.map(([key]) =>
-        key === 'link_status' ? STATUSES[row.link_status] || STATUSES.unlinked
-          : key === 'article_code' ? displayEd2Gtin(row.article_code || row.manual_barcode || '') : row[key]))]
-      .map((row) => row.map(csvCell).join(';')).join('\r\n')
-    const url = URL.createObjectURL(new Blob([`\uFEFF${content}`], { type: 'text/csv;charset=utf-8' }))
+  function exportSelected(enrichment = false) {
+    if (!selectedRows.length || (enrichment && (!isPlatformSuperuser || loading))) return
+    const content = buildArticleEnrichmentCsv(selectedRows, STATUSES, { enrichment })
+    const url = URL.createObjectURL(new Blob([content], { type: 'text/csv;charset=utf-8' }))
     const anchor = document.createElement('a')
     anchor.href = url
-    anchor.download = 'inhuis-artikel-classificeren-artikelen.csv'
+    anchor.download = enrichment ? 'inhuis-artikelverrijking-v1.csv' : 'inhuis-artikel-classificeren-artikelen.csv'
     document.body.appendChild(anchor)
     anchor.click()
     anchor.remove()
@@ -587,7 +571,10 @@ export default function ExternalDatabases2Page() {
         <div className="rz-mobile-table-bulk-actions rz-external-ed2-bulk-actions">
           <span>Geselecteerd: {selectedIds.length}</span>
           <Button type="button" variant="secondary" disabled={!selectedRows.length || unlinking || deleting}
-            onClick={exportSelected}>Exporteren</Button>
+            onClick={() => exportSelected()}>Exporteren</Button>
+          {isPlatformSuperuser && !isMobile ? <Button type="button" variant="secondary"
+            disabled={!selectedRows.length || loading || unlinking || deleting}
+            onClick={() => exportSelected(true)}>Exporteren voor ChatGPT</Button> : null}
           {isPlatformSuperuser ? <Button type="button" variant="secondary"
             onClick={() => navigate('/externe-databases-2/importeren',
               { state: { ed2TableState: returnState } })}>Importeren</Button> : null}
