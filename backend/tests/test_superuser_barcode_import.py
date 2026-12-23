@@ -521,6 +521,7 @@ def test_external_approval_uses_canonical_writer_and_audit_atomically(monkeypatc
                 "catalog_product_created": True}
     def audit(conn, **kwargs):
         assert kwargs["actor_user_id"] == "actor" and kwargs["new_value"]["proof"]["Bron-URL"]
+        assert kwargs["actor_type"] == "platform_user" and kwargs["object_type"] == "ed2_manual_barcode"
         conn.append(("audit", kwargs))
     monkeypatch.setattr(imports, "materialize_saved_ed2_barcode", write)
     monkeypatch.setattr(imports, "write_authorization_audit", audit)

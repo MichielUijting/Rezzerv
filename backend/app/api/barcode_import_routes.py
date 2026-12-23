@@ -502,9 +502,10 @@ def approve_enrichment(payload: ApproveEnrichmentRequest):
                 if result["status"] != "confirmed":
                     raise ValueError("Bonartikel is intussen bevestigd; niets opnieuw verwerkt.")
                 write_authorization_audit(
-                    conn, actor_user_id=actor.user_id, actor_type="platform_superuser",
-                    action="external_article_enrichment.approve", object_type="external_article_identity",
+                    conn, actor_user_id=actor.user_id, actor_type="platform_user",
+                    action="catalog.ed2.external_enrichment.approved", object_type="ed2_manual_barcode",
                     object_id="|".join(identity),
+                    old_value={"gtin": "", "global_product_id": ""},
                     new_value={"format": ENRICHMENT_FORMAT, "proof": proposal,
                                "barcode": result["barcode"], "global_product_id": str(result["global_product_id"])},
                     reason="Superuser heeft de externe bron, winkelartikelnummer en GTIN gecontroleerd.",
