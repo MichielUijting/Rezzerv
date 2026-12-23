@@ -90,7 +90,7 @@ def audit(root=ROOT):
           "cumulative original evidence": "def cumulative_evidence(" in planner and "partial_shard_jobs(run, jobs)" in planner and "proof_impact(" in planner and "not_executed" in planner and "retention-days: 90" in workflow,
           "exact evidence aggregator": "aggregate-ios-proof:" in workflow and "aggregate.py" in workflow and "carry_proofs" in planner,
           "runner-specific result identity": "inhuis-ios-group-results-${{ matrix.slot }}" in workflow and "IOS_CI_RUNNER_SLOT" in runner,
-          "explicit alternate native runner pool": "macos-26-intel" in workflow and "inputs.runner_pool" in workflow and "lipo -verify_arch" in workflow and "runner.arch" in workflow,
+          "explicit alternate native runner pool": "macos-26-intel" in workflow and "inputs.runner_pool" in workflow and 'lipo "$app/App" -verify_arch "$(uname -m)"' in {line.strip() for line in workflow.splitlines()} and "runner.arch" in workflow,
           "no workflow hash in native build inputs": 'shasum -a 256 "$GITHUB_WORKSPACE/.github/workflows/ios-inhuis-feasibility.yml"' not in workflow,
           "error diagnostics": "native-stall.png" in runner and "native-driver-error.json" in server,
           "real authentication": "await authenticated(" in driver and "HTTPConnection" in server,
