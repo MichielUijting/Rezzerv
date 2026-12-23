@@ -71,3 +71,32 @@ Gebruik uitsluitend de opgegeven bronrecords. Laat alle exportkolommen onverande
   onderscheiden van de bestaande per-regel/OFF-verwerking. Beide gebruiken
   dezelfde canonieke ED2-opslag; geen wijziging in die opslagservice, schema,
   matchingbeslissingen, gegevens of UI-interactie.
+
+## Praktijkbevinding: bevestigde identiteit maar onvolledige statusprojectie
+
+De M2-praktijkmeting bevestigde opslag, exacte bron-audit en het actieve
+Catalogusdoel van de goedgekeurde voorstellen, terwijl het ED2-overzicht
+nog `link_status=unlinked` rapporteerde. De bestaande centrale bonresolver
+leest exacte bevestigde `ed2_manual_barcodes`-tuples al. Het ED2-voorfilter
+controleerde echter alleen klassieke externe koppelingen en mogelijke
+bron-GTIN's en sloeg daardoor de centrale projectie over wanneer een
+bevestigde tuple uitsluitend in de bestaande ED2-identiteitsautoriteit
+stond.
+
+De overzichtsoptimalisatie hergebruikt nu de reeds vooraf geladen exacte,
+bevestigde barcode-evidence (en een niet-tegenstrijdige exacte barcodevrije
+familieclaim zonder bewaarde barcodeclaim) om de bestaande centrale
+projectie te laten beslissen. Geen nieuwe query voor ongeïdentificeerde
+bronregels, geen alternatieve linkstatusbeslissing, geen barcode-afleiding
+of tweede writer; andere bontekst, code of retailer, niet-bevestigde en
+betwiste barcodes blijven buiten deze uitbreiding. GS1/CBS blijft een
+afzonderlijke autoriteit. De centrale bonresolver, de opslag en de
+huishoud-/voorraadverwerking zijn niet gewijzigd.
+
+De gerichte synthetische regressie reproduceert de gemiste resolveraanroep
+op de voorafgaande kandidaat en slaagt na de beperkte reparatie. De
+bestaande geïsoleerde PostgreSQL-identiteitstest bevat ook een nieuwe
+end-to-end-leesprojectieproef zonder klassieke koppeling of classificatie.
+De volledige PostgreSQL- en CI-controles en PO-praktijkacceptatie blijven
+vereist op de nieuwe kandidaat; geen herimport of herstelwrite nodig om
+de reeds opgeslagen bevestigingen opnieuw te projecteren.

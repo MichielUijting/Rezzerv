@@ -568,3 +568,89 @@ def test_pr745_postgresql_numberless_household_source_proof_is_exact_and_isolate
         conn.rollback()
         conn.close()
         engine.dispose()
+
+
+def test_ed2_overview_reuses_confirmed_exact_barcode_without_legacy_link():
+    """Real PostgreSQL: saved barcode -> existing resolver -> same overview link."""
+    from app.services.catalog_identity_resolution_service import resolve_strict_confirmed_receipt_identity
+    from app.services.external_unlinked_articles_service import list_all_external_articles
+
+    engine, conn = _conn()
+    try:
+        # Temporary tables are local to the guarded, isolated identity database.
+        for statement in (
+            "ALTER TABLE global_products ADD COLUMN brand TEXT",
+            """CREATE TEMP TABLE ed2_manual_barcodes (
+                retailer_code TEXT, receipt_text_normalized TEXT, external_article_code TEXT,
+                gtin TEXT, barcode_scope TEXT, global_product_id TEXT,
+                confirmed_by TEXT, confirmed_at TIMESTAMP)""",
+            """CREATE TEMP TABLE ed2_receipt_family_links (
+                retailer_code TEXT, receipt_text_normalized TEXT, external_article_code TEXT,
+                global_product_id TEXT, confirmed_by TEXT, confirmed_at TIMESTAMP)""",
+            """CREATE TEMP TABLE ed2_removed_articles (
+                retailer_code TEXT, receipt_text TEXT, external_article_code TEXT)""",
+            """CREATE TEMP TABLE product_group_memberships (
+                global_product_id TEXT, inventory_group_key TEXT, active INTEGER,
+                created_at TIMESTAMP, updated_at TIMESTAMP)""",
+            """CREATE TEMP TABLE product_inventory_groups (
+                inventory_group_key TEXT, active INTEGER, gpc_brick_code TEXT, display_name TEXT)""",
+            """CREATE TEMP TABLE gpc_product_groups (
+                gpc_brick_code TEXT, gpc_brick_name TEXT, gpc_brick_name_en TEXT, source_version TEXT)""",
+            "UPDATE global_products SET name='Voorbeeld koffie' WHERE id='p1'",
+            "UPDATE global_products SET name='Voorbeeld groente' WHERE id='p2'",
+            """INSERT INTO ed2_manual_barcodes VALUES
+                ('ah','voorbeeld koffie','00001','8712345678906','global_candidate','p1',
+                 'platform-test',CURRENT_TIMESTAMP),
+                ('ah','voorbeeld thee','00003','8712345678906',NULL,NULL,NULL,NULL)""",
+            """INSERT INTO ed2_receipt_family_links VALUES
+                ('ah','voorbeeld groente','00005','p2','platform-test',CURRENT_TIMESTAMP)""",
+        ):
+            conn.execute(text(statement))
+
+        def source(ref, label, sku, retailer="Albert Heijn"):
+            return dict(receipt_item_id=ref, receipt_item_type="receipt_table_line",
+                        receipt_line_text=label, retailer_code=retailer,
+                        external_article_code=sku, gtin="", quantity_label="1")
+
+        sources = [
+            source("confirmed", "Voorbeeld koffie", "00001"),
+            source("variant", "Andere koffie", "00001"),
+            source("other-code", "Voorbeeld koffie", "00002"),
+            source("other-shop", "Voorbeeld koffie", "00001", "Lidl"),
+            source("saved-only", "Voorbeeld thee", "00003"),
+            source("family", "Voorbeeld groente", "00005"),
+        ]
+        # The strict receipt authority already recognises this exact stored tuple;
+        # neither official classification nor an external_article_product_links row
+        # needs to be invented to make it visible.
+        assert resolve_strict_confirmed_receipt_identity(
+            conn, retailer_code="ah", receipt_text="Voorbeeld koffie",
+            external_article_code="00001") == "p1"
+        assert resolve_strict_confirmed_receipt_identity(
+            conn, retailer_code="ah", receipt_text="Andere koffie",
+            external_article_code="00001") is None
+        before = conn.execute(text("SELECT * FROM ed2_manual_barcodes ORDER BY external_article_code")).all()
+        overview = list_all_external_articles(conn=conn, source_rows=sources)
+        rows = {r["id"]: r for r in overview["items"]}
+        assert overview["counts"] == {"linked": 2, "classification_pending": 0, "unlinked": 4}
+        assert rows["confirmed"]["identity_status"] == "catalog_linked"
+        assert rows["confirmed"]["catalog_product_id"] == rows["confirmed"]["identity_catalog_product_id"] == "p1"
+        assert rows["confirmed"]["article_code"] == "8712345678906"
+        assert not rows["confirmed"]["off_link_id"]
+        assert rows["family"]["catalog_product_id"] == "p2"
+        assert rows["family"]["barcode_free_catalog_link"]
+        assert rows["family"]["article_code"] == ""
+        assert rows["saved-only"]["identity_status"] == "saved_only"
+        for ref in ("variant", "other-code", "other-shop", "saved-only"):
+            assert rows[ref]["link_status"] == "unlinked"
+            assert not rows[ref]["catalog_product_id"]
+        # Repeated GET projection remains read-only, with no legacy link or
+        # classification introduced for the already proven receipt tuples.
+        assert list_all_external_articles(conn=conn, source_rows=sources) == overview
+        assert conn.execute(text("SELECT * FROM ed2_manual_barcodes ORDER BY external_article_code")).all() == before
+        assert conn.execute(text("SELECT count(*) FROM external_article_product_links")).scalar_one() == 0
+        assert conn.execute(text("SELECT count(*) FROM product_group_memberships")).scalar_one() == 0
+    finally:
+        conn.rollback()
+        conn.close()
+        engine.dispose()
