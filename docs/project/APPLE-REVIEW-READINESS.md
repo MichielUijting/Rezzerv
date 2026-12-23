@@ -16,7 +16,7 @@ uiteindelijke daadwerkelijk gedistribueerde app slaagt.
 | ID / Apple-richtlijn | Controle | Bestaande autoriteit / bevinding | Restbewijs of reparatie |
 | --- | --- | --- | --- |
 | AR-01 / 2.1, 2.2 | App installeerbaar, start, stabiliteit | PR #753 ongetekend archief gebouwd en gecontroleerd | Apple-team, signing, upload-GO, fysieke TestFlight-installatie |
-| AR-02 / 2.1 | Bereikbare backend en demo-account | Bestaande iOS fullstack geïsoleerde CI-backend en canonieke accounts | Build-time kwalificatie van expliciet reviewdoel in deze increment; publieke host, daadwerkelijk afzonderlijke testdatabase en reviewer-account zonder echte gegevens nog niet ingericht |
+| AR-02 / 2.1 | Bereikbare backend en demo-account | Bestaande iOS fullstack geïsoleerde CI-backend en canonieke accounts | PR #756 build-time kwalificatie groen; nieuw opt-in geïsoleerd reviewprofiel en read-only configuratiebewijs; publieke host, fysieke testdatabase en reviewaccount nog niet ingericht |
 | AR-03 / 5.1.1(v) | Account aanmaken én verwijderen | SettingsMyAccountPage/AccountDeletionPanel, consumer_account_deletion_service; bestaande route-, DB- en filesystemtests. Baseline accepteert onvolledig verwijdervoorbeeld en onbevestigde HTTP-200-verwijderrespons; deze increment repareert dit. | PR #754: drie contracttests, Playwright-review en finale kandidaatvalidatie groen. Controleer fysieke self-service delete, gedeelde huishouddata, credentials, sessies en bewaartermijnen; geen herimplementatie |
 | AR-04 / 5.1.1(i) | Privacyverklaring vanuit app, publiek URL en dataretentie | SettingsHelpAboutPage linkt naar instellingen, geen privacyverklaring op die route; privacy-instellingen zijn geen privacybeleid | Inventaris van daadwerkelijke gegevens/ontvangers/retentie, bevestigde verantwoordelijke/contact, gedragen privacytekst en bereikbare officiële URL |
 | AR-05 / 5.1.1(ii) | Vrije toestemming, correcte status, intrekken | Baselinefout gereproduceerd: mislukte GET toont defaults; service accepteert ongeldige JSON bij HTTP 200; PUT schrijft alle zes keuzes. Deze increment repareert dit. | PR #754: vijf contracttests, Playwright-herstel/intrekking en finale kandidaatvalidatie groen. Controleer later ook de daadwerkelijke toepassing van toestemmingen door de centrale backend |
@@ -199,3 +199,36 @@ accountvoorziening beschikbaar zijn, de host daadwerkelijk kwalificeren en
 de fysieke app alle genoemde scenario's doorlopen. Apple-team, signing,
 Universal Links, privacyverklaring en daadwerkelijke TestFlight-/reviewactie
 blijven open. Geen productie- of externe actie geautoriseerd door deze PR.
+
+
+## Increment na PR #756: geïsoleerd review-runtimeprofiel
+
+PR #756 is gemerged op main `3f044087175d3e3dc550f97f0c2841b557350882`,
+versie 1.12.567. Gecontroleerde kandidaat `c4453a2cb3b31cb9e1bdb76f26ea9fcff2403e03`:
+[exact F7](https://github.com/MichielUijting/Rezzerv/actions/runs/51065433779)
+21/21 groen; Android oorsprong 51049840791/1 en iOS oorsprong 51050326416/2
+zijn bij Ready onafhankelijk hergebruikt; geen zware heruitvoering.
+De nieuwe buildkwalificatie is bewezen met contract- en archieftests,
+niet met een echt publiek reviewdoel.
+
+**AR-02 oorzaak en oplossing:** de bestaande lokale Compose-defaults mogen
+niet rechtstreeks publiek worden gebruikt. Het opt-in [reviewprofiel](../deployment/TESTFLIGHT-REVIEW-ENVIRONMENT.md)
+combineert dezelfde twee Compose-bronbestanden met gescheiden project-/database-
+identiteit, eigen volumes/rollen, loopback-ingang, uitsluitend privé backend-
+en databasenetwerk, veilige sessieconfiguratie en uitgeschakelde externe
+credentials. De centrale database-entrypoints en de read-only validator
+gebruiken hetzelfde technische review-configuratiecontract. Er is geen
+alternatief bedrijfsproces of eigen reviewbackend.
+
+Vijf gerichte goedkope contracttests bevatten meerdere negatieve varianten
+en bewijzen dat beide database-entrypoints een onveilige review-URL
+weigeren vóór engine-initialisatie. De bestaande releasepackage-CI rendert
+en valideert ook het werkelijke samengestelde Compose-model met tijdelijke
+synthetische inputs vóór de bestaande build. Geen nieuwe zware workflow,
+deployment, echte secrets of echte reviewdata.
+
+Restbewijs: werkelijk leeg/gescheiden datamilieu, veilige host en lokaal
+netwerk, modelassets en runtime-acceptatie (geen warmup-bypass), synthetisch
+reviewaccount, werkelijk HTTPS-doel, signing en TestFlight-proef. De
+privacyverklaring, Universal Links, app-eigen gegevensinventaris en overige
+reviewmatrixpunten blijven afzonderlijk open.

@@ -27,6 +27,10 @@ on:
       - 'backend/tests/test_receipt_scanner_line_count_equivalence.py'
       - 'docker-compose.yml'
       - 'docker-compose.postgresql.yml'
+      - 'docker-compose.testflight-review.yml'
+      - 'backend/app/testflight_review_runtime.py'
+      - 'scripts/ci/validate_testflight_review_config.py'
+      - 'scripts/ci/test_testflight_review_config.py'
       - 'frontend/src/features/externalDatabases/**'
       - 'frontend/src/ui/Table.jsx'
       - 'frontend/src/ui/components/table.css'
@@ -101,6 +105,13 @@ jobs:
               assert json.load(handle)['version'] == os.environ['EXPECTED_PACKAGE_VERSION']
           print('PACKAGE_VERSION_SYNC_GREEN')
           PY
+
+      - name: Validate isolated TestFlight review configuration (read-only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m unittest discover -s scripts/ci -p 'test_testflight_review_config.py'
+          python scripts/ci/validate_testflight_review_config.py --ci-fixture
 
       - name: Build frontend production output
         working-directory: frontend

@@ -9,6 +9,11 @@ from __future__ import annotations
 
 import os
 
+from app.testflight_review_runtime import validate_review_environment
+
+# Refuse unsafe opt-in review configuration before engine creation or any write.
+validate_review_environment(os.environ)
+
 from sqlalchemy import create_engine
 from sqlalchemy.engine import make_url
 from sqlalchemy.pool import NullPool
