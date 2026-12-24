@@ -2,6 +2,7 @@
 from pathlib import Path
 import re
 import subprocess
+import signal
 import tempfile
 import os
 import unittest
@@ -72,37 +73,76 @@ run_group() (
     def test_bounded_backend_shutdown(self):
         helper = RUNNER.with_name("backend_runtime.sh")
         with tempfile.TemporaryDirectory() as temp:
-            runtime = Path(temp) / "inhuis-ios-runtime.test"
+            # macOS TMPDIR may be a symlink (/var -> /private/var).
+            # Exercise that case on every platform and canonicalize the runtime
+            # exactly as the real runner does before calling its strict guard.
+            root = Path(temp).resolve() / "physical"
+            root.mkdir()
+            alias = Path(temp) / "alias"
+            alias.symlink_to(root, target_is_directory=True)
+            runtime = alias / "inhuis-ios-runtime.test"
             runtime.mkdir()
             env = dict(os.environ, GITHUB_ACTIONS="true", RUNNER_OS="Linux",
-                       IOS_CI_STARTUP_ONLY="true", RUNNER_TEMP=temp,
-                       GITHUB_WORKSPACE=str(RUNNER.parents[3]), IOS_CI_TMP=str(runtime))
+                       IOS_CI_STARTUP_ONLY="true", RUNNER_TEMP=str(alias),
+                       GITHUB_WORKSPACE=str(RUNNER.parents[3]),
+                       IOS_CI_TMP=str(runtime.resolve()))
             script = r"""set -euo pipefail
 source "$1"
-python -c 'import signal,time,sys; signal.signal(signal.SIGTERM,signal.SIG_IGN); print("ready", flush=True); time.sleep(60)' > "$IOS_CI_TMP/ready" &
+# Test the original strict isolation check before creating a child.
+if IOS_CI_TMP="$RUNNER_TEMP/inhuis-ios-runtime.test" assert_ci_runtime; then
+    echo "guard incorrectly accepted noncanonical runtime"; exit 1
+fi
+assert_ci_runtime
+owned=""
+cleanup_test_child() {
+    if [[ -n "$owned" ]]; then
+        kill -KILL "$owned" 2>/dev/null || true
+        wait "$owned" 2>/dev/null || true
+    fi
+}
+trap cleanup_test_child EXIT
+# Neither child may keep the captured test stdout/stderr pipes open.
+python -c 'import signal,time; signal.signal(signal.SIGTERM,signal.SIG_IGN); print("ready", flush=True); time.sleep(60)' > "$IOS_CI_TMP/ready" 2>&1 &
 backend_pid=$!
 owned=$backend_pid
 for i in 1 2 3 4 5; do
     [[ -s "$IOS_CI_TMP/ready" ]] && break
     sleep 1
 done
-test -s "$IOS_CI_TMP/ready"
-if stop_ci_backend; then exit 2; fi
+grep -Fxq ready "$IOS_CI_TMP/ready"
+backend_job_active
+if stop_ci_backend; then echo "stubborn child was not reported"; exit 2; fi
 test -z "$backend_pid"
-! kill -0 "$owned" 2>/dev/null
+if kill -0 "$owned" 2>/dev/null; then echo "stubborn child still alive"; exit 1; fi
+owned=""
 # A normal child must also be stopped without a forced-shutdown failure.
-sleep 60 &
+sleep 60 > "$IOS_CI_TMP/normal-child.log" 2>&1 &
 backend_pid=$!
 owned=$backend_pid
+backend_job_active
 stop_ci_backend
 test -z "$backend_pid"
-! kill -0 "$owned" 2>/dev/null
+if kill -0 "$owned" 2>/dev/null; then echo "normal child still alive"; exit 1; fi
+owned=""
 """
-            result = subprocess.run(["bash", "-c", script, "_", str(helper)],
-                                    env=env, capture_output=True, text=True,
-                                    check=True, timeout=20)
-            self.assertEqual(result.stdout.count("INHUIS_IOS_BACKEND_SHUTDOWN_FORCED"), 1)
-            self.assertNotIn("INHUIS_IOS_BACKEND_SHUTDOWN_INCOMPLETE", result.stdout)
+            # If the test itself fails or stalls, reap only its dedicated process
+            # group. Never leave a child behind or mask the diagnostic output.
+            with subprocess.Popen(["bash", "-c", script, "_", str(helper)],
+                                  env=env, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True,
+                                  start_new_session=True) as process:
+                try:
+                    stdout, stderr = process.communicate(timeout=20)
+                except subprocess.TimeoutExpired:
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    stdout, stderr = process.communicate()
+                    self.fail(f"backend shutdown contract timed out: {stdout}\n{stderr}")
+                self.assertEqual(process.returncode, 0, stdout + stderr)
+            self.assertEqual(stdout.count("INHUIS_IOS_BACKEND_SHUTDOWN_FORCED"), 1)
+            self.assertNotIn("INHUIS_IOS_BACKEND_SHUTDOWN_INCOMPLETE", stdout)
 
     def test_single_migration_and_clean_group_clones(self):
         source=RUNNER.read_text()
