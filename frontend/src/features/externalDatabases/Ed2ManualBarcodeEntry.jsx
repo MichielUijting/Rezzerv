@@ -5,7 +5,7 @@ import { useAppFeedback } from '../../ui/AppFeedbackProvider.jsx'
 import { ed2BarcodeIdentityState } from './ed2BarcodeIdentity.js'
 
 /** Saving the barcode is confirmed Catalogus identification; OFF is optional. */
-export default function Ed2ManualBarcodeEntry({ item, onSaved, scannedBarcode = null }) {
+export default function Ed2ManualBarcodeEntry({ item, onSaved, scannedBarcode = null, suggestedBarcode = null }) {
   const { showFeedback } = useAppFeedback()
   const lastConflictPrompted = useRef('')
   const identity = ed2BarcodeIdentityState(item)
@@ -56,6 +56,12 @@ export default function Ed2ManualBarcodeEntry({ item, onSaved, scannedBarcode = 
         message: 'Een winkelartikelcode is nodig om de gescande GTIN centraal te bevestigen.' })
     }
   }, [scannedBarcode, item.id, canConfirm, mayCorrectLidl])
+
+  useEffect(() => {
+    if (suggestedBarcode?.receiptItemId !== item.id || !canSave) return
+    setBarcode(String(suggestedBarcode.value || '').trim())
+    setConfirm(true)
+  }, [suggestedBarcode, item.id, canSave])
 
   async function checkAndConfirmCatalog(candidateBarcode = barcode.trim()) {
     if (checkingCatalog || saving || !canConfirm) return
@@ -430,6 +436,8 @@ export default function Ed2ManualBarcodeEntry({ item, onSaved, scannedBarcode = 
           aria-labelledby="ed2-manual-barcode-confirm">
           <p id="ed2-manual-barcode-confirm" className="rz-modal-text">
             Barcode <strong>{barcode.trim()}</strong> voor <strong>{item.receipt_line_text}</strong> opslaan?
+            {suggestedBarcode?.receiptItemId === item.id && suggestedBarcode.value === barcode.trim()
+              ? <> Winkelkandidaat: {suggestedBarcode.productName}{suggestedBarcode.brand ? ' — ' + suggestedBarcode.brand : ''}. Controleer of deze barcode bij het bonartikel hoort.</> : null}
             Deze opslag bevestigt de productidentiteit en koppelt deze direct aan de Catalogus. Kassabonnen en voorraad blijven intact.
           </p>
           <div className="rz-modal-actions">

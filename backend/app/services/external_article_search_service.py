@@ -29,7 +29,7 @@ def search_article_candidates(payload):
         return _search_ah_jumbo(item, request)
     evidence = None
     lookup = {'status': 'not_applicable'}
-    if str(item.get('retailer_code') or '').strip().lower() == 'lidl':
+    if retailer_code(item.get('retailer_code')) == 'lidl':
         lookup = lookup_lidl_product(item)
         evidence = dict(lookup, message=_MESSAGES.get(lookup['status'],
             'Lidl-productgegevens zijn tijdelijk niet beschikbaar. Hieronder staan OFF-suggesties.'))
@@ -51,6 +51,7 @@ def search_article_candidates(payload):
             result.update(source='Lidl + Open Food Facts', source_url=lookup['source_url'],
                           evidence_label='Lidl-barcode gevonden in OFF', score=1.0)
         evidence['off_status'] = match.get('status')
+        result['manual_barcode_suggestion'] = match.get('status') in {'not_found', 'external_source_unavailable'}
         # 100% means a directly observed barcode, never an automatic saved link.
         return _response(item, [result], 'lidl_product_page', evidence)
 
@@ -116,6 +117,7 @@ def _search_ah_jumbo(item, request):
                 row.update(source=source + ' + Open Food Facts', source_url=candidate['source_url'],
                            evidence_label='Winkelartikel en barcode gevonden in OFF', score=1.0)
             evidence['off_status'] = match.get('status')
+            row['manual_barcode_suggestion'] = match.get('status') in {'not_found', 'external_source_unavailable'}
         rows.append(row)
     if status == 'barcode_found':
         evidence.update(article_number=str(item.get('external_article_code') or ''), gtins=[rows[0]['gtin']])

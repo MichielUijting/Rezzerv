@@ -11,7 +11,7 @@ from typing import Any
 
 from sqlalchemy import bindparam, text
 
-from app.services.barcode_identity_service import validate_barcode
+from app.services.barcode_identity_service import strict_receipt_gtin_key, validate_barcode
 from app.services.barcode_scope_service import classify_barcode_scope
 from app.services.catalog_retailer_identity_keys import (
     canonical_catalog_retailer, catalog_retailer_aliases,
@@ -27,33 +27,40 @@ def _rows(conn, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
     return [dict(row) for row in conn.execute(text(sql), params).mappings().all()]
 
 
+def _equivalent_barcode(barcode: str) -> str:
+    key = strict_receipt_gtin_key(barcode)
+    if key and len(key) == 13:
+        return "0" + key if barcode == key else key
+    return barcode
+
+
 def _owner(conn, *, barcode: str, retailer: str, label: str, code: str, scope: str) -> tuple[str | None, bool]:
     """Resolve a unique product owner, including old primary-GTIN identities."""
     if scope == "global_candidate":
         product_rows = _rows(conn, """
             SELECT id AS product_id, status, primary_gtin
-            FROM global_products WHERE primary_gtin = :barcode
-        """, {"barcode": barcode})
+            FROM global_products WHERE primary_gtin IN (:barcode, :equivalent)
+        """, {"barcode": barcode, "equivalent": _equivalent_barcode(barcode)})
         identity_rows = _rows(conn, """
             SELECT global_product_id AS product_id
             FROM product_identities
-            WHERE identity_type = 'gtin' AND identity_value = :barcode
+            WHERE identity_type = 'gtin' AND identity_value IN (:barcode, :equivalent)
               AND global_product_id IS NOT NULL
-        """, {"barcode": barcode})
+        """, {"barcode": barcode, "equivalent": _equivalent_barcode(barcode)})
         ids = {str(row["product_id"]) for row in product_rows + identity_rows
                if row.get("product_id")}
     else:
         # A historic globally recorded restricted code is not proof of global
         # identity; stop instead of claiming ownership or creating a duplicate.
         global_rows = _rows(conn, """
-            SELECT id FROM global_products WHERE primary_gtin = :barcode
-        """, {"barcode": barcode})
+            SELECT id FROM global_products WHERE primary_gtin IN (:barcode, :equivalent)
+        """, {"barcode": barcode, "equivalent": _equivalent_barcode(barcode)})
         global_identity_rows = _rows(conn, """
             SELECT global_product_id AS product_id
             FROM product_identities
-            WHERE identity_type = 'gtin' AND identity_value = :barcode
+            WHERE identity_type = 'gtin' AND identity_value IN (:barcode, :equivalent)
               AND global_product_id IS NOT NULL
-        """, {"barcode": barcode})
+        """, {"barcode": barcode, "equivalent": _equivalent_barcode(barcode)})
         # Soft-delete only hides the old product. Its former worldwide GTIN
         # claim can remain in either table, even when primary_gtin was cleared.
         if global_rows or global_identity_rows:
@@ -65,9 +72,10 @@ def _owner(conn, *, barcode: str, retailer: str, label: str, code: str, scope: s
             SELECT global_product_id AS product_id
             FROM product_identities
             WHERE identity_type = 'retailer_barcode'
-              AND identity_value = :identity_value
+              AND identity_value IN (:identity_value, :equivalent)
               AND global_product_id IS NOT NULL
-        """, {"identity_value": retailer + ":" + label + ":" + code + ":" + barcode})
+        """, {"identity_value": retailer + ":" + label + ":" + code + ":" + barcode,
+              "equivalent": retailer + ":" + label + ":" + code + ":" + _equivalent_barcode(barcode)})
         ids = {str(row["product_id"]) for row in identity_rows
                if row.get("product_id")}
     if len(ids) > 1:
@@ -81,7 +89,7 @@ def _owner(conn, *, barcode: str, retailer: str, label: str, code: str, scope: s
     if len(matches) != 1 or str(matches[0]["status"] or "").lower() != "active":
         raise ValueError("Het bestaande Catalogusproduct is niet actief of ontbreekt.")
     primary = str(matches[0]["primary_gtin"] or "").strip()
-    if scope == "global_candidate" and primary not in ("", barcode):
+    if scope == "global_candidate" and primary and strict_receipt_gtin_key(primary) != strict_receipt_gtin_key(barcode):
         raise ValueError("Het bestaande Catalogusproduct heeft een andere primaire GTIN.")
     if scope == "restricted" and primary:
         raise ValueError("Winkelinterne barcode verwijst naar een globale barcode-identiteit.")
@@ -92,12 +100,17 @@ def materialize_saved_ed2_barcode(
     conn, *, retailer_code: Any, receipt_text: Any,
     external_article_code: Any, barcode: Any, confirmed_by: Any,
     require_existing: bool = False,
+    require_unlinked: bool = False, confirmed_product_name: str | None = None,
 ) -> dict[str, Any]:
     """One idempotent PostgreSQL transaction; the caller authenticates the actor."""
     retailer = canonical_catalog_retailer(retailer_code)
     label = normalize_external_link_receipt_text(receipt_text)
     code = normalize_external_link_article_code(external_article_code)
     title = " ".join(str(receipt_text or "").strip().split())
+    if confirmed_product_name is not None:
+        title = " ".join(confirmed_product_name.split())
+        if not title or len(title) > 200:
+            raise ValueError("Bevestigde productnaam ontbreekt of is te lang.")
     actor = str(confirmed_by or "").strip()
     checked = validate_barcode(barcode, "gtin")
     if not checked["valid"]:
@@ -112,7 +125,7 @@ def materialize_saved_ed2_barcode(
     # Single deterministic lock order across manual barcode and receipt tuple.
     identity_key = retailer + "|" + label + "|" + code
     for key in sorted(("ed2-barcode:" + ("global" if scope == "global_candidate" else retailer)
-                       + ":" + value, "ed2-receipt:" + identity_key)):
+                       + ":" + (strict_receipt_gtin_key(value) or value), "ed2-receipt:" + identity_key)):
         conn.execute(text(
             "SELECT pg_advisory_xact_lock(hashtextextended(:key, 677))"
         ), {"key": key})
@@ -133,12 +146,14 @@ def materialize_saved_ed2_barcode(
     }).mappings().all()]
     if len(manual) > 1:
         raise ValueError("Dubbele opgeslagen winkelidentiteit; veilige koppeling gestopt.")
+    if require_unlinked and manual:
+        raise ValueError("Dit bonartikel heeft intussen een opgeslagen barcode.")
     if require_existing and not manual:
         raise ValueError(
             "Voor dit bonartikel is geen eerder opgeslagen barcode gevonden; "
             "er is niets nieuw bevestigd."
         )
-    if manual and str(manual[0]["gtin"]) != value:
+    if manual and strict_receipt_gtin_key(manual[0]["gtin"]) != strict_receipt_gtin_key(value):
         raise ValueError(
             "Dit bonartikel heeft een andere opgeslagen barcode. "
             "Een correctie vereist een afzonderlijke gevolgencontrole."
@@ -176,6 +191,8 @@ def materialize_saved_ed2_barcode(
         **params, "aliases": list(catalog_retailer_aliases(retailer)),
     }).mappings().all()]
     legacy_ids = {str(row["product_id"]) for row in legacy if row.get("product_id")}
+    if require_unlinked and legacy_ids:
+        raise ValueError("Dit bonartikel heeft intussen een Cataloguskoppeling.")
     if (product_id and any(owner != product_id for owner in legacy_ids)) or (
         not product_id and legacy_ids
     ):
@@ -213,9 +230,10 @@ def materialize_saved_ed2_barcode(
     identity_value = value if scope == "global_candidate" else retailer + ":" + label + ":" + code + ":" + value
     existing_ident = _rows(conn, """
         SELECT global_product_id AS product_id FROM product_identities
-        WHERE identity_type = :type AND identity_value = :value
+        WHERE identity_type = :type AND identity_value IN (:value, :equivalent)
           AND global_product_id IS NOT NULL
-    """, {"type": identity_type, "value": identity_value})
+    """, {"type": identity_type, "value": identity_value,
+          "equivalent": identity_value[:-len(value)] + _equivalent_barcode(value)})
     if any(str(row["product_id"]) != product_id for row in existing_ident):
         raise ValueError("Barcode-identiteit heeft meerdere producteigenaren.")
     if not existing_ident:
@@ -262,7 +280,7 @@ def materialize_saved_ed2_barcode(
               AND global_product_id IS NULL
         """), {
             **params, "saved_retailer": manual[0]["retailer_code"],
-            "barcode": value, "scope": scope,
+            "barcode": manual[0]["gtin"], "scope": scope,
             "product_id": product_id, "actor": actor,
         })
         if result.rowcount != 1:

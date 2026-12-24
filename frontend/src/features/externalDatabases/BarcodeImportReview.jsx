@@ -6,6 +6,7 @@ import Button from '../../ui/Button'
 import { fetchJsonWithAuth } from '../../lib/authSession'
 import { useAppFeedback } from '../../ui/AppFeedbackProvider.jsx'
 import './externalDatabases.css'
+import { ARTICLE_ENRICHMENT_FORMAT } from './articleEnrichmentCsv.js'
 
 const columns = [
   { key: 'select', label: '', width: 56 },
@@ -29,9 +30,26 @@ async function readResponse(response) {
   return result
 }
 
+async function submitApproval(payload) {
+  const response = await fetchJsonWithAuth('/api/catalog/ed2/barcode-import/approve', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  return readResponse(response)
+}
+
+function barcodeApprovalPayload(row) {
+  return {
+    receipt_item_id: row.receipt_item_id, retailer: row.retailer,
+    article: row.article, article_number: row.article_number, gtin: row.gtin,
+  }
+}
+
 export default function BarcodeImportReview() {
   const { showFeedback } = useAppFeedback()
   const [preview, setPreview] = useState(null)
+  const originalCsv = useRef("")
   const [removed, setRemoved] = useState([])
   const [approved, setApproved] = useState([])
   const [failures, setFailures] = useState({})
@@ -59,7 +77,7 @@ export default function BarcodeImportReview() {
   // Enrich only the visible rows. The CSV never needs a product-name column,
   // and reading OFF must not persist or approve any product information.
   useEffect(() => {
-    if (!preview?.items?.length || !pageIds.length) return
+    if (!preview?.items?.length || !pageIds.length || preview.format === ARTICLE_ENRICHMENT_FORMAT) return
     const visible = new Set(pageIds)
     const gtins = [...new Set(preview.items
       .filter((row) => visible.has(row.line) && /^[0-9]{8,14}$/.test(String(row.gtin || '')))
@@ -106,6 +124,7 @@ export default function BarcodeImportReview() {
   }, [preview, pageIds, offNames])
 
   function offNameFor(row) {
+    if (row.external_proposal) return row.external_proposal['Gevonden productnaam'] || 'Geen product voorgesteld'
     const entry = offNames[row.gtin]
     if (entry?.status === 'found') return entry.product_name
     if (foundProducts[row.line]) return foundProducts[row.line]
@@ -120,6 +139,7 @@ export default function BarcodeImportReview() {
     .map((row) => ({
       ...row,
       product_name: offNameFor(row),
+      preview_status: row.status,
       status: approved.includes(row.line) ? 'Goedgekeurd'
         : failures[row.line] ? `Niet opgeslagen: ${failures[row.line]}`
           : row.status === 'klaar' ? 'Te beoordelen'
@@ -136,8 +156,10 @@ export default function BarcodeImportReview() {
   const selectedCount = selectedRows.length
   const selectedOnPageCount = selectedRows.filter((row) => pageIds.includes(row.line)).length
   const selectedElsewhereCount = selectedCount - selectedOnPageCount
-  const canApproveSelection = selectedCount > 0 && selectedRows.every((row) =>
-    row.status === 'Te beoordelen' || row.status.startsWith('Niet opgeslagen:'))
+  const externalImport = preview?.format === ARTICLE_ENRICHMENT_FORMAT
+  const approvableIds = items.filter((row) => row.preview_status === 'klaar' && row.status !== 'Goedgekeurd').map((row) => row.line)
+  const canApproveSelection = selectedCount > 0 && (!externalImport || selectedCount <= 100) &&
+    selectedRows.every((row) => row.preview_status === 'klaar')
   const selectablePageIds = pageIds.filter((id) => selectableIds.has(id))
   const allPageSelected = selectablePageIds.length > 0 && selectablePageIds.every((id) => selectedIds.includes(id))
   const selectableFilteredIds = filteredIds.filter((id) => selectableIds.has(id))
@@ -155,6 +177,7 @@ export default function BarcodeImportReview() {
   async function loadFile(event) {
     const file = event.target.files?.[0]
     setPreview(null)
+    originalCsv.current = ""
     setRemoved([])
     setApproved([])
     setFailures({})
@@ -177,16 +200,20 @@ export default function BarcodeImportReview() {
       message: 'Het importbestand wordt gecontroleerd.', dismissMode: 'blocked',
       key: 'barcode-import-loading', dedupeMs: 0 })
     try {
+      const csvText = await file.text()
       const response = await fetchJsonWithAuth('/api/catalog/ed2/barcode-import/preview', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ csv_text: await file.text() }),
+        body: JSON.stringify({ csv_text: csvText }),
       })
       const result = await readResponse(response)
+      originalCsv.current = csvText
       setPreview(result)
       showFeedback({ variant: 'success', title: 'Importbestand ingelezen',
-        message: `${result.items.length} barcodevoorstellen ingelezen.`,
-        detail: `${result.ready} te beoordelen · ${result.blocked} geblokkeerd · ${result.skipped} overgeslagen.`,
+        message: `${result.items.length} voorstellen ingelezen.`,
+        detail: result.format === ARTICLE_ENRICHMENT_FORMAT
+          ? `${result.ready} goedkeurbaar na broncontrole · ${result.review_only} alleen beoordelen · ${result.blocked} geblokkeerd. Nog niets opgeslagen.`
+          : `${result.ready} te beoordelen · ${result.blocked} geblokkeerd · ${result.skipped} overgeslagen.`,
         dedupeMs: 0 })
     } catch (err) {
       showFeedback({ variant: 'error', title: 'Importbestand niet ingelezen',
@@ -214,6 +241,11 @@ export default function BarcodeImportReview() {
     })
   }
 
+  function markApproved(ids) {
+    setApproved((current) => [...new Set([...current, ...ids])])
+    setSelectedIds((current) => current.filter((id) => !ids.includes(id)))
+  }
+
   function offerOffMismatchOverride(rows, index = 0) {
     const row = rows[index]
     if (!row) return
@@ -235,21 +267,11 @@ export default function BarcodeImportReview() {
       secondaryActionLabel: 'Annuleren',
       testId: 'barcode-import-off-mismatch',
       onPrimaryAction: async () => {
-        const response = await fetchJsonWithAuth('/api/catalog/ed2/barcode-import/approve', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            receipt_item_id: row.receipt_item_id, retailer: row.retailer,
-            article: row.article, article_number: row.article_number, gtin: row.gtin,
-            allow_off_mismatch: true,
-          }),
-        })
-        const result = await readResponse(response)
+        const result = await submitApproval({ ...barcodeApprovalPayload(row), allow_off_mismatch: true })
         if (!result.saved || result.source !== 'off' || !result.off_found) {
           throw new Error('De volledige OFF-productkoppeling is niet bevestigd.')
         }
-        setApproved((current) => [...new Set([...current, row.line])])
-        setSelectedIds((current) => current.filter((id) => id !== row.line))
+        markApproved([row.line])
         setFailures((current) => {
           const next = { ...current }
           delete next[row.line]
@@ -277,18 +299,9 @@ export default function BarcodeImportReview() {
       const row = selectedRows.find((item) => item.line === id)
       if (!row) continue
       try {
-        const response = await fetchJsonWithAuth('/api/catalog/ed2/barcode-import/approve', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            receipt_item_id: row.receipt_item_id, retailer: row.retailer,
-            article: row.article, article_number: row.article_number, gtin: row.gtin,
-          }),
-        })
-        const result = await readResponse(response)
+        const result = await submitApproval(barcodeApprovalPayload(row))
         if (!result.saved) throw new Error('De barcode is niet opgeslagen.')
-        setApproved((current) => [...current, id])
-        setSelectedIds((current) => current.filter((currentId) => currentId !== id))
+        markApproved([id])
         succeeded += 1
       } catch (err) {
         if (err.offMismatch) {
@@ -319,11 +332,48 @@ export default function BarcodeImportReview() {
     })
   }
 
+  async function approveEnrichment(ids, csvText) {
+    setBusy(true)
+    showFeedback({ variant: 'progress', title: 'Artikelverrijking verwerken',
+      message: `${ids.length} gecontroleerde voorstellen worden gezamenlijk verwerkt.`,
+      dismissMode: 'blocked', key: 'barcode-import-processing', dedupeMs: 0 })
+    try {
+      const result = await submitApproval({
+        export_format: ARTICLE_ENRICHMENT_FORMAT, csv_text: csvText, lines: ids, confirm_evidence: true,
+      })
+      if (!result.saved || result.processed !== ids.length || result.items?.length !== ids.length ||
+          !ids.every((id) => result.items.some((item) => item.line === id))) {
+        throw new Error('De verwerking kon niet worden bevestigd. Exporteer opnieuw voordat je het nogmaals probeert.')
+      }
+      markApproved(ids)
+      showFeedback({ variant: 'success', title: 'Artikelverrijking verwerkt',
+        message: `${result.processed} artikelidentiteiten bevestigd · ${result.catalog_products_created} nieuwe Catalogusproducten.`,
+        detail: 'Bestaande productgegevens zijn niet overschreven. De normale matching kan nu de bevestigde identiteiten gebruiken.', dedupeMs: 0 })
+    } catch (err) {
+      showFeedback({ variant: 'error', title: 'Verwerking niet bevestigd',
+        message: err.message, dedupeMs: 0 })
+    } finally {
+      setBusy(false)
+    }
+  }
+
   function confirmApproval() {
     if (!canApproveSelection || busy) return
-    // The Goedkeuren button itself is the explicit decision. No redundant confirmation.
     const ids = selectedRows.map((row) => row.line)
-    void approveSelected(ids)
+    if (!externalImport) {
+      void approveSelected(ids)
+      return
+    }
+    const csvText = originalCsv.current
+    showFeedback({
+      variant: 'warning', title: 'Externe bronbewijzen goedkeuren',
+      message: `${ids.length} geselecteerde artikelidentiteiten definitief bevestigen?`,
+      detail: 'Ik heb de bron, het exacte winkelartikelnummer en de barcode van elk geselecteerd artikel gecontroleerd. De bevestiging en bronverantwoording worden centraal opgeslagen; bestaande gegevens worden niet overschreven.',
+      primaryActionLabel: 'Goedkeuren en verwerken',
+      secondaryActionLabel: 'Annuleren',
+      testId: 'barcode-import-enrichment-confirmation',
+      onPrimaryAction: () => approveEnrichment(ids, csvText),
+    })
   }
 
   return <AppShell title="Barcodes importeren" showExit={false}>
@@ -333,18 +383,27 @@ export default function BarcodeImportReview() {
         <p>Importeer een CSV met Artikel, Winkelketen, Bonartikelnummer en Art./Barcode. Bonartikelnummer mag leeg zijn:
           InHuis gebruikt dan uitsluitend een unieke combinatie van winkelketen en exacte bonomschrijving.
           Een kolom Aanvulstatus mag ook. Afgeleide codes uit bonartikelnummers worden ter controle getoond maar niet opgeslagen.
-          Goedkeuren slaat alleen toegestane geselecteerde barcodes op; Verwijderen verwijdert alleen voorstellen uit deze lijst.</p>
+          Goedkeuren slaat alleen toegestane geselecteerde barcodes op; Verwijderen verwijdert alleen voorstellen uit deze lijst.
+          Bij een artikelverrijkingsbestand van ChatGPT kun je uitsluitend exacte, gecontroleerde bronbewijzen goedkeuren. Inlezen wijzigt geen artikelen.</p>
         <label className="rz-input-field">
           <span className="rz-label">CSV-bestand</span>
           <input type="file" className="rz-input" accept=".csv,text/csv"
             onChange={loadFile} disabled={busy} />
         </label>
         {preview ? <>
-          <p role="status">Ingelezen: {preview.total} · Overgeslagen: {preview.skipped} ·
+          {preview.format === ARTICLE_ENRICHMENT_FORMAT ? <p role="status">
+            Ingelezen: {preview.total} · Overgeslagen: {preview.skipped} · In importlijst: {items.length} ·
+            Goedkeurbaar na broncontrole: {approvableIds.length} · Alleen beoordelen: {items.filter((row) => row.preview_status === 'review_only').length} ·
+            Geblokkeerd: {items.filter((row) => row.preview_status === 'geblokkeerd').length} · Goedgekeurd: {approved.length}</p> : <p role="status">Ingelezen: {preview.total} · Overgeslagen: {preview.skipped} ·
             In importlijst: {items.length} · Geblokkeerd: {items.filter((row) => row.status !== 'Te beoordelen'
               && row.status !== 'Goedgekeurd' && !row.status.startsWith('Niet opgeslagen:')).length} ·
-            Goedgekeurd: {approved.length}</p>
+            Goedgekeurd: {approved.length}</p>}
           <div className="rz-mobile-table-select-row">
+            {externalImport && approvableIds.length > 0 ? <Button type="button" variant="secondary"
+              disabled={busy} onClick={() => setSelectedIds(approvableIds.slice(0, 100))}>
+              Selecteer {approvableIds.length > 100 ? '100' : 'alle'} goedkeurbare voorstellen
+            </Button> : null}
+
             <label><input type="checkbox" aria-label="Alle gefilterde importvoorstellen selecteren"
               checked={allFilteredSelected} disabled={busy || !selectableFilteredIds.length}
               onChange={() => setSelectedIds((current) => allFilteredSelected
@@ -377,7 +436,19 @@ export default function BarcodeImportReview() {
               <td>{row.article_number}</td>
               <td>{row.gtin}</td>
               <td title={offNames[row.gtin]?.status === 'found' ? [row.product_name,
-                offNames[row.gtin]?.brand, offNames[row.gtin]?.quantity].filter(Boolean).join(' · ') : row.product_name}>{row.product_name}</td>
+                offNames[row.gtin]?.brand, offNames[row.gtin]?.quantity].filter(Boolean).join(' · ') : row.product_name}>
+                {row.product_name}
+                {row.external_proposal ? <div>
+                  <small>{[row.external_proposal.Merk, row.external_proposal.Variant, row.external_proposal.Verpakking].filter(Boolean).join(' · ')}</small>
+                  <div><small>Bewijsstatus (extern): {row.external_proposal.Bewijsstatus || 'Onbekend'}</small></div>
+                  {row.external_proposal['Voorgestelde Catalogusreferentie'] ? <div><small>Catalogusvoorstel: {row.external_proposal['Voorgestelde Catalogusreferentie']}</small></div> : null}
+                  {row.external_proposal['Bron-URL'] || row.external_proposal.Onderbouwing ? <details style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
+                    <summary>Bron en bewijs</summary>
+                    <div><small>Bron: {row.external_proposal['Bron-URL']}</small></div>
+                    <div><small>{row.external_proposal.Onderbouwing}</small></div>
+                  </details> : null}
+                </div> : null}
+              </td>
               <td title={[
                 row.reason,
                 row.existing_catalog_product ? `Catalogusproduct: ${row.existing_catalog_product}` : '',

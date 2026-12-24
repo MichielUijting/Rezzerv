@@ -16,6 +16,7 @@
   {
     "match_type": "exact_normalized_label",
     "label": "KASTANJE CHAMPIG",
+    "search_hint_retailers": ["ah", "jumbo", "lidl"],
     "suggested_product_name": "Kastanjechampignons",
     "source": "curated_receipt_label_mapping",
     "confidence": "high"
@@ -44,6 +45,7 @@
   {
     "match_type": "exact_normalized_label",
     "label": "AH HV MELK",
+    "search_hint_retailers": ["ah"],
     "suggested_product_name": "Albert Heijn halfvolle melk",
     "source": "curated_receipt_label_mapping",
     "confidence": "high"
