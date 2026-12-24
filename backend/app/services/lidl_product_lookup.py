@@ -44,6 +44,10 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 def fetch_product_page(code):
     """At most three GETs, 12s total, 2MiB; redirect targets checked before GET."""
     url = product_url('/p/-/p' + code)
+    # Public NL pages can omit receipt-code leading zeros. This is only a
+    # search representation, never an equivalence rule for source identities.
+    short_code = code.lstrip('0')
+    active_code = code
     opener = urllib.request.build_opener(NoRedirect())
     deadline = time.monotonic() + 12
     for _ in range(3):
@@ -62,9 +66,17 @@ def fetch_product_page(code):
         except urllib.error.HTTPError as exc:
             if exc.code in {301, 302, 303, 307, 308}:
                 url = product_url(urllib.parse.urljoin(url, exc.headers.get('Location', '')))
-                # Never follow a redirect to a different product identifier.
-                if not urllib.parse.urlsplit(url).path.endswith('/p' + code):
-                    raise LidlLookupError('product_mismatch') from None
+                path = urllib.parse.urlsplit(url).path
+                if not path.endswith('/p' + active_code):
+                    if (active_code == code and short_code and short_code != code
+                            and path.endswith('/p' + short_code)):
+                        active_code = short_code
+                    else:
+                        raise LidlLookupError('product_mismatch') from None
+                continue
+            if exc.code == 404 and active_code == code and short_code and short_code != code:
+                active_code = short_code
+                url = product_url('/p/-/p' + active_code)
                 continue
             raise LidlLookupError('not_found' if exc.code == 404 else 'unavailable') from None
         except (OSError, UnicodeError, ValueError) as exc:
@@ -207,6 +219,15 @@ def lookup_lidl_product(item):
         return {'status': 'no_article_number', 'source': 'Lidl Nederland'}
     try:
         page_html, url = fetch_product_page(code)
-        return parse_product_page(page_html, url, code, item.get('receipt_line_text', ''))
+        source_code = urllib.parse.urlsplit(product_url(url)).path.rsplit('/p', 1)[1]
+        if source_code not in (code, code.lstrip('0')):
+            raise LidlLookupError('product_mismatch')
+        result = parse_product_page(page_html, url, source_code, item.get('receipt_line_text', ''))
+        if source_code != code:
+            # Keep the receipt number intact. Even an explicit GTIN on the
+            # alternate page cannot establish an exact receipt-SKU association.
+            # The existing OFF name search may use the checked product title.
+            result.update(article_number=code, status='unverified_article_number', gtins=[])
+        return result
     except LidlLookupError as exc:
         return {'status': str(exc), 'source': 'Lidl Nederland'}
