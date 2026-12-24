@@ -844,6 +844,17 @@ def _automatic_result(item, variant, product):
     )
     if result is None:
         return None, False
+    # An explicit, comparable single-pack size is an identity constraint, not
+    # merely a ranking bonus. Let the existing provider fallback continue if
+    # the first service only returns the wrong size. Do not infer units from
+    # purchase quantities or unitless numbers, or collapse multipacks.
+    source_package = _package_signature(_text(item.get("receipt_line_text")))
+    product_package = _package_signature(result["quantity"] or result["product_name"])
+    if (source_package and product_package
+            and source_package[0] == product_package[0] == 1
+            and source_package[1] == product_package[1]
+            and source_package[2] != product_package[2]):
+        return None, True
     hint = _curated_search_hint(item)
     if hint and not name_compatible(hint, result["product_name"]):
         return None, True
