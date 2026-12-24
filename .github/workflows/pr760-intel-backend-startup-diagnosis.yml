@@ -1,0 +1,118 @@
+name: PR 760 Intel backend startup diagnosis (not test proof)
+on:
+  push:
+    branches:
+      - codex/pr760-intel-backend-startup-diagnosis-20261224
+    paths:
+      - '.github/workflows/pr760-intel-backend-startup-diagnosis.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  diagnose:
+    name: Diagnose only the failed shopping backend startup
+    runs-on: macos-26-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ee6c0dcd31462294ff019f6e8064a7ea81b3ecfe
+          persist-credentials: false
+      - name: Verify source run and host identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = ee6c0dcd31462294ff019f6e8064a7ea81b3ecfe
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51547676302" --jq .head_sha)" = ee6c0dcd31462294ff019f6e8064a7ea81b3ecfe
+          test "$(uname -m)" = x86_64
+          xcodebuild -version
+          sysctl hw.ncpu hw.memsize
+          echo 'DIAGNOSTIC ONLY - no original proof is replaced'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/download-artifact@v4
+        with:
+          name: inhuis-ios-shared-app
+          run-id: 51547676302
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/inhuis-ios-native
+      - uses: actions/download-artifact@v4
+        with:
+          name: inhuis-ios-backend-wheels
+          run-id: 51547676302
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/inhuis-ios-backend-wheels
+      - uses: actions/download-artifact@v4
+        with:
+          name: inhuis-ios-postgresql-17
+          run-id: 51547676302
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/inhuis-ios-postgresql-17
+      - name: Install original verified artifacts without rebuilding
+        run: |
+          set -euo pipefail
+          test -s "$RUNNER_TEMP/inhuis-ios-native/App.zip"
+          test -s "$RUNNER_TEMP/inhuis-ios-backend-wheels/identity.txt"
+          test -s "$RUNNER_TEMP/inhuis-ios-postgresql-17/Postgres-2.9.7-17.dmg"
+          bash packaging/ios-inhuis-probe/fullstack/backend_wheels.sh install "$RUNNER_TEMP/inhuis-ios-backend-wheels"
+          bash packaging/ios-inhuis-probe/fullstack/postgres_runtime.sh install
+      - name: Instrument only disposable checkout
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          from pathlib import Path
+          p = Path("packaging/ios-inhuis-probe/fullstack")
+          def replace(file, needle, replacement):
+              path = p / file
+              source = path.read_text()
+              assert source.count(needle) == 1, (file, needle)
+              path.write_text(source.replace(needle, replacement))
+          replace("run_backend.py", "import os\n", "import os\nimport faulthandler\nfaulthandler.enable()\nfaulthandler.dump_traceback_later(30, repeat=True)\nprint('DIAG_BACKEND_PROCESS_ENTERED', flush=True)\n")
+          replace("run_backend.py", "import uvicorn\n", "print('DIAG_BACKEND_EGRESS_GUARD_READY', flush=True)\nimport uvicorn\nprint('DIAG_BACKEND_UVICORN_IMPORTED', flush=True)\n")
+          replace("startup_diagnostics.py", "    for line in raw.splitlines():\n", """    for line in raw.splitlines():
+                  # Emit fixed stage markers and stack identities, never arbitrary log text.
+                  if line in {"DIAG_BACKEND_PROCESS_ENTERED", "DIAG_BACKEND_EGRESS_GUARD_READY", "DIAG_BACKEND_UVICORN_IMPORTED"}:
+                      result.append(line)
+                  for marker in ("Started server process", "Waiting for application startup", "Application startup complete", "Uvicorn running on"):
+                      if line.startswith("INFO:") and marker in line:
+                          result.append("uvicorn: " + marker)
+                  if re.fullmatch(r"Timeout \\(0:00:30\\)!", line):
+                      result.append("diagnostic: 30-second startup stack snapshot")
+                  frame = re.match(r'^\\s*File "([^"]+)", line (\\d+) in ([A-Za-z0-9_<>.]+)\\s*$', line)
+                  if frame:
+                      path = frame[1].replace("\\\\", "/")
+                      for prefix in ("/backend/app/", "/site-packages/"):
+                          if prefix in path:
+                              path = prefix.strip("/") + "/" + path.split(prefix, 1)[1]
+                              break
+                      else:
+                          path = path.rsplit("/", 1)[-1]
+                      if re.fullmatch(r"[A-Za-z0-9_./-]+", path):
+                          result.append(f"snapshot: {path}:{frame[2]} in {frame[3]}")
+          """)
+          replace("backend_runtime.sh", "        sleep 2\n", """        if (( i % 15 == 0 )); then
+                      echo "DIAG_BACKEND_HEALTH_ATTEMPT=$i"
+                      ps -o pid=,state=,%cpu=,rss= -p "$backend_pid" || true
+                  fi
+                  sleep 2
+          """)
+          replace("run.sh", "    start_ci_backend\n", """    start_ci_backend
+              echo 'DIAG_BACKEND_HEALTH_REACHED_NO_FUNCTIONAL_TEST'
+              python "$probe/fullstack/startup_diagnostics.py" "$IOS_CI_TMP/backend.log" "$IOS_CI_EVIDENCE/backend-startup-diagnostic.txt"
+              exit 0
+          """)
+          PY
+          python -m py_compile packaging/ios-inhuis-probe/fullstack/run_backend.py packaging/ios-inhuis-probe/fullstack/startup_diagnostics.py
+          bash -n packaging/ios-inhuis-probe/fullstack/run.sh packaging/ios-inhuis-probe/fullstack/backend_runtime.sh
+      - name: Reproduce actual backend startup under simulator workload (no UI proof)
+        env:
+          IOS_CI_GROUPS_JSON: '["shopping"]'
+          IOS_CI_CARRY_GROUPS_JSON: '[]'
+          IOS_CI_RUNNER_SLOT: '2'
+          IOS_CI_PREBUILT_APP_ZIP: ${{ runner.temp }}/inhuis-ios-native/App.zip
+        run: bash packaging/ios-inhuis-probe/fullstack/run.sh
