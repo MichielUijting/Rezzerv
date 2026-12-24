@@ -415,6 +415,70 @@ def run_automatic_package_conflict_fallback_contract() -> None:
     assert evaluate("Vanillepudding 1 l", "2 x 500 ml")[0]  # no inferred pack equivalence
 
 
+def run_automatic_single_token_context_contract() -> None:
+    """An exact fragment of a multiword receipt is not an exact product name."""
+    primary, fallback = service._query_search_a_licious, service._query_legacy_cgi
+    item = {"receipt_item_id": "receipt-table-line:synthetic-context",
+            "receipt_line_text": "THEEDOEK FESTIVE", "retailer_code": "ah"}
+    wrong = {"code": "4006381333931", "product_name": "Festive", "brands": "Other"}
+    right = {"code": "8718452504435", "product_name": "Theedoek Festive", "brands": "AH"}
+    calls = []
+    try:
+        def first(query, size):
+            calls.append(("first", query))
+            return ([wrong] if query.casefold() == "festive" else []), "primary"
+
+        def second(query, size):
+            calls.append(("second", query))
+            return ([right] if query.casefold() in {"theedoek", "festive"} else []), "fallback"
+
+        service._query_search_a_licious, service._query_legacy_cgi = first, second
+        response = service.search_off_candidates_for_item({"mode": "automatic", "limit": 1}, item)
+        assert_equal([r["gtin"] for r in response["results"]], [right["code"]],
+                     "een exact fragment mag een passende tweede provider niet verdringen")
+        assert ("second", "festive") in calls
+        assert len(calls) <= 2 * len(service._automatic_query_variants(item))
+        assert not response["mutated"] and not response["creates_global_product"]
+        assert not response["creates_household_article"] and not response["creates_inventory_event"]
+        review = service.search_off_candidates_for_item({"mode": "automatic", "limit": 2}, item)
+        assert_equal([r["gtin"] for r in review["results"]], [right["code"], wrong["code"]],
+                     "zwakke deelsuggestie blijft beschikbaar zonder de betere kandidaat te verdringen")
+        assert review["results"][0]["automatic_rank_score"] > review["results"][1]["automatic_rank_score"]
+        assert_equal(review["results"][1]["automatic_evidence"]["source_context_coverage"], .5,
+                     "exact zoekfragment dekt slechts de helft van de producttermen")
+        assert review["results"][1]["confidence"] == "low"
+        manual = service.search_off_candidates_for_item({"mode": "manual", "query": "Festive", "limit": 2}, item)
+        assert_equal({r["gtin"] for r in manual["results"]}, {wrong["code"], right["code"]},
+                     "handmatig zoeken behoudt zijn eigen zoekterm en beoordeling")
+        service._query_legacy_cgi = lambda *_: ([], "fallback")
+        weak = service.search_off_candidates_for_item({"mode": "automatic", "limit": 1}, item)
+        assert_equal([r["gtin"] for r in weak["results"]], [wrong["code"]],
+                     "onvolledige suggestie blijft voor beoordeling als geen betere kandidaat bestaat")
+        assert weak["results"][0]["confidence"] == "low"
+    finally:
+        service._query_search_a_licious, service._query_legacy_cgi = primary, fallback
+
+    def evaluate(label, query, title, *, brand="AH", quantity=""):
+        source = dict(item, receipt_line_text=label)
+        variant = next(v for v in service._automatic_query_variants(source)
+                       if v["kind"] == "single_core" and v["query"] == query)
+        candidate = dict(right, product_name=title, brands=brand, quantity=quantity)
+        return service._automatic_result(source, variant, candidate)[0]
+
+    assert evaluate("Theedoek Festive", "festive", "Festive", brand="Other")["source_context_coverage"] == .5
+    assert evaluate("Theedoek Festive", "theedoek", "Theedoek")["source_context_coverage"] == .5
+    assert evaluate("Theedoek Festive", "festive", "Theedoek Festive")
+    # Separate product brand, explicit package facts and existing modifiers
+    # must not turn a legitimate single-product search into a rejected fragment.
+    assert evaluate("Merknaam Pudding", "pudding", "Pudding", brand="Merknaam")["source_context_coverage"] == 1.0
+    assert evaluate("Pudding", "pudding", "Pudding").get("source_context_coverage", 1.0) == 1.0
+    assert evaluate("Pudding 500 ml", "pudding", "Pudding", quantity="0,5 l").get("source_context_coverage", 1.0) == 1.0
+    assert evaluate("Pudding 2 x 250 ml", "pudding", "Pudding", quantity="2 x 250 ml").get("source_context_coverage", 1.0) == 1.0
+    assert evaluate("Pudding Naturel", "pudding", "Pudding").get("source_context_coverage", 1.0) == 1.0
+    assert evaluate("Pudding Naturel", "pudding", "Pudding Naturel")
+    assert evaluate("AH Pudding Bio", "pudding", "Pudding")
+
+
 def main() -> int:
     checks = [
         ("manual_search_contract", run_manual_search_contract),
@@ -425,6 +489,7 @@ def main() -> int:
         ("bounded_automatic_fallback_and_valid_gtin", run_bounded_automatic_fallback_and_valid_gtin_contract),
         ("explicit_package_and_curated_search", run_explicit_package_and_curated_search_contract),
         ("automatic_package_conflict_fallback", run_automatic_package_conflict_fallback_contract),
+        ("automatic_single_token_context", run_automatic_single_token_context_contract),
     ]
     failures = []
 
