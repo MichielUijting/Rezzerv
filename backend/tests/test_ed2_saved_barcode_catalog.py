@@ -70,19 +70,19 @@ class PGFixture:
                               else row["receipt_text_normalized"] == p.get("receipt_text_normalized"))])
         if sql.startswith("SELECT id AS product_id, status, primary_gtin FROM global_products"):
             return Rows([{"product_id": x["id"], **x} for x in self.products
-                         if x["primary_gtin"] == p["barcode"]])
+                         if x["primary_gtin"] in (p["barcode"], p.get("equivalent", p["barcode"]))])
         if sql.startswith("SELECT global_product_id AS product_id FROM product_identities"):
             if "identity_type = 'gtin'" in sql:
                 return Rows([{"product_id": x["global_product_id"]} for x in self.identities
-                             if x["identity_type"] == "gtin" and x["identity_value"] == p["barcode"]])
+                             if x["identity_type"] == "gtin" and x["identity_value"] in (p["barcode"], p.get("equivalent", p["barcode"]))])
             if "identity_type = 'retailer_barcode'" in sql:
                 return Rows([{"product_id": x["global_product_id"]} for x in self.identities
                              if x["identity_type"] == "retailer_barcode"
-                             and x["identity_value"] == p["identity_value"]])
+                             and x["identity_value"] in (p["identity_value"], p.get("equivalent", p["identity_value"]))])
             return Rows([{"product_id": x["global_product_id"]} for x in self.identities
-                         if x["identity_type"] == p["type"] and x["identity_value"] == p["value"]])
+                         if x["identity_type"] == p["type"] and x["identity_value"] in (p["value"], p.get("equivalent", p["value"]))])
         if sql.startswith("SELECT id FROM global_products WHERE primary_gtin"):
-            return Rows([{"id": x["id"]} for x in self.products if x["primary_gtin"] == p["barcode"]])
+            return Rows([{"id": x["id"]} for x in self.products if x["primary_gtin"] in (p["barcode"], p.get("equivalent", p["barcode"]))])
         if sql.startswith("SELECT id, status, primary_gtin FROM global_products WHERE id"):
             return Rows([dict(x) for x in self.products if x["id"] == p["id"]])
         if sql.startswith("SELECT id FROM global_products WHERE id"):
@@ -545,7 +545,7 @@ class CorrectionFixture(PGFixture):
             return Rows([
                 dict(x) for x in self.identities
                 if x["identity_type"] == "retailer_barcode"
-                and x["identity_value"] == p["value"]
+                and x["identity_value"] in (p["value"], p.get("equivalent", p["value"]))
             ])
         if sql.startswith(
             "SELECT id, global_product_id, status FROM external_article_product_links"
@@ -799,3 +799,36 @@ def test_lidl_correction_blocks_active_old_catalog_product_to_avoid_orphan():
     assert preview["old_product_status"] == "active"
     assert "nog actief" in " ".join(preview["blocked_reasons"])
     assert conn.writes == []
+
+
+def test_equivalent_gtin13_gtin14_reuse_the_existing_product_and_identity():
+    conn = PGFixture()
+    first = save(conn)
+    second = save(conn, retailer="Jumbo", number="99001", barcode="08722800072026")
+    assert second["global_product_id"] == first["global_product_id"]
+    assert len(conn.products) == len(conn.identities) == 1
+    assert len(conn.manual) == 2
+    assert conn.locks.count("ed2-barcode:global:8722800072026") == 2
+
+
+def test_external_confirmation_names_only_new_product_and_never_replaces():
+    conn = PGFixture()
+    result = materialize_saved_ed2_barcode(
+        conn, retailer_code="AH", receipt_text="BONNAM", external_article_code="123",
+        barcode="8722800072026", confirmed_by="superuser", require_unlinked=True,
+        confirmed_product_name="Volledige productnaam",
+    )
+    assert conn.products[0]["name"] == "Volledige productnaam"
+    existing = materialize_saved_ed2_barcode(
+        conn, retailer_code="Jumbo", receipt_text="Andere naam", external_article_code="321",
+        barcode="08722800072026", confirmed_by="superuser", require_unlinked=True,
+        confirmed_product_name="Niet overschrijven",
+    )
+    assert existing["global_product_id"] == result["global_product_id"]
+    assert conn.products[0]["name"] == "Volledige productnaam"
+    with pytest.raises(ValueError):
+        materialize_saved_ed2_barcode(
+            conn, retailer_code="AH", receipt_text="BONNAM", external_article_code="123",
+            barcode="8722800072026", confirmed_by="superuser", require_unlinked=True,
+            confirmed_product_name="Niet overschrijven",
+        )

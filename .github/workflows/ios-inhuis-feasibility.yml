@@ -421,7 +421,7 @@ jobs:
     needs: preflight
     if: needs.preflight.outputs.groups != '[]'
     runs-on: ${{ inputs.runner_pool == 'intel' && 'macos-26-intel' || 'macos-26' }}
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
         with:
@@ -436,6 +436,20 @@ jobs:
       - name: Prepare and smoke-test pinned PostgreSQL 17 runtime
         timeout-minutes: 8
         run: bash packaging/ios-inhuis-probe/fullstack/postgres_runtime.sh prepare
+      - name: Prove real backend startup on selected macOS pool before functional runners
+        timeout-minutes: 12
+        env:
+          IOS_CI_MACOS_BACKEND_ONLY: 'true'
+        run: bash packaging/ios-inhuis-probe/fullstack/run.sh
+      - name: Preserve redacted macOS backend startup diagnostic
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: inhuis-ios-macos-backend-startup-diagnostic
+          path: ${{ runner.temp }}/inhuis-ios-backend-startup-diagnostic.txt
+          if-no-files-found: warn
+          overwrite: true
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
           name: inhuis-ios-postgresql-17
@@ -497,6 +511,13 @@ jobs:
         with:
           name: inhuis-ios-postgresql-17
           path: ${{ runner.temp }}/inhuis-ios-postgresql-17
+      - name: Fail early on missing downloaded artifacts before frontend build
+        run: |
+          set -euo pipefail
+          test -s "$RUNNER_TEMP/inhuis-ios-native/App.zip"
+          test -s "$RUNNER_TEMP/inhuis-ios-backend-wheels/identity.txt"
+          test -s "$RUNNER_TEMP/inhuis-ios-backend-wheels/SHA256SUMS"
+          test -s "$RUNNER_TEMP/inhuis-ios-postgresql-17/Postgres-2.9.7-17.dmg"
       - name: Verify CI isolation guard and script syntax
         run: |
           python -m unittest discover -s packaging/ios-inhuis-probe/fullstack -p 'test_*.py'

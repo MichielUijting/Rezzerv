@@ -51,6 +51,22 @@ run_group() (
         self.assertIn('for i in $(seq 1 240)', block)
         self.assertNotIn('unchanged_polls=0', block)
 
+    def test_shared_macos_startup_probe_precedes_simulator(self):
+        source = RUNNER.read_text()
+        helper = RUNNER.with_name("backend_runtime.sh").read_text()
+        workflow = (RUNNER.parents[3] / ".github/workflows/ios-inhuis-feasibility.yml").read_text()
+        self.assertLess(source.index("run_macos_startup_smoke"), source.index("xcrun simctl boot"))
+        probe = helper.split("run_macos_startup_smoke() {", 1)[1]
+        for marker in ("clone_ci_database", "configure_group_storage", "check_group_boundary", "start_ci_backend", "return 1"):
+            self.assertIn(marker, probe)
+        self.assertNotIn("prepare_fixtures", probe)
+        self.assertIn("IOS_CI_MACOS_BACKEND_ONLY: 'true'", workflow)
+        self.assertIn("needs: [preflight, backend-startup, native-app, native-dependencies]", workflow)
+        self.assertLess(workflow.index("Prove real backend startup"), workflow.index("native-fullstack:"))
+        self.assertLess(workflow.index("Fail early on missing downloaded artifacts"), workflow.index("Build frontend only when"))
+        self.assertIn("--noproxy '*' --silent --connect-timeout 2 --max-time 5", helper)
+        self.assertIn("SECONDS - started < 240", helper)
+
     def test_single_migration_and_clean_group_clones(self):
         source=RUNNER.read_text()
         helper = RUNNER.with_name("backend_runtime.sh").read_text()

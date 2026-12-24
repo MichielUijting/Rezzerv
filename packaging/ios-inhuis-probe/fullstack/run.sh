@@ -32,9 +32,14 @@ assert groups==["full"] or set(groups)<=allowed
 print(" ".join(groups))
 PY
 )
+backend_pid=""
 cleanup_shared() {
     rc=$?
     trap - EXIT
+    if [[ -n "$backend_pid" ]]; then
+        kill "$backend_pid" 2>/dev/null || true
+        wait "$backend_pid" 2>/dev/null || true
+    fi
     if [[ -f "$shared/pgdata/postmaster.pid" ]]; then
         pg_ctl -D "$shared/pgdata" -m fast -w stop || rc=1
     fi
@@ -54,6 +59,14 @@ pg_admin createdb -U "$POSTGRES_USER" "$POSTGRES_DB"
 prepare_ci_template
 unset bootstrap_password
 postgres_init_seconds=$SECONDS
+# A single real startup on the selected macOS pool must pass before any
+# functional runner is allocated. Same database roles, clone and health gate;
+# no simulator/app, fixtures, cross-run data or functional proof is produced.
+if [[ "${IOS_CI_MACOS_BACKEND_ONLY:-}" == true ]]; then
+    run_macos_startup_smoke
+    echo "INHUIS_IOS_MACOS_REAL_BACKEND_STARTUP_GREEN seconds=$SECONDS"
+    exit 0
+fi
 # Prepare the simulator/CA once, but every group gets a fresh app container.
 # Exercise the real software keyboard on this disposable macOS runner.
 defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool NO

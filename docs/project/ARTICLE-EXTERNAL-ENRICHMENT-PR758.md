@@ -1,0 +1,102 @@
+# PR 758 — externe artikelverrijking, besluit, export en goedkeuring (23 december 2026)
+
+TEST_LEVEL_PROVISIONAL: L — gedeelde Artikelbeheer- en barcode-importgrens, frontend, identiteit en autorisatie. De bestaande L-gates van PR 758 blijven gelden. Geen zwaar exact-candidatebewijs tijdens deze Draft-fase.
+
+## Doel en aanleiding
+
+PO-besluit: vervolg de externe verrijkingsroute binnen dezelfde PR 758, niet in een aparte PR. De praktijkproef op de vorige kandidaat gaf 41/60 zoekopdrachten met suggesties in zowel M0 als M1, vijf winkelbarcodes en één exact-naamvoorstel in beide fasen. Dat is geen bewezen betere matching. Extern onderzoek is een aanvullende bronadapter, niet een beslis- of schrijfmotor. Geen wijzigingen in huishoudartikelen, bonnen, voorraad, synoniemen, classificatie of bestaande matches door het export- en beoordelingsbestand.
+
+## Impactanalyse
+
+| Bestaande autoriteit | Hergebruik en begrenzing |
+| --- | --- |
+| `ExternalDatabases2Page.jsx` / centrale ED2-overzichtsprojectie | Eén selectie, dezelfde bronrecords, één gedeelde CSV-builder; gewone zevenkoloms-export blijft bytecompatibel. Nieuw formaat uitsluitend via expliciete Superuser-desktopactie na volledig laden. |
+| `barcode_import_routes.py` + `BarcodeImportReview.jsx` | Zelfde bestaande beveiligde preview en tabel. Legacy imports (inclusief vierkolomsbestand en Aanvulstatus) ongewijzigd. Preview blijft read-only; expliciete batchgoedkeuring van exact bewijs is aangesloten op de bestaande writer. |
+| `external_unlinked_articles_service.list_all_external_articles` | Eén actueel bronoverzicht per preview; geen extra DB-query per rij, geen alternatief artikelregister. |
+| `barcode_identity_service` en bestaande afgeleide-boncodeblokkade | Bestaande GTIN-validatie hergebruikt; een geldige checksum is geen bewijs van productidentiteit. |
+| `catalog_routes.save_ed2_manual_barcode` | Zelfde onderliggende canonieke writer: materialize_saved_ed2_barcode. De bestaande handmatige route blijft beschikbaar; geen tweede Cataloguswriter. |
+| PR 691/692 `catalog_classification_export_service` / import | Catalogusreferenties kunnen als afzonderlijk ondersteunend exportbestand worden gebruikt; GS1/CBS, classificatie en bevestiging blijven de bestaande aparte processen. Geen wijziging in die code. |
+
+Vastgestelde resterende legacy-beperkingen: brononderbouwing uit het huidige CSV-bestand wordt niet als bewijs doorgegeven aan de schrijver; bulkgoedkeuren herleest het volledige overzicht per regel. Geen opportunistische wijziging van deze werkende legacy-route in dit eerste read-only increment. De oude inline CSV-builder is vervangen, niet parallel behouden.
+
+## V1-uitwisselcontract
+
+In Artikelbeheer → Identificeren selecteert de Superuser artikelen en kiest **Exporteren voor ChatGPT**. Normaal **Exporteren** behoudt het oude bestand. Het nieuwe UTF-8/semicolon CSV-bestand `inhuis-artikelverrijking-v1.csv` bevat uitsluitend geselecteerde bronartikelen, de oorspronkelijke zeven exportkolommen plus:
+
+- exportformaat, bestaande artikelreferentie, winkelcode, gescheiden bestaande Catalogus- en handmatige barcode, Catalogusreferentie en -naam, technische identificatie- en koppelingstatus, bestaande controlereden;
+- lege voorstelkolommen: `Voorgestelde barcode`, `Gevonden productnaam`, `Merk`, `Variant`, `Verpakking`, `Voorgestelde Catalogusreferentie`, `Bron-URL`, `Onderbouwing`, `Bewijsstatus`.
+
+De artikelreferentie is een bestaande opake bron-ID; de server herleest en vergelijkt die plus bron- en identiteitsvelden exact. Dit is een actuele-gegevenscontrole, geen ondertekend bewijs van oorspronkelijke export of productidentiteit. Bij een veranderde/stale referentie, afwijkende bronvelden, dubbel voorkomen, ongeldige/afgeleide code of ontbrekend bewijs volgt een zichtbare blokkade. Preview schrijft niets naar de database; expliciete goedkeuring registreert het bewijs in de bestaande autorisatie-audit. Bron-URLs zijn onbetrouwbare tekst, geen automatische server-request; geen credentials, huishoudgegevens, privékassabonnen, volledige aankoopregels, voorraad of gebruikersinformatie in de export. Bestanden rechtstreeks uitwisselen als CSV; codes zijn tekst, open ze niet in een spreadsheet die voorloopnullen verwijdert. Bestaande limieten: 3.000 regels / 2 MB per import; kies kleinere selecties wanneer nodig.
+
+### Vaste instructie voor externe verrijking (praktijkproef)
+
+Gebruik uitsluitend de opgegeven bronrecords. Laat alle exportkolommen onveranderd, inclusief referenties, voorloopnullen en originele bontekst. Vul alleen de negen lege voorstelkolommen. Zoek met originele winkelcode + bonartikelnummer en vervolgens, indien nodig, bontekstvarianten, merk en verpakkingsgrootte. Controleer expliciet de winkel-/bonidentiteit tegen het gevonden artikel; gebruik officiële winkel-/fabrikantbronnen en controleerbare tweede bronnen waar passend. Een eventueel bestaand Catalogusproduct is een voorstel, geen bevestigde koppeling. Geen barcode afleiden, geen gok, geen vervanging van bestaande gegevens. `Bewijsstatus` is `bewezen`, `kandidaat`, `conflict` of `niet_gevonden`; dit is een externe claim, niet de beslisstatus van Inhuis. Voor `bewezen` zijn productnaam, expliciete GTIN of bestaande Catalogusreferentie, bron-URL en concrete onderbouwing verplicht; bewijs detailleerbaar met datum, exacte SKU/GTIN en variant. Bij geen bewijs: geen voorgestelde barcode of Catalogusreferentie invullen en status `niet_gevonden`. Lever hetzelfde CSV-formaat terug met alle rijen en zonder toegevoegde persoonlijke gegevens.
+
+## Praktijk- en implementatievolgorde
+
+1. Eerste increment: versiegebonden selectie-export, veilige alleen-lezen preview, zichtbaar bronbewijs, geen live OFF-opzoeking op versiegebonden bestanden. Geen bulkgoedkeuring of opslag van externe voorstellen. Legacy import blijft werken.
+2. Praktijkproef: dezelfde 60 bronidentiteiten uit M0/M1 (20 per winkel); tel onafhankelijke bevestigde juiste identiteit/top-1/top-5, kandidaat, conflict en niet gevonden, altijd met dezelfde noemer. Beoordeel de bronbewijzen vóór implementatie van de schrijfoverdracht. Niet alle artikelen hoeven bereikbaar te zijn; geen resultaten verzinnen of oude M0 overschrijven.
+3. Vervolg: na aangetoonde bewijsopbrengst één expliciete, geautoriseerde review/goedkeurroute naar bestaande identiteitsautoriteit met duurzaam bewijs/actor, recheck, idempotentie, conflictblokkade en geverifieerde batchverwerking. Geen onbewezen AI-claim als menselijke barcodebevestiging. Ontwerp de minimale opslag van bewijs op basis van bestaande autoriteiten; geen nieuw matchingregister of dubbele motor.
+4. Bewijs eerder bevestigde relaties onveranderd; toon exacte winst in geaccepteerde, onafhankelijk gecontroleerde koppelingen. Geen foutieve bevestigingen, geen voorraadmutaties. Volledige normale/preflightchecks en finale F7 exact-SHA pas op definitieve kandidaat met versiesync en PO-acceptatie. Expliciete PO-GO vereist voor merge en apart voor release/deployment.
+
+## Validatie eerste increment
+
+- Uitgevoerde lokale Node-contracttest: bestaande zevenkoloms CSV exact behouden, nieuwe 26-koloms export met opake referentie, ruwe barcodes en voorloopnullen, lege voorstellen, formulebescherming en expliciete veldallowlist. Geïntegreerd in bestaand frontendcontract.
+- 37 bestaande/nieuwe backend-testgevallen uitgevoerd met een lokale geïsoleerde harness (werkelijke route en pure canonical validators, DB/actor/netwerkgrenzen gemockt; pytest/SQLAlchemy lokaal niet geïnstalleerd). Dit is geen PostgreSQL/CI-bewijs. Compilecontrole backend en syntaxcontrole van de gewijzigde JS/Playwright-contracten.
+- Toegevoegd Playwright-scenario voor zichtbaar extern bewijs en geblokkeerde goedkeuring/geen OFF-requests; echte browser- en integratievalidatie volgt via CI. Geen nieuwe F7 of platformvrijgave.
+
+
+## Goedkeuring en verwerking
+
+- Het PO-besluit van 23 december autoriseert implementatie, niet automatische goedkeuring van AI-claims. De Superuser selecteert uitsluitend goedkeurbare voorstellen en bevestigt na controle van elke bron-URL, retailerartikelnummer en GTIN. Alleen een exact nog ongeïdentificeerd bronartikel met letterlijke SKU/GTIN in de onderbouwing, geldige wereldwijde GTIN, productnaam en bron-URL komt in aanmerking. Kandidaten, niet gevonden, restricted codes en voorstellen met een Catalogusreferentie blijven ter beoordeling; bestaande koppelingen en tegenstrijdige SKU-barcodes worden geblokkeerd.
+- Eén batch van maximaal 100 regels, originele CSV opnieuw ingelezen, één actuele ED2-projectie in de transactie, centrale bronresolver en bestaande canonieke writer. Alle geselecteerde regels worden samen gecommitteerd of teruggedraaid. Een herhaling met inmiddels gewijzigde identiteiten wordt vóór nieuwe writes geweigerd. Geen OFF-verzoek in deze route.
+- De writer hergebruikt de bestaande strict_receipt_gtin_key voor GTIN-13/14-equivalentie, ook in de owner-lookup en lock. Bij nieuw product wordt de gecontroleerde productnaam gebruikt; merk/variant/verpakking blijven bewijsmetadata, bestaande Catalogusmetadata wordt niet overschreven.
+- Het bestaande auth_audit_log bevat per aanvaarde identiteit de serveractor, datum, bronbewijs, GTIN en Catalogusproduct-ID, in dezelfde transactie. Geen nieuw bewijsregister, geen migratie. De bestaande herkenningsworker wordt pas na succesvolle commit gesignaleerd; geen directe huishoud-, bon-, voorraad-, synoniem- of classificatiewrites.
+- Praktijkacceptatie: export/import van dezelfde 60 artikelen, controleer goedkeurbaarheid, annuleer eerst een bevestiging, controleer bronbewijzen en verwerk daarna uitsluitend bevestigde regels. Verifieer na verwerking de werkelijke Catalogusidentiteiten, audit, bestaande 351 referentiekoppelingen en matchscore; de preview alleen is geen bewezen matchwinst.
+
+
+## Vereenvoudiging goedkeuringsroute
+
+- Beide importformaten gebruiken de bestaande publieke goedkeuringsroute
+  `POST /api/catalog/ed2/barcode-import/approve`, dezelfde Superuser-grens,
+  dezelfde frontend-requestfunctie en dezelfde verwerking van goedgekeurde
+  selecties. De tijdelijke tweede endpoint en zijn frontend-call zijn
+  verwijderd; geen compatibiliteitsalias voor een nog niet uitgebrachte route.
+- De bestaande enkelvoudige payload en respons (inclusief expliciete OFF-
+  afwijkingsbevestiging) blijven ongewijzigd. De versiegebonden batch bevat
+  expliciet `export_format`, de originele CSV, de geselecteerde regels en de
+  bewijsbevestiging. Onbekend formaat of gemengde payload kan niet via de
+  gewone barcodegoedkeuring aan het bewijscontract ontsnappen.
+- De specifieke bewijscontroles, audit en atomaire batchtransactie blijven
+  onderscheiden van de bestaande per-regel/OFF-verwerking. Beide gebruiken
+  dezelfde canonieke ED2-opslag; geen wijziging in die opslagservice, schema,
+  matchingbeslissingen, gegevens of UI-interactie.
+
+## Praktijkbevinding: bevestigde identiteit maar onvolledige statusprojectie
+
+De M2-praktijkmeting bevestigde opslag, exacte bron-audit en het actieve
+Catalogusdoel van de goedgekeurde voorstellen, terwijl het ED2-overzicht
+nog `link_status=unlinked` rapporteerde. De bestaande centrale bonresolver
+leest exacte bevestigde `ed2_manual_barcodes`-tuples al. Het ED2-voorfilter
+controleerde echter alleen klassieke externe koppelingen en mogelijke
+bron-GTIN's en sloeg daardoor de centrale projectie over wanneer een
+bevestigde tuple uitsluitend in de bestaande ED2-identiteitsautoriteit
+stond.
+
+De overzichtsoptimalisatie hergebruikt nu de reeds vooraf geladen exacte,
+bevestigde barcode-evidence (en een niet-tegenstrijdige exacte barcodevrije
+familieclaim zonder bewaarde barcodeclaim) om de bestaande centrale
+projectie te laten beslissen. Geen nieuwe query voor ongeïdentificeerde
+bronregels, geen alternatieve linkstatusbeslissing, geen barcode-afleiding
+of tweede writer; andere bontekst, code of retailer, niet-bevestigde en
+betwiste barcodes blijven buiten deze uitbreiding. GS1/CBS blijft een
+afzonderlijke autoriteit. De centrale bonresolver, de opslag en de
+huishoud-/voorraadverwerking zijn niet gewijzigd.
+
+De gerichte synthetische regressie reproduceert de gemiste resolveraanroep
+op de voorafgaande kandidaat en slaagt na de beperkte reparatie. De
+bestaande geïsoleerde PostgreSQL-identiteitstest bevat ook een nieuwe
+end-to-end-leesprojectieproef zonder klassieke koppeling of classificatie.
+De volledige PostgreSQL- en CI-controles en PO-praktijkacceptatie blijven
+vereist op de nieuwe kandidaat; geen herimport of herstelwrite nodig om
+de reeds opgeslagen bevestigingen opnieuw te projecteren.

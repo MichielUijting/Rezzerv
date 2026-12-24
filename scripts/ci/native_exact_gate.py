@@ -38,6 +38,7 @@ FINAL = "Independently verify exact native authority"
 IOS_DEPENDENCIES_JOB = "Prepare verified macOS backend dependency wheels"
 IOS_DEPENDENCIES_STEP = "Prepare and smoke-test the complete backend wheelhouse"
 IOS_POSTGRES_STEP = "Prepare and smoke-test pinned PostgreSQL 17 runtime"
+IOS_MACOS_STARTUP_STEP = "Prove real backend startup on selected macOS pool before functional runners"
 MAX_COMPACT = 1024 * 1024
 MAX_APK = 64 * 1024 * 1024
 HEX = re.compile(r"[0-9a-f]{64}")
@@ -304,6 +305,9 @@ def full_evidence(api, c, run_id, attempt, *, proof_job=False, require_macos_dep
             if require_macos_dependencies or any(
                     step.get("name") == IOS_POSTGRES_STEP for step in dependency_job.get("steps", [])):
                 steps += (IOS_POSTGRES_STEP,)
+            if require_macos_dependencies or any(
+                    step.get("name") == IOS_MACOS_STARTUP_STEP for step in dependency_job.get("steps", [])):
+                steps += (IOS_MACOS_STARTUP_STEP,)
             green_job(jobs, IOS_DEPENDENCIES_JOB, steps)
         green_job(jobs, "simulator", ("Install and launch in an available iPhone simulator",))
         green_job(jobs, "Compile unsigned physical iPhone target (not installable)",

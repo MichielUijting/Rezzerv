@@ -100,6 +100,12 @@ def audit(root=ROOT):
               and "pip check" in wheels and "numba.njit" in wheels
               and 'pikepdf.Pdf.open' in wheels
               and "native-app, native-dependencies, native-fullstack, aggregate-ios-proof" in workflow),
+          "real macOS backend fail-first before all functional runners": (
+              "IOS_CI_MACOS_BACKEND_ONLY: 'true'" in workflow
+              and 0 <= workflow.find("Prove real backend startup") < workflow.find("native-fullstack:")
+              and "run_macos_startup_smoke" in runner and "run_macos_startup_smoke" in runtime
+              and "Fail early on missing downloaded artifacts" in workflow
+              and "--max-time 5" in runtime and "SECONDS - started < 240" in runtime),
           "one verified pinned native PostgreSQL runtime": (
               workflow.count("postgres_runtime.sh prepare") == 1
               and workflow.count("postgres_runtime.sh install") == 1

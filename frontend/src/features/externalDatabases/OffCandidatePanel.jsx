@@ -36,6 +36,7 @@ export default function OffCandidatePanel({ item, onLinkOutcome, returnState, pr
   const [attempt, setAttempt] = useState(0)
   const [verifying, setVerifying] = useState(false)
   const [selectedCandidate, setSelectedCandidate] = useState(null)
+  const [suggestedBarcode, setSuggestedBarcode] = useState(null)
   const [linking, setLinking] = useState(false)
   const [linkError, setLinkError] = useState('')
   useEffect(() => { if (error) showFeedback({ variant: 'error', message: error }) }, [error, showFeedback])
@@ -101,10 +102,18 @@ export default function OffCandidatePanel({ item, onLinkOutcome, returnState, pr
     }
     // A retailer/automatic preview is not a signed OFF identity. Obtain a
     // short-lived, receipt-bound proof using the existing manual exact-GTIN API.
-    // This also rejects store-only candidates not actually found in OFF.
+    // A unique store-only observation can instead be explicitly reviewed in
+    // the existing manual barcode confirmation; the preview is never proof.
     const gtin = String(candidate.gtin || '')
     if (!/^(?:[0-9]{8}|[0-9]{12,14})$/.test(gtin)) {
       setLinkError('Deze kandidaat heeft geen bruikbare barcode.')
+      return
+    }
+    if (candidate.manual_barcode_suggestion === true && !item.manual_barcode) {
+      // Only prefill: the authorised operator still confirms the barcode.
+      // No new writer or relaxed server proof is introduced.
+      setSuggestedBarcode({ receiptItemId: item.id, value: gtin,
+        productName: candidate.product_name, brand: candidate.brand })
       return
     }
     const lookupGtin = gtin.length === 14 && gtin.startsWith('0') ? gtin.slice(1) : gtin
@@ -225,7 +234,8 @@ export default function OffCandidatePanel({ item, onLinkOutcome, returnState, pr
           </Button>
           {isMobile ? <Ed2ArticleBarcodeAction key={item.id} item={item} onSaved={onLinkOutcome} /> : null}
         </div>
-        <Ed2ManualBarcodeEntry item={item} scannedBarcode={scannedBarcode} onSaved={onLinkOutcome} />
+        <Ed2ManualBarcodeEntry item={item} scannedBarcode={scannedBarcode}
+          suggestedBarcode={suggestedBarcode} onSaved={onLinkOutcome} />
         {loading ? <p role="status">Kandidaten zoeken bij de winkel en in Open Food Facts...</p> : null}
         {verifying ? <p role="status">Kandidaat controleren in OFF...</p> : null}
         {!loading && error ? <Button type="button" variant="secondary" onClick={() => setAttempt((current) => current + 1)}>Opnieuw zoeken</Button> : null}

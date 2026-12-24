@@ -100,11 +100,34 @@ start_ci_backend() {
     assert_ci_runtime || return 1
     python -u "$probe/fullstack/run_backend.py" > "$IOS_CI_TMP/backend.log" 2>&1 &
     backend_pid=$!
-    for i in $(seq 1 120); do
-        if curl --silent --fail http://127.0.0.1:18000/api/health >/dev/null; then break; fi
-        kill -0 "$backend_pid" 2>/dev/null || { echo 'Backend exited before health'; exit 1; }
-        if [[ "$i" == 120 ]]; then echo 'Backend health timeout'; exit 1; fi
+    # Bound each loopback request and the total health wait. Distinguish an
+    # unavailable listener from a live HTTP response without logging its body.
+    local started=$SECONDS status=000 curl_rc=0
+    while (( SECONDS - started < 240 )); do
+        curl_rc=0
+        status=$(curl --noproxy '*' --silent --connect-timeout 2 --max-time 5 \
+            --output "$IOS_CI_TMP/health.json" --write-out '%{http_code}' \
+            http://127.0.0.1:18000/api/health) || curl_rc=$?
+        if [[ "$curl_rc" == 0 && "$status" == 200 ]]; then
+            python -c 'import json,sys; assert json.load(open(sys.argv[1])).get("datastore") == "postgresql", "Unexpected health datastore"' "$IOS_CI_TMP/health.json" || return 1
+            echo "INHUIS_IOS_BACKEND_HEALTH_GREEN seconds=$((SECONDS-started))"
+            return 0
+        fi
+        kill -0 "$backend_pid" 2>/dev/null || { echo "Backend exited before health curl_rc=$curl_rc http=$status"; return 1; }
         sleep 2
     done
-    curl --silent --fail http://127.0.0.1:18000/api/health | python -c 'import json,sys; d=json.load(sys.stdin); assert d.get("datastore") == "postgresql", d'
+    echo "Backend health timeout curl_rc=$curl_rc http=$status seconds=$((SECONDS-started))"
+    return 1
+}
+# Uses the already prepared real test cluster, no UI or functional evidence.
+run_macos_startup_smoke() {
+    export IOS_CI_TMP="$shared/group-startup"
+    mkdir "$IOS_CI_TMP"
+    clone_ci_database
+    configure_group_storage
+    check_group_boundary
+    if ! start_ci_backend; then
+        python "$probe/fullstack/startup_diagnostics.py" "$IOS_CI_TMP/backend.log" "$RUNNER_TEMP/inhuis-ios-backend-startup-diagnostic.txt"
+        return 1
+    fi
 }

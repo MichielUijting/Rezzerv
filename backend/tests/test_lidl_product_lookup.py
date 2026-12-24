@@ -206,3 +206,17 @@ def test_retains_feature_flag_and_denies_missing_authority(monkeypatch):
     with pytest.raises(HTTPException) as disabled:
         auth.authorize_external_database_request(None, user_id='test', method='POST', path='/api/external-databases/products/search-preview')
     assert disabled.value.status_code == 503
+
+
+def test_lidl_alias_source_still_uses_exact_catalog_path(monkeypatch):
+    monkeypatch.setattr(search.off, 'resolve_receipt_item', lambda _: {
+        'receipt_item_id': 'receipt-table-line:synthetic', 'retailer_code': 'Lidl Nederland',
+        'external_article_code': CODE, 'receipt_line_text': NAME,
+    })
+    observed = evidence()
+    monkeypatch.setattr(search, 'lookup_lidl_product', lambda _: observed)
+    monkeypatch.setattr(search.off, 'lookup_off_product_by_gtin', lambda _: {'status': 'not_found'})
+    result = search.search_article_candidates({})
+    assert result['results'][0]['manual_barcode_suggestion'] is True
+    assert result['results'][0]['gtin'] == observed['gtins'][0]
+    assert result['mutated'] is False
