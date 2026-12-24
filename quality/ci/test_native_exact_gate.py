@@ -291,7 +291,7 @@ class GateTest(unittest.TestCase):
     def test_targeted_retry_final_and_later_ready_reuse_without_new_heavy_jobs(self):
         self.add_ios_retry()
         self.assertEqual(gate.read_context(self.api,self.c,10,2)["attempt"],1)
-        self.api.job_rows[10,2].append(job(gate.IOS_DEPENDENCIES_JOB, (gate.IOS_DEPENDENCIES_STEP,)))
+        self.api.job_rows[10,2].append(job(gate.IOS_DEPENDENCIES_JOB, (gate.IOS_DEPENDENCIES_STEP, gate.IOS_POSTGRES_STEP)))
         needs={key:{"result":"success"} for key in ("reuse-plan","preflight",
                "backend-startup","simulator","device-compile","native-app","native-dependencies","native-fullstack",
                "aggregate-ios-proof")}
@@ -313,8 +313,10 @@ class GateTest(unittest.TestCase):
         with self.assertRaisesRegex(gate.EvidenceError, "required job not green"):
             gate.full_evidence(self.api,self.c,10,2,require_macos_dependencies=True)
         dependency = job(gate.IOS_DEPENDENCIES_JOB, (gate.IOS_DEPENDENCIES_STEP,))
-        dependency["conclusion"] = "failure"
         self.api.job_rows[10,2].append(dependency)
+        with self.assertRaisesRegex(gate.EvidenceError, "required step not green"):
+            gate.full_evidence(self.api,self.c,10,2,require_macos_dependencies=True)
+        dependency["conclusion"] = "failure"
         with self.assertRaisesRegex(gate.EvidenceError, "required job not green"):
             gate.full_evidence(self.api,self.c,10,2)
 

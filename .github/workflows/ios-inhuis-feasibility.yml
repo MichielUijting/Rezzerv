@@ -110,6 +110,7 @@ jobs:
           node --test frontend/tests/native-ios-api-transport.contract.mjs
           bash -n packaging/ios-inhuis-probe/fullstack/run.sh
           bash -n packaging/ios-inhuis-probe/fullstack/backend_wheels.sh
+          bash -n packaging/ios-inhuis-probe/fullstack/postgres_runtime.sh
           cd packaging/ios-inhuis-probe
           npm test
       - name: Check shared onboarding and platform dependency security before macOS
@@ -432,6 +433,17 @@ jobs:
           cache-dependency-path: backend/requirements.txt
       - name: Prepare and smoke-test the complete backend wheelhouse
         run: bash packaging/ios-inhuis-probe/fullstack/backend_wheels.sh build "$RUNNER_TEMP/inhuis-ios-backend-wheels"
+      - name: Prepare and smoke-test pinned PostgreSQL 17 runtime
+        timeout-minutes: 8
+        run: bash packaging/ios-inhuis-probe/fullstack/postgres_runtime.sh prepare
+      - uses: actions/upload-artifact@v4
+        with:
+          name: inhuis-ios-postgresql-17
+          path: ${{ runner.temp }}/inhuis-ios-postgresql-17/Postgres-2.9.7-17.dmg
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
           name: inhuis-ios-backend-wheels
@@ -481,6 +493,10 @@ jobs:
         with:
           name: inhuis-ios-backend-wheels
           path: ${{ runner.temp }}/inhuis-ios-backend-wheels
+      - uses: actions/download-artifact@v4
+        with:
+          name: inhuis-ios-postgresql-17
+          path: ${{ runner.temp }}/inhuis-ios-postgresql-17
       - name: Verify CI isolation guard and script syntax
         run: |
           python -m unittest discover -s packaging/ios-inhuis-probe/fullstack -p 'test_*.py'
@@ -511,6 +527,7 @@ jobs:
             echo 'INHUIS_IOS_FRONTEND_DIST_CACHE_MISS_BUILT'
           fi
       - name: Install native and server test dependencies
+        timeout-minutes: 10
         run: |
           set -euo pipefail
           groups='${{ toJSON(matrix.groups) }}'
@@ -520,7 +537,7 @@ jobs:
             echo 'INHUIS_IOS_NATIVE_BUILD_DEPENDENCIES_SKIPPED_PREBUILT_APP'
           fi
           bash packaging/ios-inhuis-probe/fullstack/backend_wheels.sh install "$RUNNER_TEMP/inhuis-ios-backend-wheels"
-          if ! test -x "$(brew --prefix postgresql@17)/bin/initdb"; then brew install postgresql@17; fi
+          bash packaging/ios-inhuis-probe/fullstack/postgres_runtime.sh install
       - name: Run selected independent groups with one shared CI setup
         env:
           IOS_CI_GROUPS_JSON: ${{ toJSON(matrix.groups) }}

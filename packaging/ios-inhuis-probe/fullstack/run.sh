@@ -7,8 +7,10 @@ umask 077
 SECONDS=0
 probe="$GITHUB_WORKSPACE/packaging/ios-inhuis-probe"
 export PYTHONPATH="$GITHUB_WORKSPACE/backend"
-export PATH="$(brew --prefix postgresql@17)/bin:$PATH"
-test -x "$(command -v initdb)"
+[[ "${IOS_CI_POSTGRES_BIN:-}" == "$RUNNER_TEMP/inhuis-ios-postgres-app/Postgres.app/Contents/Versions/17/bin" ]]
+export PATH="$IOS_CI_POSTGRES_BIN:$PATH"
+test "$(command -v initdb)" = "$IOS_CI_POSTGRES_BIN/initdb"
+test -x "$IOS_CI_POSTGRES_BIN/initdb"
 export IOS_CI_TMP
 IOS_CI_TMP=$(mktemp -d "$RUNNER_TEMP/inhuis-ios-runtime.XXXXXX")
 IOS_CI_TMP=$(cd "$IOS_CI_TMP" && pwd -P)

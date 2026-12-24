@@ -37,6 +37,7 @@ PLAN = "Decide exact native evidence reuse"
 FINAL = "Independently verify exact native authority"
 IOS_DEPENDENCIES_JOB = "Prepare verified macOS backend dependency wheels"
 IOS_DEPENDENCIES_STEP = "Prepare and smoke-test the complete backend wheelhouse"
+IOS_POSTGRES_STEP = "Prepare and smoke-test pinned PostgreSQL 17 runtime"
 MAX_COMPACT = 1024 * 1024
 MAX_APK = 64 * 1024 * 1024
 HEX = re.compile(r"[0-9a-f]{64}")
@@ -295,8 +296,15 @@ def full_evidence(api, c, run_id, attempt, *, proof_job=False, require_macos_dep
         green_job(jobs, "Source-fingerprinted unsigned HTTPS simulator app")
         # New workflow executions require this dependency via the final job's
         # exact needs; historical pre-wheelhouse proofs retain their old contract.
-        if require_macos_dependencies or find_job(jobs, IOS_DEPENDENCIES_JOB):
-            green_job(jobs, IOS_DEPENDENCIES_JOB, (IOS_DEPENDENCIES_STEP,))
+        dependency_job = find_job(jobs, IOS_DEPENDENCIES_JOB)
+        if require_macos_dependencies or dependency_job:
+            steps = (IOS_DEPENDENCIES_STEP,)
+            # Historical receipts retain their original job contract. A new
+            # execution cannot pass without both actual preparation checks.
+            if require_macos_dependencies or any(
+                    step.get("name") == IOS_POSTGRES_STEP for step in dependency_job.get("steps", [])):
+                steps += (IOS_POSTGRES_STEP,)
+            green_job(jobs, IOS_DEPENDENCIES_JOB, steps)
         green_job(jobs, "simulator", ("Install and launch in an available iPhone simulator",))
         green_job(jobs, "Compile unsigned physical iPhone target (not installable)",
                   ("Compile for physical iPhone without code signing",))

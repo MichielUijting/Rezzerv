@@ -55,6 +55,7 @@ def audit(root=ROOT):
             linux = (root/"packaging/ios-inhuis-probe/fullstack/linux_backend_startup.sh").read_text()
             planner = (root/"packaging/ios-inhuis-probe/fullstack/plan.py").read_text()
             wheels = (root/"packaging/ios-inhuis-probe/fullstack/backend_wheels.sh").read_text()
+            postgres = (root/"packaging/ios-inhuis-probe/fullstack/postgres_runtime.sh").read_text()
         except OSError:
             errors.append("Registered suite has missing runner or workflow: "+path)
             continue
@@ -99,6 +100,18 @@ def audit(root=ROOT):
               and "pip check" in wheels and "numba.njit" in wheels
               and 'pikepdf.Pdf.open' in wheels
               and "native-app, native-dependencies, native-fullstack, aggregate-ios-proof" in workflow),
+          "one verified pinned native PostgreSQL runtime": (
+              workflow.count("postgres_runtime.sh prepare") == 1
+              and workflow.count("postgres_runtime.sh install") == 1
+              and workflow.count("name: inhuis-ios-postgresql-17") == 2
+              and "brew install postgresql" not in workflow
+              and "brew --prefix postgresql" not in runner
+              and "IOS_CI_POSTGRES_BIN" in runner
+              and "shasum -a 256 -c -" in postgres
+              and "lipo" in postgres and "SHOW server_version_num" in postgres
+              and "170012" in postgres
+              and "INHUIS_IOS_POSTGRES_RUNTIME_GREEN" in postgres
+              and "Prepare and smoke-test pinned PostgreSQL 17 runtime" in workflow),
           "independent technical validations": "native-app:" in workflow and "needs: preflight" in workflow,
           "cumulative original evidence": "def cumulative_evidence(" in planner and "partial_shard_jobs(run, jobs)" in planner and "proof_impact(" in planner and "not_executed" in planner and "retention-days: 90" in workflow,
           "exact evidence aggregator": "aggregate-ios-proof:" in workflow and "aggregate.py" in workflow and "carry_proofs" in planner,
