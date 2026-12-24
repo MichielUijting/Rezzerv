@@ -36,10 +36,7 @@ backend_pid=""
 cleanup_shared() {
     rc=$?
     trap - EXIT
-    if [[ -n "$backend_pid" ]]; then
-        kill "$backend_pid" 2>/dev/null || true
-        wait "$backend_pid" 2>/dev/null || true
-    fi
+    if [[ -n "$backend_pid" ]]; then stop_ci_backend || rc=1; fi
     if [[ -f "$shared/pgdata/postmaster.pid" ]]; then
         pg_ctl -D "$shared/pgdata" -m fast -w stop || rc=1
     fi
@@ -154,7 +151,7 @@ run_group() (
         trap - EXIT
         xcrun simctl terminate "$IOS_CI_DEVICE" nl.inhuis.iosprobe 2>/dev/null || true
         if [[ -n "$proxy_pid" ]]; then kill "$proxy_pid" 2>/dev/null || true; wait "$proxy_pid" 2>/dev/null || true; fi
-        if [[ -n "$backend_pid" ]]; then kill "$backend_pid" 2>/dev/null || true; wait "$backend_pid" 2>/dev/null || true; fi
+        if [[ -n "$backend_pid" ]]; then stop_ci_backend || rc=1; fi
         if (( rc != 0 )); then
             echo "INHUIS_IOS_FAILED_PHASE group=$IOS_CI_GROUP phase=$active_phase seconds=$((SECONDS-phase_started))"
             grep -E '^INHUIS_IOS_(BOOT_PHASE=(html|driver|fixture)|NATIVE_STAGE=[a-z-]+|API_RESULT scope=(inventory_write|kassa_write) status=[1-5][0-9][0-9])$' "$IOS_CI_TMP/proxy.log" 2>/dev/null || true

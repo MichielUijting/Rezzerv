@@ -2,6 +2,8 @@
 from pathlib import Path
 import re
 import subprocess
+import tempfile
+import os
 import unittest
 
 RUNNER = Path(__file__).with_name("run.sh")
@@ -66,6 +68,41 @@ run_group() (
         self.assertLess(workflow.index("Fail early on missing downloaded artifacts"), workflow.index("Build frontend only when"))
         self.assertIn("--noproxy '*' --silent --connect-timeout 2 --max-time 5", helper)
         self.assertIn("SECONDS - started < 240", helper)
+
+    def test_bounded_backend_shutdown(self):
+        helper = RUNNER.with_name("backend_runtime.sh")
+        with tempfile.TemporaryDirectory() as temp:
+            runtime = Path(temp) / "inhuis-ios-runtime.test"
+            runtime.mkdir()
+            env = dict(os.environ, GITHUB_ACTIONS="true", RUNNER_OS="Linux",
+                       IOS_CI_STARTUP_ONLY="true", RUNNER_TEMP=temp,
+                       GITHUB_WORKSPACE=str(RUNNER.parents[3]), IOS_CI_TMP=str(runtime))
+            script = r"""set -euo pipefail
+source "$1"
+python -c 'import signal,time,sys; signal.signal(signal.SIGTERM,signal.SIG_IGN); print("ready", flush=True); time.sleep(60)' > "$IOS_CI_TMP/ready" &
+backend_pid=$!
+owned=$backend_pid
+for i in 1 2 3 4 5; do
+    [[ -s "$IOS_CI_TMP/ready" ]] && break
+    sleep 1
+done
+test -s "$IOS_CI_TMP/ready"
+if stop_ci_backend; then exit 2; fi
+test -z "$backend_pid"
+! kill -0 "$owned" 2>/dev/null
+# A normal child must also be stopped without a forced-shutdown failure.
+sleep 60 &
+backend_pid=$!
+owned=$backend_pid
+stop_ci_backend
+test -z "$backend_pid"
+! kill -0 "$owned" 2>/dev/null
+"""
+            result = subprocess.run(["bash", "-c", script, "_", str(helper)],
+                                    env=env, capture_output=True, text=True,
+                                    check=True, timeout=20)
+            self.assertEqual(result.stdout.count("INHUIS_IOS_BACKEND_SHUTDOWN_FORCED"), 1)
+            self.assertNotIn("INHUIS_IOS_BACKEND_SHUTDOWN_INCOMPLETE", result.stdout)
 
     def test_single_migration_and_clean_group_clones(self):
         source=RUNNER.read_text()

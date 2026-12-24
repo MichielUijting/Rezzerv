@@ -3,7 +3,7 @@ import re
 import sys
 from pathlib import Path
 
-FRAME = re.compile(r'^\s*File "([^"]+)", line (\d+), in ([A-Za-z0-9_<>.]+)\s*$')
+FRAME = re.compile(r'^\s*File "([^"]+)", line (\d+),? in ([A-Za-z0-9_<>.]+)\s*$')
 EXCEPTION = re.compile(r"^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception|Exit|Interrupt))(?::|$)")
 SAFE_MESSAGES = (
     "MIGRATION_DATABASE_URL is required for PostgreSQL",
@@ -23,6 +23,7 @@ def summarize(raw):
         # traceback line, arbitrary HTTP body, or credentials.
         if line in {
             "INHUIS_IOS_BACKEND_STARTUP_STAGE=import",
+            "INHUIS_IOS_BACKEND_STARTUP_STAGE=uvicorn",
             "INHUIS_IOS_BACKEND_STARTUP_STAGE=lifespan",
             "INHUIS_IOS_BACKEND_STARTUP_STAGE=ready",
         }:

@@ -117,7 +117,60 @@ start_ci_backend() {
         sleep 2
     done
     echo "Backend health timeout curl_rc=$curl_rc http=$status seconds=$((SECONDS-started))"
+    # Registration precedes this exact marker. Request a final structural
+    # snapshot, even if a startup handler has cancelled the periodic timer.
+    if grep -Fxq 'INHUIS_IOS_BACKEND_STARTUP_STAGE=import' "$IOS_CI_TMP/backend.log" &&
+        backend_job_active; then
+        kill -USR1 "$backend_pid" 2>/dev/null || true
+        sleep 1
+    fi
     return 1
+}
+# Only signal the background child owned by this shell; no process-name or
+# port-based discovery. Include suspended children to avoid blocking wait.
+backend_job_active() {
+    [[ -n "${backend_pid:-}" ]] || return 1
+    local child
+    for child in $(jobs -pr; jobs -ps); do
+        [[ "$child" == "$backend_pid" ]] && return 0
+    done
+    return 1
+}
+stop_ci_backend() {
+    [[ -n "${backend_pid:-}" ]] || return 0
+    assert_ci_runtime || return 1
+    if ! backend_job_active; then
+        wait "$backend_pid" 2>/dev/null || true
+        backend_pid=""
+        return 0
+    fi
+    kill -TERM "$backend_pid" 2>/dev/null || true
+    local i
+    for i in 1 2 3 4 5; do
+        if ! backend_job_active; then
+            wait "$backend_pid" 2>/dev/null || true
+            backend_pid=""
+            return 0
+        fi
+        sleep 1
+    done
+    if backend_job_active; then
+        echo "INHUIS_IOS_BACKEND_SHUTDOWN_FORCED"
+        kill -KILL "$backend_pid" 2>/dev/null || true
+        for i in 1 2 3 4 5; do
+            if ! backend_job_active; then
+                wait "$backend_pid" 2>/dev/null || true
+                backend_pid=""
+                return 1
+            fi
+            sleep 1
+        done
+        # Never turn a failed startup into an unbounded wait.
+        echo "INHUIS_IOS_BACKEND_SHUTDOWN_INCOMPLETE"
+        return 1
+    fi
+    wait "$backend_pid" 2>/dev/null || true
+    backend_pid=""
 }
 # Uses the already prepared real test cluster, no UI or functional evidence.
 run_macos_startup_smoke() {
