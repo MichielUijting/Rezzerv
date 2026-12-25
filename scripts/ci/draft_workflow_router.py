@@ -382,11 +382,11 @@ def platform_accepted(body, head):
     return len(markers) == 1 and markers[0].strip() == f"{PLATFORM_ACCEPTANCE_MARKER}: {head}"
 
 
-def current_platform_acceptance(repo, token, number, branch, base, head):
+def accepted_platform_pr(repo, token, number, branch, base, head):
     if not number:
-        return False
+        return None
     pr = api_json(repo, f"pulls/{number}", token)
-    return bool(pr.get("state") == "open" and pr.get("draft") is True
+    valid = bool(pr.get("state") == "open" and pr.get("draft") is True
                 and pr.get("number") == number
                 and (pr.get("head") or {}).get("sha") == head
                 and (pr.get("head") or {}).get("ref") == branch
@@ -395,6 +395,47 @@ def current_platform_acceptance(repo, token, number, branch, base, head):
                 and (pr.get("base") or {}).get("ref") == "main"
                 and ((pr.get("base") or {}).get("repo") or {}).get("full_name") == repo
                 and platform_accepted(pr.get("body"), head))
+    return pr if valid else None
+
+
+def current_platform_acceptance(repo, token, number, branch, base, head):
+    return accepted_platform_pr(repo, token, number, branch, base, head) is not None
+
+
+def ios_runner_pool(body, head):
+    """Explicit, exact-head pool choice; no automatic fallback or broad override."""
+    if not re.fullmatch(r"[0-9a-f]{40}", head or ""):
+        raise ValueError("Invalid iOS runner pool candidate")
+    markers = re.findall(r"(?m)^[ \t]*DRAFT_IOS_RUNNER_POOL:[^\n]*", body or "")
+    if not markers:
+        return "arm64"
+    if len(markers) != 1:
+        raise ValueError("Ambiguous iOS runner pool request")
+    match = re.fullmatch(r"DRAFT_IOS_RUNNER_POOL: ([0-9a-f]{40}) (arm64|intel)",
+                         markers[0].strip())
+    if not match or match[1] != head:
+        raise ValueError("Invalid or stale iOS runner pool request")
+    return match[2]
+
+
+def current_ios_runner_pool(repo, token, number, branch, base, head):
+    pr = accepted_platform_pr(repo, token, number, branch, base, head)
+    if pr is None:
+        raise RuntimeError("iOS platform withheld: exact-candidate PO acceptance missing")
+    return ios_runner_pool(pr.get("body"), head)
+
+
+def native_dispatch_inputs(file_name, args, token):
+    inputs = {"router_pr": str(args.pr_number), "router_base": args.base_sha}
+    if file_name == "ios-inhuis-feasibility.yml":
+        inputs["router_draft"] = "true"
+        inputs["runner_pool"] = current_ios_runner_pool(
+            args.repo, token, args.pr_number, args.head_ref, args.base_sha, args.head_sha)
+    elif file_name == "android-inhuis-testapp.yml":
+        inputs["candidate_sha"] = args.head_sha
+    else:
+        raise ValueError("Unknown native authority")
+    return inputs
 
 
 NATIVE_ORCHESTRATION_ONLY = (
@@ -815,6 +856,26 @@ jobs:
         assert current_platform_acceptance("owner/repo", "test", 123, "task", "a"*40, approved_sha)
         assert not current_platform_acceptance("owner/repo", "test", 123, "task", "b"*40, approved_sha)
         assert not current_platform_acceptance("owner/repo", "test", 123, "task", "a"*40, "f"*40)
+        assert current_ios_runner_pool("owner/repo", "test", 123, "task", "a"*40, approved_sha) == "arm64"
+    choice = f"DRAFT_IOS_RUNNER_POOL: {approved_sha} intel"
+    assert ios_runner_pool(marker + "\n" + choice, approved_sha) == "intel"
+    assert ios_runner_pool(marker + "\n" + choice.replace("intel", "arm64"), approved_sha) == "arm64"
+    for invalid in (choice + "\n" + choice, choice.replace("intel", "large"),
+                    choice.replace(approved_sha, "f"*40), "DRAFT_IOS_RUNNER_POOL: intel"):
+        try:
+            ios_runner_pool(invalid, approved_sha)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Invalid iOS runner pool request accepted")
+    with patch.object(module, "api_json", return_value=dict(live, body=marker+"\n"+choice)):
+        assert current_ios_runner_pool("owner/repo", "test", 123, "task", "a"*40, approved_sha) == "intel"
+        try:
+            current_ios_runner_pool("owner/repo", "test", 123, "task", "b"*40, approved_sha)
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("Invalid candidate runner pool request accepted")
 
     functional = fixture("functional", ["backend/**"])
     native_inventory = [functional, dict(ios, paths=["backend/**"]), dict(android, paths=["backend/**"])]
@@ -853,6 +914,13 @@ jobs:
         assert set(phase["selected_workflows"]) == (
             {functional["name"], ios["name"], android["name"]} if approval or not draft else set())
     from types import SimpleNamespace
+    native_args = SimpleNamespace(repo="owner/repo", pr_number=123, head_ref="task",
+                                 base_sha="a"*40, head_sha=approved_sha)
+    with patch.object(module, "api_json", return_value=dict(live, body=marker+"\n"+choice)):
+        assert native_dispatch_inputs("ios-inhuis-feasibility.yml", native_args, "test") == {
+            "router_pr":"123", "router_base":"a"*40, "router_draft":"true", "runner_pool":"intel"}
+        assert native_dispatch_inputs("android-inhuis-testapp.yml", native_args, "test") == {
+            "router_pr":"123", "router_base":"a"*40, "candidate_sha":approved_sha}
     args = SimpleNamespace(action="synchronize", pr_number=123, base_sha="a"*40,
                            before_sha="b"*40, head_sha="c"*40)
     with patch.dict(os.environ, {"GITHUB_RUN_ID": "42"}):
@@ -1059,11 +1127,10 @@ def main() -> int:
         file_name = str(item["file"])
         inputs = incremental_dispatch_inputs(file_name, args, draft)
         if file_name in NATIVE_WORKFLOWS and draft and args.pr_number:
-            inputs = {"router_pr": str(args.pr_number), "router_base": args.base_sha}
+            inputs = native_dispatch_inputs(file_name, args, token)
             if file_name == "ios-inhuis-feasibility.yml":
-                inputs["router_draft"] = "true"
-            elif file_name == "android-inhuis-testapp.yml":
-                inputs["candidate_sha"] = args.head_sha
+                plan["ios_runner_pool"] = inputs["runner_pool"]
+                print("ROUTER_IOS_RUNNER_POOL=" + inputs["runner_pool"])
         api_post(
             args.repo,
             f"actions/workflows/{urllib.parse.quote(file_name)}/dispatches",

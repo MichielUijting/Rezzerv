@@ -3,7 +3,7 @@ import re
 import sys
 from pathlib import Path
 
-FRAME = re.compile(r'^\s*File "([^"]+)", line (\d+), in ([A-Za-z0-9_<>.]+)\s*$')
+FRAME = re.compile(r'^\s*File "([^"]+)", line (\d+),? in ([A-Za-z0-9_<>.]+)\s*$')
 EXCEPTION = re.compile(r"^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception|Exit|Interrupt))(?::|$)")
 SAFE_MESSAGES = (
     "MIGRATION_DATABASE_URL is required for PostgreSQL",
@@ -19,6 +19,17 @@ SAFE_MESSAGES = (
 def summarize(raw):
     result = []
     for line in raw.splitlines():
+        # Exact markers and faulthandler frames only. Never include a raw
+        # traceback line, arbitrary HTTP body, or credentials.
+        if line in {
+            "INHUIS_IOS_BACKEND_STARTUP_STAGE=import",
+            "INHUIS_IOS_BACKEND_STARTUP_STAGE=uvicorn",
+            "INHUIS_IOS_BACKEND_STARTUP_STAGE=lifespan",
+            "INHUIS_IOS_BACKEND_STARTUP_STAGE=ready",
+        }:
+            result.append(line)
+        if re.fullmatch(r"Timeout \(0:01:00\)!", line):
+            result.append("startup watchdog: Python stack after 60 seconds")
         frame = FRAME.match(line)
         if frame:
             path = frame[1].replace("\\", "/")

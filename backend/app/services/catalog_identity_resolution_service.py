@@ -33,6 +33,7 @@ def resolve_strict_confirmed_receipt_identity(
     """
     from app.services.external_article_product_link_service import (
         get_confirmed_external_article_product_link,
+        _read_saved_ed2_barcode_links,
     )
     # The retailer-specific normalizer belongs to the receipt adapter.
     # This central service only resolves the already normalized source claim.
@@ -45,7 +46,33 @@ def resolve_strict_confirmed_receipt_identity(
         return None
     if not code_key:
         # An absent number is its own explicitly confirmed source tuple.
-        # Never use the legacy label-only LIMIT 1 reader or a numbered link.
+        # Share the exact saved-barcode reader with Artikelbeheer. Never use
+        # the legacy label-only LIMIT 1 reader or a numbered link.
+        saved = _read_saved_ed2_barcode_links(conn, store, label_key, code_key)
+        if len(saved) > 1:
+            return None
+        if saved and saved[0]["barcode_scope"] == "global_candidate":
+            current = saved[0]
+            barcode = current["barcode_value"]
+            expected = strict_receipt_gtin_key(barcode)
+            if (not str(current.get("confirmed_by") or "").strip() or not expected
+                    or classify_barcode_scope(barcode)["scope"] != "global_candidate"):
+                return None
+            if str(gtin or "").strip() and strict_receipt_gtin_key(gtin) != expected:
+                return None
+            # A separate exact barcode-free decision may coexist, but cannot
+            # disagree. Compare the tuple without treating a different GTIN-14
+            # representation as a new claim.
+            family = resolve_catalog_identity(conn, retailer_code=store, receipt_text=label,
+                                              external_article_code="")
+            product_id = str(current.get("global_product_id") or "").strip()
+            if (family["status"] == "conflict" or
+                    ("confirmed_receipt_tuple" in family["evidence"] and
+                     family["global_product_id"] != product_id)):
+                return None
+            return product_id or None
+        # Preserve the existing explicitly confirmed barcode-free path; do
+        # not promote restricted barcodes into a global GTIN claim.
         identity = resolve_catalog_identity(conn, retailer_code=store, receipt_text=label,
                                             external_article_code="", gtin=gtin)
         if identity["status"] == "matched" and "confirmed_receipt_tuple" in identity["evidence"]:

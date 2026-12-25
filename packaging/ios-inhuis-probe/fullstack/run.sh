@@ -7,8 +7,10 @@ umask 077
 SECONDS=0
 probe="$GITHUB_WORKSPACE/packaging/ios-inhuis-probe"
 export PYTHONPATH="$GITHUB_WORKSPACE/backend"
-export PATH="$(brew --prefix postgresql@17)/bin:$PATH"
-test -x "$(command -v initdb)"
+[[ "${IOS_CI_POSTGRES_BIN:-}" == "$RUNNER_TEMP/inhuis-ios-postgres-app/Postgres.app/Contents/Versions/17/bin" ]]
+export PATH="$IOS_CI_POSTGRES_BIN:$PATH"
+test "$(command -v initdb)" = "$IOS_CI_POSTGRES_BIN/initdb"
+test -x "$IOS_CI_POSTGRES_BIN/initdb"
 export IOS_CI_TMP
 IOS_CI_TMP=$(mktemp -d "$RUNNER_TEMP/inhuis-ios-runtime.XXXXXX")
 IOS_CI_TMP=$(cd "$IOS_CI_TMP" && pwd -P)
@@ -30,9 +32,11 @@ assert groups==["full"] or set(groups)<=allowed
 print(" ".join(groups))
 PY
 )
+backend_pid=""
 cleanup_shared() {
     rc=$?
     trap - EXIT
+    if [[ -n "$backend_pid" ]]; then stop_ci_backend || rc=1; fi
     if [[ -f "$shared/pgdata/postmaster.pid" ]]; then
         pg_ctl -D "$shared/pgdata" -m fast -w stop || rc=1
     fi
@@ -52,6 +56,14 @@ pg_admin createdb -U "$POSTGRES_USER" "$POSTGRES_DB"
 prepare_ci_template
 unset bootstrap_password
 postgres_init_seconds=$SECONDS
+# A single real startup on the selected macOS pool must pass before any
+# functional runner is allocated. Same database roles, clone and health gate;
+# no simulator/app, fixtures, cross-run data or functional proof is produced.
+if [[ "${IOS_CI_MACOS_BACKEND_ONLY:-}" == true ]]; then
+    run_macos_startup_smoke
+    echo "INHUIS_IOS_MACOS_REAL_BACKEND_STARTUP_GREEN seconds=$SECONDS"
+    exit 0
+fi
 # Prepare the simulator/CA once, but every group gets a fresh app container.
 # Exercise the real software keyboard on this disposable macOS runner.
 defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool NO
@@ -139,7 +151,7 @@ run_group() (
         trap - EXIT
         xcrun simctl terminate "$IOS_CI_DEVICE" nl.inhuis.iosprobe 2>/dev/null || true
         if [[ -n "$proxy_pid" ]]; then kill "$proxy_pid" 2>/dev/null || true; wait "$proxy_pid" 2>/dev/null || true; fi
-        if [[ -n "$backend_pid" ]]; then kill "$backend_pid" 2>/dev/null || true; wait "$backend_pid" 2>/dev/null || true; fi
+        if [[ -n "$backend_pid" ]]; then stop_ci_backend || rc=1; fi
         if (( rc != 0 )); then
             echo "INHUIS_IOS_FAILED_PHASE group=$IOS_CI_GROUP phase=$active_phase seconds=$((SECONDS-phase_started))"
             grep -E '^INHUIS_IOS_(BOOT_PHASE=(html|driver|fixture)|NATIVE_STAGE=[a-z-]+|API_RESULT scope=(inventory_write|kassa_write) status=[1-5][0-9][0-9])$' "$IOS_CI_TMP/proxy.log" 2>/dev/null || true

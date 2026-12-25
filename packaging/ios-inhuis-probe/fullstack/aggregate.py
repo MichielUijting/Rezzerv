@@ -46,7 +46,7 @@ def aggregate(root, selected, carried, proofs, matrix, head, run_id, attempt,
     if not isinstance(matrix, dict) or set(matrix) != {"include"}:
         invalid("malformed runner matrix")
     slots = matrix["include"]
-    if not isinstance(slots, list) or len(slots) > 3 or (selected and not slots):
+    if not isinstance(slots, list) or len(slots) > len(GROUPS) or (selected and not slots):
         invalid("matrix runner count")
     if not isinstance(proofs, dict) or set(proofs) != set(carried):
         invalid("carry proof does not match carried groups")
@@ -57,12 +57,13 @@ def aggregate(root, selected, carried, proofs, matrix, head, run_id, attempt,
     for shard in slots:
         if not isinstance(shard, dict) or set(shard) != {"slot", "groups"}:
             invalid("malformed shard")
-        if type(shard["slot"]) is not int or shard["slot"] < 1 or shard["slot"] > 3:
+        if type(shard["slot"]) is not int or shard["slot"] < 1 or shard["slot"] > len(GROUPS):
             invalid("invalid shard identifier")
         if shard["slot"] in slots_seen:
             invalid("duplicate shard identifier")
         slots_seen.add(shard["slot"])
-        if not isinstance(shard["groups"], list) or not shard["groups"]:
+        if (not isinstance(shard["groups"], list) or len(shard["groups"]) != 1
+                or shard["groups"] != [GROUPS[shard["slot"] - 1]]):
             invalid("empty shard")
         selected_in_shards.extend(shard["groups"])
     if (len(selected_in_shards) != len(set(selected_in_shards))
@@ -71,7 +72,7 @@ def aggregate(root, selected, carried, proofs, matrix, head, run_id, attempt,
     if not selected and slots:
         invalid("unexpected runners for carried-only proof")
     summary = {
-        "schema_version": 2, "head": head, "run_id": run_id,
+        "schema_version": 3, "head": head, "run_id": run_id,
         "run_attempt": attempt, "selected": selected, "carried": carried,
         "results": {}, "provenance": {}, "runner_timings": {},
     }

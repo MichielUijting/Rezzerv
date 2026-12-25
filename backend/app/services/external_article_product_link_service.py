@@ -884,21 +884,12 @@ def has_explicitly_unlinked_off_article(
     return row is not None
 
 
-def get_confirmed_external_article_product_link(
-    conn,
-    *,
-    retailer_code: Any,
-    receipt_text: Any = None,
-    external_article_code: Any = None,
-) -> Optional[dict[str, Any]]:
-    normalized_retailer = normalize_external_link_retailer_code(retailer_code)
-    normalized_code = normalize_external_link_article_code(external_article_code)
-    normalized_text = normalize_external_link_receipt_text(receipt_text)
-    if not normalized_retailer:
-        return None
+def _read_saved_ed2_barcode_links(conn, normalized_retailer, normalized_text, normalized_code):
+    """Read the exact saved barcode tuple for both Catalogus evidence consumers.
 
-    # Exact saved-barcode identity (retailer, receipt label, article code)
-    # outranks legacy code-only lookups; it is never matched by label alone.
+    Keep the result cardinality so stricter callers can reject ambiguity rather
+    than falling through to a weaker identity.
+    """
     if (normalized_text and inspect(conn).has_table("ed2_manual_barcodes")
         and {"global_product_id", "barcode_scope"}.issubset({
             col["name"] for col in inspect(conn).get_columns("ed2_manual_barcodes")
@@ -919,18 +910,38 @@ def get_confirmed_external_article_product_link(
             "aliases": list(catalog_retailer_aliases(normalized_retailer)),
             "label": normalized_text, "code": normalized_code,
         }).mappings().all()
-        if len(saved) == 1:
-            current = saved[0]
-            return {
-                "global_product_id": current["global_product_id"],
-                "global_product_name": current["global_product_name"],
-                "primary_gtin": current["barcode_value"] if
-                    current["barcode_scope"] == "global_candidate" else "",
-                "retailer_code": normalized_retailer, "external_article_code": normalized_code,
-                "receipt_text_normalized": normalized_text, "status": "confirmed",
-                "confirmed_by": current["confirmed_by"], "confirmed_at": current["confirmed_at"],
-                "source_candidate_id": None,
-            }
+        return saved
+    return []
+
+
+def get_confirmed_external_article_product_link(
+    conn,
+    *,
+    retailer_code: Any,
+    receipt_text: Any = None,
+    external_article_code: Any = None,
+) -> Optional[dict[str, Any]]:
+    normalized_retailer = normalize_external_link_retailer_code(retailer_code)
+    normalized_code = normalize_external_link_article_code(external_article_code)
+    normalized_text = normalize_external_link_receipt_text(receipt_text)
+    if not normalized_retailer:
+        return None
+
+    # Exact saved-barcode identity (retailer, receipt label, article code)
+    # outranks legacy code-only lookups; it is never matched by label alone.
+    saved = _read_saved_ed2_barcode_links(conn, normalized_retailer, normalized_text, normalized_code)
+    if len(saved) == 1:
+        current = saved[0]
+        return {
+            "global_product_id": current["global_product_id"],
+            "global_product_name": current["global_product_name"],
+            "primary_gtin": current["barcode_value"] if
+                current["barcode_scope"] == "global_candidate" else "",
+            "retailer_code": normalized_retailer, "external_article_code": normalized_code,
+            "receipt_text_normalized": normalized_text, "status": "confirmed",
+            "confirmed_by": current["confirmed_by"], "confirmed_at": current["confirmed_at"],
+            "source_candidate_id": None,
+        }
 
     # Strong, explicitly confirmed barcode-free tuple has identity authority
     # independent of GS1. Never infer the store barcode from the target

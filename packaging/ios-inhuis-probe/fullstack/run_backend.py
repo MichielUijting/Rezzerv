@@ -1,5 +1,7 @@
 """Start the unchanged server-session entrypoint in a loopback-only CI runtime."""
+import faulthandler
 import os
+import signal
 from urllib.parse import urlsplit
 from policy import install_python_egress_guard
 
@@ -17,6 +19,29 @@ if os.environ.get("REZZERV_ENV") != "test" or os.environ.get("REZZERV_PROVISION_
 if os.environ.get("MIGRATION_DATABASE_URL"):
     raise SystemExit("Migration credentials must not enter the runtime")
 install_python_egress_guard()
+# Only structural Python frames (no arguments/locals) on a stalled startup.
+# Stop collecting after the real app's startup handlers have finished.
+faulthandler.register(signal.SIGUSR1, all_threads=True)
+faulthandler.dump_traceback_later(60, repeat=True)
+print("INHUIS_IOS_BACKEND_STARTUP_STAGE=import", flush=True)
 import uvicorn
-uvicorn.run("app.session_entrypoint:app", host="127.0.0.1", port=18000,
+from app.session_entrypoint import app
+# Separate completion of imports from actually entering ASGI startup.
+faulthandler.dump_traceback_later(60, repeat=True)
+print("INHUIS_IOS_BACKEND_STARTUP_STAGE=uvicorn", flush=True)
+
+
+async def startup_entered():
+    print("INHUIS_IOS_BACKEND_STARTUP_STAGE=lifespan", flush=True)
+
+
+async def startup_complete():
+    faulthandler.cancel_dump_traceback_later()
+    print("INHUIS_IOS_BACKEND_STARTUP_STAGE=ready", flush=True)
+
+
+# Preserve production handler order; add CI-only markers around them.
+app.router.on_startup.insert(0, startup_entered)
+app.add_event_handler("startup", startup_complete)
+uvicorn.run(app, host="127.0.0.1", port=18000,
             proxy_headers=True, forwarded_allow_ips="127.0.0.1", access_log=False)

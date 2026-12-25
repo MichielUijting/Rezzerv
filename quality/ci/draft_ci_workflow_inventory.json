@@ -2,12 +2,12 @@
   "schema_version": 1,
   "baseline_pr": 734,
   "baseline_head": "2f7466633601b668a68113c417193bd8c983126b",
-  "workflow_count": 194,
+  "workflow_count": 195,
   "counts": {
     "already_routed": 120,
     "migrated_in_pr734": 24,
     "mandatory_direct": 18,
-    "other_exception": 32
+    "other_exception": 33
   },
   "workflows": [
     {
@@ -488,7 +488,16 @@
       "reason": "PR #736: centrale schedule-first Draft-router; relevante platformpaden, eerdere rode authority, directe Ready en handmatige volledige kandidaatcontrole. PR746: exact volledige kandidaatdelta bepaalt native toepasselijkheid vóór de zware jobs; bekende governance-only delta krijgt uitsluitend goedkope contractcontrole. PR748: zware native jobs vereisen execute-besluit; volledig geauthenticeerd exact PR/base/head-bewijs verplicht hergebruiken; onafhankelijke finale bewijscontrole, geen versoepeling van dekking.",
       "execution_profile": "native_groups",
       "coverage_review": "PO-opdracht correctie Ready-impact; behoud alle oorspronkelijke native jobs en handmatige uitvoering, uitsluitend aantoonbare governance-only delta niet van toepassing. https://github.com/MichielUijting/Rezzerv/pull/746#issuecomment-7563563709",
-      "optimization_review": "Apple Review Readiness: zeven goedkope Python-archiefcontracttests lopen in bestaande Linux-preflight vóór macOS; de bestaande device-compile valideert het werkelijk gebouwde App.app en levert JSON-bewijs in het bestaande artifact. Geen extra workflow, runner, trigger, database, simulator, compile of functionele groep. Native impact, groepsselectie, exact-proof reuse en F7 blijven ongewijzigd; alleen nieuw of ongeldige kandidaatbewijzen worden opnieuw uitgevoerd."
+      "optimization_review": "Apple Review Readiness: zeven goedkope Python-archiefcontracttests lopen in bestaande Linux-preflight vóór macOS; de bestaande device-compile valideert het werkelijk gebouwde App.app en levert JSON-bewijs in het bestaande artifact. Geen extra workflow, runner, trigger, database, simulator, compile of functionele groep. Native impact, groepsselectie, exact-proof reuse en F7 blijven ongewijzigd; alleen nieuw of ongeldige kandidaatbewijzen worden opnieuw uitgevoerd. PO 23 december: stabiele atomaire groepsjobs (zes, max één tegelijk); gerichte retry behoudt groene groepen; expliciete Intel pool met eigen buildfingerprint; onafhankelijke proof gate houdt alle groepen verplicht. Intel-diagnose 24 december: bestaande native-dependencies-job controleert één echte backendstart (dezelfde geïsoleerde rollen, migratie, groepclone en healthcheck) vóór de zes runners; fail-closed bij storing, geen nieuw functionaliteitsbewijs. Begrensde loopback-health en gesaniteerde watchdogframes; lege downloads blokkeren vóór frontendbuild. Geen nieuwe runner, trigger of versoepeling."
+    },
+    {
+      "file": "ios-runner-capacity-probe.yml",
+      "category": "other_exception",
+      "reason": "PO 23 december: onafhankelijke korte runnerdiagnose voor beide standaard macOS 26 pools; geen native bewijs of release. Alleen eigen workflowpad en handmatige dispatch.",
+      "execution_profile": "registered_exception",
+      "optimization_review": "Geen repo-checkout, app-build, simulatorboot of backend. Twee beperkte onafhankelijke runnerproeven, max één tegelijk; geen herhaling van native bewijs en geen automatische poolwisseling. PO-implementatie: de eerste echte proef bevestigde een niet-toegewezen ARM-runner en succesvolle Intel-toolchain; begin-/heropenproef en expliciete handmatige dispatch blijven, geen automatische herhaling bij iedere kandidaatpush. Diagnostiek, geen testgate.",
+      "exception_kind": "self_change_diagnostic",
+      "exception_review": "PO GO 23 december 2026 vastgelegd: korte onafhankelijke self-change diagnose vóór merge, geen native bewijs of productieactie. https://github.com/MichielUijting/Rezzerv/pull/759#issuecomment-8008376909"
     },
     {
       "file": "jumbo-phase1-contract-validation.yml",
@@ -1227,7 +1236,7 @@
   "execution_profile_counts": {
     "routed_workflow": 136,
     "native_atomic": 1,
-    "registered_exception": 32,
+    "registered_exception": 33,
     "mandatory_gate": 18,
     "native_groups": 1,
     "frontend_specs": 1,
