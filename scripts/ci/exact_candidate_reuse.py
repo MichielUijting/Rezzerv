@@ -207,3 +207,37 @@ def ci_proof_only_delta(comparison, source, target):
             return None
         paths.append(item["filename"])
     return sorted(paths) if len(paths) == len(set(paths)) else None
+
+
+def merged_source_delta(comparison, source, target):
+    """Only proven whole-tree equality or existing reviewed proof-only edits.
+
+    The API adapter separately authenticates the original merged PR, original
+    execution and inclusion of its merge in the target base. Do not copy
+    runtime, version, workflow, dependency or test changes across PRs.
+    """
+    if (not source.valid() or not target.valid()
+            or source.pull_request == target.pull_request
+            or source.repository != target.repository
+            or source.workflow != target.workflow):
+        return None
+    if ((comparison.get("base_commit") or {}).get("sha") != source.head_sha
+            or (comparison.get("merge_base_commit") or {}).get("sha") != source.head_sha
+            or comparison.get("status") not in {"ahead", "identical"}
+            or comparison.get("behind_by") != 0
+            or type(comparison.get("ahead_by")) is not int
+            or comparison["ahead_by"] < 0
+            or (comparison["status"] == "identical") != (comparison["ahead_by"] == 0)):
+        return None
+    files = comparison.get("files")
+    if not isinstance(files, list) or len(files) >= 300:
+        return None
+    if not files:
+        return [] if source.contract_sha256 == target.contract_sha256 else None
+    paths = []
+    for item in files:
+        if (not isinstance(item, dict) or item.get("status") != "modified"
+                or item.get("previous_filename") or item.get("filename") not in CI_PROOF_ONLY_PATHS):
+            return None
+        paths.append(item["filename"])
+    return sorted(paths) if len(paths) == len(set(paths)) else None

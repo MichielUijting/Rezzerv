@@ -29,10 +29,7 @@ for group in inventory kassa almost; do
         cleanup() {
             rc=$?
             trap - EXIT
-            if [[ -n "$backend_pid" ]]; then
-                kill "$backend_pid" 2>/dev/null || true
-                wait "$backend_pid" 2>/dev/null || true
-            fi
+            if [[ -n "$backend_pid" ]]; then stop_ci_backend || rc=1; fi
             if (( rc != 0 )); then
                 python "$probe/fullstack/startup_diagnostics.py" "$IOS_CI_TMP/backend.log" "$IOS_CI_TMP/startup-diagnostic.txt" || true
             fi
