@@ -23,7 +23,7 @@ import urllib.request
 import zipfile
 
 from exact_candidate_reuse import (Action, Candidate, Run, decide, accepts_final_proof,
-                                   verified_retained_artifact, ci_proof_only_delta, Decision)
+                                   verified_retained_artifact, ci_proof_only_delta, merged_source_delta, Decision)
 
 ANDROID = ".github/workflows/android-inhuis-testapp.yml"
 IOS = ".github/workflows/ios-inhuis-feasibility.yml"
@@ -35,6 +35,10 @@ REQUIRED = {
 }
 PLAN = "Decide exact native evidence reuse"
 FINAL = "Independently verify exact native authority"
+IOS_DEPENDENCIES_JOB = "Prepare verified macOS backend dependency wheels"
+IOS_DEPENDENCIES_STEP = "Prepare and smoke-test the complete backend wheelhouse"
+IOS_POSTGRES_STEP = "Prepare and smoke-test pinned PostgreSQL 17 runtime"
+IOS_MACOS_STARTUP_STEP = "Prove real backend startup on selected macOS pool before functional runners"
 MAX_COMPACT = 1024 * 1024
 MAX_APK = 64 * 1024 * 1024
 HEX = re.compile(r"[0-9a-f]{64}")
@@ -235,7 +239,7 @@ def ios_aggregate_artifact(api, c, run_id, attempt, jobs=None):
             require(archive.getinfo("group-results.json").file_size <= MAX_COMPACT,
                     "oversized iOS aggregate")
             summary = json.loads(archive.read("group-results.json"))
-        require(isinstance(summary, dict) and summary.get("schema_version") == 2
+        require(isinstance(summary, dict) and summary.get("schema_version") in (2, 3)
                 and summary.get("head") == c.head_sha
                 and str(summary.get("run_id")) == str(run_id),
                 "iOS aggregate belongs to a different candidate")
@@ -264,7 +268,18 @@ def ios_aggregate_artifact(api, c, run_id, attempt, jobs=None):
     return summary, artifact
 
 
-def full_evidence(api, c, run_id, attempt, *, proof_job=False):
+IOS_GROUP_ORDER = ("account", "shopping", "inventory", "kassa", "almost", "native")
+
+
+def ios_proof_slots(summary):
+    # Historical v2 receipts retain their original three-shard contract.
+    # A v3 receipt always has six separately verified jobs, not just six strings.
+    version = summary.get("schema_version")
+    require(version in (2, 3), "unknown iOS proof schema")
+    return range(1, 4 if version == 2 else 7)
+
+
+def full_evidence(api, c, run_id, attempt, *, proof_job=False, require_macos_dependencies=False):
     """Only complete original execution on this exact run is reusable."""
     jobs = api.jobs(run_id, attempt)
     green_job(jobs, PLAN, ("Verify exact candidate and choose native action",))
@@ -280,21 +295,36 @@ def full_evidence(api, c, run_id, attempt, *, proof_job=False):
                    "Check shared onboarding and platform dependency security before macOS"))
         green_job(jobs, "Linux real backend repeated startup and API contract")
         green_job(jobs, "Source-fingerprinted unsigned HTTPS simulator app")
+        # New workflow executions require this dependency via the final job's
+        # exact needs; historical pre-wheelhouse proofs retain their old contract.
+        dependency_job = find_job(jobs, IOS_DEPENDENCIES_JOB)
+        if require_macos_dependencies or dependency_job:
+            steps = (IOS_DEPENDENCIES_STEP,)
+            # Historical receipts retain their original job contract. A new
+            # execution cannot pass without both actual preparation checks.
+            if require_macos_dependencies or any(
+                    step.get("name") == IOS_POSTGRES_STEP for step in dependency_job.get("steps", [])):
+                steps += (IOS_POSTGRES_STEP,)
+            if require_macos_dependencies or any(
+                    step.get("name") == IOS_MACOS_STARTUP_STEP for step in dependency_job.get("steps", [])):
+                steps += (IOS_MACOS_STARTUP_STEP,)
+            green_job(jobs, IOS_DEPENDENCIES_JOB, steps)
         green_job(jobs, "simulator", ("Install and launch in an available iPhone simulator",))
         green_job(jobs, "Compile unsigned physical iPhone target (not installable)",
                   ("Compile for physical iPhone without code signing",))
-        for slot in (1, 2, 3):
-            green_job(jobs, f"iPhone functional shard ({slot})")
         green_job(jobs, "Aggregate exact iPhone group evidence",
                   ("Validate every runner and all original green attestations",))
         summary, a = ios_aggregate_artifact(api, c, run_id, attempt, jobs)
         require(summary is not None, "missing aggregate group evidence")
-        require(summary.get("schema_version") == 2 and summary.get("head") == c.head_sha
+        require(summary.get("schema_version") in (2, 3) and summary.get("head") == c.head_sha
                 and str(summary.get("run_id")) == str(run_id)
                 and type(summary.get("run_attempt")) is int and 1 <= summary["run_attempt"] <= attempt
                 and set(summary.get("selected", [])) == GROUPS and summary.get("carried") == []
                 and set(summary.get("results", {})) == GROUPS
                 and set(summary.get("provenance", {})) == GROUPS, "not original full iOS candidate coverage")
+        slots = ios_proof_slots(summary)
+        for slot in slots:
+            green_job(jobs, f"iPhone functional shard ({slot})")
         mixed_attempts = False
         for group in GROUPS:
             result = summary["results"][group]
@@ -306,7 +336,7 @@ def full_evidence(api, c, run_id, attempt, *, proof_job=False):
                     and type(source_attempt) is int and 1 <= source_attempt <= attempt,
                     "iOS group missing green exact run evidence")
             mixed_attempts |= source_attempt != attempt
-        if mixed_attempts:
+        if mixed_attempts or summary["schema_version"] == 3:
             # The aggregator authenticates retained shards; independently reread
             # their actual original jobs and digested artifacts here, too.
             evidence.update(retained_ios_shards(api, c, run_id, attempt, jobs, summary))
@@ -324,7 +354,7 @@ def full_evidence(api, c, run_id, attempt, *, proof_job=False):
 def retained_ios_shards(api, c, run_id, attempt, jobs, summary):
     evidence, observed = {}, set()
     historical = {attempt: jobs}
-    for slot in (1, 2, 3):
+    for slot in ios_proof_slots(summary):
         name = f"inhuis-ios-group-results-{slot}"
         shard, artifact = json_artifact(api, run_id, name, "group-results.json")
         require(shard is not None, "missing original iOS shard artifact")
@@ -339,6 +369,8 @@ def retained_ios_shards(api, c, run_id, attempt, jobs, summary):
                 and isinstance(shard.get("results"), dict)
                 and set(shard["results"]) == set(groups),
                 "invalid original iOS shard identity or coverage")
+        if summary.get("schema_version") == 3:
+            require(groups == [IOS_GROUP_ORDER[slot - 1]], "incorrect atomic iOS group slot")
         if origin not in historical:
             run = api.run(run_id, origin)
             require(exact_run(run, c, run_id, origin) and run.get("status") == "completed",
@@ -430,7 +462,12 @@ def verified_proof(api, c, run_id, attempt):
     require(isinstance(origin, list) and len(origin) == 2
             and all(type(x) is int and x > 0 for x in origin)
             and tuple(origin) != (run_id, attempt), "invalid reuse origin")
-    if "source_candidate" in proof or "ci_delta" in proof:
+    if proof.get("reuse_scope") == "merged-source":
+        source = verified_merged_source(api, c, *origin)
+        require(source is not None and all(proof.get(key) == source[key] for key in
+                ("source_candidate", "ci_delta", "reuse_scope", "source_merge")),
+                "merged source receipt identity or delta mismatch")
+    elif "source_candidate" in proof or "ci_delta" in proof:
         source = verified_ci_source(api, c, *origin)
         require(source is not None
                 and proof.get("source_candidate") == source["source_candidate"]
@@ -507,6 +544,91 @@ def verified_ci_source(api, target, run_id, attempt):
     return proof | {"source_candidate":asdict(source),"ci_delta":delta}
 
 
+def ancestor_compare(comparison, ancestor):
+    return ((comparison.get("base_commit") or {}).get("sha") == ancestor
+            and (comparison.get("merge_base_commit") or {}).get("sha") == ancestor
+            and comparison.get("status") in {"ahead", "identical"}
+            and comparison.get("behind_by") == 0)
+
+
+def verified_merged_source(api, target, run_id, attempt):
+    """Reconstruct and authenticate a complete original from a merged PR.
+
+    No receipt chain and no source from an open PR, unrelated branch, mixed
+    test result or altered workflow. The locator is never authority.
+    """
+    run = api.run(run_id)
+    if (run.get("run_attempt") != attempt or run.get("status") != "completed"
+            or run.get("conclusion") != "success"
+            or run.get("path") != target.workflow
+            or (run.get("head_repository") or {}).get("full_name") != target.repository):
+        return None
+    # The source locator may point to a successful retry retaining its planner.
+    for origin in range(attempt, 0, -1):
+        ctx, _ = json_artifact(api, run_id, context_name(origin), "context.json")
+        if ctx is not None:
+            break
+    else:
+        return None
+    try:
+        source = Candidate(**ctx["candidate"])
+    except (TypeError, KeyError):
+        return None
+    if (not source.valid() or source.pull_request == target.pull_request
+            or source.repository != target.repository or source.workflow != target.workflow
+            or not exact_run(run, source, run_id, attempt)
+            or (read_context(api, source, run_id, attempt) or {}).get("action") != Action.EXECUTE.value):
+        return None
+    pr = api.get(f"pulls/{source.pull_request}")
+    merge = pr.get("merge_commit_sha") or ""
+    if (pr.get("merged") is not True or pr.get("state") != "closed"
+            or pr.get("number") != source.pull_request
+            or (pr.get("head") or {}).get("sha") != source.head_sha
+            or (pr.get("head") or {}).get("ref") != source.branch
+            or ((pr.get("head") or {}).get("repo") or {}).get("full_name") != source.repository
+            or ((pr.get("base") or {}).get("repo") or {}).get("full_name") != source.repository
+            or not re.fullmatch(r"[a-f0-9]{40}", merge)):
+        return None
+    if not ancestor_compare(api.get(f"compare/{merge}...{target.base_sha}"), merge):
+        return None
+    commit = api.get(f"git/commits/{source.head_sha}")
+    tree = (commit.get("tree") or {}).get("sha", "")
+    if (commit.get("sha") != source.head_sha or not re.fullmatch(r"[a-f0-9]{40}", tree)
+            or source.contract_sha256 != sha(("native-exact-v1\n" + tree + "\n" + source.workflow).encode())):
+        return None
+    comparison = api.get(f"compare/{source.head_sha}...{target.head_sha}")
+    delta = merged_source_delta(comparison, source, target)
+    if delta is None:
+        return None
+    proof = original_proof(api, source, run_id, attempt)
+    if proof is None:
+        return None
+    return proof | {"source_candidate": asdict(source), "ci_delta": delta,
+                    "reuse_scope": "merged-source", "source_merge": merge}
+
+
+def merged_prior_proof(api, c, current_run_id):
+    """Optional exact per-authority source locator, independently verified.
+
+    A source run ID only locates proof. Invalid or missing source does not
+    grant green, and an observed exact target failure still takes priority.
+    """
+    pr = api.get(f"pulls/{c.pull_request}")
+    marker = "NATIVE_MERGED_SOURCE_IOS:" if c.workflow == IOS else "NATIVE_MERGED_SOURCE_ANDROID:"
+    lines = [line[len(marker):].strip() for line in (pr.get("body") or "").splitlines()
+             if line.startswith(marker)]
+    if not lines:
+        return None
+    require(len(lines) == 1 and re.fullmatch(r"[1-9][0-9]{0,18}", lines[0]),
+            "ambiguous or invalid merged native source locator")
+    rid = int(lines[0])
+    require(rid != current_run_id, "self-referential merged native source")
+    run = api.run(rid)
+    proof = verified_merged_source(api, c, rid, run["run_attempt"])
+    require(proof is not None, "merged native source cannot prove unchanged complete coverage")
+    return proof
+
+
 def equivalent_prior_proof(api, c, current_run_id):
     """Find the newest compatible original/receipt, without masking newer red.
 
@@ -538,7 +660,9 @@ def equivalent_prior_proof(api, c, current_run_id):
         require(run.get("conclusion") == "success", "newest CI-equivalent receipt is not green")
         receipt = verified_proof(api, source, rid, attempt)
         require(receipt is not None, "newest CI-equivalent receipt has no verified proof")
-        proof = verified_ci_source(api, c, *receipt["origin"])
+        proof = (verified_merged_source(api, c, *receipt["origin"])
+                 if receipt.get("reuse_scope") == "merged-source"
+                 else verified_ci_source(api, c, *receipt["origin"]))
         require(proof is not None, "original receipt source not directly CI-equivalent")
         return proof
     return None
@@ -657,10 +781,10 @@ def only_reverification_attempts(api, c, records):
         return True
     heavy = {"build-apk","Cheap source, syntax and contract checks",
              "Linux real backend repeated startup and API contract",
-             "Source-fingerprinted unsigned HTTPS simulator app","simulator",
+             "Source-fingerprinted unsigned HTTPS simulator app",IOS_DEPENDENCIES_JOB,"simulator",
              "Compile unsigned physical iPhone target (not installable)",
              "Aggregate exact iPhone group evidence",
-             *(f"iPhone functional shard ({slot})" for slot in (1,2,3))}
+             *(f"iPhone functional shard ({slot})" for slot in range(1, 7))}
     for record in records:
         context = read_context(api,c,record.run_id,record.attempt)
         if not context or context.get("action") not in {"reuse","attach","block"}:
@@ -683,10 +807,12 @@ def decision(api, c, run_id, attempt):
     if d.action == Action.EXECUTE:
         if not records or (retry and only_reverification_attempts(api,c,records)):
             proof = equivalent_prior_proof(api, c, run_id)
+            if proof is None:
+                proof = merged_prior_proof(api, c, run_id)
             if proof is not None:
                 key = tuple(proof["origin"])
                 proofs[key] = proof
-                d = Decision(Action.REUSE, "verified original proof; only CI evidence files changed", key)
+                d = Decision(Action.REUSE, "independently verified unchanged original native proof", key)
         if d.action == Action.EXECUTE and ci_reverification_only(api,c):
             d = Decision(Action.BLOCK, "PO CI-reverification-only candidate lacks complete verified source")
     return d, records, proofs
@@ -721,7 +847,7 @@ def final(api, c, run_id, attempt, destination):
     require(needs["reuse-plan"]["result"] == "success", "native decision failed")
     expensive = ["build-apk"] if c.workflow == ANDROID else [
         "preflight","backend-startup","simulator","device-compile",
-        "native-app","native-fullstack","aggregate-ios-proof"]
+        "native-app","native-dependencies","native-fullstack","aggregate-ios-proof"]
     if action in (Action.REUSE.value,Action.ATTACH.value):
         require(all(needs[key]["result"] == "skipped" for key in expensive),
                 "duplicate expensive jobs ran despite reuse decision")
@@ -735,12 +861,16 @@ def final(api, c, run_id, attempt, destination):
                     "final reuse rejected by decision contract")
         else:
             require("source_candidate" in proof and tuple(proof["origin"]) == source
-                    and verified_ci_source(api,c,*source) == proof,
+                    and (verified_merged_source(api,c,*source) if proof.get("reuse_scope") == "merged-source"
+                         else verified_ci_source(api,c,*source)) == proof,
                     "CI-only reuse rejected by independent source validation")
         receipt = {"candidate":asdict(c),"run_id":run_id,"attempt":attempt,
                    "origin":proof["origin"],"source_digest":proof["digest"],"evidence":proof["evidence"]}
         if "source_candidate" in proof:
             receipt.update(source_candidate=proof["source_candidate"],ci_delta=proof["ci_delta"])
+            if proof.get("reuse_scope") == "merged-source":
+                receipt.update(reuse_scope=proof["reuse_scope"], source_merge=proof["source_merge"])
+                print("NATIVE_MERGED_SOURCE_REVERIFIED", proof["origin"])
             print("NATIVE_CI_ONLY_SOURCE_REVERIFIED", json.dumps({
                 "head":c.head_sha, "source_head":proof["source_candidate"]["head_sha"],
                 "source":proof["origin"],"ci_delta":proof["ci_delta"]},sort_keys=True))
@@ -779,6 +909,7 @@ def final(api, c, run_id, attempt, destination):
                                 ("device-compile",outputs["device"]=="true"),
                                 ("backend-startup",json.loads(outputs["groups"])!=[]),
                                 ("native-app",json.loads(outputs["groups"])!=[]),
+                                ("native-dependencies",json.loads(outputs["groups"])!=[]),
                                 ("native-fullstack",json.loads(outputs["groups"])!=[])):
                 require(needs[key]["result"] == ("success" if needed else "skipped"),
                         "partial Draft dependency failed: "+key)
@@ -786,7 +917,7 @@ def final(api, c, run_id, attempt, destination):
             return
     require(all(needs[key]["result"] == "success" for key in expensive),
             "required native execution not green")
-    evidence = full_evidence(api,c,run_id,attempt)
+    evidence = full_evidence(api,c,run_id,attempt, require_macos_dependencies=c.workflow == IOS)
     if c.pull_request:
         fresh = Run(c,run_id,attempt,"completed","success",True,True,
                     sha(json.dumps(evidence,sort_keys=True).encode()),REQUIRED[c.workflow])

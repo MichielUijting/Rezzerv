@@ -15,6 +15,7 @@ import urllib.request
 from html.parser import HTMLParser
 
 from app.services.external_product_identity_policy import external_product_identity_compatibility
+from app.services.catalog_retailer_identity_keys import canonical_catalog_retailer as retailer_code
 from app.services.lidl_product_lookup import NoRedirect, ProductPage, _products, clean, name_compatible, valid_gtin
 
 HOSTS = {'ah': 'api.ah.nl', 'jumbo': 'www.jumbo.com'}
@@ -26,11 +27,6 @@ MAX_BYTES = 2 * 1024 * 1024
 
 class CatalogError(ValueError):
     pass
-
-
-def retailer_code(value):
-    normalized = re.sub(r'[^a-z0-9]+', '-', str(value or '').lower()).strip('-')
-    return 'ah' if normalized in {'ah', 'albert-heijn', 'albert-heijn-digitaal'} else normalized
 
 
 def identifier(value):
@@ -102,6 +98,10 @@ class GuestTransport:
 
 
 def compatible(item, name, brand=''):
+    from app.services.off_search_service import _curated_search_hint
+    hint = _curated_search_hint(item)
+    if hint and not name_compatible(hint, name):
+        return False
     return name_compatible(item.get('receipt_line_text', ''), name) and bool(
         external_product_identity_compatibility(retailer_code=retailer_code(item.get('retailer_code')),
             receipt_text=item.get('receipt_line_text'), candidate_name=name, candidate_brand=brand).get('ok'))

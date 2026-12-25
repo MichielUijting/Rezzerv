@@ -548,6 +548,66 @@ test.describe('Externe databases 2: overzicht en OFF-kandidaten', () => {
 
 test.describe('Externe databases 2 bekende GTIN regressie', () => {
   for (const width of [390, 1280]) {
+    test('unieke winkelbarcode zonder OFF gebruikt bestaande barcodebevestiging op ' + width + 'px', async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 })
+      const gtin = '4006381333931'
+      const item = { id: 'receipt-table-line:store-only', receipt_line_text: 'Halfvolle melk',
+        retailer_code: 'ah', receipt_article_number: '123', link_status: 'unlinked' }
+      const writes = [], offLookups = []
+      let saved = false
+      await page.route('**/api/**', async (route) => {
+        const request = route.request()
+        const path = new URL(request.url()).pathname
+        if (path === '/api/session') return route.fulfill({ json: {
+          user_id: 'store-test', active_household_id: '0', context_type: 'system', role: 'owner',
+          is_platform_superuser: true, permissions: { 'platform.system_household.access': true, 'platform.external_products.link_existing': true },
+        } })
+        if (path === '/api/maintenance/status') return route.fulfill({ json: { state: 'normal' } })
+        if (path === '/api/onboarding') return route.fulfill({ json: { onboarding_status: 'completed' } })
+        if (path === '/api/features') return route.fulfill({ json: { features: {} } })
+        if (path === '/api/action-buttons') return route.fulfill({ json: { items: [] } })
+        if (path === '/api/external-databases/articles-overview') return route.fulfill({ json: {
+          items: [{ ...item, link_status: saved ? 'linked' : 'unlinked', article_code: saved ? gtin : '' }], total: 1,
+          counts: { unlinked: saved ? 0 : 1, classification_pending: 0, linked: saved ? 1 : 0 },
+        } })
+        if (path === '/api/external-databases/products/search-preview') return route.fulfill({ json: {
+          provider: 'retailer_catalog', mutated: false, results: [{ gtin, product_name: 'AH Halfvolle melk',
+            brand: 'AH', source: 'Albert Heijn', score: 1, receipt_code_match: true,
+            manual_barcode_suggestion: true }],
+        } })
+        if (path === '/api/external-products/off/search' || path === '/api/external-databases/off/link-selected') {
+          offLookups.push(path)
+          return route.fulfill({ json: { results: [] } })
+        }
+        if (path === '/api/catalog/ed2/manual-barcodes') {
+          writes.push(request.postDataJSON())
+          saved = true
+          return route.fulfill({ json: { saved: true, catalog_linked: true, catalog_product_created: true } })
+        }
+        return route.fulfill({ json: {} })
+      })
+      await page.goto('/externe-databases-2')
+      await page.getByTestId('classification-work-monitor').getByRole('button', { name: 'Identificeren' }).click()
+      const article = page.getByTestId('external-databases-2-table').locator('tbody tr').first()
+      if (width <= 720) await article.click()
+      else await article.dblclick()
+      const candidate = page.getByTestId('external-databases-2-off-candidates').locator('tbody tr').first()
+      const select = async () => width <= 720 ? candidate.click() : candidate.dblclick()
+      await select()
+      await expect(page.getByRole('alertdialog')).toContainText(gtin)
+      await expect(page.getByRole('alertdialog')).toContainText('AH Halfvolle melk')
+      expect(writes).toEqual([])
+      await page.getByRole('alertdialog').getByRole('button', { name: 'Annuleren' }).click()
+      expect(writes).toEqual([])
+      await select()
+      await page.getByRole('alertdialog').getByRole('button', { name: 'OK' }).click()
+      await expect(page.getByTestId('app-feedback-success')).toContainText('Barcode opgeslagen')
+      expect(writes).toEqual([{ receipt_item_id: item.id, gtin }])
+      expect(offLookups).toEqual([])
+    })
+  }
+
+  for (const width of [390, 1280]) {
     test('directe ED2-kandidaat bevestigen op ' + width + 'px', async ({ page }) => {
       await page.setViewportSize({ width, height: 900 })
       const item = { id: 'receipt-table-line:direct', receipt_line_text: 'Aardappel iets kruimig',
@@ -777,6 +837,66 @@ test.describe('Superuser barcode-import: zelfstandige tabel met bulkacties', () 
     await expect(table).toContainText('Goedgekeurd')
   })
 
+  test('extern verrijkingsbestand vereist broncontrole en verwerkt alleen goedkeurbare regels', async ({ page }) => {
+    const writes = []
+    let lookups = 0
+    await page.route('**/api/**', async (route) => {
+      const path = new URL(route.request().url()).pathname
+      if (path === '/api/session') return route.fulfill({ json: {
+        user_id: 'test-superuser', email: 'superuser@example.test', active_household_id: '0',
+        context_type: 'system', role: 'owner', is_platform_superuser: true,
+        permissions: { 'platform.system_household.access': true, 'platform.external_products.link_existing': true },
+      } })
+      if (path === '/api/onboarding') return route.fulfill({ json: { onboarding_status: 'completed' } })
+      if (path === '/api/features') return route.fulfill({ json: { features: {} } })
+      if (path === '/api/action-buttons') return route.fulfill({ json: { items: [] } })
+      if (path === '/api/catalog/ed2/barcode-import/preview') return route.fulfill({ json: {
+        format: 'inhuis-artikelverrijking-v1', total: 2, skipped: 0, ready: 1, blocked: 0, review_only: 1,
+        items: [{ line: 2, article: 'TEST BONNAAM', retailer: 'lidl', article_number: '0001234',
+          gtin: '04006381333931', product_name: 'Testproduct', status: 'review_only',
+          reason: 'Extern voorstel; alleen beoordeling, geen opslag.', external_proposal: {
+            'Gevonden productnaam': 'Testproduct', Bewijsstatus: 'bewezen',
+            'Bron-URL': 'https://example.test/product', Onderbouwing: 'Voorbeeldbewijs',
+          } }, { line: 3, article: 'EXACT BONNAAM', retailer: 'ah', article_number: '12345',
+          gtin: '04006381333931', product_name: 'Bewezen product', status: 'klaar',
+          reason: 'Controle door Superuser vereist.', external_proposal: {
+            'Gevonden productnaam': 'Bewezen product', Bewijsstatus: 'bewezen',
+            'Bron-URL': 'https://example.test/exact', Onderbouwing: '12345; 04006381333931',
+          } }],
+      } })
+      if (path === '/api/catalog/ed2/barcode-import/approve') {
+        writes.push(route.request().postDataJSON())
+        return route.fulfill({ json: { saved: true, processed: 1, catalog_products_created: 1,
+          items: [{ line: 3, global_product_id: 'p' }] } })
+      }
+      if (path === '/api/catalog/ed2/barcode-import/off-names') lookups += 1
+      return route.fulfill({ json: {} })
+    })
+    await page.goto('/externe-databases-2/importeren')
+    await page.getByLabel('CSV-bestand').setInputFiles({ name: 'inhuis-artikelverrijking-v1.csv',
+      mimeType: 'text/csv', buffer: Buffer.from('Exportformaat;Artikelreferentie\n') })
+    await page.getByTestId('app-feedback-success-overlay').getByRole('button', { name: 'OK' }).click()
+    const table = page.getByTestId('barcode-import-review-table')
+    await expect(table).toContainText('Testproduct')
+    await expect(table).toContainText('https://example.test/product')
+    await table.getByRole('checkbox', { name: 'Selecteer TEST BONNAAM (regel 2)' }).check()
+    await expect(page.getByRole('button', { name: 'Goedkeuren', exact: true })).toBeDisabled()
+    expect(writes).toEqual([])
+    await page.getByRole('button', { name: 'Selecteer alle goedkeurbare voorstellen' }).click()
+    await page.getByRole('button', { name: 'Goedkeuren', exact: true }).click()
+    const confirmation = page.getByTestId('barcode-import-enrichment-confirmation')
+    await expect(confirmation).toBeVisible()
+    expect(writes).toEqual([])
+    await confirmation.getByRole('button', { name: 'Annuleren' }).click()
+    await expect(confirmation).not.toBeVisible()
+    expect(writes).toEqual([])
+    await page.getByRole('button', { name: 'Goedkeuren', exact: true }).click()
+    await confirmation.getByRole('button', { name: 'Goedkeuren en verwerken' }).click()
+    await expect(page.getByTestId('app-feedback-success-overlay')).toContainText('1 artikelidentiteiten bevestigd')
+    expect(writes).toEqual([{ export_format: 'inhuis-artikelverrijking-v1', csv_text: 'Exportformaat;Artikelreferentie\n', lines: [3], confirm_evidence: true }])
+    expect(lookups).toBe(0)
+  })
+
   test('geblokkeerde voorstellen kunnen alleen uit de importlijst verwijderd worden', async ({ page }) => {
     let saves = 0
     await page.route('**/api/**', async (route) => {
@@ -866,3 +986,4 @@ test.describe('Superuser barcode-import: zelfstandige tabel met bulkacties', () 
     await expect(count).toContainText('Totaal: 0')
   })
 })
+

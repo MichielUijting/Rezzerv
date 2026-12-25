@@ -425,17 +425,24 @@ def list_all_external_articles(*, conn=None, source_rows=None, on_progress=None)
             key = (retailer, receipt_text, article_number)
             if key in seen or key in removed_keys:
                 continue
-            needs_resolution = _requires_central_resolution(source, central_keys)
+            exact_key = _ed2_manual_barcode_identity(
+                source.get("retailer_code"), receipt_text, article_number)
+            evidence = saved_evidence.get(exact_key, {})
+            family = family_evidence.get(exact_key, {})
+            # The legacy link/GTIN prefilter cannot exclude an exact, confirmed
+            # tuple from either existing ED2 authority. Reuse the prefetched
+            # evidence to reach the central resolver, not to fabricate a link.
+            needs_resolution = (
+                evidence.get("state") == "catalog_linked"
+                or bool(not evidence and family.get("product_id") and not family.get("conflict"))
+                or _requires_central_resolution(source, central_keys)
+            )
             if needs_resolution:
                 resolved += 1
                 projected = project_central_link_truth(conn, source)
             else:
                 skipped += 1
                 projected = {}
-            exact_key = _ed2_manual_barcode_identity(
-                source.get("retailer_code"), receipt_text, article_number)
-            evidence = saved_evidence.get(exact_key, {})
-            family = family_evidence.get(exact_key, {})
             projected_link = projected.get("central_external_article_product_link") or {}
             # The operational lookup may return a confirmed store-number
             # link belonging to another original receipt label. That is not

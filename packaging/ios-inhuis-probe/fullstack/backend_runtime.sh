@@ -100,11 +100,87 @@ start_ci_backend() {
     assert_ci_runtime || return 1
     python -u "$probe/fullstack/run_backend.py" > "$IOS_CI_TMP/backend.log" 2>&1 &
     backend_pid=$!
-    for i in $(seq 1 120); do
-        if curl --silent --fail http://127.0.0.1:18000/api/health >/dev/null; then break; fi
-        kill -0 "$backend_pid" 2>/dev/null || { echo 'Backend exited before health'; exit 1; }
-        if [[ "$i" == 120 ]]; then echo 'Backend health timeout'; exit 1; fi
+    # Bound each loopback request and the total health wait. Distinguish an
+    # unavailable listener from a live HTTP response without logging its body.
+    local started=$SECONDS status=000 curl_rc=0
+    while (( SECONDS - started < 240 )); do
+        curl_rc=0
+        status=$(curl --noproxy '*' --silent --connect-timeout 2 --max-time 5 \
+            --output "$IOS_CI_TMP/health.json" --write-out '%{http_code}' \
+            http://127.0.0.1:18000/api/health) || curl_rc=$?
+        if [[ "$curl_rc" == 0 && "$status" == 200 ]]; then
+            python -c 'import json,sys; assert json.load(open(sys.argv[1])).get("datastore") == "postgresql", "Unexpected health datastore"' "$IOS_CI_TMP/health.json" || return 1
+            echo "INHUIS_IOS_BACKEND_HEALTH_GREEN seconds=$((SECONDS-started))"
+            return 0
+        fi
+        kill -0 "$backend_pid" 2>/dev/null || { echo "Backend exited before health curl_rc=$curl_rc http=$status"; return 1; }
         sleep 2
     done
-    curl --silent --fail http://127.0.0.1:18000/api/health | python -c 'import json,sys; d=json.load(sys.stdin); assert d.get("datastore") == "postgresql", d'
+    echo "Backend health timeout curl_rc=$curl_rc http=$status seconds=$((SECONDS-started))"
+    # Registration precedes this exact marker. Request a final structural
+    # snapshot, even if a startup handler has cancelled the periodic timer.
+    if grep -Fxq 'INHUIS_IOS_BACKEND_STARTUP_STAGE=import' "$IOS_CI_TMP/backend.log" &&
+        backend_job_active; then
+        kill -USR1 "$backend_pid" 2>/dev/null || true
+        sleep 1
+    fi
+    return 1
+}
+# Only signal the background child owned by this shell; no process-name or
+# port-based discovery. Include suspended children to avoid blocking wait.
+backend_job_active() {
+    [[ -n "${backend_pid:-}" ]] || return 1
+    local child
+    for child in $(jobs -pr; jobs -ps); do
+        [[ "$child" == "$backend_pid" ]] && return 0
+    done
+    return 1
+}
+stop_ci_backend() {
+    [[ -n "${backend_pid:-}" ]] || return 0
+    assert_ci_runtime || return 1
+    if ! backend_job_active; then
+        wait "$backend_pid" 2>/dev/null || true
+        backend_pid=""
+        return 0
+    fi
+    kill -TERM "$backend_pid" 2>/dev/null || true
+    local i
+    for i in 1 2 3 4 5; do
+        if ! backend_job_active; then
+            wait "$backend_pid" 2>/dev/null || true
+            backend_pid=""
+            return 0
+        fi
+        sleep 1
+    done
+    if backend_job_active; then
+        echo "INHUIS_IOS_BACKEND_SHUTDOWN_FORCED"
+        kill -KILL "$backend_pid" 2>/dev/null || true
+        for i in 1 2 3 4 5; do
+            if ! backend_job_active; then
+                wait "$backend_pid" 2>/dev/null || true
+                backend_pid=""
+                return 1
+            fi
+            sleep 1
+        done
+        # Never turn a failed startup into an unbounded wait.
+        echo "INHUIS_IOS_BACKEND_SHUTDOWN_INCOMPLETE"
+        return 1
+    fi
+    wait "$backend_pid" 2>/dev/null || true
+    backend_pid=""
+}
+# Uses the already prepared real test cluster, no UI or functional evidence.
+run_macos_startup_smoke() {
+    export IOS_CI_TMP="$shared/group-startup"
+    mkdir "$IOS_CI_TMP"
+    clone_ci_database
+    configure_group_storage
+    check_group_boundary
+    if ! start_ci_backend; then
+        python "$probe/fullstack/startup_diagnostics.py" "$IOS_CI_TMP/backend.log" "$RUNNER_TEMP/inhuis-ios-backend-startup-diagnostic.txt"
+        return 1
+    fi
 }

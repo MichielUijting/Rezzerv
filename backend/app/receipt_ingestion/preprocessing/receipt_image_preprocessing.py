@@ -14,6 +14,7 @@ Technical Design Reference:
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
+from functools import lru_cache
 from io import BytesIO
 import os
 from pathlib import Path
@@ -31,10 +32,17 @@ try:
 except Exception:
     cv2 = None
 
-try:
-    from rembg import remove as rembg_remove
-except Exception:
-    rembg_remove = None
+@lru_cache(maxsize=1)
+def _load_rembg_remove():
+    """Initialize optional image processing only on first use or enabled warmup."""
+    # Importing rembg triggers native PyMatting/Numba compilation. In
+    # particular, a disabled startup warmup must not do that work during
+    # application import. Retain the previous per-process unavailable fallback.
+    try:
+        from rembg import remove
+    except Exception:
+        return None
+    return remove
 
 
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
@@ -416,6 +424,7 @@ def apply_receipt_image_preprocessing(file_bytes: bytes, filename: str) -> tuple
             diagnostics,
         )
 
+    rembg_remove = _load_rembg_remove()
     if rembg_remove is None:
         return _safe_original(file_bytes, ["rembg_unavailable"], diagnostics)
 
@@ -504,6 +513,7 @@ def warm_receipt_image_preprocessing() -> dict[str, Any]:
         diagnostics["status"] = "skipped"
         diagnostics["reason"] = "startup_rembg_warmup_disabled"
         return diagnostics
+    rembg_remove = _load_rembg_remove()
     if rembg_remove is None:
         diagnostics["status"] = "rembg_unavailable"
         return diagnostics

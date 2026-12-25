@@ -566,3 +566,79 @@ def test_exact_saved_family_and_pending_claims_are_not_erased_by_tuple_projectio
     assert rows["receipt-table-line:b"]["identity_status"] == "catalog_linked"
     assert rows["receipt-table-line:c"]["identity_status"] == "review"
     assert all(not row.get("same_sku_unconfirmed_tuple") for row in rows.values())
+
+
+def test_prefilter_resolves_exact_confirmed_evidence_without_legacy_link(monkeypatch):
+    """Confirmed barcode/family tuples must reach the existing central resolver."""
+    def source(ref, label, sku, retailer="Albert Heijn"):
+        return dict(receipt_item_id=ref, receipt_item_type="receipt_table_line",
+                    retailer_code=retailer, receipt_line_text=label,
+                    external_article_code=sku, gtin="", quantity_label="1")
+
+    sources = [
+        source("confirmed", "Voorbeeld koffie", "00001"),
+        source("variant", "Andere koffie", "00001"),
+        source("other-code", "Voorbeeld koffie", "00002"),
+        source("other-shop", "Voorbeeld koffie", "00001", "Lidl"),
+        source("saved-only", "Voorbeeld thee", "00003"),
+        source("review", "Voorbeeld cacao", "00004"),
+        source("family", "Voorbeeld groente", "00005"),
+    ]
+    saved = {
+        ("ah", "voorbeeld koffie", "00001"): {
+            "state": "catalog_linked", "barcode": "8712345678906",
+            "catalog_product_id": "catalog-coffee"},
+        ("ah", "voorbeeld thee", "00003"): {
+            "state": "saved_only", "barcode": "8712345678906",
+            "catalog_product_id": ""},
+        ("ah", "voorbeeld cacao", "00004"): {
+            "state": "review", "barcode": "8712345678900",
+            "catalog_product_id": ""},
+    }
+    monkeypatch.setattr(service, "_manual_ed2_barcode_lookup", lambda conn: {})
+    monkeypatch.setattr(service, "_saved_ed2_catalog_evidence", lambda conn: saved)
+    monkeypatch.setattr(service, "_confirmed_barcode_free_family_lookup", lambda conn: {
+        ("ah", "voorbeeld groente", "00005"): {"product_id": "catalog-family",
+                                              "product_name": "Voorbeeld groente"},
+        # A family claim must not bypass a conflicting/unverified saved barcode.
+        ("ah", "voorbeeld cacao", "00004"): {"product_id": "catalog-other",
+                                            "product_name": "Voorbeeld cacao"},
+    })
+    monkeypatch.setattr(service, "_central_link_keys", lambda conn: (set(), set()))
+    monkeypatch.setattr(service, "_pending_review_claims", lambda conn: ({}, set()))
+    monkeypatch.setattr(service, "_removed_ed2_keys", lambda conn: set())
+
+    resolved = []
+
+    def project(conn, row):
+        ref = row["receipt_item_id"]
+        resolved.append(ref)
+        assert ref in ("confirmed", "family")
+        product = "catalog-coffee" if ref == "confirmed" else "catalog-family"
+        return {**row, "central_link_active": True,
+                "linked_gtin": "8712345678906" if ref == "confirmed" else "",
+                "central_external_article_product_link": {
+                    "global_product_id": product, "status": "confirmed",
+                    "receipt_text_normalized": row["receipt_line_text"].lower(),
+                    "external_article_code": row["external_article_code"],
+                    "global_product_name": row["receipt_line_text"],
+                    "confirmed_by": "frontteam-authorized",
+                }}
+
+    monkeypatch.setattr(service, "project_central_link_truth", project)
+    payload = service.list_all_external_articles(conn=SimpleNamespace(), source_rows=sources)
+    by_id = {row["id"]: row for row in payload["items"]}
+    assert resolved == ["confirmed", "family"]
+    assert payload["counts"] == {"linked": 2, "classification_pending": 0, "unlinked": 5}
+    assert by_id["confirmed"]["identity_status"] == "catalog_linked"
+    assert by_id["confirmed"]["catalog_product_id"] == "catalog-coffee"
+    assert by_id["confirmed"]["article_code"] == "8712345678906"
+    assert by_id["family"]["catalog_product_id"] == "catalog-family"
+    assert by_id["family"]["article_code"] == ""
+    assert by_id["family"]["barcode_free_catalog_link"]
+    assert not by_id["confirmed"]["off_link_id"]
+    assert by_id["saved-only"]["identity_status"] == "saved_only"
+    assert by_id["review"]["identity_status"] == "review"
+    for ref in ("variant", "other-code", "other-shop", "saved-only", "review"):
+        assert by_id[ref]["link_status"] == "unlinked"
+        assert not by_id[ref]["catalog_product_id"]

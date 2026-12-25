@@ -373,8 +373,8 @@ onderzocht. Hergebruik van groene resultaten vereist traceerbare bewijsherkomst 
 ongewijzigde relevante afhankelijkheden; ontbrekend of ongeldig bewijs is nooit groen.
 Behoud de volledige exacte eindkandidaatacceptatie voor risiconiveau L.
 
-**iOS-autoriteit PR #736:** Maximaal drie niet-lege parallelle functionele macOS-runners
-zijn toegestaan wanneer een gemeenschappelijke runner onnodig serieel is.
+**iOS-autoriteit (PO 23 december 2026):** Zes afzonderlijke atomaire groepsjobs,
+maximaal één gelijktijdige functionele macOS-runner per workflow.
 Binnen iedere runner blijven één migratie-/simulatorvoorbereiding en afzonderlijke
 schone groepsdatabases, sessies en appinstallaties verplicht. Onafhankelijke
 native-compilatie en Linux-validatie starten na goedkope preflight parallel.
@@ -385,7 +385,7 @@ verplicht. Meet naast doorlooptijd ook de totale runnercapaciteit.
 
 
 ### Platformspecifieke CI (PR #736)
-Native Android en iOS worden tijdens Draft via de centrale schedule-first router ingepland in twee fasen. Functionele ontwikkeling is de standaard: zware native authorities worden uitgesteld (ook eerder rood/actief), expliciet als openstaand en nooit als groen geregistreerd. Na expliciete functionele PO-acceptatie voor dezelfde kandidaat legt ChatGPT/Codex `DRAFT_PLATFORM_ACCEPTED_SHA: <volledige head-SHA>` vast in de PR-body; een body-edit activeert de platformfase op die exacte SHA. Elke nieuwe head maakt de vrijgave ongeldig, behalve bij expliciet PO-akkoord voor voortzetting na een aantoonbaar uitsluitend CI-bewijs/policy-delta volgens de onderstaande uitzondering; registreer ook dan de nieuwe exacte SHA, nooit een oude marker. In de platformfase geldt de volledige toepasselijke PR-padselectie, eerdere rode/actieve authorities en de bestaande fail-closed impactselectie; de iOS-groepsplanner hergebruikt uitsluitend gecontroleerde bronbewijzen en herhaalt getroffen of mislukte groepen. Android behoudt alle protocol-, beveiligings- en APK-controles. Ready en handmatige validatie behouden volledige toepasselijke platformdekking na de fail-closed native impactbeslissing. Volledig bewezen groen origineel native bewijs op exact dezelfde PR, branch, base, head, workflow en bewijscontract moet worden hergebruikt; onafhankelijk opnieuw verifiëren, niet opnieuw zwaar uitvoeren. De hierna gespecificeerde CI-only uitzondering is de enige head-overstijgende finale native herverificatieroute. Gewone Draft-carry vervangt geen finale native proof of F7-proof. Een andere of geparkeerde PR mag nooit als blokkade voor deze kandidaat worden gebruikt. Geen automatische release of merge. Meet werkelijk bespaarde tijd en runnercapaciteit.
+Native Android en iOS worden tijdens Draft via de centrale schedule-first router ingepland in twee fasen. Functionele ontwikkeling is de standaard: zware native authorities worden uitgesteld (ook eerder rood/actief), expliciet als openstaand en nooit als groen geregistreerd. Na expliciete functionele PO-acceptatie voor dezelfde kandidaat legt ChatGPT/Codex `DRAFT_PLATFORM_ACCEPTED_SHA: <volledige head-SHA>` vast in de PR-body; een body-edit activeert de platformfase op die exacte SHA. Elke nieuwe head maakt de vrijgave ongeldig, behalve bij expliciet PO-akkoord voor voortzetting na een aantoonbaar uitsluitend CI-bewijs/policy-delta volgens de onderstaande uitzondering; registreer ook dan de nieuwe exacte SHA, nooit een oude marker. In de platformfase geldt de volledige toepasselijke PR-padselectie, eerdere rode/actieve authorities en de bestaande fail-closed impactselectie; de iOS-groepsplanner hergebruikt uitsluitend gecontroleerde bronbewijzen en herhaalt getroffen of mislukte groepen. Android behoudt alle protocol-, beveiligings- en APK-controles. Ready en handmatige validatie behouden volledige toepasselijke platformdekking na de fail-closed native impactbeslissing. Volledig bewezen groen origineel native bewijs op exact dezelfde PR, branch, base, head, workflow en bewijscontract moet worden hergebruikt; onafhankelijk opnieuw verifiëren, niet opnieuw zwaar uitvoeren. Uitsluitend de hieronder gespecificeerde en PO-goedgekeurde CI-only en merged-source uitzonderingen staan head-overstijgende finale native herverificatie toe. Gewone Draft-carry vervangt geen finale native proof of F7-proof. Een andere of geparkeerde PR mag nooit als blokkade voor deze kandidaat worden gebruikt. Geen automatische release of merge. Meet werkelijk bespaarde tijd en runnercapaciteit.
 
 
 ### Fail-first vrijgave native platformtests
@@ -486,3 +486,44 @@ exact-candidate blijven verplicht; deze uitzondering is geen merge-GO, geen
 release-GO en verandert geen F7-, autorisatie- of veiligheidsdekking.
 
 De PO-marker `NATIVE_CI_REVERIFY_ONLY_SHA: <actuele head-SHA>` blokkeert zware native heruitvoering als de onafhankelijke bronverificatie niet kan slagen. De marker verleent zelf nooit groen bewijs.
+
+
+### PO-besluit 23 december 2026: native CI-resilience en merged-source bewijs
+
+- Een groep is één stabiele iOS-job; maximaal één gelijktijdige functionele groep
+  per workflow. De oorspronkelijke zes groepen, onafhankelijke Linux- en native
+  buildcontroles, exacte aggregatie en F7 blijven verplicht. Herhaal alleen
+  mislukte of ontbrekende jobs; groen bewijs uit een eerdere poging wordt
+  onafhankelijk geverifieerd. Bestaande volledige v2-bewijzen blijven geldig
+  volgens hun oorspronkelijke contract; nieuwe aggregatie gebruikt v3.
+- Een korte afzonderlijke capaciteitsprobe inspecteert beide standaard macOS 26
+  runnerpools. Dit is geen native testbewijs; start bij openen/heropenen van
+  de eigen diagnose-PR of expliciet handmatig, niet bij elke kandidaatpush.
+  Bij gewijzigde diagnose-inhoud of een nieuwe operationele vraag is een
+  gerichte nieuwe diagnose vereist. De standaard ARM-pool blijft
+  actief; een nieuwe handmatige uitvoering kan expliciet Intel kiezen na
+  toolchaincontrole. De bestaande Draft-router ondersteunt eveneens de
+  expliciete kandidaatmarker `DRAFT_IOS_RUNNER_POOL: <head-SHA> intel`
+  (of `arm64`), uitsluitend na de bestaande exacte platformacceptatie.
+  Een ontbrekende marker behoudt ARM64; dubbel, onbekend of stale blokkeert
+  dispatch. Geldig of actief exact bewijs houdt voorrang; de marker wijzigt
+  nooit een lopende uitvoering. Geen automatische poolwisseling of betaalde runner. De app-buildfingerprint bevat de
+  werkelijke architectuur. Queue/cancel is geen functioneel testresultaat.
+- Uitsluitend volledige oorspronkelijke groene native uitvoering uit een andere
+  **gemergde** PR kan worden herverifieerd. De bron-PR, branch, head, repo,
+  originele run/attempt, originele jobs, artefactdigests, contract en werkelijke
+  source-tree moeten worden geauthenticeerd. De merge moet een voorouder van
+  de actuele base zijn, de bron-head een voorouder van de doel-head, en de
+  volledige delta moet tree-identiek zijn of uitsluitend wijzigingen aan de
+  bestaande expliciete CI-bewijsallowlist bevatten. Geen runtime-, test-,
+  versie-, dependency-, workflow- of onbekende wijziging; geen open PR,
+  squash zonder aantoonbare voorouder, ontbrekende/expired/rode bronproof,
+  cross-PR partiële carry of bewijsreeks. F7 blijft exact kandidaatgebonden.
+- ChatGPT/Codex kan voor de betreffende authority de geauthenticeerde bronrun
+  lokaliseren via `NATIVE_MERGED_SOURCE_IOS: <run-id>` of
+  `NATIVE_MERGED_SOURCE_ANDROID: <run-id>` in de PR-body. Dit is uitsluitend
+  een locator; de onafhankelijke proof gate controleert opnieuw de originele
+  bron en volledige delta. Exact huidig rood bewijs wordt niet verborgen.
+  Ongeldig bewijs blokkeert; geen groenverklaring op basis van een marker.
+  Zonder geschikte bron blijft de normale kandidaatvalidatie gelden.
+- Geen wijziging aan merge-, F7-, release-, productie- of PO-acceptatiegates.

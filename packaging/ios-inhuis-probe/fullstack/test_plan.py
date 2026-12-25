@@ -22,13 +22,11 @@ run().catch(console.error)
 class PlanContractTests(unittest.TestCase):
     def test_parallel_runner_planning(self):
         self.assertEqual(shard_matrix(["inventory", "kassa"])["include"],
-                         [{"slot": 1, "groups": ["inventory"]},
-                          {"slot": 2, "groups": ["kassa"]}])
+                         [{"slot": 3, "groups": ["inventory"]},
+                          {"slot": 4, "groups": ["kassa"]}])
         shards = shard_matrix(list(GROUPS))["include"]
-        self.assertEqual(len(shards), 3)
-        self.assertEqual(shards[0]["groups"], ["account", "almost"])
-        self.assertEqual(shards[1]["groups"], ["shopping", "native"])
-        self.assertEqual(shards[2]["groups"], ["inventory", "kassa"])
+        self.assertEqual(len(shards), 6)
+        self.assertEqual([row["groups"] for row in shards], [[g] for g in GROUPS])
         self.assertEqual(classify_delta([".github/workflows/ios-inhuis-feasibility.yml"]), set())
         before = "echo shared\nrun_group() (\n  echo run\n)\n# Independent group failures\necho old"
         after = before.replace("echo old", "echo new")

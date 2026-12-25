@@ -73,6 +73,23 @@ def test_conflicting_catalog_proof_cannot_be_used_as_source():
     assert service._candidate_plan(rows)[0] == []
 
 
+@pytest.mark.parametrize("saved,linked,expected", [
+    ("4006381333931", "04006381333931", True),
+    ("04006381333931", "4006381333931", True),
+    ("4006381333931", "8718452504435", False),
+    ("1234567890123", "01234567890123", False),
+    ("2000000000008", "02000000000008", False),
+])
+def test_equivalent_global_gtin_not_a_false_name_group_conflict(saved, linked, expected):
+    rows = [row("ah", "Melk", "123", "milk", "catalog_linked",
+                article_code=linked, manual_barcode=saved),
+            row("jumbo", "Melk", "456")]
+    candidates, blocked, _ = service._candidate_plan(rows)
+    assert bool(candidates) is expected
+    assert blocked == (0 if expected else 1)
+    assert service._barcode_conflict(rows[0]) is not expected
+
+
 def test_code_free_only_can_never_prove_another_code_free_source():
     rows = [row("ah", "Melk", "", "milk", "catalog_linked"),
             row("jumbo", "Melk")]

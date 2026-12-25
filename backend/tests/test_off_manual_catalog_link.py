@@ -308,13 +308,19 @@ def test_automatic_lidl_search_uses_retailer_context_without_fake_product_score(
             }], "test-provider")
         return ([], "test-provider")
 
-    with patch.object(search, "_query_off", side_effect=fake_off):
+    # Mock only the HTTP provider boundaries; exercise the real relevance
+    # callback and bounded traversal instead of the former _query_off signature.
+    with (
+        patch.object(search, "_query_search_a_licious", side_effect=fake_off),
+        patch.object(search, "_query_legacy_cgi", return_value=([], "fallback")) as fallback,
+    ):
         result = search.search_off_candidates_for_item({
             "mode": "automatic", "limit": 20,
         }, item)
     assert "achterham lidl" in queries
     assert any(row["product_name"] == "Achterham" for row in result["results"])
     assert result["results"][0]["score_breakdown"]["required_product_match"] == 1.0
+    assert all(call.args[0] != "achterham lidl" for call in fallback.call_args_list)
 
 
 def test_saved_catalog_link_must_match_target_product_before_claiming_success():

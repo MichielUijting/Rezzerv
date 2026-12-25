@@ -363,3 +363,271 @@ def test_jumbo_blank_article_name_still_blocked(monkeypatch):
     ))
     assert (preview["ready"], preview["blocked"]) == (0, 1)
     assert "artikelnaam ontbreekt" in preview["items"][0]["reason"]
+
+
+# Versioned exports keep source fields separate from untrusted research proposals.
+def _enrichment_csv(item, **proposal):
+    import csv
+    import io
+    row = {key: "" for key in imports.ENRICHMENT_HEADERS}
+    row.update({"Exportformaat": imports.ENRICHMENT_FORMAT, "Winkelketen": "Lidl",
+                **imports._enrichment_snapshot(item)})
+    row.update(proposal)
+    out = io.StringIO(newline="")
+    writer = csv.DictWriter(out, fieldnames=imports.ENRICHMENT_HEADERS, delimiter=";")
+    writer.writeheader()
+    writer.writerow(row)
+    return out.getvalue()
+
+
+def _external_proposal(**overrides):
+    result = {"Voorgestelde barcode": "04006381333931", "Gevonden productnaam": "Testartikel",
+              "Bron-URL": "https://example.test/product", "Onderbouwing": "Voorbeeldbewijs",
+              "Bewijsstatus": "bewezen"}
+    result.update(overrides)
+    return result
+
+
+def test_enrichment_v1_is_read_only_even_with_evidence(monkeypatch):
+    _superuser(monkeypatch)
+    item = _item(retailer_code="lidl", receipt_article_number="0001234", identity_status="not_identified")
+    monkeypatch.setattr(imports, "list_all_external_articles", lambda: {"items": [item]})
+    monkeypatch.setattr(imports, "save_ed2_manual_barcode", lambda *a: pytest.fail("unexpected write"))
+    result = imports.preview_barcode_import(imports.PreviewRequest(csv_text=_enrichment_csv(item, **_external_proposal())))
+    assert (result["ready"], result["review_only"], result["blocked"]) == (0, 1, 0)
+    assert result["items"][0]["gtin"] == "04006381333931"
+    assert result["items"][0]["receipt_item_id"] == item["id"]
+    assert result["items"][0]["source"] == "https://example.test/product"
+    with pytest.raises(HTTPException) as err:
+        imports.approve_barcode_import(imports.ApproveRequest(
+            receipt_item_id=item["id"], retailer="Lidl", article=item["receipt_line_text"],
+            article_number=item["receipt_article_number"], gtin="04006381333931",
+            export_format=imports.ENRICHMENT_FORMAT))
+    assert err.value.status_code == 422
+
+
+@pytest.mark.parametrize("overrides", [
+    {"Artikelreferentie": "invented"}, {"Bonartikelnummer": "1234"},
+    {"Identificatiestatus": "catalog_linked"}, {"Voorgestelde barcode": "1234567890123"},
+    {"Bron-URL": "javascript:alert(1)"}, {"Onderbouwing": ""}, {"Bewijsstatus": "zeker"},
+])
+def test_enrichment_v1_blocks_stale_or_invalid_claims(monkeypatch, overrides):
+    _superuser(monkeypatch)
+    item = _item(retailer_code="lidl", receipt_article_number="0001234", identity_status="not_identified")
+    monkeypatch.setattr(imports, "list_all_external_articles", lambda: {"items": [item]})
+    result = imports.preview_barcode_import(imports.PreviewRequest(csv_text=_enrichment_csv(item, **_external_proposal(**overrides))))
+    assert (result["ready"], result["review_only"], result["blocked"]) == (0, 0, 1)
+
+
+def test_enrichment_v1_preserves_existing_barcode_and_explicit_no_result(monkeypatch):
+    _superuser(monkeypatch)
+    item = _item(retailer_code="lidl", article_code="04006381333931", identity_status="catalog_linked")
+    monkeypatch.setattr(imports, "list_all_external_articles", lambda: {"items": [item]})
+    result = imports.preview_barcode_import(imports.PreviewRequest(csv_text=_enrichment_csv(item, **_external_proposal())))
+    assert result["blocked"] == 1 and result["ready"] == 0
+    result = imports.preview_barcode_import(imports.PreviewRequest(csv_text=_enrichment_csv(item, Bewijsstatus="niet_gevonden")))
+    assert result["review_only"] == 1 and result["ready"] == 0
+    result = imports.preview_barcode_import(imports.PreviewRequest(csv_text=_enrichment_csv(item)))
+    assert result["skipped"] == 1 and result["ready"] == 0
+
+
+def test_enrichment_v1_refuses_missing_format_and_duplicate_references(monkeypatch):
+    _superuser(monkeypatch)
+    item = _item(retailer_code="lidl")
+    monkeypatch.setattr(imports, "list_all_external_articles", lambda: {"items": [item]})
+    data = _enrichment_csv(item, **_external_proposal())
+    header, line = data.splitlines()
+    with pytest.raises(HTTPException) as err:
+        imports.preview_barcode_import(imports.PreviewRequest(csv_text=data.replace("Exportformaat", "Wrong format")))
+    assert err.value.status_code == 422
+    result = imports.preview_barcode_import(imports.PreviewRequest(csv_text="\n".join([header, line, line]) + "\n"))
+    assert result["blocked"] == 2 and result["ready"] == 0
+
+
+def _exact_proposal(**overrides):
+    proposal = _external_proposal(Onderbouwing="Winkelartikelnummer 12345; GTIN 04006381333931.")
+    proposal.update(overrides)
+    return proposal
+
+
+def test_exact_external_evidence_is_approvable_but_preview_never_writes(monkeypatch):
+    _superuser(monkeypatch)
+    item = _item(identity_status="not_identified")
+    monkeypatch.setattr(imports, "list_all_external_articles", lambda: {"items": [item]})
+    monkeypatch.setattr(imports, "materialize_saved_ed2_barcode", lambda *a, **k: pytest.fail("preview wrote"))
+    result = imports.preview_barcode_import(imports.PreviewRequest(csv_text=_enrichment_csv(item, **_exact_proposal())))
+    assert (result["ready"], result["review_only"], result["blocked"]) == (1, 0, 0)
+
+
+@pytest.mark.parametrize("override", [
+    {"Bewijsstatus": "kandidaat"}, {"Voorgestelde Catalogusreferentie": "unverified"},
+    {"Onderbouwing": "GTIN 04006381333931, artikelnummer 123456"},
+])
+def test_external_evidence_without_exact_proof_is_not_approvable(monkeypatch, override):
+    _superuser(monkeypatch)
+    item = _item(identity_status="not_identified")
+    monkeypatch.setattr(imports, "list_all_external_articles", lambda: {"items": [item]})
+    result = imports.preview_barcode_import(imports.PreviewRequest(csv_text=_enrichment_csv(item, **_exact_proposal(**override))))
+    assert result["ready"] == 0
+
+
+def test_external_approval_requires_superuser_and_confirmation(monkeypatch):
+    request = imports.ApproveEnrichmentRequest(export_format=imports.ENRICHMENT_FORMAT, csv_text="unused", lines=[2])
+    _superuser(monkeypatch, False)
+    with pytest.raises(HTTPException) as err:
+        imports.approve_barcode_import(request)
+    assert err.value.status_code == 403
+    _superuser(monkeypatch)
+    monkeypatch.setattr(imports, "require_platform_permission_from_session", lambda _: SimpleNamespace(user_id="actor"))
+    with pytest.raises(HTTPException) as err:
+        imports.approve_barcode_import(request)
+    assert err.value.status_code == 422
+
+
+def test_external_approval_uses_canonical_writer_and_audit_atomically(monkeypatch):
+    from contextlib import contextmanager
+    from app.services import article_recognition_background_worker as worker
+    _superuser(monkeypatch)
+    first = _item(identity_status="not_identified")
+    second = _item(id="receipt-table-line:2", receipt_line_text="Bon 2", receipt_article_number="12346",
+                   identity_status="not_identified")
+    first_csv = _enrichment_csv(first, **_exact_proposal())
+    second_csv = _enrichment_csv(second, **_exact_proposal(Onderbouwing="Winkelartikelnummer 12346; GTIN 04006381333931."))
+    data = first_csv + second_csv.splitlines(keepends=True)[1]
+    calls, committed, signals = [], [], []
+
+    class Transaction(list):
+        def execute(self, statement, params):
+            assert "pg_advisory_xact_lock" in str(statement)
+
+    @contextmanager
+    def begin():
+        pending = Transaction()
+        yield pending
+        committed.extend(pending)
+
+    monkeypatch.setattr(imports, "engine", SimpleNamespace(begin=begin))
+    monkeypatch.setattr(imports, "require_platform_permission_from_session", lambda _: SimpleNamespace(user_id="actor"))
+    monkeypatch.setattr(imports, "list_all_external_articles", lambda *, conn: {"items": [first, second]})
+    monkeypatch.setattr(imports, "resolve_external_article_identity", lambda conn, ref: {
+        "retailer_code": "ah", "receipt_text": first["receipt_line_text"] if ref == first["id"] else second["receipt_line_text"],
+        "external_article_code": "12345" if ref == first["id"] else "12346",
+    })
+    def write(conn, **kwargs):
+        calls.append(kwargs)
+        assert kwargs["require_unlinked"] and kwargs["confirmed_by"] == "actor"
+        conn.append(("writer", kwargs))
+        return {"status": "confirmed", "barcode": kwargs["barcode"], "global_product_id": "product",
+                "catalog_product_created": True}
+    def audit(conn, **kwargs):
+        assert kwargs["actor_user_id"] == "actor" and kwargs["new_value"]["proof"]["Bron-URL"]
+        assert kwargs["actor_type"] == "platform_user" and kwargs["object_type"] == "ed2_manual_barcode"
+        conn.append(("audit", kwargs))
+    monkeypatch.setattr(imports, "materialize_saved_ed2_barcode", write)
+    monkeypatch.setattr(imports, "write_authorization_audit", audit)
+    monkeypatch.setattr(worker, "signal_receipt_committed", lambda: signals.append(True))
+    request = imports.ApproveEnrichmentRequest(export_format=imports.ENRICHMENT_FORMAT, csv_text=data, lines=[2, 3], confirm_evidence=True)
+    result = imports.approve_barcode_import(request)
+    assert result["saved"] and result["processed"] == 2
+    assert [kind for kind, _ in committed] == ["writer", "audit", "writer", "audit"]
+    assert signals == [True]
+    assert all(call["confirmed_product_name"] == "Testartikel" for call in calls)
+    committed.clear()
+    signals.clear()
+
+    def fail_audit(conn, **kwargs):
+        if kwargs["object_id"].endswith("12346"):
+            raise ValueError("conflict")
+        audit(conn, **kwargs)
+    monkeypatch.setattr(imports, "write_authorization_audit", fail_audit)
+    with pytest.raises(HTTPException) as err:
+        imports.approve_barcode_import(request)
+    assert err.value.status_code == 409
+    assert committed == signals == []
+    second["manual_barcode"] = "04006381333931"
+    calls.clear()
+    with pytest.raises(HTTPException) as err:
+        imports.approve_barcode_import(request)
+    assert err.value.status_code == 409
+    assert calls == committed == signals == []
+
+
+def test_external_approval_blocks_competing_barcode_for_same_sku(monkeypatch):
+    _superuser(monkeypatch)
+    item = _item(identity_status="not_identified")
+    known = _item(id="receipt-table-line:2", receipt_line_text="Andere naam", article_code="8712345678906")
+    monkeypatch.setattr(imports, "list_all_external_articles", lambda: {"items": [item, known]})
+    result = imports.preview_barcode_import(imports.PreviewRequest(csv_text=_enrichment_csv(item, **_exact_proposal())))
+    assert result["blocked"] == 1 and result["ready"] == 0
+
+
+def test_both_approval_formats_share_one_public_route_and_keep_distinct_payload_contracts():
+    from pydantic import TypeAdapter, ValidationError
+    from typing import get_type_hints
+
+    routes = [route for route in imports.router.routes if route.path.startswith(
+        "/api/catalog/ed2/barcode-import/approve")]
+    assert [route.path for route in routes] == ["/api/catalog/ed2/barcode-import/approve"]
+    assert routes[0].endpoint is imports.approve_barcode_import
+    adapter = TypeAdapter(get_type_hints(routes[0].endpoint)["payload"])
+    original = _request().model_dump(exclude_none=True)
+    evidence = {"export_format": imports.ENRICHMENT_FORMAT, "csv_text": "versioned CSV",
+                "lines": [2], "confirm_evidence": True}
+    assert isinstance(adapter.validate_python(original), imports.ApproveRequest)
+    assert isinstance(adapter.validate_python(evidence), imports.ApproveEnrichmentRequest)
+    with pytest.raises(ValidationError):
+        adapter.validate_python({key: value for key, value in evidence.items() if key != "export_format"})
+    with pytest.raises(ValidationError):
+        adapter.validate_python({**evidence, "allow_off_mismatch": True})
+
+
+def test_mixed_or_unknown_approval_format_cannot_bypass_proof(monkeypatch):
+    from pydantic import TypeAdapter
+    from typing import get_type_hints
+
+    _superuser(monkeypatch)
+    monkeypatch.setattr(imports, "save_ed2_manual_barcode", lambda *a: pytest.fail("unexpected legacy write"))
+    monkeypatch.setattr(imports, "materialize_saved_ed2_barcode", lambda *a, **k: pytest.fail("unexpected batch write"))
+    adapter = TypeAdapter(get_type_hints(imports.approve_barcode_import)["payload"])
+    evidence = {"export_format": imports.ENRICHMENT_FORMAT, "csv_text": "unused",
+                "lines": [2], "confirm_evidence": True}
+    mixed = {**_request().model_dump(exclude_none=True), **evidence, "allow_off_mismatch": True}
+    for data in (mixed, {**evidence, "export_format": "unknown"}):
+        with pytest.raises(HTTPException) as err:
+            imports.approve_barcode_import(adapter.validate_python(data))
+        assert err.value.status_code == 422
+
+
+def test_legacy_and_evidence_http_approval_use_the_same_endpoint(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    _superuser(monkeypatch)
+    monkeypatch.setattr(imports, "list_all_external_articles", lambda: {"items": [_item()]})
+    observed = []
+    def legacy_writer(payload):
+        observed.append(("legacy", payload.gtin, payload.allow_off_mismatch))
+        return {"saved": True, "source": "off", "off_found": True}
+    def evidence_writer(payload):
+        observed.append(("evidence", payload.lines, payload.confirm_evidence))
+        return {"saved": True, "processed": len(payload.lines), "items": [{"line": 2}]}
+    monkeypatch.setattr(imports, "save_ed2_manual_barcode", legacy_writer)
+    monkeypatch.setattr(imports, "_approve_enrichment_batch", evidence_writer)
+    app = FastAPI()
+    app.include_router(imports.router)
+    endpoint = "/api/catalog/ed2/barcode-import/approve"
+    original = _request().model_dump(exclude_none=True)
+    evidence = {"export_format": imports.ENRICHMENT_FORMAT, "csv_text": "versioned CSV",
+                "lines": [2], "confirm_evidence": True}
+    with TestClient(app) as client:
+        assert client.post(endpoint, json=original).json() == {"saved": True, "source": "off", "off_found": True}
+        assert client.post(endpoint, json={**original, "allow_off_mismatch": True}).status_code == 200
+        assert client.post(endpoint, json=evidence).json() == {
+            "saved": True, "processed": 1, "items": [{"line": 2}]}
+        assert client.post(endpoint, json={**original, **evidence}).status_code == 422
+        assert client.post(endpoint, json={**evidence, "allow_off_mismatch": True}).status_code == 422
+        _superuser(monkeypatch, False)
+        assert client.post(endpoint, json=original).status_code == 403
+        assert client.post(endpoint, json=evidence).status_code == 403
+    assert observed == [("legacy", original["gtin"], False), ("legacy", original["gtin"], True),
+                        ("evidence", [2], True)]
