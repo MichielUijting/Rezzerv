@@ -197,7 +197,7 @@ def _jumbo(item, transport):
                         raise CatalogError('product_identity_mismatch')
                 except CatalogError as exc:
                     reason = str(exc)
-                    if reason in {'http_401', 'http_403', 'http_404', 'http_405',
+                    if reason in {'http_400', 'http_401', 'http_403', 'http_404', 'http_405',
                                   'http_410', 'http_501', 'invalid_response'}:
                         public_only = True
                     elif reason != 'graphql_product_unavailable':

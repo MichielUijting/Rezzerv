@@ -273,7 +273,7 @@ def test_short_ah_variant_hint_only_vetoes_conflict():
     assert not retail.compatible(source, 'AH Volle melk', 'AH')
 
 
-@pytest.mark.parametrize('reason', ['http_404', 'http_405', 'http_410', 'http_501', 'invalid_response',
+@pytest.mark.parametrize('reason', ['http_400', 'http_404', 'http_405', 'http_410', 'http_501', 'invalid_response',
                                     'graphql_product_unavailable'])
 def test_jumbo_unusable_api_recovers_existing_public_product(reason):
     original, calls = jumbo_transport()
@@ -342,3 +342,25 @@ def test_guest_transport_classifies_timeout_without_exception_details():
     transport.opener = SimpleNamespace(open=fail)
     with pytest.raises(retail.CatalogError, match='^timeout$'):
         transport('jumbo', '/producten/')
+
+
+def test_jumbo_http_400_switches_once_to_public_details_for_all_skus():
+    """The search GET works but the same API operation is rejected for every SKU."""
+    calls = []
+    def transport(provider, path, payload=None, **kwargs):
+        calls.append(path)
+        if path.startswith('/producten/?'):
+            return ('<a href="/producten/melk-123PAK">Milk</a>'
+                    '<a href="/producten/melk-456PAK">Milk</a>')
+        if path == '/api/graphql':
+            raise retail.CatalogError('http_400')
+        sku = path.rsplit('-', 1)[1]
+        product = {'@type': 'Product', 'sku': sku, 'name': 'Jumbo Halfvolle melk',
+                   'gtin13': GTIN if sku == '123PAK' else OTHER}
+        return '<script type="application/ld+json">' + json.dumps(product) + '</script>'
+    result = retail.lookup_retailer_products(item('jumbo', ''), transport)
+    assert result['status'] == 'name_suggestions'
+    assert {c['gtin'] for c in result['candidates']} == {GTIN, OTHER}
+    assert not any(c['receipt_code_match'] for c in result['candidates'])
+    assert calls[1:] == ['/api/graphql', '/producten/melk-123PAK', '/producten/melk-456PAK']
+    assert result['errors'] == ['http_400']
