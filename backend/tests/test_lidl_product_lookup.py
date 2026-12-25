@@ -343,3 +343,35 @@ def test_alternate_preserves_explicit_source_package_in_off_search(monkeypatch):
     result = search.search_article_candidates({})
     assert result['retailer_evidence']['status'] == 'unverified_article_number'
     assert calls[0]['receipt_line_text'] == item['receipt_line_text']
+
+
+@pytest.mark.parametrize('kind,reason', [
+    ('403', 'http_403'), ('429', 'http_429'), ('timeout', 'timeout'),
+    ('dns', 'dns_resolution'), ('tls', 'tls_error'), ('connection', 'connection_error'),
+    ('decode', 'invalid_response'), ('unknown', 'network_error'),
+])
+def test_lidl_transport_retains_safe_failure_reason(monkeypatch, kind, reason):
+    import socket
+    import ssl
+    import urllib.error
+    from types import SimpleNamespace
+    details = 'private response text'
+    exc = {
+        '403': urllib.error.HTTPError(URL, 403, details, {}, None),
+        '429': urllib.error.HTTPError(URL, 429, details, {}, None),
+        'timeout': urllib.error.URLError(TimeoutError(details)),
+        'dns': urllib.error.URLError(socket.gaierror(details)),
+        'tls': urllib.error.URLError(ssl.SSLError(details)),
+        'connection': urllib.error.URLError(ConnectionRefusedError(details)),
+        'decode': UnicodeError(details), 'unknown': urllib.error.URLError(details),
+    }[kind]
+    calls = []
+    def fail(*args, **kwargs):
+        calls.append(1)
+        raise exc
+    monkeypatch.setattr(lidl.urllib.request, 'build_opener', lambda *a: SimpleNamespace(open=fail))
+    result = lidl.lookup_lidl_product({'external_article_code': PADDED, 'receipt_line_text': NAME})
+    assert result['status'] == 'unavailable'
+    assert result['errors'] == [reason]
+    assert details not in str(result)
+    assert len(calls) == 1

@@ -271,3 +271,74 @@ def test_short_ah_variant_hint_only_vetoes_conflict():
     source = dict(item(), receipt_line_text='AH HV MELK')
     assert retail.compatible(source, 'AH Halfvolle melk', 'AH')
     assert not retail.compatible(source, 'AH Volle melk', 'AH')
+
+
+@pytest.mark.parametrize('reason', ['http_404', 'http_405', 'http_410', 'http_501', 'invalid_response',
+                                    'graphql_product_unavailable'])
+def test_jumbo_unusable_api_recovers_existing_public_product(reason):
+    original, calls = jumbo_transport()
+    def transport(provider, path, payload=None, **kwargs):
+        if path == '/api/graphql':
+            if reason == 'graphql_product_unavailable':
+                return {'data': {'product': None}, 'errors': [{'message': 'private response text'}]}
+            raise retail.CatalogError(reason)
+        return original(provider, path, payload, **kwargs)
+    result = retail.lookup_retailer_products(item('jumbo', ''), transport)
+    assert result['status'] == 'name_suggestions'
+    assert result['candidates'][0]['gtin'] == GTIN
+    assert not result['candidates'][0]['receipt_code_match']
+    assert [c[1] for c in calls][-1] == '/producten/melk-123PAK'
+    assert result['errors'] == [reason]
+
+
+def test_jumbo_api_identity_conflict_does_not_try_public_route():
+    transport, calls = jumbo_transport(denied=False, returned_sku='999PAK')
+    result = retail.lookup_retailer_products(item('jumbo', '123PAK'), transport)
+    assert not result['candidates']
+    assert result['errors'] == ['product_identity_mismatch']
+    assert len(calls) == 2
+
+
+def test_jumbo_rate_limit_stops_remaining_requests_without_fallback():
+    calls = []
+    def transport(provider, path, payload=None, **kwargs):
+        calls.append(path)
+        if path.startswith('/producten/?'):
+            return '<a href="/producten/melk-123PAK">Milk</a><a href="/producten/melk-456PAK">Milk</a>'
+        raise retail.CatalogError('http_429')
+    result = retail.lookup_retailer_products(item('jumbo', ''), transport)
+    assert result['status'] == 'unavailable'
+    assert result['errors'] == ['http_429']
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize('reason', ['timeout', 'dns_resolution', 'tls_error', 'http_503'])
+def test_jumbo_transport_outage_does_not_try_public_detail(reason):
+    original, calls = jumbo_transport()
+    def transport(provider, path, payload=None, **kwargs):
+        if path == '/api/graphql':
+            raise retail.CatalogError(reason)
+        return original(provider, path, payload, **kwargs)
+    result = retail.lookup_retailer_products(item('jumbo', ''), transport)
+    assert result['status'] == 'unavailable'
+    assert result['errors'] == [reason]
+    assert len(calls) == 1
+
+
+def test_safe_store_errors_reach_existing_search_evidence(monkeypatch):
+    service_fixture(monkeypatch, 'unavailable', [])
+    monkeypatch.setattr(service, 'lookup_retailer_products', lambda _: {
+        'status': 'unavailable', 'source': 'Albert Heijn', 'candidates': [], 'errors': ['http_403']})
+    monkeypatch.setattr(service.off, 'search_off_candidates_for_item', lambda *a: {'provider': 'test', 'results': []})
+    result = service.search_article_candidates({})
+    assert result['retailer_evidence']['errors'] == ['http_403']
+
+
+def test_guest_transport_classifies_timeout_without_exception_details():
+    import urllib.error
+    transport = retail.GuestTransport()
+    def fail(*args, **kwargs):
+        raise urllib.error.URLError(TimeoutError('private response text'))
+    transport.opener = SimpleNamespace(open=fail)
+    with pytest.raises(retail.CatalogError, match='^timeout$'):
+        transport('jumbo', '/producten/')

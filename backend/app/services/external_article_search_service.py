@@ -96,7 +96,8 @@ def _search_ah_jumbo(item, request):
         'not_found': f'Geen passend product met barcode gevonden bij {source}. Hieronder staan OFF-suggesties.',
         'unavailable': f'{source} is tijdelijk niet bereikbaar. Hieronder staan OFF-suggesties.',
     }
-    evidence = {'source': source, 'status': status, 'message': messages[status]}
+    evidence = {'source': source, 'status': status, 'message': messages[status],
+                'errors': lookup.get('errors', [])}
     rows = []
     candidates = lookup['candidates']
     if status == 'barcode_found':

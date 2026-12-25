@@ -16,7 +16,7 @@ from html.parser import HTMLParser
 
 from app.services.external_product_identity_policy import external_product_identity_compatibility
 from app.services.catalog_retailer_identity_keys import canonical_catalog_retailer as retailer_code
-from app.services.lidl_product_lookup import NoRedirect, ProductPage, _products, clean, name_compatible, valid_gtin
+from app.services.lidl_product_lookup import NoRedirect, ProductPage, _products, clean, lookup_failure_reason, name_compatible, valid_gtin
 
 HOSTS = {'ah': 'api.ah.nl', 'jumbo': 'www.jumbo.com'}
 AH_QUERY = 'query InhuisCatalogProduct($id:Int!){product(id:$id){id title tradeItem{gtin}}}'
@@ -90,11 +90,11 @@ class GuestTransport:
                     raise CatalogError('response_too_large')
             return raw.decode('utf-8') if as_html else json.loads(raw)
         except urllib.error.HTTPError as exc:
-            raise CatalogError('http_' + str(exc.code)) from None
+            raise CatalogError(lookup_failure_reason(exc)) from None
         except (OSError, ValueError, UnicodeError, RecursionError) as exc:
             if isinstance(exc, CatalogError):
                 raise
-            raise CatalogError('unavailable') from None
+            raise CatalogError(lookup_failure_reason(exc)) from None
 
 
 def compatible(item, name, brand=''):
@@ -183,17 +183,28 @@ def _jumbo(item, transport):
     for sku, link in list(parser.links.items())[:MAX_DETAILS]:
         try:
             product = None
-            if not public_only:
+            use_public = public_only
+            if not use_public:
                 try:
                     payload = transport('jumbo', '/api/graphql', {'query': JUMBO_QUERY, 'variables': {'sku': sku}})
-                    product = (payload.get('data') or {}).get('product')
-                    if payload.get('errors') or not isinstance(product, dict) or product.get('sku') != sku:
+                    data = payload.get('data') if isinstance(payload, dict) else None
+                    product = data.get('product') if isinstance(data, dict) else None
+                    if product is None:
+                        # No product identity was asserted. The already allowed,
+                        # independently public page can still prove its own SKU.
+                        raise CatalogError('graphql_product_unavailable')
+                    if not isinstance(product, dict) or product.get('sku') != sku or payload.get('errors'):
                         raise CatalogError('product_identity_mismatch')
                 except CatalogError as exc:
-                    if str(exc) not in {'http_401', 'http_403'}:
+                    reason = str(exc)
+                    if reason in {'http_401', 'http_403', 'http_404', 'http_405',
+                                  'http_410', 'http_501', 'invalid_response'}:
+                        public_only = True
+                    elif reason != 'graphql_product_unavailable':
                         raise
-                    public_only = True
-            if public_only:
+                    failures.append(reason)
+                    use_public = True
+            if use_public:
                 detail = transport('jumbo', link, as_html=True)
                 page_parser = ProductPage()
                 page_parser.feed(detail)
@@ -214,7 +225,11 @@ def _jumbo(item, transport):
             if candidate:
                 candidates.append(candidate)
         except (CatalogError, AttributeError, TypeError, ValueError) as exc:
-            failures.append(str(exc) if isinstance(exc, CatalogError) else 'catalog_layout_unknown')
+            reason = str(exc) if isinstance(exc, CatalogError) else 'catalog_layout_unknown'
+            failures.append(reason)
+            # Do not keep requesting a provider that explicitly asks us to slow down.
+            if reason == 'http_429':
+                break
     return candidates, failures
 
 
