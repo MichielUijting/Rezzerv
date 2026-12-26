@@ -253,6 +253,139 @@ class GateTest(unittest.TestCase):
                      created_at="2026-12-22T12:01:00Z")
         return summary
 
+    def test_historical_failed_aggregate_does_not_block_authenticated_retry(self):
+        self.add_second_aggregate()
+        self.api.runs[10,2]["conclusion"]="failure"
+        old=gate.find_job(self.api.jobs(10,2),gate.AGGREGATE_JOB)
+        old["conclusion"]="failure"
+        old["steps"][0]["conclusion"]="failure"
+        # The old artifact is still present, but not accepted as green.
+        summary,artifact=gate.ios_aggregate_artifact(self.api,self.c,10,3)
+        self.assertEqual(summary["run_attempt"],3)
+        self.assertEqual(gate.full_evidence(self.api,self.c,10,3)[gate.AGGREGATE_NAME][0],artifact["id"])
+
+    def add_composite_ios(self):
+        self.ci_source_candidate(gate.IOS)
+        def mark(rid, name, steps=(), conclusion="success"):
+            row=job(name,steps,conclusion)
+            row.update(run_id=rid,run_attempt=1,head_sha=self.c.head_sha,
+                       started_at="2026-12-20T12:00:00Z",completed_at="2026-12-20T12:02:00Z")
+            self.api.job_rows[rid,1].append(row)
+            return row
+        def art(rid,name,data):
+            a=self.api.add(rid,name,data)
+            a.update(workflow_run={"id":rid,"head_sha":self.c.head_sha},
+                     created_at="2026-12-20T12:01:00Z")
+            return a
+        for rid in (10,11):
+            self.add_run(rid,conclusion="cancelled" if rid==10 else "success")
+            gate.find_job(self.api.jobs(rid,1),gate.PLAN).update(
+                run_id=rid,run_attempt=1,head_sha=self.c.head_sha,
+                started_at="2026-12-20T12:00:00Z",completed_at="2026-12-20T12:02:00Z")
+            gate.artifact_for(self.api,rid,gate.context_name(1)).update(
+                workflow_run={"id":rid,"head_sha":self.c.head_sha},created_at="2026-12-20T12:01:00Z")
+            mark(rid,"Cheap source, syntax and contract checks",
+                 ("Fail early on syntax or contract violations",
+                  "Check shared onboarding and platform dependency security before macOS"))
+            mark(rid,"Linux real backend repeated startup and API contract")
+            mark(rid,"Source-fingerprinted unsigned HTTPS simulator app")
+            mark(rid,gate.IOS_DEPENDENCIES_JOB,
+                 (gate.IOS_DEPENDENCIES_STEP,gate.IOS_POSTGRES_STEP,gate.IOS_MACOS_STARTUP_STEP))
+        origins,results={},{}
+        for slot,g in enumerate(gate.IOS_GROUP_ORDER,1):
+            rid=10 if slot<=2 else 11
+            mark(rid,f"iPhone functional shard ({slot})",(gate.IOS_GROUP_STEP,gate.IOS_GROUP_UPLOAD))
+            result={"group":g,"exit_code":0}
+            data={"head":self.c.head_sha,"run_id":str(rid),"run_attempt":1,
+                  "slot":slot,"selected":[g],"carried":[],"results":{g:result}}
+            art(rid,f"inhuis-ios-group-results-{slot}",{"group-results.json":json.dumps(data)})
+            origins[g]={"head":self.c.head_sha,"run_id":str(rid),"run_attempt":1}
+            if rid==11:
+                results[g]=result
+        mark(10,"simulator",("Install and launch in an available iPhone simulator",))
+        art(10,"inhuis-ios-simulator-"+self.c.head_sha,{"result.txt":"green"})
+        mark(11,"Compile unsigned physical iPhone target (not installable)",
+             ("Compile for physical iPhone without code signing",))
+        art(11,"inhuis-ios-unsigned-device-"+self.c.head_sha,{"result.txt":"green"})
+        mark(11,gate.AGGREGATE_JOB,(gate.AGGREGATE_STEP,))
+        summary={"schema_version":3,"head":self.c.head_sha,"run_id":"11","run_attempt":1,
+                 "selected":list(gate.IOS_GROUP_ORDER[2:]),"carried":list(gate.IOS_GROUP_ORDER[:2]),
+                 "results":results,"provenance":origins}
+        a=art(11,gate.AGGREGATE_NAME,{"group-results.json":json.dumps(summary)})
+        return summary,a
+
+    def test_composite_same_candidate_has_all_original_group_and_build_artifacts(self):
+        summary,a=self.add_composite_ios()
+        evidence=gate.full_evidence(self.api,self.c,11,1)
+        self.assertEqual(len(evidence),9)  # six shards, two builds, green aggregate
+        self.assertEqual(sum("/10/1/" in k for k in evidence),3)
+        proof={"candidate":gate.asdict(self.c),"run_id":11,"attempt":1,
+               "origin":[11,1],"evidence":evidence}
+        self.api.add(11,gate.proof_name(1),{"proof.json":json.dumps(proof)})
+        self.assertEqual(self.choose(20).action,Action.REUSE)
+        gate.artifact_for(self.api,10,"inhuis-ios-group-results-1")["expired"]=True
+        with self.assertRaises(gate.EvidenceError):
+            self.choose(20)
+
+    def test_composite_rejects_cross_head_missing_or_superseded_green(self):
+        for case in ("foreign","missing","newer-red","bad-digest","red-dependency","missing-context"):
+            with self.subTest(case=case):
+                self.setUp()
+                summary,a=self.add_composite_ios()
+                if case=="foreign":
+                    summary["provenance"]["account"]["head"]="f"*40
+                elif case=="missing":
+                    summary["provenance"].pop("shopping")
+                elif case=="newer-red":
+                    self.api.job_rows[11,1].append(job("iPhone functional shard (1)",conclusion="failure"))
+                elif case=="bad-digest":
+                    artifact=gate.artifact_for(self.api,10,"inhuis-ios-group-results-1")
+                    self.api.payloads[artifact["id"]]=b"bad"
+                elif case=="red-dependency":
+                    gate.find_job(self.api.jobs(10,1),gate.IOS_DEPENDENCIES_JOB)["conclusion"]="failure"
+                else:
+                    gate.artifact_for(self.api,10,gate.context_name(1))["expired"]=True
+                self.api.payloads[a["id"]]=zip_bytes({"group-results.json":json.dumps(summary)})
+                a["digest"]="sha256:"+gate.sha(self.api.payloads[a["id"]])
+                with self.assertRaises(gate.EvidenceError):
+                    gate.full_evidence(self.api,self.c,11,1)
+
+    def test_composite_draft_final_publishes_reusable_complete_receipt(self):
+        self.add_composite_ios()
+        needs={key:{"result":"success"} for key in ("reuse-plan","preflight",
+               "backend-startup","device-compile","native-app","native-dependencies","native-fullstack",
+               "aggregate-ios-proof")}
+        needs["simulator"]={"result":"skipped"}
+        needs["preflight"]["outputs"]={"groups":json.dumps(gate.IOS_GROUP_ORDER[2:]),
+                                      "device":"true","simulator":"false"}
+        with patch.dict(gate.os.environ,{"NATIVE_NEEDS":json.dumps(needs),
+                                         "NATIVE_DRAFT":"true","NATIVE_RETRY_FAILED":"true"}):
+            with tempfile.TemporaryDirectory() as temp:
+                out=Path(temp)/"proof.json"
+                gate.final(self.api,self.c,11,1,out)
+                self.assertEqual(len(json.loads(out.read_text())["evidence"]),9)
+                self.api.add(11,gate.proof_name(1),{"proof.json":out.read_text()})
+        self.assertEqual(self.choose(20).action,Action.REUSE)
+
+    def test_composite_later_actual_red_cannot_be_masked_by_receipt(self):
+        self.add_composite_ios()
+        self.add_run(12,conclusion="failure")
+        self.api.job_rows[12,1].append(job("iPhone functional shard (1)",conclusion="failure"))
+        with self.assertRaisesRegex(gate.EvidenceError,"newer exact iOS execution"):
+            gate.full_evidence(self.api,self.c,11,1)
+
+    def test_composite_ci_only_delta_reverifies_old_partial_without_receipt(self):
+        self.add_composite_ios()
+        source=self.c
+        # The old verifier could not publish a receipt for complete cross-run
+        # original coverage. The updated verifier independently checks it.
+        target=self.register_ci_delta(source,["scripts/ci/native_exact_gate.py",
+                                              "quality/ci/test_native_exact_gate.py"])
+        d,_,proofs=gate.decision(self.api,target,20,1)
+        self.assertEqual(d.action,Action.REUSE)
+        self.assertEqual(d.source,(11,1))
+        self.assertEqual(len(proofs[d.source]["evidence"]),9)
+
     def test_select_latest_authenticated_aggregate_not_artifact_order(self):
         self.add_second_aggregate()
         self.api.artifact_rows[10].reverse()
@@ -672,3 +805,4 @@ class WiringTest(unittest.TestCase):
 
 if __name__=="__main__":
     unittest.main()
+

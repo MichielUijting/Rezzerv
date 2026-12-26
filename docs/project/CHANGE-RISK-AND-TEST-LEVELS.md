@@ -243,6 +243,19 @@ De PO-marker `NATIVE_CI_REVERIFY_ONLY_SHA: <actuele head-SHA>` blokkeert zware n
 
 ### PO-besluit 23 december 2026: native CI-resilience en merged-source bewijs
 
+**Verduidelijking PR761 — dezelfde exacte kandidaat:** volledige oorspronkelijke
+v3 iOS-dekking mag uit meerdere uitvoeringen/pogingen op dezelfde repository,
+PR, branch, base, head, workflow en bewijscontract bestaan. De onafhankelijke
+finale verifier verifieert de groene aggregate, alle zes oorspronkelijke
+atomaire groepsjobs (ook de bronjobs van carried namen), vereiste gedeelde
+voorbereiding, simulator- en device-build, originele job-/attempt-identiteit,
+creatietijd en artefactdigest rechtstreeks. Een oorspronkelijke mislukte
+aggregate blijft diagnostisch; alleen een latere geauthenticeerde groene
+aggregate kan deze vervangen. Nieuwere feitelijke rode/actieve uitvoering,
+onvolledige, verlopen of afwijkende bewijzen blijven blokkeren. Geen gewone
+Draft-carry, cross-head testdelta, receiptketen of verruiming van de bestaande
+CI-only allowlist; F7 Full blijft exact aan de uiteindelijke kandidaat gebonden.
+
 - Een groep is één stabiele iOS-job; maximaal één gelijktijdige functionele groep
   per workflow. De oorspronkelijke zes groepen, onafhankelijke Linux- en native
   buildcontroles, exacte aggregatie en F7 blijven verplicht. Herhaal alleen
@@ -280,3 +293,4 @@ De PO-marker `NATIVE_CI_REVERIFY_ONLY_SHA: <actuele head-SHA>` blokkeert zware n
   Ongeldig bewijs blokkeert; geen groenverklaring op basis van een marker.
   Zonder geschikte bron blijft de normale kandidaatvalidatie gelden.
 - Geen wijziging aan merge-, F7-, release-, productie- of PO-acceptatiegates.
+
