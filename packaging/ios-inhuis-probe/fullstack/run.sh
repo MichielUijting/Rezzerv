@@ -139,6 +139,7 @@ run_group() (
     cd "$GITHUB_WORKSPACE"
     backend_pid=""
     proxy_pid=""
+    stall_pid=""
     database_ready_seconds=0
     backend_ready_seconds=0
     fixtures_ready_seconds=0
@@ -151,6 +152,7 @@ run_group() (
         trap - EXIT
         xcrun simctl terminate "$IOS_CI_DEVICE" nl.inhuis.iosprobe 2>/dev/null || true
         if [[ -n "$proxy_pid" ]]; then kill "$proxy_pid" 2>/dev/null || true; wait "$proxy_pid" 2>/dev/null || true; fi
+        if [[ -n "$stall_pid" ]]; then kill "$stall_pid" 2>/dev/null || true; wait "$stall_pid" 2>/dev/null || true; fi
         if [[ -n "$backend_pid" ]]; then stop_ci_backend || rc=1; fi
         if (( rc != 0 )); then
             echo "INHUIS_IOS_FAILED_PHASE group=$IOS_CI_GROUP phase=$active_phase seconds=$((SECONDS-phase_started))"
@@ -385,6 +387,18 @@ if [[ "$IOS_CI_GROUP" == full || "$IOS_CI_GROUP" == native ]]; then
 # Now switch off the JavaScript driver in this temporary server and exercise
 # native UI controls with XCTest against the SAME isolated, authenticated app.
 touch "$IOS_CI_TMP/native-ui-mode"
+# Temporary, diagnostic branch only: keep native assertions unchanged.
+if [[ "$IOS_CI_GROUP" == native ]]; then
+    backend_job_active
+    python "$probe/fullstack/native_stall_diagnostic.py" "$backend_pid" &
+    stall_pid=$!
+    for _ in 1 2 3 4 5; do
+        [[ -s "$IOS_CI_EVIDENCE/native-stall-monitor-started.txt" ]] && break
+        kill -0 "$stall_pid" 2>/dev/null || { echo "Native stall monitor failed to start"; exit 1; }
+        sleep 1
+    done
+    test -s "$IOS_CI_EVIDENCE/native-stall-monitor-started.txt"
+fi
 gem list --installed --exact xcodeproj --version 1.27.0 >/dev/null ||
   gem install --user-install xcodeproj --version 1.27.0 --no-document
 export IOS_CI_NATIVE_FIXTURE_SOURCE="$IOS_CI_TMP/NativeFixture.swift"

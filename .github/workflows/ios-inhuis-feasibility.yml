@@ -1,497 +1,47 @@
-name: Inhuis iOS isolated feasibility
-# draft-ci-router: routed
+name: Inhuis PR761 - Native stall diagnosis only (no acceptance proof)
+# Temporary separate branch, never merge this workflow.
 on:
-  pull_request:
-    types:
-      - ready_for_review
-    paths:
-      - 'packaging/ios-inhuis-probe/**'
-      - 'frontend/**'
-      - 'backend/**'
-      - 'quality/ci/draft_ci_workflow_inventory.json'
-      - 'quality/ci/long_running_test_contracts.json'
-      - 'quality/ci/validate_long_running_test_contracts.py'
-      - 'scripts/ci/draft_workflow_router.py'
-      - 'scripts/ci/native_exact_gate.py'
-      - 'scripts/ci/exact_candidate_reuse.py'
-      - 'quality/ci/test_exact_candidate_reuse.py'
-      - 'quality/ci/test_native_exact_gate.py'
-      - '.github/workflows/ios-inhuis-feasibility.yml'
   workflow_dispatch:
-    inputs:
-      router_draft:
-        description: Verified Draft router dispatch (manual defaults to full proof)
-        type: boolean
-        default: false
-      router_pr:
-        description: Draft PR number
-        type: string
-        default: ''
-      router_base:
-        description: Exact Draft base SHA
-        type: string
-        default: ''
-      runner_pool:
-        description: Explicit compatible runner pool for a new native execution (no reuse override)
-        type: choice
-        options:
-          - arm64
-          - intel
-        default: arm64
-      retry_failed:
-        description: Deliberate retry of failed exact evidence (never repeats proven green)
-        type: boolean
-        default: false
 permissions:
   contents: read
   actions: read
-  pull-requests: read
 concurrency:
-  group: inhuis-ios-exact-${{ github.event.pull_request.head.ref || github.ref_name }}-${{ github.event.pull_request.head.sha || github.sha }}
+  group: pr761-native-stall-diagnosis
   cancel-in-progress: false
 jobs:
-  impact:
-    name: Decide native execution from exact candidate impact
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      required: ${{ steps.impact.outputs.required }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          fetch-depth: 0
-      - name: Validate native impact contract and candidate
-        id: impact
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: |
-          set -euo pipefail
-          python scripts/ci/native_ci_impact.py --self-test
-          python scripts/ci/native_ci_impact.py --event "$GITHUB_EVENT_NAME" --base "$BASE_SHA" --head "$HEAD_SHA" --emit
-      - name: Validate native source architecture when no runtime impact
-        if: steps.impact.outputs.required == 'false'
-        run: python quality/ci/validate_long_running_test_contracts.py
-  preflight:
-    needs: [impact, reuse-plan]
-    if: needs.impact.outputs.required == 'true' && needs.reuse-plan.outputs.action == 'execute'
-    name: Cheap source, syntax and contract checks
-    runs-on: ubuntu-latest
-    timeout-minutes: 8
-    outputs:
-      groups: ${{ steps.plan.outputs.groups }}
-      device: ${{ steps.plan.outputs.device }}
-      simulator: ${{ steps.plan.outputs.simulator }}
-      carried: ${{ steps.plan.outputs.carried }}
-      carry_proofs: ${{ steps.plan.outputs.carry_proofs }}
-      matrix: ${{ steps.plan.outputs.matrix }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          fetch-depth: 50
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: packaging/ios-inhuis-probe/package-lock.json
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - name: Fail early on syntax or contract violations
-        run: |
-          set -euo pipefail
-          python -m unittest discover -s packaging/ios-inhuis-probe/fullstack -p 'test_*.py'
-          python -m py_compile packaging/ios-inhuis-probe/fullstack/*.py
-          python quality/ci/validate_long_running_test_contracts.py
-          node --check packaging/ios-inhuis-probe/fullstack/driver.js
-          node --check packaging/ios-inhuis-probe/fullstack/article_trace.js
-          node --test frontend/tests/native-ios-api-transport.contract.mjs
-          bash -n packaging/ios-inhuis-probe/fullstack/run.sh
-          bash -n packaging/ios-inhuis-probe/fullstack/backend_wheels.sh
-          bash -n packaging/ios-inhuis-probe/fullstack/postgres_runtime.sh
-          cd packaging/ios-inhuis-probe
-          npm test
-      - name: Check shared onboarding and platform dependency security before macOS
-        run: |
-          set -euo pipefail
-          cd frontend
-          node tests/inhuis-primary-color.contract.mjs
-          node tests/onboarding-choice-visibility.contract.mjs
-          cd ../packaging/mobile-inhuis-app
-          npm ci --no-audit --no-fund
-          npm audit --audit-level=high
-          cd ../ios-inhuis-probe
-          npm ci --no-audit --no-fund
-          npm audit --audit-level=high
-      - name: Plan isolated groups from head delta and prior failures
-        id: plan
-        env:
-          GH_TOKEN: ${{ github.token }}
-          IOS_CI_IS_DRAFT: ${{ github.event.pull_request.draft || inputs.router_draft || false }}
-          IOS_CI_ROUTER_PR: ${{ inputs.router_pr || '' }}
-          IOS_CI_BRANCH: ${{ github.head_ref || github.ref_name }}
-          IOS_CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: python packaging/ios-inhuis-probe/fullstack/plan.py
-  backend-startup:
-    name: Linux real backend repeated startup and API contract
-    needs: preflight
-    if: needs.preflight.outputs.groups != '[]'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    services:
-      postgres:
-        image: postgres:17
-        env:
-          POSTGRES_DB: inhuis_ios_ci
-          POSTGRES_USER: ios_ci_bootstrap
-          POSTGRES_PASSWORD: ci-only-${{ github.run_id }}-${{ github.run_attempt }}
-        ports:
-          - 15432:5432
-        options: >-
-          --health-cmd "pg_isready -U ios_ci_bootstrap -d inhuis_ios_ci"
-          --health-interval 5s --health-timeout 5s --health-retries 20
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-          cache: pip
-          cache-dependency-path: backend/requirements.txt
-      - name: Install backend and PostgreSQL client
-        run: |
-          set -euo pipefail
-          if ! command -v psql >/dev/null || ! command -v createdb >/dev/null; then
-            sudo apt-get update
-            sudo apt-get install -y postgresql-client
-          fi
-          python -m pip install -r backend/requirements.txt
-      - name: Repeat backend startup and affected API mutations
-        env:
-          IOS_CI_STARTUP_ONLY: 'true'
-          IOS_CI_BOOTSTRAP_PASSWORD: ci-only-${{ github.run_id }}-${{ github.run_attempt }}
-        run: bash packaging/ios-inhuis-probe/fullstack/linux_backend_startup.sh
-  simulator:
-    needs: preflight
-    if: needs.preflight.outputs.simulator == 'true'
-    runs-on: ${{ inputs.runner_pool == 'intel' && 'macos-26-intel' || 'macos-26' }}
-    timeout-minutes: 35
-    defaults:
-      run:
-        working-directory: packaging/ios-inhuis-probe
-    steps:
-      - name: Record actual native runner and compatible Xcode
-        working-directory: .
-        run: |
-          set -euo pipefail
-          echo "INHUIS_IOS_RUNNER_ARCH=$(uname -m)"
-          sw_vers
-          xcodebuild -version | awk '/^Xcode / {print; split($2,v,"."); if (v[1] >= 26) ok=1} END {exit !ok}'
-          xcrun --sdk iphonesimulator --show-sdk-version
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: packaging/ios-inhuis-probe/package-lock.json
-      - name: Verify offline fixture contract
-        run: npm test
-      - name: Verify the captured dependency lock and audit
-        run: |
-          set -euo pipefail
-          # Verify against the immutable candidate's tracked lock, not a stale
-          # literal checksum that must be manually updated on security fixes.
-          expected=$(git show HEAD:packaging/ios-inhuis-probe/package-lock.json | shasum -a 256 | awk '{print $1}')
-          test -n "$expected"
-          printf '%s  package-lock.json\n' "$expected" | shasum -a 256 -c -
-          npm ci --no-audit --no-fund
-          npm audit --audit-level=high
-          printf '%s  package-lock.json\n' "$expected" | shasum -a 256 -c -
-      - name: Generate native iOS project
-        run: |
-          xcodebuild -version
-          xcodebuild -version | awk '/^Xcode / { split($2,v,"."); if (v[1] >= 26) ok=1 } END { exit !ok }'
-          npm run build
-          npx --no-install cap add ios --packagemanager SPM
-          npx --no-install cap sync ios
-          bash prepare-native-assets.sh
-      - name: Build unsigned iPhone simulator app
-        run: |
-          set -euo pipefail
-          APP_VERSION=$(node -p "require('./package.json').version")
-          test -n "$APP_VERSION"
-          xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/inhuis-ios" CODE_SIGNING_ALLOWED=NO MARKETING_VERSION="$APP_VERSION" CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER:-1}" build
-          test -f "$RUNNER_TEMP/inhuis-ios/Build/Products/Debug-iphonesimulator/App.app/Info.plist"
-      - name: Install and launch in an available iPhone simulator
-        run: |
-          set -euo pipefail
-          DEVICE=$(xcrun simctl list devices available -j | node -e 'let s="";process.stdin.on("data",x=>s+=x);process.stdin.on("end",()=>{const d=Object.entries(JSON.parse(s).devices).filter(([k])=>k.includes("iOS-26")).flatMap(([,v])=>v).find(x=>x.isAvailable&&x.name.startsWith("iPhone"));if(!d)process.exit(1);console.log(d.udid)})')
-          test -n "$DEVICE"
-          xcrun simctl boot "$DEVICE"
-          xcrun simctl bootstatus "$DEVICE" -b
-          APP="$RUNNER_TEMP/inhuis-ios/Build/Products/Debug-iphonesimulator/App.app"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")" = nl.inhuis.iosprobe
-          xcrun simctl install "$DEVICE" "$APP"
-          xcrun simctl launch "$DEVICE" nl.inhuis.iosprobe
-          mkdir -p "$RUNNER_TEMP/inhuis-ios-evidence"
-          xcrun simctl io "$DEVICE" screenshot "$RUNNER_TEMP/inhuis-ios-evidence/launch.png"
-          echo INHUIS_IOS_SIMULATOR_LAUNCH_GREEN
-      - name: Package simulator-only proof
-        run: |
-          ditto -c -k --sequesterRsrc --keepParent "$RUNNER_TEMP/inhuis-ios/Build/Products/Debug-iphonesimulator/App.app" "$RUNNER_TEMP/inhuis-ios-evidence/Inhuis-iOS-simulator.zip"
-          cp package-lock.json "$RUNNER_TEMP/inhuis-ios-evidence/package-lock.json"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: inhuis-ios-simulator-${{ github.event.pull_request.head.sha || github.sha }}
-          path: ${{ runner.temp }}/inhuis-ios-evidence/
-          if-no-files-found: error
-          retention-days: 7
-
-  device-compile:
-    needs: preflight
-    if: needs.preflight.outputs.device == 'true'
-    name: Compile unsigned physical iPhone target (not installable)
-    runs-on: ${{ inputs.runner_pool == 'intel' && 'macos-26-intel' || 'macos-26' }}
-    timeout-minutes: 35
-    defaults:
-      run:
-        working-directory: packaging/ios-inhuis-probe
-    steps:
-      - name: Record actual native runner and compatible Xcode
-        working-directory: .
-        run: |
-          set -euo pipefail
-          echo "INHUIS_IOS_RUNNER_ARCH=$(uname -m)"
-          sw_vers
-          xcodebuild -version | awk '/^Xcode / {print; split($2,v,"."); if (v[1] >= 26) ok=1} END {exit !ok}'
-          xcrun --sdk iphonesimulator --show-sdk-version
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: |
-            packaging/ios-inhuis-probe/package-lock.json
-            frontend/package-lock.json
-      - name: Verify offline packaging contracts
-        run: |
-          npm test
-          npm ci --no-audit --no-fund
-      - name: Build the shared Inhuis frontend for unsigned device compilation
-        working-directory: frontend
-        run: |
-          npm ci --no-audit --no-fund
-          npm run build
-      - name: Generate iPhone device project with Inhuis branding
-        run: |
-          node device-web-bundle.mjs prepare
-          npx --no-install cap add ios --packagemanager SPM
-          npx --no-install cap sync ios
-          # Never configure a real server in unsigned PR evidence.
-          INHUIS_IOS_ENV= INHUIS_IOS_API_ORIGIN= INHUIS_IOS_API_HOST= bash prepare-native-assets.sh
-      - name: Compile for physical iPhone without code signing
-        run: |
-          set -euo pipefail
-          APP_VERSION=$(node device-web-bundle.mjs version)
-          BUNDLE_ID=$(node device-web-bundle.mjs bundle-id)
-          BUILD_NUMBER="${GITHUB_RUN_NUMBER:-1}"
-          test -n "$APP_VERSION"
-          [[ "$BUILD_NUMBER" =~ ^[1-9][0-9]*$ ]]
-          archive="$RUNNER_TEMP/inhuis-ios-device/Inhuis.xcarchive"
-          xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/inhuis-ios-device/DerivedData" -archivePath "$archive" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO MARKETING_VERSION="$APP_VERSION" CURRENT_PROJECT_VERSION="$BUILD_NUMBER" archive
-          app="$archive/Products/Applications/App.app"
-          test -f "$archive/Info.plist"
-          test -f "$app/Info.plist"
-          node device-web-bundle.mjs verify "$app/public"
-          node device-web-bundle.mjs verify-config "$app/capacitor.config.json"
-          echo INHUIS_IOS_SHARED_DEVICE_BUNDLE_GREEN
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = "$BUNDLE_ID"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :ApplicationProperties:CFBundleIdentifier' "$archive/Info.plist")" = "$BUNDLE_ID"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$app/Info.plist")" = Inhuis
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")" = "$APP_VERSION"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist")" = "$BUILD_NUMBER"
-          test ! -f "$app/embedded.mobileprovision"
-          if /usr/libexec/PlistBuddy -c 'Print :InhuisBackendOrigin' "$app/Info.plist" >/dev/null 2>&1; then
-            echo 'Unexpected backend in unsigned archive' >&2
-            exit 1
-          fi
-          mkdir -p "$RUNNER_TEMP/inhuis-ios-device-evidence"
-          python3 verify_device_privacy.py "$app" "$RUNNER_TEMP/inhuis-ios-device-evidence/privacy-evidence.json"
-          printf '%s\n' 'Unsigned Xcode distribution archive of the shared Inhuis frontend. NOT installable or functionally connected to a backend. Proposed distribution identity; Apple registration, signing, device installation and TestFlight upload are NOT performed.' > "$RUNNER_TEMP/inhuis-ios-device-evidence/READ-ME.txt"
-          ditto -c -k --sequesterRsrc --keepParent "$archive" "$RUNNER_TEMP/inhuis-ios-device-evidence/Inhuis-unsigned-iphone-archive.zip"
-          shasum -a 256 "$RUNNER_TEMP/inhuis-ios-device-evidence/Inhuis-unsigned-iphone-archive.zip" | awk '{print $1 "  Inhuis-unsigned-iphone-archive.zip"}' > "$RUNNER_TEMP/inhuis-ios-device-evidence/Inhuis-unsigned-iphone-archive.zip.sha256"
-          echo INHUIS_IOS_UNSIGNED_IPHONE_ARCHIVE_GREEN
-          echo INHUIS_IOS_UNSIGNED_IPHONE_COMPILE_GREEN
-      - uses: actions/upload-artifact@v4
-        with:
-          name: inhuis-ios-unsigned-device-${{ github.event.pull_request.head.sha || github.sha }}
-          path: ${{ runner.temp }}/inhuis-ios-device-evidence/
-          if-no-files-found: error
-          retention-days: 7
-
-  native-app:
-    name: Source-fingerprinted unsigned HTTPS simulator app
-    needs: preflight
-    if: needs.preflight.outputs.groups != '[]'
-    runs-on: ${{ inputs.runner_pool == 'intel' && 'macos-26-intel' || 'macos-26' }}
-    timeout-minutes: 40
-    defaults:
-      run:
-        working-directory: packaging/ios-inhuis-probe
-    steps:
-      - name: Record actual native runner and compatible Xcode
-        working-directory: .
-        run: |
-          set -euo pipefail
-          echo "INHUIS_IOS_RUNNER_ARCH=$(uname -m)"
-          sw_vers
-          xcodebuild -version | awk '/^Xcode / {print; split($2,v,"."); if (v[1] >= 26) ok=1} END {exit !ok}'
-          xcrun --sdk iphonesimulator --show-sdk-version
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: packaging/ios-inhuis-probe/package-lock.json
-      - name: Compute build fingerprint from native sources, Xcode and SDK
-        id: fingerprint
-        run: |
-          set -euo pipefail
-          {
-            uname -m
-            xcodebuild -version
-            xcrun --sdk iphonesimulator --show-sdk-version
-            printf '%s\n' 'unsigned-https-loopback-debug' 'https://127.0.0.1:18443'
-            git -C "$GITHUB_WORKSPACE" ls-files -z packaging/ios-inhuis-probe | while IFS= read -r -d '' path; do
-              case "$path" in
-                packaging/ios-inhuis-probe/fullstack/*|packaging/ios-inhuis-probe/probe.test.mjs) continue;;
-              esac
-              shasum -a 256 "$GITHUB_WORKSPACE/$path"
-            done
-          } > "$RUNNER_TEMP/inhuis-native-build-input.txt"
-          echo "key=$(shasum -a 256 "$RUNNER_TEMP/inhuis-native-build-input.txt" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v4
-        id: native-cache
-        with:
-          path: ${{ runner.temp }}/inhuis-ios-native/App.zip
-          key: inhuis-ios-ci-macos26-${{ runner.arch }}-${{ steps.fingerprint.outputs.key }}
-      - name: Build and archive app on cache miss
-        if: steps.native-cache.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          npm ci --no-audit --no-fund
-          INHUIS_IOS_ENV=test INHUIS_IOS_TEST_SERVER_URL=https://127.0.0.1:18443 INHUIS_IOS_TEST_SERVER_HOST=127.0.0.1 INHUIS_IOS_CI_LOOPBACK=true node configure-test-server.mjs
-          INHUIS_IOS_CI_LOOPBACK=true npm run build
-          npx --no-install cap add ios --packagemanager SPM
-          npx --no-install cap sync ios
-          bash prepare-native-assets.sh
-          version=$(node -p "require('./package.json').version")
-          xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/ios-build" CODE_SIGNING_ALLOWED=NO MARKETING_VERSION="$version" CURRENT_PROJECT_VERSION=1 build
-          mkdir -p "$RUNNER_TEMP/inhuis-ios-native"
-          ditto -c -k --sequesterRsrc --keepParent "$RUNNER_TEMP/ios-build/Build/Products/Debug-iphonesimulator/App.app" "$RUNNER_TEMP/inhuis-ios-native/App.zip"
-      - name: Validate reused app identity
-        run: |
-          set -euo pipefail
-          unzip -t "$RUNNER_TEMP/inhuis-ios-native/App.zip" >/dev/null
-          mkdir -p "$RUNNER_TEMP/check-ios"
-          ditto -x -k "$RUNNER_TEMP/inhuis-ios-native/App.zip" "$RUNNER_TEMP/check-ios"
-          app="$RUNNER_TEMP/check-ios/App.app"
-          lipo "$app/App" -verify_arch "$(uname -m)"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = nl.inhuis.iosprobe
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")" = "$(node -p "require('./package.json').version")"
-          echo "INHUIS_IOS_SOURCE_FINGERPRINT=${{ steps.fingerprint.outputs.key }} cache_hit=${{ steps.native-cache.outputs.cache-hit }}"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: inhuis-ios-shared-app
-          path: ${{ runner.temp }}/inhuis-ios-native/App.zip
-          if-no-files-found: error
-          retention-days: 7
-
-  native-dependencies:
-    name: Prepare verified macOS backend dependency wheels
-    needs: preflight
-    if: needs.preflight.outputs.groups != '[]'
-    runs-on: ${{ inputs.runner_pool == 'intel' && 'macos-26-intel' || 'macos-26' }}
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-          cache: pip
-          cache-dependency-path: backend/requirements.txt
-      - name: Prepare and smoke-test the complete backend wheelhouse
-        run: bash packaging/ios-inhuis-probe/fullstack/backend_wheels.sh build "$RUNNER_TEMP/inhuis-ios-backend-wheels"
-      - name: Prepare and smoke-test pinned PostgreSQL 17 runtime
-        timeout-minutes: 8
-        run: bash packaging/ios-inhuis-probe/fullstack/postgres_runtime.sh prepare
-      - name: Prove real backend startup on selected macOS pool before functional runners
-        timeout-minutes: 12
-        env:
-          IOS_CI_MACOS_BACKEND_ONLY: 'true'
-        run: bash packaging/ios-inhuis-probe/fullstack/run.sh
-      - name: Preserve redacted macOS backend startup diagnostic
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: inhuis-ios-macos-backend-startup-diagnostic
-          path: ${{ runner.temp }}/inhuis-ios-backend-startup-diagnostic.txt
-          if-no-files-found: warn
-          overwrite: true
-          retention-days: 7
-      - uses: actions/upload-artifact@v4
-        with:
-          name: inhuis-ios-postgresql-17
-          path: ${{ runner.temp }}/inhuis-ios-postgresql-17/Postgres-2.9.7-17.dmg
-          if-no-files-found: error
-          compression-level: 0
-          overwrite: true
-          retention-days: 7
-      - uses: actions/upload-artifact@v4
-        with:
-          name: inhuis-ios-backend-wheels
-          path: ${{ runner.temp }}/inhuis-ios-backend-wheels/
-          if-no-files-found: error
-          compression-level: 0
-          overwrite: true
-          retention-days: 7
-
   native-fullstack:
-    name: iPhone functional shard (${{ matrix.slot }})
-    needs: [preflight, backend-startup, native-app, native-dependencies]
-    if: needs.preflight.outputs.groups != '[]'
-    strategy:
-      fail-fast: false
-      max-parallel: 1
-      matrix: ${{ fromJSON(needs.preflight.outputs.matrix) }}
-    runs-on: ${{ inputs.runner_pool == 'intel' && 'macos-26-intel' || 'macos-26' }}
+    name: Native stall diagnostic only (not acceptance evidence)
+    if: github.event_name == 'workflow_dispatch' && github.ref_name == 'codex/pr761-native-stall-diagnosis-20261226'
+    runs-on: macos-26-intel
     timeout-minutes: 65
     steps:
       - name: Record actual native runner and compatible Xcode
         working-directory: .
         run: |
           set -euo pipefail
+          test "$(uname -m)" = x86_64
           echo "INHUIS_IOS_RUNNER_ARCH=$(uname -m)"
           sw_vers
           xcodebuild -version | awk '/^Xcode / {print; split($2,v,"."); if (v[1] >= 26) ok=1} END {exit !ok}'
           xcrun --sdk iphonesimulator --show-sdk-version
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - name: Verify unchanged original runtime and retained artifact identities
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          original=2b068f3a9a74fa378110f932b6564e14adfca0c3
+          git merge-base --is-ancestor "$original" HEAD
+          git diff --name-only "$original" HEAD | python -c 'import sys; allowed={"AGENTS.md","docs/project/CHANGE-RISK-AND-TEST-LEVELS.md","docs/project/CHATGPT-CODEX-WORKRULES.md","docs/project/DEVELOPMENT-TEST-RELEASE.md","quality/ci/test_native_exact_gate.py","scripts/ci/native_exact_gate.py",".github/workflows/ios-inhuis-feasibility.yml","packaging/ios-inhuis-probe/fullstack/run.sh","packaging/ios-inhuis-probe/fullstack/native_stall_diagnostic.py"}; assert set(sys.stdin.read().splitlines()) <= allowed, "Unexpected runtime delta"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/51949647562/artifacts?per_page=100" | python -c 'import sys,json; a=json.load(sys.stdin)["artifacts"]; expected={"inhuis-ios-shared-app":(17912482427,"sha256:c262990ce25dc453509be4a014e6e13c00d58835985dc8722ad5be5c33fb0458"),"inhuis-ios-backend-wheels":(17913380398,"sha256:010de61a08da3289483a787c08558ea59ded4f3a569d52b2414806a5b933422d"),"inhuis-ios-postgresql-17":(17913235743,"sha256:afaf3737ee3eb605901444062573083eab745f51ef42a92d2ad04d5060d455a1")}; assert all([(len([x for x in a if x["name"]==name])==1 and any(x["name"]==name and x["id"]==identity[0] and x["digest"]==identity[1] and not x["expired"] and x["workflow_run"]["head_sha"]=="2b068f3a9a74fa378110f932b6564e14adfca0c3" for x in a)) for name,identity in expected.items()]), "Original artifact identity changed"'
       - uses: actions/download-artifact@v4
         with:
           name: inhuis-ios-shared-app
+          github-token: ${{ github.token }}
+          run-id: 51949647562
           path: ${{ runner.temp }}/inhuis-ios-native
       - uses: actions/setup-node@v4
         with:
@@ -506,10 +56,14 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: inhuis-ios-backend-wheels
+          github-token: ${{ github.token }}
+          run-id: 51949647562
           path: ${{ runner.temp }}/inhuis-ios-backend-wheels
       - uses: actions/download-artifact@v4
         with:
           name: inhuis-ios-postgresql-17
+          github-token: ${{ github.token }}
+          run-id: 51949647562
           path: ${{ runner.temp }}/inhuis-ios-postgresql-17
       - name: Fail early on missing downloaded artifacts before frontend build
         run: |
@@ -518,12 +72,9 @@ jobs:
           test -s "$RUNNER_TEMP/inhuis-ios-backend-wheels/identity.txt"
           test -s "$RUNNER_TEMP/inhuis-ios-backend-wheels/SHA256SUMS"
           test -s "$RUNNER_TEMP/inhuis-ios-postgresql-17/Postgres-2.9.7-17.dmg"
-      - name: Verify CI isolation guard and script syntax
+      - name: Verify temporary diagnostic and unchanged runner syntax
         run: |
-          python -m unittest discover -s packaging/ios-inhuis-probe/fullstack -p 'test_*.py'
-          python -m py_compile packaging/ios-inhuis-probe/fullstack/*.py
-          node --check packaging/ios-inhuis-probe/fullstack/driver.js
-          node --check packaging/ios-inhuis-probe/fullstack/article_trace.js
+          python -m py_compile packaging/ios-inhuis-probe/fullstack/native_stall_diagnostic.py
           bash -n packaging/ios-inhuis-probe/fullstack/run.sh
       # Compiled frontend contains only public static assets. Never cache any
       # session, environment file, key, credential, database or app data.
@@ -551,7 +102,7 @@ jobs:
         timeout-minutes: 10
         run: |
           set -euo pipefail
-          groups='${{ toJSON(matrix.groups) }}'
+          groups='["native"]'
           if [[ "$groups" == *'"native"'* || "$groups" == *'"full"'* ]]; then
             npm ci --prefix packaging/ios-inhuis-probe --no-audit --no-fund
           else
@@ -561,146 +112,17 @@ jobs:
           bash packaging/ios-inhuis-probe/fullstack/postgres_runtime.sh install
       - name: Run selected independent groups with one shared CI setup
         env:
-          IOS_CI_GROUPS_JSON: ${{ toJSON(matrix.groups) }}
+          IOS_CI_GROUPS_JSON: '["native"]'
           IOS_CI_CARRY_GROUPS_JSON: '[]'
-          IOS_CI_RUNNER_SLOT: ${{ matrix.slot }}
+          IOS_CI_RUNNER_SLOT: '6'
           IOS_CI_PREBUILT_APP_ZIP: ${{ runner.temp }}/inhuis-ios-native/App.zip
         run: bash packaging/ios-inhuis-probe/fullstack/run.sh
       - name: Preserve native screenshots and verified checkpoint evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: inhuis-ios-fullstack-batch-${{ matrix.slot }}-${{ github.event.pull_request.head.sha || github.sha }}
+          name: pr761-native-stall-diagnosis-${{ github.sha }}
           path: ${{ runner.temp }}/inhuis-ios-fullstack-evidence/
           if-no-files-found: warn
           retention-days: 7
 
-      - name: Preserve compact independent group status for Draft planning
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: inhuis-ios-group-results-${{ matrix.slot }}
-          overwrite: true
-          path: ${{ runner.temp }}/inhuis-ios-fullstack-evidence/group-results.json
-          if-no-files-found: warn
-          retention-days: 90
-
-  aggregate-ios-proof:
-    name: Aggregate exact iPhone group evidence
-    needs: [preflight, backend-startup, native-app, native-fullstack]
-    if: always() && needs.preflight.result == 'success'
-    runs-on: ubuntu-latest
-    timeout-minutes: 8
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - uses: actions/download-artifact@v4
-        if: needs.preflight.outputs.groups != '[]'
-        with:
-          pattern: inhuis-ios-group-results-*
-          path: ${{ runner.temp }}/inhuis-ios-run-results
-          merge-multiple: false
-      - name: Validate every runner and all original green attestations
-        env:
-          GH_TOKEN: ${{ github.token }}
-          IOS_CI_SELECTED: ${{ needs.preflight.outputs.groups }}
-          IOS_CI_CARRIED: ${{ needs.preflight.outputs.carried }}
-          IOS_CI_CARRY_PROOFS: ${{ needs.preflight.outputs.carry_proofs }}
-          IOS_CI_MATRIX: ${{ needs.preflight.outputs.matrix }}
-          IOS_CI_BACKEND_STATUS: ${{ needs.backend-startup.result }}
-          IOS_CI_APP_STATUS: ${{ needs.native-app.result }}
-          IOS_CI_FUNCTIONAL_STATUS: ${{ needs.native-fullstack.result }}
-          IOS_CI_RESULT_ROOT: ${{ runner.temp }}/inhuis-ios-run-results
-          IOS_CI_AGGREGATE_OUTPUT: ${{ runner.temp }}/inhuis-ios-aggregate/group-results.json
-          IOS_CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: |
-          set -euo pipefail
-          python packaging/ios-inhuis-probe/fullstack/aggregate.py
-      - name: Publish compact independently verified proof
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: inhuis-ios-group-results
-          path: ${{ runner.temp }}/inhuis-ios-aggregate/group-results.json
-          if-no-files-found: warn
-          retention-days: 90
-
-  reuse-plan:
-    name: Decide exact native evidence reuse
-    needs: impact
-    if: needs.impact.result == 'success' && needs.impact.outputs.required == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 8
-    outputs:
-      action: ${{ steps.native.outputs.action }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - name: Verify exact candidate and choose native action
-        id: native
-        env:
-          GH_TOKEN: ${{ github.token }}
-          NATIVE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
-          NATIVE_BRANCH: ${{ github.event.pull_request.head.ref || github.ref_name }}
-          NATIVE_PR: ${{ github.event.pull_request.number || inputs.router_pr || '' }}
-          NATIVE_BASE: ${{ github.event.pull_request.base.sha || inputs.router_base || '' }}
-          NATIVE_RETRY_FAILED: ${{ inputs.retry_failed || false }}
-          NATIVE_DRAFT: ${{ github.event.pull_request.draft || inputs.router_draft || false }}
-        run: python scripts/ci/native_exact_gate.py plan --workflow .github/workflows/ios-inhuis-feasibility.yml --output "$RUNNER_TEMP/native-context/context.json"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: inhuis-native-context-attempt-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/native-context/context.json
-          if-no-files-found: error
-          retention-days: 90
-
-  native-proof:
-    name: Independently verify exact native authority
-    needs: [impact, reuse-plan, preflight, backend-startup, simulator, device-compile, native-app, native-dependencies, native-fullstack, aggregate-ios-proof]
-    if: always()
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - name: Reject failed or unknown native applicability
-        env:
-          IMPACT_RESULT: ${{ needs.impact.result }}
-          IMPACT_REQUIRED: ${{ needs.impact.outputs.required }}
-        run: |
-          set -euo pipefail
-          test "$IMPACT_RESULT" = success
-          [[ "$IMPACT_REQUIRED" == true || "$IMPACT_REQUIRED" == false ]]
-      - uses: actions/checkout@v4
-        if: needs.impact.outputs.required == 'true'
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - name: Verify original or reused native proof
-        if: needs.impact.outputs.required == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          NATIVE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
-          NATIVE_BRANCH: ${{ github.event.pull_request.head.ref || github.ref_name }}
-          NATIVE_PR: ${{ github.event.pull_request.number || inputs.router_pr || '' }}
-          NATIVE_BASE: ${{ github.event.pull_request.base.sha || inputs.router_base || '' }}
-          NATIVE_RETRY_FAILED: ${{ inputs.retry_failed || false }}
-          NATIVE_DRAFT: ${{ github.event.pull_request.draft || inputs.router_draft || false }}
-          NATIVE_NEEDS: ${{ toJSON(needs) }}
-        run: python scripts/ci/native_exact_gate.py final --workflow .github/workflows/ios-inhuis-feasibility.yml --output "$RUNNER_TEMP/native-proof/proof.json"
-      - name: Determine whether complete proof was produced
-        id: proof-file
-        if: needs.impact.outputs.required == 'true'
-        run: |
-          if test -s "$RUNNER_TEMP/native-proof/proof.json"; then
-            echo "complete=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "complete=false" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Publish independently checked reusable native proof
-        if: steps.proof-file.outputs.complete == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: inhuis-native-proof-attempt-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/native-proof/proof.json
-          if-no-files-found: error
-          retention-days: 90
