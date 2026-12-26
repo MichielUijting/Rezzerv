@@ -7,7 +7,7 @@ import unittest
 PROBE = Path(__file__).parent
 
 class FailedGroupRepairs(unittest.TestCase):
-    def test_more_waits_for_real_dashboard_and_recovers_only_transport_ack(self):
+    def test_more_waits_for_real_dashboard_and_recovers_only_transient_ack(self):
         # Exercise the actual stage prefix in Node. No fake screenshot or
         # server verdict: the stub drives the observable error boundary only.
         driver = (PROBE / "driver.js").read_text()
@@ -16,11 +16,11 @@ class FailedGroupRepairs(unittest.TestCase):
 const assert = require('node:assert/strict')
 const stage = STAGE
 const AsyncFunction = Object.getPrototypeOf(async function() {}).constructor
-const execute = new AsyncFunction('deps', 'const {element,waitFor,visible,document,click} = deps; let checkpointName; let operation; const checkpoint = async name => { operation = deps.phase; await deps.checkpoint(name) }; ' + stage)
-async function run(errors, phase='checkpoint submission') {
+const execute = new AsyncFunction('deps', 'const {element,waitFor,visible,document,click} = deps; let checkpointName; let operation; const lastApi = deps.lastApi; const checkpoint = async name => { operation = deps.phase; await deps.checkpoint(name) }; ' + stage)
+async function run(errors, phase='checkpoint submission', lastApi={scope:'other',status:200}) {
   const events = []
   const deps = {
-    phase,
+    phase, lastApi,
     element: async name => { events.push(name); return {} },
     waitFor: async (predicate, label) => { assert.equal(predicate(), true); events.push(label) },
     visible: node => Boolean(node),
@@ -45,6 +45,18 @@ async function run(errors, phase='checkpoint submission') {
     const stillFailed = await run([err,err])
     assert.equal(stillFailed.error, err)
   }
+  const unavailable = new Error('Checkpoint rejected with HTTP 503')
+  const recovered503 = await run([unavailable], 'checkpoint submission', {scope:'other',status:503})
+  assert.deepEqual(recovered503.events, [...baseline,'mobile-more-dialog','11-meer'])
+  assert.equal(recovered503.error, undefined)
+  const failed503 = await run([unavailable,unavailable], 'checkpoint submission', {scope:'other',status:503})
+  assert.equal(failed503.error, unavailable)
+  const unrelated503 = await run([unavailable], 'checkpoint submission', {scope:'inventory',status:503})
+  assert.equal(unrelated503.error, unavailable)
+  assert.deepEqual(unrelated503.events, baseline)
+  const validation503 = await run([unavailable], 'checkpoint validation', {scope:'other',status:503})
+  assert.equal(validation503.error, unavailable)
+  assert.deepEqual(validation503.events, baseline)
   const rejected = new Error('Checkpoint rejected with HTTP 409')
   const red = await run([rejected])
   assert.equal(red.error, rejected)
@@ -69,6 +81,23 @@ async function run(errors, phase='checkpoint submission') {
         self.assertIn('XCTWaiter.wait(for: [searchPrefixExpectation]', stage)
         self.assertIn('XCTAssertEqual(search.value as? String, searchTerm', stage)
         self.assertIn('XCTAssertLessThan(search.frame.maxY, keyboard.frame.minY', stage)
+
+    def test_native_article_recovery_is_read_only_bounded_and_still_requires_input(self):
+        swift = (PROBE / "NativeInputUITests.swift").read_text()
+        stage = swift.split('let decimal = app.textFields.matching', 1)[1]
+        self.assertIn('app.buttons["Opnieuw proberen"]', stage)
+        self.assertIn('app.staticTexts["Artikel niet beschikbaar"]', stage)
+        self.assertIn('decimal.exists || (unavailable.exists && retry.exists)', stage)
+        self.assertIn('if !decimal.exists {', stage)
+        self.assertEqual(stage.count('retry.tap()'), 1)
+        self.assertIn('unavailable.exists && retry.exists && retry.isHittable', stage)
+        self.assertIn('XCTAssertTrue(decimal.waitForExistence(timeout: 55)', stage)
+        self.assertLess(stage.index('retry.tap()'), stage.index('focusKeyboard(decimal'))
+        self.assertIn('XCTAssertFalse(unavailable.exists', stage)
+        self.assertIn('decimal.typeText(typed)', stage)
+        self.assertNotIn('app.typeText(typed)', stage)
+        self.assertIn('Native decimal input was not replaced exactly', stage)
+        self.assertIn('Semantically unchanged quantity did not commit and normalize', stage)
 
 if __name__ == "__main__":
     unittest.main()

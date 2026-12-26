@@ -483,14 +483,18 @@ async function run() {
     try {
       await checkpoint('11-meer')
     } catch (error) {
-      // The server can have persisted the screenshot and ordered checkpoint
-      // before WKWebView loses the response. Only recover a transport failure
-      // during submission, never a rejected checkpoint or failed assertion.
-      // One bounded re-entry revalidates the live screen/safe area; the existing
-      // server accepts an identical last-checkpoint signature without recording
-      // it twice. Continue only on a real HTTP success, not on assumed evidence.
-      if (operation !== 'checkpoint submission' ||
-          !['AbortError','NetworkError','TimeoutError','TypeError'].includes(error?.name)) throw error
+      // The Intel run persisted all three ordered checkpoints and screenshots
+      // but the browser received HTTP 503 at the last submission. The server
+      // uses 503 specifically for unavailable native screenshot capture.
+      // Recover only that transient status or transport failure; never a
+      // protocol rejection, failed assertion, or an arbitrary API failure.
+      const transientScreenshot = lastApi.scope === 'other' && lastApi.status === 503 &&
+        error?.message === 'Checkpoint rejected with HTTP 503'
+      const transientTransport = ['AbortError','NetworkError','TimeoutError','TypeError'].includes(error?.name)
+      if (operation !== 'checkpoint submission' || !(transientScreenshot || transientTransport)) throw error
+      // Exactly one re-entry on the same live overlay; checkpoint validates
+      // safe area and the server accepts only identical acknowledged evidence.
+      // Even if a screenshot already exists, require real HTTP success.
       await element('mobile-more-dialog')
       await checkpoint('11-meer')
     }
