@@ -362,6 +362,123 @@ def run_explicit_package_and_curated_search_contract() -> None:
                  "receipt_line_text": "KASTANJE CHAMPIG"}), "kastanjechampignons", "bestaande exacte zoekhint")
 
 
+def run_automatic_package_conflict_fallback_contract() -> None:
+    """An explicit wrong pack size must not terminate bounded automatic search."""
+    primary, fallback = service._query_search_a_licious, service._query_legacy_cgi
+    item = {"receipt_item_id": "receipt-table-line:synthetic-package",
+            "receipt_line_text": "Vanillepudding 1L", "retailer_code": "jumbo",
+            "quantity_label": "2 stuks"}
+    wrong = {"code": "4006381333931", "product_name": "Vanillepudding",
+             "brands": "Jumbo", "quantity": "500 ml"}
+    right = {"code": "8718452504435", "product_name": "Vanillepudding",
+             "brands": "Jumbo", "quantity": "1000 ml"}
+    calls = []
+    try:
+        def first(query, size):
+            calls.append(("first", query))
+            return [wrong], "primary"
+
+        def second(query, size):
+            calls.append(("second", query))
+            return [right], "fallback"
+
+        service._query_search_a_licious, service._query_legacy_cgi = first, second
+        response = service.search_off_candidates_for_item({"mode": "automatic", "limit": 1}, item)
+        assert_equal([r["gtin"] for r in response["results"]], [right["code"]],
+                     "verkeerde expliciete inhoud verdringt passende kandidaat niet")
+        assert any(p == "second" for p, _ in calls)
+        assert len(calls) <= 2 * len(service._automatic_query_variants(item))
+        assert not response["mutated"] and not response["creates_global_product"]
+        assert not response["creates_household_article"] and not response["creates_inventory_event"]
+        # A manual query/selection remains a review route; no change to its contract.
+        manual = service.search_off_candidates_for_item({"mode": "manual", "query": "Vanillepudding", "limit": 2}, item)
+        assert_equal({r["gtin"] for r in manual["results"]}, {right["code"], wrong["code"]},
+                     "handmatige beoordeling blijft beschikbaar")
+        assert all(r["selection_proof"] for r in manual["results"])
+    finally:
+        service._query_search_a_licious, service._query_legacy_cgi = primary, fallback
+
+    variant = {"kind": "single_core", "query": "vanillepudding"}
+    def evaluate(label, quantity, *, title="Vanillepudding", purchase="2 stuks"):
+        candidate = dict(right, product_name=title, quantity=quantity)
+        return service._automatic_result(dict(item, receipt_line_text=label, quantity_label=purchase), variant, candidate)
+
+    assert evaluate("Vanillepudding 1 l", "1000 ml")[0]
+    assert evaluate("Vanillepudding 1 l", "500 ml")[0] is None
+    assert evaluate("Vanillepudding 1 l", "", title="Vanillepudding 500 ml")[0] is None
+    assert evaluate("Vanillepudding 1 l", "", title="Vanillepudding 1 l")[0]
+    assert evaluate("Vanillepudding 1 l", "")[0]  # missing is not contradiction
+    assert evaluate("Vanillepudding 1 l", "500 g")[0]  # no assumed volume/mass conversion
+    assert evaluate("Vanillepudding 1 l 500 ml", "500 ml")[0]  # ambiguous source
+    assert evaluate("Vanillepudding", "500 ml", purchase="1 l")[0]  # not package evidence
+    assert evaluate("Vanillepudding 2 x 500 ml", "500 ml")[0]  # ambiguous transaction/multipack
+    assert evaluate("Vanillepudding 1 l", "2 x 500 ml")[0]  # no inferred pack equivalence
+
+
+def run_automatic_single_token_context_contract() -> None:
+    """An exact fragment of a multiword receipt is not an exact product name."""
+    primary, fallback = service._query_search_a_licious, service._query_legacy_cgi
+    item = {"receipt_item_id": "receipt-table-line:synthetic-context",
+            "receipt_line_text": "THEEDOEK FESTIVE", "retailer_code": "ah"}
+    wrong = {"code": "4006381333931", "product_name": "Festive", "brands": "Other"}
+    right = {"code": "8718452504435", "product_name": "Theedoek Festive", "brands": "AH"}
+    calls = []
+    try:
+        def first(query, size):
+            calls.append(("first", query))
+            return ([wrong] if query.casefold() == "festive" else []), "primary"
+
+        def second(query, size):
+            calls.append(("second", query))
+            return ([right] if query.casefold() in {"theedoek", "festive"} else []), "fallback"
+
+        service._query_search_a_licious, service._query_legacy_cgi = first, second
+        response = service.search_off_candidates_for_item({"mode": "automatic", "limit": 1}, item)
+        assert_equal([r["gtin"] for r in response["results"]], [right["code"]],
+                     "een exact fragment mag een passende tweede provider niet verdringen")
+        assert ("second", "festive") in calls
+        assert len(calls) <= 2 * len(service._automatic_query_variants(item))
+        assert not response["mutated"] and not response["creates_global_product"]
+        assert not response["creates_household_article"] and not response["creates_inventory_event"]
+        review = service.search_off_candidates_for_item({"mode": "automatic", "limit": 2}, item)
+        assert_equal([r["gtin"] for r in review["results"]], [right["code"], wrong["code"]],
+                     "zwakke deelsuggestie blijft beschikbaar zonder de betere kandidaat te verdringen")
+        assert review["results"][0]["automatic_rank_score"] > review["results"][1]["automatic_rank_score"]
+        assert_equal(review["results"][1]["automatic_evidence"]["source_context_coverage"], .5,
+                     "exact zoekfragment dekt slechts de helft van de producttermen")
+        assert review["results"][1]["confidence"] == "low"
+        manual = service.search_off_candidates_for_item({"mode": "manual", "query": "Festive", "limit": 2}, item)
+        assert_equal({r["gtin"] for r in manual["results"]}, {wrong["code"], right["code"]},
+                     "handmatig zoeken behoudt zijn eigen zoekterm en beoordeling")
+        service._query_legacy_cgi = lambda *_: ([], "fallback")
+        weak = service.search_off_candidates_for_item({"mode": "automatic", "limit": 1}, item)
+        assert_equal([r["gtin"] for r in weak["results"]], [wrong["code"]],
+                     "onvolledige suggestie blijft voor beoordeling als geen betere kandidaat bestaat")
+        assert weak["results"][0]["confidence"] == "low"
+    finally:
+        service._query_search_a_licious, service._query_legacy_cgi = primary, fallback
+
+    def evaluate(label, query, title, *, brand="AH", quantity=""):
+        source = dict(item, receipt_line_text=label)
+        variant = next(v for v in service._automatic_query_variants(source)
+                       if v["kind"] == "single_core" and v["query"] == query)
+        candidate = dict(right, product_name=title, brands=brand, quantity=quantity)
+        return service._automatic_result(source, variant, candidate)[0]
+
+    assert evaluate("Theedoek Festive", "festive", "Festive", brand="Other")["source_context_coverage"] == .5
+    assert evaluate("Theedoek Festive", "theedoek", "Theedoek")["source_context_coverage"] == .5
+    assert evaluate("Theedoek Festive", "festive", "Theedoek Festive")
+    # Separate product brand, explicit package facts and existing modifiers
+    # must not turn a legitimate single-product search into a rejected fragment.
+    assert evaluate("Merknaam Pudding", "pudding", "Pudding", brand="Merknaam")["source_context_coverage"] == 1.0
+    assert evaluate("Pudding", "pudding", "Pudding").get("source_context_coverage", 1.0) == 1.0
+    assert evaluate("Pudding 500 ml", "pudding", "Pudding", quantity="0,5 l").get("source_context_coverage", 1.0) == 1.0
+    assert evaluate("Pudding 2 x 250 ml", "pudding", "Pudding", quantity="2 x 250 ml").get("source_context_coverage", 1.0) == 1.0
+    assert evaluate("Pudding Naturel", "pudding", "Pudding").get("source_context_coverage", 1.0) == 1.0
+    assert evaluate("Pudding Naturel", "pudding", "Pudding Naturel")
+    assert evaluate("AH Pudding Bio", "pudding", "Pudding")
+
+
 def main() -> int:
     checks = [
         ("manual_search_contract", run_manual_search_contract),
@@ -371,6 +488,8 @@ def main() -> int:
         ("waldkorn_manual_text_search_contract", run_waldkorn_manual_text_search_contract),
         ("bounded_automatic_fallback_and_valid_gtin", run_bounded_automatic_fallback_and_valid_gtin_contract),
         ("explicit_package_and_curated_search", run_explicit_package_and_curated_search_contract),
+        ("automatic_package_conflict_fallback", run_automatic_package_conflict_fallback_contract),
+        ("automatic_single_token_context", run_automatic_single_token_context_contract),
     ]
     failures = []
 

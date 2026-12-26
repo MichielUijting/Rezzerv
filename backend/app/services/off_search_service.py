@@ -711,7 +711,8 @@ def _automatic_query_variants(item: dict[str, Any]) -> list[dict[str, Any]]:
     variants: list[dict[str, Any]] = []
     seen: set[str] = set()
 
-    def add(kind: str, query: str, weight: float, *, score_query: str = "") -> None:
+    def add(kind: str, query: str, weight: float, *, score_query: str = "",
+            source_context: str = "") -> None:
         normalized = _normalize(query)
         if not normalized or normalized in seen:
             return
@@ -719,6 +720,8 @@ def _automatic_query_variants(item: dict[str, Any]) -> list[dict[str, Any]]:
         variant = {"kind": kind, "query": normalized, "weight": weight}
         if score_query:
             variant["score_query"] = _normalize(score_query)
+        if source_context:
+            variant["source_context"] = source_context
         variants.append(variant)
 
     hint = _curated_search_hint(item)
@@ -740,8 +743,16 @@ def _automatic_query_variants(item: dict[str, Any]) -> list[dict[str, Any]]:
                 score_query=core_tokens[0])
         add("single_core", core_tokens[0], 0.55)
     elif len(core_tokens) >= 2:
+        # Broad queries still help discovery, but a bare matching fragment must
+        # not become exact-name evidence for a multi-term receipt. Reuse the
+        # existing package extractor and product-token rules to retain context.
+        package = extract_package_from_label(receipt_text)
+        context_label = package["article_label"] if package else receipt_text
+        context = " ".join(sorted(token for token in _tokens(context_label) - AUTO_QUERY_STOPWORDS
+                                  if not token.isdigit()))
+        source_context = context if len(_required_product_tokens(context)) > 1 else ""
         for token in core_tokens:
-            add("single_core", token, 0.35)
+            add("single_core", token, 0.35, source_context=source_context)
 
     return variants[:5]
 
@@ -844,6 +855,25 @@ def _automatic_result(item, variant, product):
     )
     if result is None:
         return None, False
+    # Exactness on one search fragment does not prove relevance to the other
+    # product terms. Retain such hits for review, but measure the missing
+    # context using the existing product-token rules (brand can corroborate).
+    source_context = variant.get("source_context")
+    if source_context and result["score_breakdown"]["name"] >= 1.0:
+        required = _required_product_tokens(source_context)
+        observed = _tokens(result["product_name"] + " " + result["brand"])
+        result["source_context_coverage"] = len(required & observed) / len(required)
+    # An explicit, comparable single-pack size is an identity constraint, not
+    # merely a ranking bonus. Let the existing provider fallback continue if
+    # the first service only returns the wrong size. Do not infer units from
+    # purchase quantities or unitless numbers, or collapse multipacks.
+    source_package = _package_signature(_text(item.get("receipt_line_text")))
+    product_package = _package_signature(result["quantity"] or result["product_name"])
+    if (source_package and product_package
+            and source_package[0] == product_package[0] == 1
+            and source_package[1] == product_package[1]
+            and source_package[2] != product_package[2]):
+        return None, True
     hint = _curated_search_hint(item)
     if hint and not name_compatible(hint, result["product_name"]):
         return None, True
@@ -880,7 +910,7 @@ def _automatic_search(item: dict[str, Any], limit: int) -> tuple[str, str, list[
 
         def relevant(product):
             result, _ = evaluate(product)
-            if not result:
+            if not result or result.get("source_context_coverage", 1.0) < 1.0:
                 return False
             name_score = result["score_breakdown"]["name"]
             if variant["kind"] == "single_core":
@@ -935,6 +965,7 @@ def _automatic_search(item: dict[str, Any], limit: int) -> tuple[str, str, list[
                     "weighted_hits": 0.0,
                     "best_name_score": 0.0,
                     "best_score": 0.0,
+                    "source_context_coverage": 0.0,
                     "matched_queries": [],
                 },
             )
@@ -958,6 +989,8 @@ def _automatic_search(item: dict[str, Any], limit: int) -> tuple[str, str, list[
                 entry["best_score"],
                 float(result.get("score") or 0),
             )
+            entry["source_context_coverage"] = max(
+                entry["source_context_coverage"], result.get("source_context_coverage", 1.0))
             entry["matched_queries"].append(query)
 
             current = entry["result"]
@@ -981,18 +1014,20 @@ def _automatic_search(item: dict[str, Any], limit: int) -> tuple[str, str, list[
             continue
 
         result = dict(entry["result"])
+        result.pop("source_context_coverage", None)
         result["automatic_evidence"] = {
             "query_hits": entry["query_hits"],
             "phrase_hits": entry["phrase_hits"],
             "exact_single_hits": entry["exact_single_hits"],
             "weighted_hits": round(entry["weighted_hits"], 3),
             "best_name_score": round(entry["best_name_score"], 3),
+            "source_context_coverage": round(entry["source_context_coverage"], 3),
             "matched_queries": entry["matched_queries"],
         }
         result["automatic_rank_score"] = round(
-            float(result.get("score") or 0) * 0.65
-            + min(1.0, entry["weighted_hits"] / 1.5) * 0.20
-            + min(1.0, entry["phrase_hits"]) * 0.15,
+            (float(result.get("score") or 0) * 0.65
+             + min(1.0, entry["weighted_hits"] / 1.5) * 0.20
+             + min(1.0, entry["phrase_hits"]) * 0.15) * entry["source_context_coverage"],
             3,
         )
         result["confidence"] = (

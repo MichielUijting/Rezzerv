@@ -220,3 +220,158 @@ def test_lidl_alias_source_still_uses_exact_catalog_path(monkeypatch):
     assert result['results'][0]['manual_barcode_suggestion'] is True
     assert result['results'][0]['gtin'] == observed['gtins'][0]
     assert result['mutated'] is False
+
+
+PADDED = '0012345'
+SHORT = '12345'
+SHORT_URL = 'https://www.lidl.nl/p/test/p' + SHORT
+
+
+def _short_product(**fields):
+    return page(dict({'@type': 'Product', 'sku': SHORT, 'name': NAME, 'gtin13': GTIN}, **fields))
+
+
+def _transport(monkeypatch, *replies):
+    calls = []
+    def open_request(request, **kwargs):
+        calls.append(request.full_url)
+        status, content = replies[len(calls) - 1]
+        if status != 200:
+            raise lidl.urllib.error.HTTPError(request.full_url, status, 'test', {'Location': content}, None)
+        from io import BytesIO
+        return BytesIO(content.encode('utf-8'))
+    monkeypatch.setattr(lidl.urllib.request, 'build_opener', lambda *args: SimpleNamespace(open=open_request))
+    return calls
+
+
+@pytest.mark.parametrize('first_response', [(404, ''), (302, SHORT_URL)])
+def test_padded_code_search_only_fallback(monkeypatch, first_response):
+    calls = _transport(monkeypatch, first_response, (200, _short_product()))
+    result = lidl.lookup_lidl_product({'external_article_code': PADDED, 'receipt_line_text': NAME})
+    assert calls == ['https://www.lidl.nl/p/-/p' + PADDED,
+                     SHORT_URL if first_response[0] == 302 else 'https://www.lidl.nl/p/-/p' + SHORT]
+    assert result['status'] == 'unverified_article_number'
+    assert result['article_number'] == PADDED
+    assert result['source_url'].endswith('/p' + SHORT)
+    assert result['product_name'] == NAME
+    assert result['gtins'] == []  # never use an alternate SKU's barcode as exact evidence
+
+
+def test_exact_padded_code_keeps_existing_direct_evidence(monkeypatch):
+    calls = _transport(monkeypatch, (200, _short_product(sku=PADDED)))
+    result = lidl.lookup_lidl_product({'external_article_code': PADDED, 'receipt_line_text': NAME})
+    assert len(calls) == 1
+    assert result['status'] == 'barcode_found'
+    assert result['article_number'] == PADDED
+    assert result['gtins'] == [GTIN]
+
+
+@pytest.mark.parametrize('code,reply,status', [
+    (PADDED, (403, ''), 'unavailable'),
+    (PADDED, (302, 'https://www.lidl.nl/p/test/p99999'), 'product_mismatch'),
+    (PADDED, (302, 'https://www.lidl.de/p/test/p12345'), 'invalid_product_url'),
+    (SHORT, (404, ''), 'not_found'),
+    ('0000000', (404, ''), 'not_found'),
+])
+def test_no_alternate_for_other_errors_or_unrelated_codes(monkeypatch, code, reply, status):
+    calls = _transport(monkeypatch, reply)
+    assert lidl.lookup_lidl_product({'external_article_code': code, 'receipt_line_text': NAME})['status'] == status
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize('product,status', [
+    (_short_product(sku='99999'), 'not_found'),
+    (_short_product(name='Volle melk'), 'name_conflict'),
+])
+def test_alternate_still_checks_exact_page_sku_and_name(monkeypatch, product, status):
+    calls = _transport(monkeypatch, (404, ''), (200, product))
+    assert lidl.lookup_lidl_product({'external_article_code': PADDED, 'receipt_line_text': NAME})['status'] == status
+    assert len(calls) == 2
+
+
+def test_alternate_shares_bounded_request_budget(monkeypatch):
+    calls = _transport(monkeypatch, (404, ''), (302, SHORT_URL), (302, SHORT_URL))
+    assert lidl.lookup_lidl_product({'external_article_code': PADDED, 'receipt_line_text': NAME})['status'] == 'unavailable'
+    assert len(calls) == 3
+
+
+def test_alternate_never_redirects_back_to_padded_code(monkeypatch):
+    calls = _transport(monkeypatch, (404, ''), (302, 'https://www.lidl.nl/p/test/p' + PADDED))
+    assert lidl.lookup_lidl_product({'external_article_code': PADDED, 'receipt_line_text': NAME})['status'] == 'product_mismatch'
+    assert len(calls) == 2
+
+
+def test_alternate_is_existing_off_name_suggestion_only(monkeypatch):
+    item = resolved(monkeypatch)
+    item['external_article_code'] = PADDED
+    _transport(monkeypatch, (404, ''), (200, _short_product(name=NAME + ' 1 liter')))
+    monkeypatch.setattr(off, 'lookup_off_product_by_gtin', lambda *_: pytest.fail('alternate is not direct GTIN evidence'))
+    calls = []
+    def fallback(payload, search_item):
+        calls.append(search_item)
+        return {'provider': 'test', 'results': [{'gtin': GTIN, 'product_name': NAME},
+                                               {'gtin': '8720326035617', 'product_name': 'Volle melk'}],
+                'mutated': False}
+    monkeypatch.setattr(off, 'search_off_candidates_for_item', fallback)
+    result = search.search_article_candidates({})
+    assert len(calls) == 1 and calls[0]['receipt_line_text'] == NAME + ' 1 liter'
+    assert calls[0]['external_article_code'] == PADDED
+    assert result['retailer_evidence']['status'] == 'unverified_article_number'
+    assert result['results'][0]['evidence_label'] == 'Suggestie op artikelnaam'
+    assert not result['results'][0].get('manual_barcode_suggestion')
+    assert len(result['results']) == 1 and result['mutated'] is False
+    assert item['receipt_line_text'] == NAME
+
+
+def test_alternate_does_not_restart_expired_deadline(monkeypatch):
+    calls = _transport(monkeypatch, (404, ''))
+    moments = iter([0, 0, 13])
+    monkeypatch.setattr(lidl.time, 'monotonic', lambda: next(moments))
+    assert lidl.lookup_lidl_product({'external_article_code': PADDED, 'receipt_line_text': NAME})['status'] == 'unavailable'
+    assert len(calls) == 1
+
+
+def test_alternate_preserves_explicit_source_package_in_off_search(monkeypatch):
+    item = resolved(monkeypatch)
+    item.update(external_article_code=PADDED, receipt_line_text=NAME + ' 500 ml')
+    _transport(monkeypatch, (404, ''), (200, _short_product(name=NAME + ' 1 liter')))
+    calls = []
+    def fallback(payload, search_item):
+        calls.append(search_item)
+        return {'provider': 'test', 'results': [], 'mutated': False}
+    monkeypatch.setattr(off, 'search_off_candidates_for_item', fallback)
+    result = search.search_article_candidates({})
+    assert result['retailer_evidence']['status'] == 'unverified_article_number'
+    assert calls[0]['receipt_line_text'] == item['receipt_line_text']
+
+
+@pytest.mark.parametrize('kind,reason', [
+    ('403', 'http_403'), ('429', 'http_429'), ('timeout', 'timeout'),
+    ('dns', 'dns_resolution'), ('tls', 'tls_error'), ('connection', 'connection_error'),
+    ('decode', 'invalid_response'), ('unknown', 'network_error'),
+])
+def test_lidl_transport_retains_safe_failure_reason(monkeypatch, kind, reason):
+    import socket
+    import ssl
+    import urllib.error
+    from types import SimpleNamespace
+    details = 'private response text'
+    exc = {
+        '403': urllib.error.HTTPError(URL, 403, details, {}, None),
+        '429': urllib.error.HTTPError(URL, 429, details, {}, None),
+        'timeout': urllib.error.URLError(TimeoutError(details)),
+        'dns': urllib.error.URLError(socket.gaierror(details)),
+        'tls': urllib.error.URLError(ssl.SSLError(details)),
+        'connection': urllib.error.URLError(ConnectionRefusedError(details)),
+        'decode': UnicodeError(details), 'unknown': urllib.error.URLError(details),
+    }[kind]
+    calls = []
+    def fail(*args, **kwargs):
+        calls.append(1)
+        raise exc
+    monkeypatch.setattr(lidl.urllib.request, 'build_opener', lambda *a: SimpleNamespace(open=fail))
+    result = lidl.lookup_lidl_product({'external_article_code': PADDED, 'receipt_line_text': NAME})
+    assert result['status'] == 'unavailable'
+    assert result['errors'] == [reason]
+    assert details not in str(result)
+    assert len(calls) == 1

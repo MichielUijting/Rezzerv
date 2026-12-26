@@ -64,6 +64,11 @@ export default function BarcodeImportReview() {
   const [sort, setSort] = useState({ key: 'article', direction: 'asc' })
   const [page, setPage] = useState(1)
   const [busy, setBusy] = useState(false)
+  const approvalProgressTimer = useRef(null)
+  useEffect(() => () => {
+    window.clearInterval(approvalProgressTimer.current)
+    approvalProgressTimer.current = null
+  }, [])
 
   const onPageRowsChange = useCallback((rows) => {
     const ids = rows.map((row) => row.line)
@@ -289,37 +294,62 @@ export default function BarcodeImportReview() {
 
   async function approveSelected(ids) {
     setBusy(true)
-    showFeedback({ variant: 'progress', title: 'Barcodes verwerken',
-      message: `${ids.length} geselecteerde barcodes worden gecontroleerd en opgeslagen.`,
-      dismissMode: 'blocked', key: 'barcode-import-processing', dedupeMs: 0 })
+    const started = Date.now()
+    let completed = 0
+    let currentRow = ''
     let succeeded = 0
     let failed = 0
     const mismatches = []
-    for (const id of ids) {
-      const row = selectedRows.find((item) => item.line === id)
-      if (!row) continue
-      try {
-        const result = await submitApproval(barcodeApprovalPayload(row))
-        if (!result.saved) throw new Error('De barcode is niet opgeslagen.')
-        markApproved([id])
-        succeeded += 1
-      } catch (err) {
-        if (err.offMismatch) {
-          const detail = err.offMismatch
-          if (detail.gtin !== row.gtin) {
-            setFailures((current) => ({ ...current, [id]: 'OFF gaf een andere barcode terug.' }))
-            failed += 1
-            continue
-          }
-          setFoundProducts((current) => ({ ...current, [id]: detail.product_name || '' }))
-          mismatches.push({ ...row, offProduct: detail })
-        } else {
-          setFailures((current) => ({ ...current, [id]: err.message }))
+    const showProgress = () => {
+      const elapsed = Math.max(0, Math.floor((Date.now() - started) / 1000))
+      const time = `${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, '0')}`
+      showFeedback({ variant: 'progress', title: 'Barcodes verwerken',
+        message: `${completed}/${ids.length} verwerkt · ${time} verstreken`,
+        detail: [currentRow ? `Bezig met: ${currentRow}` : '',
+          `${succeeded} opgeslagen · ${failed} niet opgeslagen · ${mismatches.length} te beoordelen · ${ids.length - completed} resterend`].filter(Boolean).join(' · '),
+        progress: Math.round(100 * completed / ids.length),
+        dismissMode: 'blocked', key: 'barcode-import-processing', dedupeMs: 0 })
+    }
+    showProgress()
+    approvalProgressTimer.current = window.setInterval(showProgress, 1000)
+    try {
+      for (const id of ids) {
+        const row = selectedRows.find((item) => item.line === id)
+        if (!row) {
+          completed += 1
           failed += 1
+          continue
+        }
+        currentRow = row.article
+        showProgress()
+        try {
+          const result = await submitApproval(barcodeApprovalPayload(row))
+          if (!result.saved) throw new Error('De barcode is niet opgeslagen.')
+          markApproved([id])
+          succeeded += 1
+        } catch (err) {
+          if (err.offMismatch) {
+            const detail = err.offMismatch
+            if (detail.gtin !== row.gtin) {
+              setFailures((current) => ({ ...current, [id]: 'OFF gaf een andere barcode terug.' }))
+              failed += 1
+              continue
+            }
+            setFoundProducts((current) => ({ ...current, [id]: detail.product_name || '' }))
+            mismatches.push({ ...row, offProduct: detail })
+          } else {
+            setFailures((current) => ({ ...current, [id]: err.message }))
+            failed += 1
+          }
+        } finally {
+          completed += 1
         }
       }
+    } finally {
+      window.clearInterval(approvalProgressTimer.current)
+      approvalProgressTimer.current = null
+      setBusy(false)
     }
-    setBusy(false)
     if (mismatches.length) {
       offerOffMismatchOverride(mismatches)
       return
