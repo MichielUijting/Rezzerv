@@ -130,8 +130,27 @@ final class InhuisNativeUITests: XCTestCase {
         XCTAssertTrue(search.waitForExistence(timeout: 20), "Real Almost-out search input missing")
         let keyboard = app.keyboards.firstMatch
         focusKeyboard(search, in: app)
-        app.typeText("iOS")
-        XCTAssertTrue(String(describing: search.value ?? "").contains("iOS"), "Native typed search not retained")
+        // The Intel failure occurred after the keyboard opened: typing at the
+        // application level did not prove that the WKWebView search field held
+        // the text. Require the exact real field and confirm every keystroke
+        // against its accessibility value, just like the native login input.
+        let initialSearch = (search.value as? String) ?? ""
+        XCTAssertTrue(initialSearch.isEmpty || initialSearch == (search.placeholderValue ?? ""),
+                      "Native search did not start empty")
+        let searchTerm = "iOS"
+        var enteredSearch = ""
+        for character in searchTerm {
+            search.typeText(String(character))
+            enteredSearch.append(character)
+            let prefix = enteredSearch
+            let searchPrefix = NSPredicate { _, _ in
+                (search.value as? String) == prefix
+            }
+            let searchPrefixExpectation = XCTNSPredicateExpectation(predicate: searchPrefix, object: search)
+            XCTAssertEqual(XCTWaiter.wait(for: [searchPrefixExpectation], timeout: 10), .completed,
+                           "Native search keystroke did not persist at position \(prefix.count)")
+        }
+        XCTAssertEqual(search.value as? String, searchTerm, "Native typed search not retained exactly")
         XCTAssertLessThan(search.frame.maxY, keyboard.frame.minY, "Keyboard obscures the search field")
 
         // Tapping the top module header must close the native keyboard.

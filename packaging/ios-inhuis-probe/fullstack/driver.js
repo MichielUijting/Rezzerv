@@ -474,9 +474,26 @@ async function run() {
   } else if (stage === 'more') {
     checkpointName = '11-meer'
     await element('mobile-home-page')
+    // The failed Intel run captured the open Meer overlay while Dashboard
+    // was still loading. Use the existing dashboard-ready contract before
+    // requesting the checkpoint; do not race the outstanding dashboard reads.
+    await waitFor(() => visible(document.querySelector('.rz-dashboard-shared-legend')),'loaded dashboard')
     await click('mobile-global-bottom-nav-meer')
     await element('mobile-more-dialog')
-    await checkpoint('11-meer')
+    try {
+      await checkpoint('11-meer')
+    } catch (error) {
+      // The server can have persisted the screenshot and ordered checkpoint
+      // before WKWebView loses the response. Only recover a transport failure
+      // during submission, never a rejected checkpoint or failed assertion.
+      // One bounded re-entry revalidates the live screen/safe area; the existing
+      // server accepts an identical last-checkpoint signature without recording
+      // it twice. Continue only on a real HTTP success, not on assumed evidence.
+      if (operation !== 'checkpoint submission' ||
+          !['AbortError','NetworkError','TimeoutError','TypeError'].includes(error?.name)) throw error
+      await element('mobile-more-dialog')
+      await checkpoint('11-meer')
+    }
     const close = await waitFor(()=>document.querySelector('button[aria-label="Sluit Meer"]'),'close more')
     close.click()
     await waitFor(()=>!visible(id('mobile-more-dialog')),'more closed')
