@@ -931,6 +931,95 @@ jobs:
         assert incremental_dispatch_inputs("ios-inhuis-feasibility.yml", args, True) == {}
         args.action = "opened"
         assert incremental_dispatch_inputs("pr253-full-frontend-regression.yml", args, True)["router_context"].split(":")[2] == "a"*40
+    # Platform release is a scheduling transition, not a new candidate or a
+    # manual test. Every registered incremental planner must keep its context.
+    from draft_incremental_context import parse_context
+    shared_files = [Path(c["workflow_file"]).name for c in json.loads(
+        Path("quality/ci/f7_pr_fast_regression_gate.json").read_text())["clusters"]]
+    frontend_file = "pr253-full-frontend-regression.yml"
+    incremental_files = [frontend_file, *shared_files]
+    assert len(shared_files) == 5
+    args.action, args.before_sha = "edited", ""
+    args.repo, args.head_ref = "owner/repo", "task"
+    parent, prior = "d"*40, "e"*40
+    history = parent + "\n" + prior
+    release = dict(accepted_platform=True, token="test")
+    with patch.dict(os.environ, {"GITHUB_RUN_ID": "42"}), \
+         patch.object(module, "run_git", return_value=history) as git, \
+         patch("draft_incremental_context.source_runs", side_effect=[[], [{"conclusion": "success"}]]) as runs:
+        assert incremental_dispatch_inputs(frontend_file, args, True) == {}
+        assert incremental_dispatch_inputs(frontend_file, args, False, **release) == {}
+        assert incremental_dispatch_inputs("ios-inhuis-feasibility.yml", args, True, **release) == {}
+        for file in incremental_files:
+            inputs = incremental_dispatch_inputs(file, args, True, **release)
+            ctx = parse_context(inputs["router_context"])
+            assert ctx == {"pr": "123", "base": args.base_sha, "head": args.head_sha,
+                           "before": prior if file == frontend_file else parent, "router_run": "42"}
+        assert runs.call_count == 2  # shared planner already scans its own history
+        runs.assert_called_with(args.repo, frontend_file, prior, args.pr_number,
+                                args.base_sha, args.head_ref, "test", include_unfinished=True)
+        git.assert_called_with("rev-list", "--first-parent", "--max-count=8",
+                               args.head_sha + "^1", "^" + args.base_sha)
+    # A newer red, unfinished or unreadable source must never be bypassed.
+    for latest in ([{"conclusion": "failure"}], [{"status": "in_progress"}], None):
+        with patch.dict(os.environ, {"GITHUB_RUN_ID": "42"}), \
+             patch.object(module, "run_git", return_value=history), \
+             patch("draft_incremental_context.source_runs", return_value=latest) as runs:
+            ctx = parse_context(incremental_dispatch_inputs(frontend_file, args, True, **release)["router_context"])
+            assert ctx["before"] == parent
+            runs.assert_called_once()
+    # No usable history still sends a verified context; existing planners
+    # fail closed to the complete applicable test plan, not unproven reuse.
+    for result in ("", "not-a-sha"):
+        with patch.dict(os.environ, {"GITHUB_RUN_ID": "42"}), \
+             patch.object(module, "run_git", return_value=result):
+            ctx = parse_context(incremental_dispatch_inputs(frontend_file, args, True, **release)["router_context"])
+            assert ctx["before"] == args.base_sha
+
+    with patch.dict(os.environ, {"GITHUB_RUN_ID": "42"}), \
+         patch.object(module, "run_git", side_effect=subprocess.CalledProcessError(128, "git")):
+        ctx = parse_context(incremental_dispatch_inputs(frontend_file, args, True, **release)["router_context"])
+        assert ctx["before"] == args.base_sha
+    with patch.dict(os.environ, {"GITHUB_RUN_ID": ""}), \
+         patch.object(module, "run_git", return_value=""):
+        try:
+            incremental_dispatch_inputs(frontend_file, args, True, **release)
+        except RuntimeError as exc:
+            assert "incremental router context unavailable" in str(exc)
+        else:
+            raise AssertionError("Platform release silently dropped the context")
+
+    # Exercise the actual dispatch path: full applicable selection remains,
+    # exact-head green/active runs are kept, and missing checks receive context.
+    import tempfile
+    inventory = [fixture(file.removesuffix(".yml"), ["backend/**"]) for file in incremental_files]
+    green, active = inventory[1], inventory[2]
+    existing = {green["name"]: {"id": 101, "status": "completed", "conclusion": "success"},
+                active["name"]: {"id": 102, "status": "in_progress"}}
+    with tempfile.TemporaryDirectory() as temp, \
+         patch.dict(os.environ, {"GITHUB_RUN_ID": "42", "GITHUB_TOKEN": "test", "GITHUB_OUTPUT": ""}), \
+         patch.object(sys, "argv", ["router", "run", "--repo", args.repo, "--action", "edited",
+                                  "--draft", "true", "--base-sha", args.base_sha, "--head-sha", args.head_sha,
+                                  "--head-ref", args.head_ref, "--pr-number", str(args.pr_number),
+                                  "--evidence", str(Path(temp) / "plan.json")]), \
+         patch.object(module, "routed_workflows", return_value=inventory), \
+         patch.object(module, "changed_files", return_value=["backend/app/api/router.py"]), \
+         patch.object(module, "current_platform_acceptance", return_value=True), \
+         patch.object(module, "current_draft", return_value=True), \
+         patch.object(module, "latest_runs_by_name", return_value=existing), \
+         patch.object(module, "run_git", return_value=history), \
+         patch("draft_incremental_context.source_runs", side_effect=[[], [{"conclusion": "success"}]]), \
+         patch.object(module, "api_post") as post:
+        assert main() == 0
+        saved = json.loads((Path(temp) / "plan.json").read_text())
+        assert saved["comparison_mode"] == "full-pr"
+        assert {x["run_id"] for x in saved["skipped_existing"]} == {101, 102}
+        assert set(saved["dispatch_confirmed"]) == set(incremental_files) - {green["file"], active["file"]}
+        assert post.call_count == len(incremental_files) - 2
+        for call in post.call_args_list:
+            payload = call.args[3]
+            expected = prior if frontend_file in call.args[1] else parent
+            assert parse_context(payload["inputs"]["router_context"])["before"] == expected
     exact = {"head_sha": "new", "head_branch": "task", "status": "completed", "conclusion": "success"}
     native = {"file": "ios-inhuis-feasibility.yml", "name": "Inhuis iOS isolated feasibility"}
     native_only = {"dispatch_targets": [native], "skipped_existing": []}
@@ -1019,16 +1108,58 @@ def wait_for_platform_prerequisites(repo, token, sha, branch, number, names):
 
 
 # Only planners that explicitly accept the verified context receive it.
-def incremental_dispatch_inputs(file_name, args, draft):
+def platform_incremental_before(file_name, args, token):
+    """Recover a comparison ancestor for an accepted edit (no event.before).
+
+    Shared planners already scan up to eight first-parent candidates, retaining
+    per-group evidence and stopping on red/unknown results. PR253 instead checks
+    one source SHA, so locate its latest identifiable attempt, never an older
+    green behind a newer red, active or uninspectable attempt.
+    The child planner still validates ancestry, exact PR/base/branch provenance,
+    actual test outcomes and the entire source-to-head delta.
+    """
+    from draft_incremental_context import SHA, source_runs
+    try:
+        # Exclude main ancestry, not merely the immediate parent: one push can
+        # contain several commits, and a merge can introduce a second parent.
+        history = run_git("rev-list", "--first-parent", "--max-count=8",
+                          args.head_sha + "^1", "^" + args.base_sha).splitlines()
+    except (OSError, subprocess.SubprocessError):
+        history = []
+    if not history or any(not SHA.fullmatch(sha) or sha == args.head_sha for sha in history):
+        return args.base_sha
+    if file_name != "pr253-full-frontend-regression.yml":
+        return history[0]  # the shared planner owns cumulative proof selection
+    for sha in history:
+        runs = source_runs(args.repo, file_name, sha, args.pr_number,
+                           args.base_sha, args.head_ref, token, include_unfinished=True)
+        if runs is None:
+            # Unknown inventory: don't inspect older attempts or fabricate proof.
+            return history[0]
+        if runs:
+            return sha
+    return history[0]
+
+
+def incremental_dispatch_inputs(file_name, args, draft, *, accepted_platform=False, token=""):
     from draft_incremental_context import encode_context
-    if not (draft and args.pr_number and args.action in {"synchronize", "opened", "reopened"}):
+    if not (draft and args.pr_number and
+            (args.action in {"synchronize", "opened", "reopened"}
+             or (args.action == "edited" and accepted_platform))):
         return {}
     if not (file_name == "pr253-full-frontend-regression.yml"
             or re.fullmatch(r"tp-ci-0[23457]-.+-shared-stack-postgresql-validation\.yml", file_name)):
         return {}
-    before = args.before_sha if args.action == "synchronize" else args.base_sha
+    if args.action == "edited":
+        before = platform_incremental_before(file_name, args, token)
+    else:
+        before = args.before_sha if args.action == "synchronize" else args.base_sha
     value = encode_context(args.pr_number, args.base_sha, before,
                            args.head_sha, os.getenv("GITHUB_RUN_ID", ""))
+    if args.action == "edited":
+        if not value:
+            raise RuntimeError("Platform release: verified incremental router context unavailable")
+        print(f"ROUTER_PLATFORM_INCREMENTAL_CONTEXT={file_name}:{before}")
     return {"router_context": value} if value else {}
 
 
@@ -1125,7 +1256,8 @@ def main() -> int:
             print(f"ROUTER_REUSE_LIVE={item['file']}")
             continue
         file_name = str(item["file"])
-        inputs = incremental_dispatch_inputs(file_name, args, draft)
+        inputs = incremental_dispatch_inputs(file_name, args, draft,
+                                               accepted_platform=accepted, token=token)
         if file_name in NATIVE_WORKFLOWS and draft and args.pr_number:
             inputs = native_dispatch_inputs(file_name, args, token)
             if file_name == "ios-inhuis-feasibility.yml":
