@@ -8,6 +8,7 @@ from app.services.authorization_foundation_service import (
     ROLE_PERMISSIONS,
     ensure_authorization_foundation,
 )
+from app.services import server_session_service
 from app.services.server_session_service import (
     create_none_server_session,
     create_server_session,
@@ -81,8 +82,16 @@ def test_missing_session_fails_closed():
         engine.dispose()
 
 
-def test_regular_session_uses_canonical_role_and_ignores_stale_legacy_role():
+def test_regular_session_uses_canonical_role_and_ignores_stale_legacy_role(monkeypatch):
     engine = _seed_regular_fixture()
+    reflect = server_session_service._membership_columns
+    inspections = []
+
+    def counted_reflection(conn):
+        inspections.append(1)
+        return reflect(conn)
+
+    monkeypatch.setattr(server_session_service, "_membership_columns", counted_reflection)
     try:
         with engine.begin() as conn:
             raw_id, created = create_server_session(
@@ -91,12 +100,14 @@ def test_regular_session_uses_canonical_role_and_ignores_stale_legacy_role():
                 active_household_id="1",
             )
             assert created.role == "admin"
+            assert len(inspections) == 1
             conn.execute(text("""
                 UPDATE household_memberships SET role = 'member'
                 WHERE id = 'm-u1-h1'
             """))
             resolved = resolve_server_session(conn, raw_id)
             assert resolved.role == "admin"
+            assert len(inspections) == 2
             conn.execute(text("""
                 UPDATE auth_membership_roles
                 SET role_key = 'household.member'
@@ -104,6 +115,7 @@ def test_regular_session_uses_canonical_role_and_ignores_stale_legacy_role():
             """))
             resolved = resolve_server_session(conn, raw_id)
             assert resolved.role == "member"
+            assert len(inspections) == 3
             assert resolved.context_type == "regular"
             assert public_session_payload(resolved)["active_household_id"] == "1"
     finally:
@@ -324,3 +336,4 @@ def test_schema_compatibility_shim_is_inert_on_canonical_postgresql_head():
             assert active_household["nullable"] is True
     finally:
         engine.dispose()
+

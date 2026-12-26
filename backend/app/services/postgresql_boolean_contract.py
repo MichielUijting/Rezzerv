@@ -50,6 +50,10 @@ _NULLABLE_STRING_PARAMETERS_BY_TABLE = {
 }
 
 
+_BOOLEAN_PARAMETER_NAMES = frozenset().union(*_STATEMENT_PARAMETER_RULES.values())
+_NULLABLE_STRING_PARAMETER_NAMES = frozenset().union(*_NULLABLE_STRING_PARAMETERS_BY_TABLE.values())
+
+
 def _tables_in_statement(statement: str) -> set[str]:
     lowered = statement.lower()
     return {table for table in MIGRATED_BOOLEAN_COLUMNS_BY_TABLE if re.search(rf"\b{re.escape(table)}\b", lowered)}
@@ -198,6 +202,19 @@ def _bind_nullable_string_parameters(clauseelement: Any) -> Any:
 def enforce_postgresql_boolean_parameters_before_execute(conn: Any, clauseelement: Any, multiparams: Any, params: Any, execution_options: Any):
     if getattr(getattr(conn, "dialect", None), "name", None) != "postgresql":
         return clauseelement, multiparams, params
+    # Pre-execute only changes named legacy boolean parameters and nullable
+    # text binds from the explicit rules above. SQLAlchemy's own reflection
+    # queries have neither; avoid compiling those ClauseElements just to
+    # discover that nothing applies. The cursor SQL normalizer stays unchanged.
+    bindparams = getattr(clauseelement, "_bindparams", None) or {}
+    needs_nullable_types = not _NULLABLE_STRING_PARAMETER_NAMES.isdisjoint(bindparams)
+    needs_boolean_params = any(
+        isinstance(values, Mapping) and not _BOOLEAN_PARAMETER_NAMES.isdisjoint(values)
+        for values in (params, *(multiparams or ()))
+    )
+    if not needs_nullable_types and not needs_boolean_params:
+        return clauseelement, multiparams, params
+
     typed_clauseelement = _bind_nullable_string_parameters(clauseelement)
     normalized_multi, normalized_params = normalize_postgresql_boolean_parameters(str(typed_clauseelement), multiparams, params)
     return typed_clauseelement, normalized_multi, normalized_params
@@ -207,3 +224,4 @@ def enforce_postgresql_boolean_sql_before_cursor_execute(conn: Any, cursor: Any,
     if getattr(getattr(conn, "dialect", None), "name", None) != "postgresql":
         return statement, parameters
     return normalize_postgresql_boolean_statement(statement), parameters
+
