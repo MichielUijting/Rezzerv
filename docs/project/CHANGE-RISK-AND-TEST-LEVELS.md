@@ -293,4 +293,3 @@ CI-only allowlist; F7 Full blijft exact aan de uiteindelijke kandidaat gebonden.
   Ongeldig bewijs blokkeert; geen groenverklaring op basis van een marker.
   Zonder geschikte bron blijft de normale kandidaatvalidatie gelden.
 - Geen wijziging aan merge-, F7-, release-, productie- of PO-acceptatiegates.
-

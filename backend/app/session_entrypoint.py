@@ -471,4 +471,3 @@ app.include_router(server_maintenance_router)
 app.add_middleware(MaintenanceAdmissionMiddleware, engine=legacy_main.engine)
 
 app.add_event_handler("startup", lambda: finish_startup(maintenance_engine))
-

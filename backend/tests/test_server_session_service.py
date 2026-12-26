@@ -336,4 +336,3 @@ def test_schema_compatibility_shim_is_inert_on_canonical_postgresql_head():
             assert active_household["nullable"] is True
     finally:
         engine.dispose()
-

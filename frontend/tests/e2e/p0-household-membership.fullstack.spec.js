@@ -70,15 +70,20 @@ async function switchHouseholdAndWait(page, switcher, label, expectedHouseholdId
   const expectedId = String(expectedHouseholdId || '').trim()
   expect(expectedId).not.toBe('')
 
-  const switchResponsePromise = page.waitForResponse((response) => (
-    response.url().includes('/api/session/household')
+  // Read the real response as soon as its headers arrive: Header reloads /home
+  // after the switch, which can discard the browser's retained response body.
+  const switchPayloadPromise = page.waitForResponse((response) => (
+    new URL(response.url()).pathname === '/api/session/household'
     && response.request().method() === 'POST'
-  ))
+  )).then(async (response) => {
+    expect(response.ok()).toBeTruthy()
+    return response.json()
+  })
 
-  await switcher.selectOption({ label })
-  const switchResponse = await switchResponsePromise
-  expect(switchResponse.ok()).toBeTruthy()
-  const switchPayload = await switchResponse.json()
+  const [switchPayload] = await Promise.all([
+    switchPayloadPromise,
+    switcher.selectOption({ label }),
+  ])
   expect(String(switchPayload?.active_household_id || '')).toBe(expectedId)
 
   await expect.poll(async () => {

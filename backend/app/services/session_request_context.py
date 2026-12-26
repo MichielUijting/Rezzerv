@@ -282,4 +282,3 @@ def request_household_id_from_session(
     del fallback
     context = household_context_from_session(None, None)
     return str(context["active_household_id"])
-

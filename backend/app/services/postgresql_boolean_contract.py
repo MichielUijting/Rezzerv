@@ -224,4 +224,3 @@ def enforce_postgresql_boolean_sql_before_cursor_execute(conn: Any, cursor: Any,
     if getattr(getattr(conn, "dialect", None), "name", None) != "postgresql":
         return statement, parameters
     return normalize_postgresql_boolean_statement(statement), parameters
-

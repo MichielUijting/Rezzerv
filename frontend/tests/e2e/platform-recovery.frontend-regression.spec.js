@@ -23,6 +23,33 @@ async function mockSession(page, session) {
   await page.route('**/api/session', async (route) => {
     await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(session) })
   })
+  // This suite simulates a recovery-authorized session, not a real maintenance
+  // operator. Keep only the panel's companion GETs consistent with that fixture.
+  // Never simulate maintenance mutations or grant permissions to the denied case.
+  if (session.permissions?.[RECOVERY_PERMISSION] === true) {
+    await page.route('**/api/platform/maintenance', async (route) => {
+      expect(route.request().method()).toBe('GET')
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          state: 'normal', generation: 1, active_operations: 0,
+          host_agent_ready: false, restart_allowed: false,
+          restart_valid_for_seconds: 0, open_operation_details: [],
+        }),
+      })
+    })
+    await page.route('**/api/platform/maintenance/imports', async (route) => {
+      expect(route.request().method()).toBe('GET')
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          paused: false, maintenance_paused: false,
+        }),
+      })
+    })
+  }
 }
 
 test('recovery page requires an explicit target and exact typed confirmation before purge', async ({ page }) => {

@@ -849,4 +849,3 @@ def public_session_payload(context: ServerSessionContext) -> Mapping[str, Any]:
         "session_version": context.session_version,
         "expires_at": context.expires_at.isoformat(),
     }
-
