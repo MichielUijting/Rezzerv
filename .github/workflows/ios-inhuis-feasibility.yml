@@ -32,7 +32,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 8
+          fetch-depth: 12
       - name: Verify unchanged original runtime and retained artifact identities
         env:
           GH_TOKEN: ${{ github.token }}
@@ -40,7 +40,7 @@ jobs:
           set -euo pipefail
           original=2b068f3a9a74fa378110f932b6564e14adfca0c3
           git merge-base --is-ancestor "$original" HEAD
-          git diff --name-only "$original" HEAD | python -c 'import sys; allowed={"AGENTS.md","docs/project/CHANGE-RISK-AND-TEST-LEVELS.md","docs/project/CHATGPT-CODEX-WORKRULES.md","docs/project/DEVELOPMENT-TEST-RELEASE.md","quality/ci/test_native_exact_gate.py","scripts/ci/native_exact_gate.py",".github/workflows/ios-inhuis-feasibility.yml","packaging/ios-inhuis-probe/fullstack/run.sh","packaging/ios-inhuis-probe/fullstack/native_stall_diagnostic.py"}; assert set(sys.stdin.read().splitlines()) <= allowed, "Unexpected runtime delta"'
+          git diff --name-only "$original" HEAD | python -c 'import sys; allowed={"AGENTS.md","docs/project/CHANGE-RISK-AND-TEST-LEVELS.md","docs/project/CHATGPT-CODEX-WORKRULES.md","docs/project/DEVELOPMENT-TEST-RELEASE.md","quality/ci/test_native_exact_gate.py","scripts/ci/native_exact_gate.py",".github/workflows/ios-inhuis-feasibility.yml","packaging/ios-inhuis-probe/fullstack/run.sh","packaging/ios-inhuis-probe/fullstack/native_stall_diagnostic.py","packaging/ios-inhuis-probe/fullstack/driver.js","packaging/ios-inhuis-probe/fullstack/diagnostics.py","packaging/ios-inhuis-probe/fullstack/serve.py"}; assert set(sys.stdin.read().splitlines()) <= allowed, "Unexpected runtime delta"'
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/51949647562/artifacts?per_page=100" | python -c 'import sys,json; a=json.load(sys.stdin)["artifacts"]; expected={"inhuis-ios-shared-app":(17912482427,"sha256:c262990ce25dc453509be4a014e6e13c00d58835985dc8722ad5be5c33fb0458"),"inhuis-ios-backend-wheels":(17913380398,"sha256:010de61a08da3289483a787c08558ea59ded4f3a569d52b2414806a5b933422d"),"inhuis-ios-postgresql-17":(17913235743,"sha256:afaf3737ee3eb605901444062573083eab745f51ef42a92d2ad04d5060d455a1")}; assert all([(len([x for x in a if x["name"]==name])==1 and any(x["name"]==name and x["id"]==identity[0] and x["digest"]==identity[1] and not x["expired"] and x["workflow_run"]["head_sha"]=="2b068f3a9a74fa378110f932b6564e14adfca0c3" for x in a)) for name,identity in expected.items()]), "Original artifact identity changed"'
       - uses: actions/download-artifact@v4
         with:
@@ -79,7 +79,8 @@ jobs:
           test -s "$RUNNER_TEMP/inhuis-ios-postgresql-17/Postgres-2.9.7-17.dmg"
       - name: Verify temporary diagnostic and unchanged runner syntax
         run: |
-          python -m py_compile packaging/ios-inhuis-probe/fullstack/native_stall_diagnostic.py
+          python -m py_compile packaging/ios-inhuis-probe/fullstack/{native_stall_diagnostic,diagnostics,serve}.py
+          node --check packaging/ios-inhuis-probe/fullstack/driver.js
           bash -n packaging/ios-inhuis-probe/fullstack/run.sh
       # Compiled frontend contains only public static assets. Never cache any
       # session, environment file, key, credential, database or app data.
@@ -138,4 +139,3 @@ jobs:
           path: ${{ runner.temp }}/inhuis-ios-fullstack-evidence/
           if-no-files-found: warn
           retention-days: 7
-

@@ -56,4 +56,19 @@ def safe_driver_error(data, steps):
     stock = data.get("stockProbe")
     if isinstance(stock, dict) and all(type(stock.get(k)) in (int, float) and -100000 <= stock[k] <= 100000 for k in ("expected", "observed")):
         result["stock_probe"] = {k: round(stock[k], 3) for k in ("expected", "observed")}
+    attempts = data.get("checkpointAttempts")
+    if operation == "checkpoint submission" and isinstance(attempts, list):
+        safe = []
+        allowed = {"http", "TimeoutError", "AbortError", "TypeError", "NetworkError", "NotSupportedError", "Error"}
+        for item in attempts[:6]:
+            if (not isinstance(item, dict) or type(item.get("attempt")) is not int
+                    or not 1 <= item["attempt"] <= 3 or not isinstance(item.get("outcome"), str)
+                    or item["outcome"] not in allowed):
+                continue
+            row = {"attempt": item["attempt"], "outcome": item["outcome"]}
+            if item["outcome"] == "http" and type(item.get("status")) is int and 100 <= item["status"] <= 599:
+                row["status"] = item["status"]
+            safe.append(row)
+        result["checkpoint_attempts"] = safe
     return result
+

@@ -65,16 +65,17 @@ def run(pid):
             and Path(os.environ["IOS_CI_PG_ADMIN_HOST"]).resolve() == tmp.parent
             and pid > 1 and parent(pid) == os.getppid()):
         raise SystemExit("Unexpected diagnostic process or CI runtime")
-    marker = tmp / "native-ui-mode"
+    marker = tmp / "native-monitor-mode"
+    ui_marker = tmp / "native-ui-mode"
     backend = tmp / "backend.log"
     trace = evidence / "article-api-trace.jsonl"
-    native_start = marker.stat().st_mtime_ns // 1_000_000
+    monitor_start = marker.stat().st_mtime_ns // 1_000_000
     output = evidence / "native-backend-stall.jsonl"
     (evidence / "native-stall-monitor-started.txt").write_text("Native CI stall sampler active\n")
     # Coalesce simultaneous API calls: max three snapshots, not one per request.
     sampled = set()
     deadline = time.monotonic() + 1800
-    while time.monotonic() < deadline and len(sampled) < len(DELAYS):
+    while time.monotonic() < deadline and len(sampled) < 2 * len(DELAYS):
         if not trace.exists():
             time.sleep(1)
             continue
@@ -85,15 +86,17 @@ def run(pid):
             except json.JSONDecodeError:
                 continue  # possible concurrent append
         now = time.time_ns() // 1_000_000
-        pending = pending_at(events, native_start)
+        phase = "xcuitest" if ui_marker.exists() else "native_ready"
+        phase_start = ui_marker.stat().st_mtime_ns // 1_000_000 if phase == "xcuitest" else monitor_start
+        pending = pending_at(events, phase_start)
         ages = {}
         for scope, start in pending.values():
             ages[scope] = max(ages.get(scope, 0), now - start)
-        eligible = [delay for delay in DELAYS if delay not in sampled
+        eligible = [delay for delay in DELAYS if (phase, delay) not in sampled
                     and any(age >= delay * 1000 for age in ages.values())]
         if eligible:
             delay = eligible[-1]
-            sampled.update(item for item in DELAYS if item <= delay)
+            sampled.update((phase, item) for item in DELAYS if item <= delay)
             if parent(pid) != os.getppid():
                 break
             # The real backend registers SIGUSR1 before announcing readiness.
@@ -108,7 +111,8 @@ def run(pid):
                 stack = summarize(stream.read(256 * 1024).decode(errors="replace"))
             with output.open("a") as out:
                 out.write(json.dumps({"threshold_seconds": delay,
-                    "time_ms": now, "pending_ms": ages, "postgres_wait_classes": pg_state,
+                    "time_ms": now, "phase": phase, "pending_ms": ages, "postgres_wait_classes": pg_state,
+                    "host_load": list(os.getloadavg()), "host_cpu_count": os.cpu_count(),
                     "backend_frames": stack}) + "\n")
         time.sleep(1)
 

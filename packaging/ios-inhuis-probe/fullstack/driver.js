@@ -8,6 +8,7 @@ let operation = 'initialization'
 let geometry = null
 let lastApi = {scope:'none',status:0}
 let stockProbe = null
+let checkpointAttempts = []
 const apiScope = path => path.startsWith('/api/dev/inventory-preview') ? 'inventory' :
   path.startsWith('/api/receipts/') ? 'kassa' :
   path.startsWith('/api/session') ? 'session' : 'other'
@@ -141,6 +142,7 @@ async function checkpoint(name) {
   // Only retry a lost acknowledgement with identical native evidence.
   const body = JSON.stringify({step:name, native:'ios', width:window.innerWidth,safeArea})
   let checkpointStatus = 0
+  checkpointAttempts = []
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
       const response = await fetch('/__ios_probe/checkpoint', {
@@ -148,6 +150,7 @@ async function checkpoint(name) {
         body, signal:AbortSignal.timeout(20000),
       })
       checkpointStatus = response.status
+      checkpointAttempts.push({attempt, outcome:'http', status:checkpointStatus})
       lastApi = {scope:'other',status:checkpointStatus}
       if (response.status === 503 && attempt < 3) {
         await sleep(400 * attempt)
@@ -156,6 +159,9 @@ async function checkpoint(name) {
       if (!response.ok) throw Error('Checkpoint rejected with HTTP ' + checkpointStatus)
       return
     } catch (error) {
+      // Fixed diagnostic classes only: never record messages or payloads.
+      const outcome = ['TimeoutError','AbortError','TypeError','NetworkError','NotSupportedError'].includes(error?.name) ? error.name : 'Error'
+      checkpointAttempts.push({attempt, outcome})
       if (attempt === 3 || !(error instanceof TypeError || error?.name === 'TimeoutError')) throw error
       await sleep(400 * attempt)
     }
@@ -810,6 +816,7 @@ run().catch(async error => {
   console.error('iOS CI driver failed at ' + checkpointName + ': ' + error.name)
   try {
     await fetch('/__ios_probe/error',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({step:checkpointName, operation, geometry, lastApi, stockProbe, kind:error instanceof TypeError ? 'TypeError' : error instanceof Error ? 'Error' : 'Unknown', line: Number(String(error?.stack || '').match(/driver\.js:(\d+):\d+/)?.[1] || 0)}),signal:AbortSignal.timeout(15000)})
+      body:JSON.stringify({step:checkpointName, operation, geometry, lastApi, stockProbe, checkpointAttempts, kind:error instanceof TypeError ? 'TypeError' : error instanceof Error ? 'Error' : 'Unknown', line: Number(String(error?.stack || '').match(/driver\.js:(\d+):\d+/)?.[1] || 0)}),signal:AbortSignal.timeout(15000)})
   } catch { /* host timeout still fails closed */ }
 })
+

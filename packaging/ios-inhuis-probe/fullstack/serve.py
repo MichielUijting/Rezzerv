@@ -159,6 +159,12 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             conn.close()
 
+    def checkpoint_trace(self, phase, status=0):
+        if GROUP == "native":
+            article_trace({"side": "checkpoint", "scope": "native_ready",
+                           "phase": phase, "status": status,
+                           "elapsed_ms": int((time.monotonic() - self.checkpoint_started) * 1000)})
+
     def handle_request(self):
         global failed, offline
         if self.headers.get("Host") != "127.0.0.1:18443":
@@ -252,14 +258,18 @@ class Handler(BaseHTTPRequestHandler):
             self.json(200, {"ok": True})
             return
         if path in ("/__ios_probe/checkpoint", "/__ios_probe/error") and self.command == "POST":
+            self.checkpoint_started = time.monotonic()
+            self.checkpoint_trace("driver_error" if path.endswith("/error") else "request")
             if self.headers.get("Origin") != ORIGIN:
                 print("INHUIS_IOS_CHECKPOINT_ORIGIN_REJECTED", flush=True)
+                self.checkpoint_trace("origin_rejected", 403)
                 self.json(403, {"detail": "Invalid checkpoint origin"})
                 return
             try:
                 data = json.loads(self.read_body())
                 step = data["step"]
             except (ValueError, KeyError, TypeError):
+                self.checkpoint_trace("invalid_body", 400)
                 self.json(400, {"detail": "Invalid checkpoint"})
                 return
             with lock:
@@ -270,17 +280,21 @@ class Handler(BaseHTTPRequestHandler):
                     (EVIDENCE / "native-driver-error.json").write_text(json.dumps(diagnostic, indent=2))
                     self.json(200, {"ok": True})
                     return
+                self.checkpoint_trace("lock_acquired")
                 action, signature = classify_checkpoint(data, STEPS, completed, acknowledged, failed)
                 if action == "duplicate":
                     # A lost acknowledgement must not append native evidence twice.
                     if ((EVIDENCE / (step + ".png")).is_file()
                             and (EVIDENCE / "native-checkpoints.json").is_file()):
+                        self.checkpoint_trace("duplicate", 200)
                         self.json(200, {"ok": True, "already_recorded": True})
                     else:
+                        self.checkpoint_trace("missing_evidence", 409)
                         self.json(409, {"detail": "Checkpoint evidence missing"})
                     return
                 if action != "record":
                     print("INHUIS_IOS_CHECKPOINT_REJECTED", flush=True)
+                    self.checkpoint_trace("rejected", 409)
                     self.json(409, {"detail": "Unexpected or invalid checkpoint"})
                     return
                 area = data["safeArea"]
@@ -288,6 +302,7 @@ class Handler(BaseHTTPRequestHandler):
                 # A transient screenshot failure may be retried with the same
                 # checkpoint; no successful evidence or app action is fabricated.
                 screenshot = EVIDENCE / (step + ".png")
+                self.checkpoint_trace("screenshot_start")
                 try:
                     subprocess.run(
                         ["xcrun", "simctl", "io", DEVICE, "screenshot", str(screenshot)],
@@ -299,14 +314,17 @@ class Handler(BaseHTTPRequestHandler):
                 except (OSError, subprocess.SubprocessError) as error:
                     screenshot.unlink(missing_ok=True)
                     print("INHUIS_IOS_SCREENSHOT_FAILED " + type(error).__name__, flush=True)
+                    self.checkpoint_trace("screenshot_failed", 503)
                     self.json(503, {"detail": "Native screenshot unavailable"})
                     return
+                self.checkpoint_trace("screenshot_complete")
                 with (EVIDENCE / "native-safe-area.jsonl").open("a") as evidence:
                     evidence.write(json.dumps({"step": step, "top": area["top"], "bottom": area["bottom"]}) + "\n")
                 completed.append(step)
                 (EVIDENCE / "native-checkpoints.json").write_text(json.dumps(completed, indent=2))
                 acknowledged[step] = signature
                 print("INHUIS_IOS_NATIVE_CHECKPOINT=" + step, flush=True)
+                self.checkpoint_trace("recorded", 200)
                 self.json(200, {"ok": True})
             return
         if path.startswith("/api/"):
@@ -378,3 +396,4 @@ if __name__ == "__main__":
     tls.load_cert_chain(TMP / "server.crt", TMP / "server.key")
     server.socket = tls.wrap_socket(server.socket, server_side=True)
     server.serve_forever()
+
