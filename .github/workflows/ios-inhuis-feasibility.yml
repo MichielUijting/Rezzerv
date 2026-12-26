@@ -2,6 +2,11 @@ name: Inhuis PR761 - Native stall diagnosis only (no acceptance proof)
 # Temporary separate branch, never merge this workflow.
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - 'codex/pr761-native-stall-diagnosis-20261226'
+    paths:
+      - '.github/workflows/ios-inhuis-feasibility.yml'
 permissions:
   contents: read
   actions: read
@@ -11,7 +16,7 @@ concurrency:
 jobs:
   native-fullstack:
     name: Native stall diagnostic only (not acceptance evidence)
-    if: github.event_name == 'workflow_dispatch' && github.ref_name == 'codex/pr761-native-stall-diagnosis-20261226'
+    if: (github.event_name == 'workflow_dispatch' || github.event_name == 'push') && github.ref_name == 'codex/pr761-native-stall-diagnosis-20261226'
     runs-on: macos-26-intel
     timeout-minutes: 65
     steps:
