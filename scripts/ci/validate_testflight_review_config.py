@@ -93,6 +93,11 @@ def validate_identity(values: dict[str, str]) -> None:
             and str(int(port)) == port, "Invalid review loopback port")
 
 
+def candidate_image_labels(values: dict[str, str]) -> dict[str, str]:
+    return {"org.opencontainers.image.version": values["INHUIS_REVIEW_VERSION"],
+            "org.opencontainers.image.revision": values["INHUIS_REVIEW_COMMIT"]}
+
+
 def validate_resolved(model: dict, values: dict[str, str]) -> None:
     name = review_name(values["INHUIS_REVIEW_ID"])
     require(model.get("name") == name, "Wrong Compose project identity")
@@ -169,14 +174,15 @@ def validate_resolved(model: dict, values: dict[str, str]) -> None:
     for key in ("backend", "frontend"):
         build = services[key].get("build", {})
         require(Path(build.get("context", "")).resolve() == (ROOT / key).resolve()
-                and build.get("dockerfile", "Dockerfile") == "Dockerfile",
+                and build.get("dockerfile", "Dockerfile") == "Dockerfile"
+                and build.get("labels") == candidate_image_labels(values),
                 "Unexpected review build source: " + key)
     args = services["frontend"]["build"].get("args", {})
     require(args.get("REZZERV_VERSION") == values["INHUIS_REVIEW_VERSION"]
             and args.get("REZZERV_COMMIT") == values["INHUIS_REVIEW_COMMIT"], "Frontend candidate mismatch")
 
 
-def render_and_validate(env_file: Path) -> None:
+def render_and_validate(env_file: Path) -> tuple[dict, dict[str, str]]:
     values = read_inputs(env_file)
     # Pass a private snapshot with only the validated inputs, not the process
     # environment or an implicit repository .env. No Docker daemon call / up.
@@ -199,6 +205,7 @@ def render_and_validate(env_file: Path) -> None:
         except (OSError, subprocess.SubprocessError, ValueError):
             raise ReviewConfigurationError("Compose config rendering failed; no stack started") from None
         validate_resolved(model, values)
+    return model, values
 
 
 def fixture_inputs() -> dict[str, str]:
