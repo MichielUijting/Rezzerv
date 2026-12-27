@@ -768,6 +768,8 @@ test.describe('Superuser barcode-import: zelfstandige tabel met bulkacties', () 
 
   test('inlezen, filteren, pagineren, selecties behouden en bulkgoedkeuren', async ({ page }) => {
     const sent = []
+    let releaseSecond
+    const secondApproval = new Promise((resolve) => { releaseSecond = resolve })
     const proposals = Array.from({ length: 12 }, (_, index) => ({
       line: index + 2,
       article: `Importartikel ${String(index).padStart(2, '0')}`,
@@ -796,6 +798,7 @@ test.describe('Superuser barcode-import: zelfstandige tabel met bulkacties', () 
       })
       if (path === '/api/catalog/ed2/barcode-import/approve') {
         sent.push(route.request().postDataJSON())
+        if (sent.length === 2) await secondApproval
         return route.fulfill({ json: { saved: true, source: 'manual', gtin: '8712345678906' } })
       }
       return route.fulfill({ json: {} })
@@ -827,7 +830,17 @@ test.describe('Superuser barcode-import: zelfstandige tabel met bulkacties', () 
     await expect(selection).toContainText('Totaal: 2')
     await page.getByRole('button', { name: 'Goedkeuren', exact: true }).click()
     await expect(page.getByTestId('barcode-import-approve-confirmation-overlay')).toHaveCount(0)
-    await expect.poll(() => sent.length).toBe(2)
+    try {
+      await expect.poll(() => sent.length).toBe(2)
+      const progress = page.getByTestId('app-feedback-progress-overlay')
+      await expect(progress).toContainText('1/2 verwerkt')
+      await expect(progress).toContainText('50%')
+      await expect(progress).toContainText('1 opgeslagen')
+      await expect(progress).toContainText('1 resterend')
+      await expect(progress).toContainText('verstreken')
+    } finally {
+      releaseSecond()
+    }
     await expect(page.getByTestId('app-feedback-success-overlay')).toContainText('2 barcodes opgeslagen')
     await expect(page.locator('p[role="status"]')).not.toContainText('Import verwerken...')
     await page.getByTestId('app-feedback-success-overlay').getByRole('button', { name: 'OK' }).click()

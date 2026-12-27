@@ -1,4 +1,8 @@
+import asyncio
+from contextlib import contextmanager
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from threading import Barrier, get_ident
 from unittest.mock import Mock
 
 import pytest
@@ -7,6 +11,10 @@ from sqlalchemy import event
 
 import app.main as legacy_main
 from app.services import session_request_context as request_context
+from app.services.actor_attribution_service import (
+    current_actor_household_id,
+    current_actor_user_id,
+)
 from app.services.server_session_service import ServerSessionContext
 from app.testing.postgresql_onboarding_selftest_fixture import (
     create_postgresql_runtime_test_engine,
@@ -338,3 +346,85 @@ def test_entrypoint_replaces_central_legacy_guards():
     assert legacy_main.get_current_user_from_authorization is request_context.legacy_user_payload_from_session
     assert legacy_main.resolve_household_context_for_user is request_context.legacy_household_context_from_session
     assert legacy_main.require_household_context is request_context.household_context_from_session
+
+
+
+def test_eager_actor_binding_is_concurrent_and_request_local(monkeypatch):
+    # Both blocking lookups must enter the worker pool concurrently, while
+    # their canonical actors remain isolated in the originating ASGI tasks.
+    entered = Barrier(2, timeout=5)
+    main_thread = get_ident()
+    resolves = []
+
+    @contextmanager
+    def begin():
+        yield object()
+
+    def resolve(conn, raw_session_id):
+        assert get_ident() != main_thread
+        assert current_actor_user_id() is None
+        entered.wait()
+        resolves.append(raw_session_id)
+        return replace(
+            _context(household_id=f"household-{raw_session_id}"),
+            user_id=f"user-{raw_session_id}",
+        )
+
+    monkeypatch.setattr(request_context, "engine", Mock(begin=begin))
+    monkeypatch.setattr(request_context, "resolve_server_session", resolve)
+
+    async def request(raw_session_id):
+        token = request_context.bind_request_session(
+            Mock(cookies={"rezzerv_session": raw_session_id})
+        )
+        try:
+            context = await request_context.bind_current_actor_from_request_session_if_available()
+            # Yield after binding; another task's actor must not overwrite ours.
+            await asyncio.sleep(0)
+            assert context.user_id == f"user-{raw_session_id}"
+            assert current_actor_user_id() == context.user_id
+            assert current_actor_household_id() == context.active_household_id
+        finally:
+            request_context.reset_request_session(token)
+        assert current_actor_user_id() is None
+        assert current_actor_household_id() is None
+
+    async def concurrent_requests():
+        await asyncio.gather(request("one"), request("two"))
+
+    asyncio.run(concurrent_requests())
+    assert sorted(resolves) == ["one", "two"]
+
+
+def test_eager_actor_binding_remains_fail_closed(monkeypatch):
+    calls = []
+
+    @contextmanager
+    def begin():
+        yield object()
+
+    def resolve(conn, raw_session_id):
+        calls.append(raw_session_id)
+        if raw_session_id == "unavailable":
+            raise RuntimeError("database unavailable")
+        raise HTTPException(status_code=401, detail="Invalid session")
+
+    monkeypatch.setattr(request_context, "engine", Mock(begin=begin))
+    monkeypatch.setattr(request_context, "resolve_server_session", resolve)
+
+    async def request(cookie):
+        token = request_context.bind_request_session(
+            Mock(cookies={"rezzerv_session": cookie})
+        )
+        try:
+            return await request_context.bind_current_actor_from_request_session_if_available()
+        finally:
+            assert current_actor_user_id() is None
+            assert current_actor_household_id() is None
+            request_context.reset_request_session(token)
+
+    assert asyncio.run(request(None)) is None
+    assert asyncio.run(request("revoked")) is None
+    with pytest.raises(RuntimeError, match="database unavailable"):
+        asyncio.run(request("unavailable"))
+    assert calls == ["revoked", "unavailable"]

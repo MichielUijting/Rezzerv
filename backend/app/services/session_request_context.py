@@ -12,6 +12,7 @@ from contextvars import ContextVar, Token
 from typing import Any
 
 from fastapi import HTTPException, Request
+from starlette.concurrency import run_in_threadpool
 from sqlalchemy import text
 
 from app.db import engine
@@ -39,10 +40,13 @@ def reset_request_session(token: Token) -> None:
     _raw_session_cookie.reset(token)
 
 
-def resolve_current_server_session() -> ServerSessionContext:
-    raw_session_id = _raw_session_cookie.get()
+def _resolve_request_session(raw_session_id: str | None) -> ServerSessionContext:
     with engine.begin() as conn:
-        context = resolve_server_session(conn, raw_session_id)
+        return resolve_server_session(conn, raw_session_id)
+
+
+def resolve_current_server_session() -> ServerSessionContext:
+    context = _resolve_request_session(_raw_session_cookie.get())
     bind_current_actor(context.user_id, context.active_household_id)
     return context
 
@@ -102,7 +106,7 @@ def require_platform_permissions_from_session(
     return context
 
 
-def bind_current_actor_from_request_session_if_available() -> ServerSessionContext | None:
+async def bind_current_actor_from_request_session_if_available() -> ServerSessionContext | None:
     """Eagerly bind the canonical actor for every authenticated request.
 
     Actor provenance must not depend on whether a legacy route happens to call a
@@ -115,8 +119,11 @@ def bind_current_actor_from_request_session_if_available() -> ServerSessionConte
         clear_current_actor()
         return None
     try:
-        with engine.begin() as conn:
-            context = resolve_server_session(conn, raw_session_id)
+        # Keep the whole synchronous transaction on one worker. PostgreSQL I/O
+        # and schema inspection must not block other requests on the ASGI loop.
+        # Bind the actor below in the originating request, not the worker's
+        # copied ContextVars; never cache the live authorization decision.
+        context = await run_in_threadpool(_resolve_request_session, raw_session_id)
     except HTTPException:
         clear_current_actor()
         return None

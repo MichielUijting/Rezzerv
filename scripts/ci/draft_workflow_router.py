@@ -497,6 +497,30 @@ def build_plan(
         comparison_base = base_sha
         comparison_mode = "full-pr"
 
+    previous_runs = {}
+    previous_router_failed = False
+    if action == "synchronize" and before_sha and before_sha != "0" * 40:
+        previous_runs = latest_runs_by_name(repo, before_sha, token)
+        previous_router_failed = previous_runs.get("Draft CI targeted router", {}).get("conclusion") in RETRY_CONCLUSIONS
+        if draft and previous_router_failed and not (by_name.keys() & previous_runs.keys()):
+            # A pre-dispatch failure leaves no routed child runs to retry. Recover
+            # the unprocessed delta from the most recent first-parent candidate
+            # with child runs; never treat a missing run as green evidence.
+            comparison_mode = "recovered-unrouted-delta"
+            comparison_base, previous_runs = base_sha, {}
+            try:
+                run_git("merge-base", "--is-ancestor", before_sha, head_sha)
+                history = run_git("rev-list", "--first-parent", "--max-count=8",
+                                  before_sha, "^" + base_sha).splitlines()
+            except (OSError, subprocess.SubprocessError):
+                history = []
+            if history[:1] == [before_sha] and all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in history):
+                for sha in history[1:]:
+                    runs = latest_runs_by_name(repo, sha, token)
+                    if by_name.keys() & runs.keys():
+                        comparison_base, previous_runs = sha, runs
+                        break
+
     files = changed_files(comparison_base, head_sha)
     version_only_delta = is_canonical_version_only_delta(files)
     selected: dict[str, dict] = {}
@@ -507,9 +531,7 @@ def build_plan(
                 selected[str(workflow["name"])] = workflow
 
     previous_failed: list[str] = []
-    previous_runs = {}
     if action == "synchronize" and before_sha and before_sha != "0" * 40:
-        previous_runs = latest_runs_by_name(repo, before_sha, token)
         for name, run in previous_runs.items():
             if name not in by_name:
                 continue
@@ -521,8 +543,7 @@ def build_plan(
     # A withheld iOS run has no run record on the preceding SHA. Requeue it
     # when the previous router failed, provided the complete PR impacts iOS.
     if draft and action == "synchronize" and before_sha and before_sha != "0" * 40:
-        previous_router = previous_runs.get("Draft CI targeted router", {})
-        if previous_router.get("conclusion") in RETRY_CONCLUSIONS:
+        if previous_router_failed:
             for workflow in workflows:
                 if workflow["file"] == "ios-inhuis-feasibility.yml" and any(
                     platform_path_matches(workflow, path, draft=True)
@@ -715,6 +736,41 @@ jobs:
     assert plan["comparison_mode"] == "latest-delta"
     assert set(plan["selected_workflows"]) == {"changed", "red", "active"}, plan
     assert [item["name"] for item in plan["skipped_existing"]] == ["duplicate"], plan
+
+    # A previous policy/preflight failure before dispatch must not silently
+    # lose its changed paths or older failed children on the following repair.
+    stalled, source, target, base = "d"*40, "c"*40, "e"*40, "b"*40
+    stalled_runs = {"Draft CI targeted router": {"status": "completed", "conclusion": "failure"}}
+    def unrecovered_delta(before, after):
+        return ["backend/tests/a.py"] if before == source else []
+    with patch.object(module, "routed_workflows", return_value=inventory), \
+         patch.object(module, "changed_files", side_effect=unrecovered_delta), \
+         patch.object(module, "latest_runs_by_name", side_effect=[stalled_runs, previous, current]), \
+         patch.object(module, "run_git", side_effect=["", stalled + "\n" + source]):
+        recovered = build_plan(repo="owner/repo", token="test", action="synchronize",
+                               draft=True, base_sha=base, before_sha=stalled, head_sha=target)
+    assert recovered["comparison_mode"] == "recovered-unrouted-delta", recovered
+    assert recovered["comparison_base_sha"] == source
+    assert set(recovered["selected_workflows"]) == {"changed", "red", "active"}, recovered
+    assert [item["name"] for item in recovered["skipped_existing"]] == ["duplicate"]
+    assert "green" not in recovered["selected_workflows"]
+    # A partial dispatch is not undispatched; keep its actual run inventory.
+    with patch.object(module, "routed_workflows", return_value=inventory), \
+         patch.object(module, "changed_files", return_value=[]), \
+         patch.object(module, "latest_runs_by_name", side_effect=[dict(stalled_runs, red=previous["red"]), {}]):
+        partial = build_plan(repo="owner/repo", token="test", action="synchronize",
+                             draft=True, base_sha=base, before_sha=stalled, head_sha=target)
+    assert partial["comparison_mode"] == "latest-delta"
+    assert partial["selected_workflows"] == ["red"]
+    # No identifiable ancestor with children: fail safe to the full PR paths.
+    with patch.object(module, "routed_workflows", return_value=inventory), \
+         patch.object(module, "changed_files", side_effect=lambda before, after: ["backend/tests/a.py"] if before == base else []), \
+         patch.object(module, "latest_runs_by_name", side_effect=[stalled_runs, {}]), \
+         patch.object(module, "run_git", side_effect=["", stalled]):
+        no_source = build_plan(repo="owner/repo", token="test", action="synchronize",
+                              draft=True, base_sha=base, before_sha=stalled, head_sha=target)
+    assert no_source["comparison_base_sha"] == base
+    assert set(no_source["selected_workflows"]) == {"changed", "duplicate"}
     # Real API returns the dynamic run title in both name and display_title.
     from draft_incremental_context import PREFIX, encode_context
     sha = "a" * 40
@@ -923,6 +979,11 @@ jobs:
             "router_pr":"123", "router_base":"a"*40, "candidate_sha":approved_sha}
     args = SimpleNamespace(action="synchronize", pr_number=123, base_sha="a"*40,
                            before_sha="b"*40, head_sha="c"*40)
+    with patch.dict(os.environ, {"GITHUB_RUN_ID": "42"}):
+        recovered_context = incremental_dispatch_inputs("pr253-full-frontend-regression.yml", args, True,
+                                                        recovered_before="d"*40)["router_context"]
+        assert recovered_context.split(":")[2] == "d"*40
+
     with patch.dict(os.environ, {"GITHUB_RUN_ID": "42"}):
         context = incremental_dispatch_inputs("pr253-full-frontend-regression.yml", args, True)
         assert context.get("router_context", "").split(":") == ["123", "a"*40, "b"*40, "c"*40, "42"]
@@ -1141,7 +1202,7 @@ def platform_incremental_before(file_name, args, token):
     return history[0]
 
 
-def incremental_dispatch_inputs(file_name, args, draft, *, accepted_platform=False, token=""):
+def incremental_dispatch_inputs(file_name, args, draft, *, accepted_platform=False, token="", recovered_before=""):
     from draft_incremental_context import encode_context
     if not (draft and args.pr_number and
             (args.action in {"synchronize", "opened", "reopened"}
@@ -1153,7 +1214,7 @@ def incremental_dispatch_inputs(file_name, args, draft, *, accepted_platform=Fal
     if args.action == "edited":
         before = platform_incremental_before(file_name, args, token)
     else:
-        before = args.before_sha if args.action == "synchronize" else args.base_sha
+        before = (recovered_before or args.before_sha) if args.action == "synchronize" else args.base_sha
     value = encode_context(args.pr_number, args.base_sha, before,
                            args.head_sha, os.getenv("GITHUB_RUN_ID", ""))
     if args.action == "edited":
@@ -1257,7 +1318,9 @@ def main() -> int:
             continue
         file_name = str(item["file"])
         inputs = incremental_dispatch_inputs(file_name, args, draft,
-                                               accepted_platform=accepted, token=token)
+                                               accepted_platform=accepted, token=token,
+                                               recovered_before=(plan["comparison_base_sha"]
+                                                   if plan["comparison_mode"] == "recovered-unrouted-delta" else ""))
         if file_name in NATIVE_WORKFLOWS and draft and args.pr_number:
             inputs = native_dispatch_inputs(file_name, args, token)
             if file_name == "ios-inhuis-feasibility.yml":

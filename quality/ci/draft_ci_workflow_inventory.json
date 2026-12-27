@@ -1075,7 +1075,8 @@
       "file": "superuser-v2-permission-cutover.yml",
       "category": "already_routed",
       "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
-      "execution_profile": "routed_workflow"
+      "execution_profile": "routed_workflow",
+      "optimization_review": "PR761: de bestaande afzonderlijke pytest-bestanden en matrix/closure-contracten zijn de kleinste diagnostische testeenheden. De ene CI-job deelt de gemigreerde tijdelijke PostgreSQL-database en dependency-installatie; zonder afzonderlijk geauthenticeerd bewijs per stap blijft de volledig groene workflow de kleinste herbruikbare CI-eenheid. Herstel gericht de ontbrekende bestaande gepinde cryptography-dependency; de eerder falende workflow moet opnieuw slagen, geen losse groenverklaring voor geslaagde stappen. Andere geldige authorities blijven via de centrale Draft-router herbruikbaar indien hun kandidaat/dependencies aantoonbaar compatibel zijn. Geen nieuwe job, runner, trigger, dekkingsvermindering of gewijzigde reuse-policy. Ready en F7 behouden hun volledige kandidaatgebonden dekking."
     },
     {
       "file": "support-message-api-validation.yml",

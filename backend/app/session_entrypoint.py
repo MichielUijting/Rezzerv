@@ -157,7 +157,7 @@ async def server_session_request_context(request: Request, call_next):
     try:
         # Bind the canonical actor before any route/service can write domain data.
         # Public requests without a valid server session remain unattributed.
-        current_context = bind_current_actor_from_request_session_if_available()
+        current_context = await bind_current_actor_from_request_session_if_available()
 
         fixture_permission = (
             required_receipt_export_fixture_permission(

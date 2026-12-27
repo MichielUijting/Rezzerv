@@ -89,8 +89,10 @@ def membership_user_join_condition(
     *,
     membership_alias: str = "hm",
     user_alias: str = "u",
+    columns: set[str] | None = None,
 ) -> str:
-    columns = _membership_columns(conn)
+    if columns is None:
+        columns = _membership_columns(conn)
     if "user_email" in columns:
         return (
             f"lower(trim({membership_alias}.user_email)) = "
@@ -105,8 +107,10 @@ def membership_active_condition(
     conn: Connection,
     *,
     membership_alias: str = "hm",
+    columns: set[str] | None = None,
 ) -> str:
-    columns = _membership_columns(conn)
+    if columns is None:
+        columns = _membership_columns(conn)
     if "status" in columns:
         return f"lower(trim(COALESCE({membership_alias}.status, 'active'))) = 'active'"
     return "1 = 1"
@@ -116,8 +120,10 @@ def membership_id_expression(
     conn: Connection,
     *,
     membership_alias: str = "hm",
+    columns: set[str] | None = None,
 ) -> str:
-    columns = _membership_columns(conn)
+    if columns is None:
+        columns = _membership_columns(conn)
     for column in ("id", "membership_id", "user_id", "user_email"):
         if column in columns:
             return f"CAST({membership_alias}.{column} AS TEXT)"
@@ -133,8 +139,9 @@ def _has_active_regular_household_membership(
     if not inspector.has_table("household_memberships"):
         return False
 
-    join_condition = membership_user_join_condition(conn)
-    active_condition = membership_active_condition(conn)
+    columns = _membership_columns(conn)
+    join_condition = membership_user_join_condition(conn, columns=columns)
+    active_condition = membership_active_condition(conn, columns=columns)
     registry_columns = {
         str(column.get("name") or "").strip().lower()
         for column in inspector.get_columns("household_registry")
@@ -305,9 +312,12 @@ def create_server_session(
     if not household_id:
         raise HTTPException(status_code=403, detail="Actief huishouden ontbreekt")
 
-    join_condition = membership_user_join_condition(conn)
-    active_condition = membership_active_condition(conn)
-    membership_id_sql = membership_id_expression(conn)
+    # Reflect the table once for all three expressions; no schema or
+    # membership data is retained across requests or database transactions.
+    columns = _membership_columns(conn)
+    join_condition = membership_user_join_condition(conn, columns=columns)
+    active_condition = membership_active_condition(conn, columns=columns)
+    membership_id_sql = membership_id_expression(conn, columns=columns)
     membership = conn.execute(text(f"""
         SELECT u.id AS user_id, u.email, hm.role,
                {membership_id_sql} AS membership_id
@@ -658,9 +668,12 @@ def resolve_server_session(
         )
     is_frontteam = FRONTTEAM_PLATFORM_ROLE in platform_roles
 
-    join_condition = membership_user_join_condition(conn)
-    active_condition = membership_active_condition(conn)
-    membership_id_sql = membership_id_expression(conn)
+    # Reflect the table once for all three expressions; no schema or
+    # membership data is retained across requests or database transactions.
+    columns = _membership_columns(conn)
+    join_condition = membership_user_join_condition(conn, columns=columns)
+    active_condition = membership_active_condition(conn, columns=columns)
+    membership_id_sql = membership_id_expression(conn, columns=columns)
     membership = conn.execute(text(f"""
         SELECT hm.role, {membership_id_sql} AS membership_id
         FROM household_memberships hm
