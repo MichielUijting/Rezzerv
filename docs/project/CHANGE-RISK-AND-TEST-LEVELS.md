@@ -256,8 +256,8 @@ onvolledige, verlopen of afwijkende bewijzen blijven blokkeren. Geen gewone
 Draft-carry, cross-head testdelta, receiptketen of verruiming van de bestaande
 CI-only allowlist; F7 Full blijft exact aan de uiteindelijke kandidaat gebonden.
 
-- Een groep is één stabiele iOS-job; maximaal één gelijktijdige functionele groep
-  per workflow. De oorspronkelijke zes groepen, onafhankelijke Linux- en native
+- Een groep is één stabiele iOS-job; vanaf het PO-optimalisatiebesluit van
+  27 december maximaal drie gelijktijdige functionele groepen per workflow. De oorspronkelijke zes groepen, onafhankelijke Linux- en native
   buildcontroles, exacte aggregatie en F7 blijven verplicht. Herhaal alleen
   mislukte of ontbrekende jobs; groen bewijs uit een eerdere poging wordt
   onafhankelijk geverifieerd. Bestaande volledige v2-bewijzen blijven geldig
