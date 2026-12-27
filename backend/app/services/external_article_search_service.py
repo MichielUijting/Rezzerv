@@ -10,6 +10,7 @@ _MESSAGES = {
     'barcode_found': 'Lidl vermeldt één geldige barcode bij dit product.',
     'multiple_barcodes': 'Lidl vermeldt meerdere barcodes bij dit artikel. Er wordt geen barcode gekozen.',
     'no_barcode': 'Lidl-product gevonden, maar de pagina vermeldt geen geldige barcode. Hieronder staan OFF-suggesties.',
+    'unverified_article_number': 'Lidl toont een product met een afwijkende artikelnummerweergave. Alleen de passende productnaam wordt gebruikt voor OFF-suggesties; de barcode is niet bevestigd.',
     'no_article_number': 'Geen Lidl-artikelnummer beschikbaar. Er wordt op artikelnaam gezocht in OFF.',
     'not_found': 'Geen passende Lidl-productpagina gevonden. Er wordt op artikelnaam gezocht in OFF.',
     'name_conflict': 'De Lidl-productpagina past niet bij de bontekst en is niet gebruikt. Hieronder staan OFF-suggesties.',
@@ -56,7 +57,11 @@ def search_article_candidates(payload):
         return _response(item, [result], 'lidl_product_page', evidence)
 
     search_item = dict(item)
-    if lookup.get('product_name'):
+    # For an unverified SKU representation, keep an explicit receipt package
+    # in the existing OFF package guard; an alternate title must not replace it.
+    if lookup.get('product_name') and not (
+            lookup['status'] == 'unverified_article_number'
+            and off._package_signature(item['receipt_line_text'])):
         search_item['receipt_line_text'] = lookup['product_name']
     response = off.search_off_candidates_for_item(request, search_item)
     # Preserve the original source's constraints when an expanded title is used.
@@ -91,7 +96,8 @@ def _search_ah_jumbo(item, request):
         'not_found': f'Geen passend product met barcode gevonden bij {source}. Hieronder staan OFF-suggesties.',
         'unavailable': f'{source} is tijdelijk niet bereikbaar. Hieronder staan OFF-suggesties.',
     }
-    evidence = {'source': source, 'status': status, 'message': messages[status]}
+    evidence = {'source': source, 'status': status, 'message': messages[status],
+                'errors': lookup.get('errors', [])}
     rows = []
     candidates = lookup['candidates']
     if status == 'barcode_found':

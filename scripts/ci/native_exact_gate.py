@@ -3,9 +3,9 @@
 
 Both native workflows serialize runs on authority/branch/head. The initial job
 chooses an action; the terminal job independently re-reads the decision, GitHub
-job results, immutable artifacts and current PR identity. Only the original
-complete execution (including independently verified retained jobs in a
-targeted retry of that same run) can be the source of a reusable proof.
+job results, immutable artifacts and current PR identity. Complete original
+coverage is required: retained jobs and, for v3 atomic iOS groups, independently
+verified original jobs from multiple runs on the same exact candidate.
 """
 from __future__ import annotations
 
@@ -229,7 +229,7 @@ def ios_aggregate_artifact(api, c, run_id, attempt, jobs=None):
         return None, None
     current = jobs if jobs is not None else api.jobs(run_id, attempt)
     green_job(current, AGGREGATE_JOB, (AGGREGATE_STEP,))
-    sources = {}
+    sources, seen = {}, set()
     historical = {attempt: current}
     for artifact in artifacts:
         artifact_digest(artifact)
@@ -246,19 +246,27 @@ def ios_aggregate_artifact(api, c, run_id, attempt, jobs=None):
         origin = summary.get("run_attempt")
         require(type(origin) is int and 1 <= origin <= attempt,
                 "invalid iOS aggregate attempt")
-        require(origin not in sources, "ambiguous iOS aggregate for the same attempt")
+        require(origin not in seen, "ambiguous iOS aggregate for the same attempt")
+        seen.add(origin)
         if origin not in historical:
             run = api.run(run_id, origin)
             require(exact_run(run, c, run_id, origin) and run.get("status") == "completed",
                     "original iOS aggregate run is not exact")
             historical[origin] = api.jobs(run_id, origin)
         original = historical[origin]
-        green_job(original, AGGREGATE_JOB, (AGGREGATE_STEP,))
-        require(verified_retained_artifact(
+        conclusion = find_job(original, AGGREGATE_JOB).get("conclusion")
+        require(conclusion in {"success", "failure"} and verified_retained_artifact(
             run_id, c.head_sha, origin, origin, AGGREGATE_JOB,
-            "success", original, original, artifact),
+            conclusion, original, original, artifact),
             "unverified original iOS aggregate job or artifact")
+        if conclusion == "failure":
+            # Authentic historical failure is diagnostic, not reusable proof.
+            # A later authenticated successful aggregate can supersede it.
+            require(origin < attempt, "current iOS aggregate is not green")
+            continue
+        green_job(original, AGGREGATE_JOB, (AGGREGATE_STEP,))
         sources[origin] = (summary, artifact)
+    require(bool(sources), "no successful original iOS aggregate")
     origin = max(sources)
     summary, artifact = sources[origin]
     require(verified_retained_artifact(
@@ -279,8 +287,173 @@ def ios_proof_slots(summary):
     return range(1, 4 if version == 2 else 7)
 
 
+IOS_GROUP_STEP = "Run selected independent groups with one shared CI setup"
+IOS_GROUP_UPLOAD = "Preserve compact independent group status for Draft planning"
+COMPOSITE_PREFIX = "exact-ios-source/"
+
+
+def ios_common_jobs(jobs, *, require_macos_dependencies=False):
+    green_job(jobs, "Cheap source, syntax and contract checks",
+              ("Fail early on syntax or contract violations",
+               "Check shared onboarding and platform dependency security before macOS"))
+    green_job(jobs, "Linux real backend repeated startup and API contract")
+    green_job(jobs, "Source-fingerprinted unsigned HTTPS simulator app")
+    dependency_job = find_job(jobs, IOS_DEPENDENCIES_JOB)
+    if require_macos_dependencies or dependency_job:
+        steps = (IOS_DEPENDENCIES_STEP,)
+        # Historical full receipts retain their original job contract.
+        if require_macos_dependencies or any(
+                step.get("name") == IOS_POSTGRES_STEP for step in dependency_job.get("steps", [])):
+            steps += (IOS_POSTGRES_STEP,)
+        if require_macos_dependencies or any(
+                step.get("name") == IOS_MACOS_STARTUP_STEP for step in dependency_job.get("steps", [])):
+            steps += (IOS_MACOS_STARTUP_STEP,)
+        green_job(jobs, IOS_DEPENDENCIES_JOB, steps)
+
+
+def composite_ios_evidence(api, c, run_id, attempt, summary, aggregate_artifact):
+    """Independently attest complete v3 coverage on ONE exact candidate.
+
+    The aggregate is only a locator. Every selected/carried group must resolve
+    to its latest actual, original green job and immutable compact artifact
+    under the same repo/PR/branch/base/head/workflow contract. No cross-head
+    Draft carry, missing coverage or receipt chain is admitted.
+    """
+    selected, carried = summary.get("selected"), summary.get("carried")
+    results, origins = summary.get("results"), summary.get("provenance")
+    require(c.pull_request and summary.get("schema_version") == 3
+            and isinstance(selected, list) and isinstance(carried, list)
+            and len(selected) == len(set(selected)) and len(carried) == len(set(carried))
+            and set(selected) | set(carried) == GROUPS and not set(selected) & set(carried)
+            and isinstance(results, dict) and set(results) == set(selected)
+            and isinstance(origins, dict) and set(origins) == GROUPS
+            and all(isinstance(r, dict) and type(r.get("exit_code")) is int
+                    and r["exit_code"] == 0 for r in results.values()),
+            "incomplete same-candidate iOS aggregate")
+    anchor = api.run(run_id)
+    require(exact_run(anchor, c, run_id, attempt), "composite anchor is not exact")
+    query = urllib.parse.urlencode({"head_sha": c.head_sha})
+    path = f"actions/workflows/{urllib.parse.quote(Path(c.workflow).name)}/runs?{query}"
+    runs = {run_id: anchor}
+    for run in api.collection(path, "workflow_runs"):
+        rid, at = run["id"], run["run_attempt"]
+        if exact_run(run, c, rid, at):
+            if rid < run_id:
+                runs[rid] = run
+            elif rid > run_id:
+                newer_rows = api.jobs(rid, at)
+                require(not any(
+                    (j.get("name", "").startswith("iPhone functional shard (")
+                     or j.get("name") in {"simulator", "Compile unsigned physical iPhone target (not installable)"})
+                    and j.get("conclusion") != "skipped"
+                    for j in newer_rows), "newer exact iOS execution supersedes composite source")
+    jobs_cache, valid_runs = {}, {}
+    def jobs(rid, at):
+        key = (rid, at)
+        if key not in jobs_cache:
+            jobs_cache[key] = api.jobs(rid, at)
+        return jobs_cache[key]
+    for rid, run in sorted(runs.items(), reverse=True):
+        at = run["run_attempt"]
+        if rid != run_id:
+            require(run.get("status") == "completed", "earlier exact iOS run still active")
+        context = read_context(api, c, rid, at)
+        rows = jobs(rid, at)
+        if context is None or context.get("action") != Action.EXECUTE.value:
+            require(not any(
+                (j.get("name", "").startswith("iPhone functional shard (")
+                 or j.get("name") in {"simulator", "Compile unsigned physical iPhone target (not installable)"})
+                and j.get("conclusion") != "skipped" for j in rows),
+                "actual composite iOS execution lacks authenticated planning context")
+        else:
+            green_job(rows, PLAN, ("Verify exact candidate and choose native action",))
+            origin = context["attempt"]
+            context_artifact = artifact_for(api, rid, context_name(origin))
+            require(context_artifact is not None and
+                    verified_retained_artifact(rid, c.head_sha, at, origin, PLAN, "success",
+                                               rows, jobs(rid, origin), context_artifact),
+                    "unverified composite source planning context")
+            valid_runs[rid] = (at, rows)
+    require(run_id in valid_runs, "composite anchor lacks original execution context")
+
+    evidence = {AGGREGATE_NAME: [aggregate_artifact["id"], artifact_digest(aggregate_artifact)]}
+    def record(rid, at, name, artifact):
+        key = f"{COMPOSITE_PREFIX}{rid}/{at}/{name}"
+        evidence[key] = [artifact["id"], artifact_digest(artifact)]
+    def latest_job(name):
+        # A skipped/unallocated job is not an observation. An observed red or
+        # cancelled job is never silently replaced by an older green result.
+        for rid, (at, rows) in valid_runs.items():
+            row = find_job(rows, name)
+            if row and row.get("conclusion") != "skipped":
+                return rid, at, rows
+        raise EvidenceError("missing original iOS job: " + name)
+    def original(rid, at, origin, rows, name, steps, artifact):
+        require(type(origin) is int and 1 <= origin <= at, "invalid original attempt")
+        old_run = api.run(rid, origin)
+        require(exact_run(old_run, c, rid, origin) and
+                ((rid, origin) == (run_id, attempt) or old_run.get("status") == "completed"),
+                "original iOS run is not exact")
+        old = jobs(rid, origin)
+        old_context = read_context(api, c, rid, origin)
+        require(old_context is not None and old_context.get("action") == Action.EXECUTE.value,
+                "original iOS job lacks original execution context")
+        green_job(old, name, steps)
+        green_job(rows, name, steps)
+        require(verified_retained_artifact(rid, c.head_sha, at, origin, name,
+                                           "success", rows, old, artifact),
+                "unverified original composite iOS job or artifact")
+    for slot, group in enumerate(IOS_GROUP_ORDER, 1):
+        ref = origins[group]
+        require(isinstance(ref, dict) and set(ref) == {"head", "run_id", "run_attempt"}
+                and ref["head"] == c.head_sha and isinstance(ref["run_id"], str)
+                and ref["run_id"].isdigit(), "non-exact carried iOS source")
+        name = f"iPhone functional shard ({slot})"
+        rid, at, rows = latest_job(name)
+        require(str(rid) == ref["run_id"] and ((rid == run_id) == (group in selected)),
+                "iOS source is not the latest original selected group")
+        ios_common_jobs(rows, require_macos_dependencies=True)
+        artifact_name = f"inhuis-ios-group-results-{slot}"
+        shard, artifact = json_artifact(api, rid, artifact_name, "group-results.json")
+        origin = ref["run_attempt"]
+        require(shard is not None and shard.get("head") == c.head_sha
+                and shard.get("run_id") == str(rid) and shard.get("run_attempt") == origin
+                and shard.get("slot") == slot and shard.get("selected") == [group]
+                and shard.get("carried") == [] and isinstance(shard.get("results"), dict)
+                and set(shard["results"]) == {group}, "invalid original composite shard")
+        result = shard["results"][group]
+        require(isinstance(result, dict) and result.get("group") == group
+                and type(result.get("exit_code")) is int and result["exit_code"] == 0
+                and (group not in selected or result == results[group]), "non-green composite group")
+        original(rid, at, origin, rows, name, (IOS_GROUP_STEP, IOS_GROUP_UPLOAD), artifact)
+        record(rid, origin, artifact_name, artifact)
+
+    # The offline simulator and physical target may have run separately. Bind
+    # their latest green jobs to the actual original artifact creation window.
+    for name, step, prefix in (
+        ("simulator", "Install and launch in an available iPhone simulator", "inhuis-ios-simulator-"),
+        ("Compile unsigned physical iPhone target (not installable)",
+         "Compile for physical iPhone without code signing", "inhuis-ios-unsigned-device-"),
+    ):
+        rid, at, rows = latest_job(name)
+        green_job(rows, name, (step,))
+        artifact_name = prefix + c.head_sha
+        artifact = artifact_for(api, rid, artifact_name)
+        require(artifact is not None, "missing original simulator/device artifact")
+        for origin in range(1, at + 1):
+            old = jobs(rid, origin)
+            if verified_retained_artifact(rid, c.head_sha, at, origin, name,
+                                          "success", rows, old, artifact):
+                original(rid, at, origin, rows, name, (step,), artifact)
+                record(rid, origin, artifact_name, artifact)
+                break
+        else:
+            raise EvidenceError("unverified original simulator/device artifact")
+    return evidence
+
+
 def full_evidence(api, c, run_id, attempt, *, proof_job=False, require_macos_dependencies=False):
-    """Only complete original execution on this exact run is reusable."""
+    """Require complete original coverage, not a carried or skipped status."""
     jobs = api.jobs(run_id, attempt)
     green_job(jobs, PLAN, ("Verify exact candidate and choose native action",))
     if proof_job:
@@ -290,32 +463,19 @@ def full_evidence(api, c, run_id, attempt, *, proof_job=False, require_macos_dep
         green_job(jobs, "build-apk", ANDROID_STEPS)
         names = [f"inhuis-android-{c.head_sha}"]
     else:
-        green_job(jobs, "Cheap source, syntax and contract checks",
-                  ("Fail early on syntax or contract violations",
-                   "Check shared onboarding and platform dependency security before macOS"))
-        green_job(jobs, "Linux real backend repeated startup and API contract")
-        green_job(jobs, "Source-fingerprinted unsigned HTTPS simulator app")
-        # New workflow executions require this dependency via the final job's
-        # exact needs; historical pre-wheelhouse proofs retain their old contract.
-        dependency_job = find_job(jobs, IOS_DEPENDENCIES_JOB)
-        if require_macos_dependencies or dependency_job:
-            steps = (IOS_DEPENDENCIES_STEP,)
-            # Historical receipts retain their original job contract. A new
-            # execution cannot pass without both actual preparation checks.
-            if require_macos_dependencies or any(
-                    step.get("name") == IOS_POSTGRES_STEP for step in dependency_job.get("steps", [])):
-                steps += (IOS_POSTGRES_STEP,)
-            if require_macos_dependencies or any(
-                    step.get("name") == IOS_MACOS_STARTUP_STEP for step in dependency_job.get("steps", [])):
-                steps += (IOS_MACOS_STARTUP_STEP,)
-            green_job(jobs, IOS_DEPENDENCIES_JOB, steps)
+        summary, a = ios_aggregate_artifact(api, c, run_id, attempt, jobs)
+        require(summary is not None, "missing aggregate group evidence")
+        if summary.get("schema_version") == 3 and (summary.get("carried")
+                or set(summary.get("selected", [])) != GROUPS
+                or any(find_job(jobs, name).get("conclusion") != "success"
+                       for name in ("simulator", "Compile unsigned physical iPhone target (not installable)"))):
+            return composite_ios_evidence(api, c, run_id, attempt, summary, a)
+        ios_common_jobs(jobs, require_macos_dependencies=require_macos_dependencies)
         green_job(jobs, "simulator", ("Install and launch in an available iPhone simulator",))
         green_job(jobs, "Compile unsigned physical iPhone target (not installable)",
                   ("Compile for physical iPhone without code signing",))
         green_job(jobs, "Aggregate exact iPhone group evidence",
                   ("Validate every runner and all original green attestations",))
-        summary, a = ios_aggregate_artifact(api, c, run_id, attempt, jobs)
-        require(summary is not None, "missing aggregate group evidence")
         require(summary.get("schema_version") in (2, 3) and summary.get("head") == c.head_sha
                 and str(summary.get("run_id")) == str(run_id)
                 and type(summary.get("run_attempt")) is int and 1 <= summary["run_attempt"] <= attempt
@@ -432,6 +592,10 @@ def original_proof(api, c, run_id, attempt):
             "source proof identity mismatch")
     # Expired/missing artifacts invalidate prior evidence, not the candidate.
     for name, identity in proof.get("evidence", {}).items():
+        if c.workflow == IOS and name.startswith(COMPOSITE_PREFIX):
+            # Independently recomputed from original sources below. Do not
+            # resolve cross-run artifacts against the anchor run by name.
+            continue
         if c.workflow == IOS and name == AGGREGATE_NAME:
             _, a = ios_aggregate_artifact(api, c, run_id, attempt)
         else:
@@ -513,21 +677,29 @@ def original_ci_evidence(api, source, run_id, attempt):
     context = read_context(api, source, run_id, attempt)
     require(context is not None and context.get("action") == Action.EXECUTE.value,
             "CI-only source is not original execution")
+    jobs = api.jobs(run_id, attempt)
     if run.get("conclusion") == "success":
         proof = original_proof(api, source, run_id, attempt)
-        require(proof is not None, "missing original successful native proof")
-        return proof
-    require(source.workflow == IOS and run.get("conclusion") == "failure",
-            "CI-only source is not a recoverable verifier failure")
-    jobs = api.jobs(run_id, attempt)
-    final_job = find_job(jobs, FINAL)
-    require(final_job.get("status") == "completed" and final_job.get("conclusion") == "failure"
-            and [s.get("name") for s in final_job.get("steps", []) if s.get("conclusion") == "failure"]
-                == ["Verify original or reused native proof"]
-            and all(j.get("status") == "completed" and j.get("conclusion") == "success"
-                    for j in jobs if j.get("name") != FINAL),
-            "CI-only source has non-verifier failure or missing execution")
-    evidence = full_evidence(api, source, run_id, attempt)
+        if proof is not None:
+            return proof
+        require(source.workflow == IOS, "missing original successful native proof")
+        evidence = full_evidence(api, source, run_id, attempt, proof_job=True)
+        require(any(k.startswith(COMPOSITE_PREFIX) for k in evidence),
+                "missing original successful native proof")
+    else:
+        require(source.workflow == IOS and run.get("conclusion") == "failure",
+                "CI-only source is not a recoverable verifier failure")
+        final_job = find_job(jobs, FINAL)
+        require(final_job.get("status") == "completed" and final_job.get("conclusion") == "failure"
+                and [s.get("name") for s in final_job.get("steps", []) if s.get("conclusion") == "failure"]
+                    == ["Verify original or reused native proof"]
+                and all(j.get("status") == "completed" and j.get("conclusion") in {"success", "skipped"}
+                        for j in jobs if j.get("name") != FINAL),
+                "CI-only source has non-verifier failure or missing execution")
+        evidence = full_evidence(api, source, run_id, attempt)
+        if not any(k.startswith(COMPOSITE_PREFIX) for k in evidence):
+            require(all(j.get("conclusion") == "success" for j in jobs if j.get("name") != FINAL),
+                    "non-composite CI-only source has missing execution")
     # Bind the freshly re-verified raw source artifacts and candidate, not an
     # invented green conclusion or an unavailable old final receipt.
     digest = sha(json.dumps({"candidate":asdict(source),"run_id":run_id,
@@ -913,10 +1085,20 @@ def final(api, c, run_id, attempt, destination):
                                 ("native-fullstack",json.loads(outputs["groups"])!=[])):
                 require(needs[key]["result"] == ("success" if needed else "skipped"),
                         "partial Draft dependency failed: "+key)
-            print("NATIVE_DRAFT_PARTIAL_NOT_REUSABLE_AS_FINAL_PROOF")
-            return
-    require(all(needs[key]["result"] == "success" for key in expensive),
-            "required native execution not green")
+            summary, _ = ios_aggregate_artifact(api, c, run_id, attempt)
+            if (summary is None or summary.get("schema_version") != 3
+                    or set(summary.get("provenance", {})) != GROUPS
+                    or any(p.get("head") != c.head_sha for p in summary["provenance"].values())):
+                print("NATIVE_DRAFT_PARTIAL_NOT_REUSABLE_AS_FINAL_PROOF")
+                return
+            # Same-head complete original proof is independently authenticated
+            # below, not inferred from Draft carry/status alone.
+        else:
+            require(all(needs[key]["result"] == "success" for key in expensive),
+                    "required native execution not green")
+    else:
+        require(all(needs[key]["result"] == "success" for key in expensive),
+                "required native execution not green")
     evidence = full_evidence(api,c,run_id,attempt, require_macos_dependencies=c.workflow == IOS)
     if c.pull_request:
         fresh = Run(c,run_id,attempt,"completed","success",True,True,

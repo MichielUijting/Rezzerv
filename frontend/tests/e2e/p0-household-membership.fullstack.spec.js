@@ -70,16 +70,23 @@ async function switchHouseholdAndWait(page, switcher, label, expectedHouseholdId
   const expectedId = String(expectedHouseholdId || '').trim()
   expect(expectedId).not.toBe('')
 
+  // Header uses the real POST status, refreshes the session and hard-navigates
+  // to /home. Chromium may discard that completed POST body at navigation.
+  // Verify the exact submitted ID and status, then the live session and the
+  // rendered selection after navigation, rather than a discarded transport body.
   const switchResponsePromise = page.waitForResponse((response) => (
-    response.url().includes('/api/session/household')
+    new URL(response.url()).pathname === '/api/session/household'
     && response.request().method() === 'POST'
-  ))
+  )).then((response) => {
+    expect(response.status()).toBe(200)
+    expect(response.request().postDataJSON()).toEqual({ household_id: expectedId })
+  })
 
-  await switcher.selectOption({ label })
-  const switchResponse = await switchResponsePromise
-  expect(switchResponse.ok()).toBeTruthy()
-  const switchPayload = await switchResponse.json()
-  expect(String(switchPayload?.active_household_id || '')).toBe(expectedId)
+  await Promise.all([
+    switchResponsePromise,
+    switcher.selectOption({ label }),
+  ])
+  await expect(page).toHaveURL(/\/home$/)
 
   await expect.poll(async () => {
     const response = await page.request.get('/api/session')
@@ -87,6 +94,7 @@ async function switchHouseholdAndWait(page, switcher, label, expectedHouseholdId
     const session = await response.json()
     return String(session?.active_household_id || '')
   }, { timeout: 12_000 }).toBe(expectedId)
+  await expect(page.getByTestId('household-switcher')).toHaveValue(expectedId)
 }
 
 test('L4-02 admin invite -> accept -> permissions -> household switch -> isolation', async ({ browser, request }, testInfo) => {

@@ -183,3 +183,36 @@ def test_purchase_import_nullable_match_ids_are_bound_as_strings():
     assert isinstance(typed_clause._bindparams["matched_household_article_id"].type, String)
     assert params["matched_global_product_id"] is None
     assert params["matched_household_article_id"] is None
+
+
+
+def test_unrelated_reflection_parameters_do_not_compile_clause():
+    class _Connection:
+        class dialect:
+            name = "postgresql"
+
+    class _UnrelatedReflectionClause:
+        def __str__(self):
+            raise AssertionError("Unrelated SQL must not be compiled by the legacy hook")
+
+    clause = _UnrelatedReflectionClause()
+    params = {"schema": "public", "filter_names": ["household_memberships"]}
+    assert enforce_postgresql_boolean_parameters_before_execute(
+        _Connection(), clause, (), params, {}
+    ) == (clause, (), params)
+
+
+def test_relevant_boolean_params_still_normalized_in_executemany():
+    class _Connection:
+        class dialect:
+            name = "postgresql"
+
+    clause = text("UPDATE receipt_table_lines SET is_validated = :validated WHERE id = :id")
+    batch = ({"validated": 1, "id": "line-1"}, {"validated": 0, "id": "line-2"})
+    typed_clause, normalized, params = enforce_postgresql_boolean_parameters_before_execute(
+        _Connection(), clause, batch, {}, {}
+    )
+    assert typed_clause is clause
+    assert params == {}
+    assert normalized[0]["validated"] is True
+    assert normalized[1]["validated"] is False

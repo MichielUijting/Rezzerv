@@ -654,3 +654,54 @@ def test_ed2_overview_reuses_confirmed_exact_barcode_without_legacy_link():
         conn.rollback()
         conn.close()
         engine.dispose()
+
+
+def test_numberless_saved_barcode_is_exact_operational_identity():
+    """A saved global barcode and the same exact numberless tuple suffice."""
+    from app.services.catalog_identity_resolution_service import resolve_strict_confirmed_receipt_identity
+    engine, conn = _conn()
+    try:
+        conn.execute(text("""CREATE TEMP TABLE ed2_manual_barcodes (
+            retailer_code TEXT, receipt_text_normalized TEXT, external_article_code TEXT,
+            gtin TEXT, barcode_scope TEXT, global_product_id TEXT,
+            confirmed_by TEXT, confirmed_at TIMESTAMP)"""))
+        conn.execute(text("""CREATE TEMP TABLE ed2_receipt_family_links (
+            retailer_code TEXT, receipt_text_normalized TEXT, external_article_code TEXT,
+            global_product_id TEXT, confirmed_by TEXT)"""))
+        def read(store="jumbo", label="VOORBEELD RIJST", number="", barcode=None):
+            return resolve_strict_confirmed_receipt_identity(
+                conn, retailer_code=store, receipt_text=label, external_article_code=number,
+                gtin=barcode)
+        conn.execute(text("""INSERT INTO ed2_manual_barcodes VALUES
+            ('jumbo','voorbeeld rijst','123','8712345678906','global_candidate','p1','reviewer',CURRENT_TIMESTAMP)"""))
+        assert read() is None
+        assert read(number="123") == "p1"
+        conn.execute(text("""INSERT INTO ed2_manual_barcodes VALUES
+            ('jumbo','voorbeeld rijst','','8712345678906','global_candidate','p1','reviewer',CURRENT_TIMESTAMP)"""))
+        assert read() == "p1"
+        assert read(label="  Voorbeeld  rijst ") == "p1"
+        assert read(store="ah") is None
+        assert read(label="Andere rijst") is None
+        assert read(number="456") is None
+        assert read(barcode="08712345678906") == "p1"
+        assert read(barcode="8712345678907") is None
+        assert read(barcode="8722800072026") is None
+        conn.execute(text("""INSERT INTO ed2_receipt_family_links VALUES
+            ('jumbo','voorbeeld rijst','','p2','reviewer')"""))
+        assert read() is None
+        conn.execute(text("UPDATE ed2_receipt_family_links SET global_product_id='p1'"))
+        assert read() == "p1"
+        conn.execute(text("DELETE FROM ed2_receipt_family_links"))
+        conn.execute(text("UPDATE ed2_manual_barcodes SET confirmed_by='' WHERE external_article_code=''"))
+        assert read() is None
+        conn.execute(text("UPDATE ed2_manual_barcodes SET confirmed_by='reviewer' WHERE external_article_code=''"))
+        conn.execute(text("""INSERT INTO ed2_manual_barcodes VALUES
+            ('jumbo','voorbeeld rijst','','8712345678906','global_candidate','p1','reviewer',CURRENT_TIMESTAMP)"""))
+        assert read() is None
+        conn.execute(text("DELETE FROM ed2_manual_barcodes WHERE external_article_code=''"))
+        assert read() is None
+        assert read(number="123") == "p1"
+    finally:
+        conn.rollback()
+        conn.close()
+        engine.dispose()
