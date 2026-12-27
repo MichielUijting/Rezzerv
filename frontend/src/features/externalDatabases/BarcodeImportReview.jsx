@@ -147,7 +147,7 @@ export default function BarcodeImportReview() {
       preview_status: row.status,
       status: approved.includes(row.line) ? 'Goedgekeurd'
         : failures[row.line] ? `Niet opgeslagen: ${failures[row.line]}`
-          : row.status === 'klaar' ? 'Te beoordelen'
+          : row.status === 'klaar' ? (row.requires_numberless_confirmation ? 'Handmatig te bevestigen' : 'Te beoordelen')
             : row.reason || 'Geblokkeerd',
     })), [preview, removed, approved, failures, foundProducts, offNames])
   // Geblokkeerde voorstellen mogen wel uit de importlijst worden verwijderd,
@@ -362,7 +362,7 @@ export default function BarcodeImportReview() {
     })
   }
 
-  async function approveEnrichment(ids, csvText) {
+  async function approveEnrichment(ids, csvText, confirmNumberlessIdentity = false) {
     setBusy(true)
     showFeedback({ variant: 'progress', title: 'Artikelverrijking verwerken',
       message: `${ids.length} gecontroleerde voorstellen worden gezamenlijk verwerkt.`,
@@ -370,6 +370,7 @@ export default function BarcodeImportReview() {
     try {
       const result = await submitApproval({
         export_format: ARTICLE_ENRICHMENT_FORMAT, csv_text: csvText, lines: ids, confirm_evidence: true,
+        ...(confirmNumberlessIdentity ? { confirm_numberless_identity: true } : {}),
       })
       if (!result.saved || result.processed !== ids.length || result.items?.length !== ids.length ||
           !ids.every((id) => result.items.some((item) => item.line === id))) {
@@ -395,14 +396,20 @@ export default function BarcodeImportReview() {
       return
     }
     const csvText = originalCsv.current
+    const numberlessCount = selectedRows.filter((row) => row.requires_numberless_confirmation).length
+    const numberedCount = ids.length - numberlessCount
     showFeedback({
       variant: 'warning', title: 'Externe bronbewijzen goedkeuren',
       message: `${ids.length} geselecteerde artikelidentiteiten definitief bevestigen?`,
-      detail: 'Ik heb de bron, het exacte winkelartikelnummer en de barcode van elk geselecteerd artikel gecontroleerd. De bevestiging en bronverantwoording worden centraal opgeslagen; bestaande gegevens worden niet overschreven.',
+      detail: [
+        numberedCount ? 'Ik heb de bron, het exacte winkelartikelnummer en de barcode van elk geselecteerd artikel met bonartikelnummer gecontroleerd.' : '',
+        numberlessCount ? `Voor ${numberlessCount} artikel(en) zonder bonartikelnummer bevestig ik handmatig dat de winkel, exacte bonomschrijving, productvariant, verpakking en barcode bij de oorspronkelijke aankoop horen. De externe kandidaat is op zichzelf geen bewezen koppeling.` : '',
+        'De bevestiging en bronverantwoording worden centraal opgeslagen; bestaande gegevens worden niet overschreven.',
+      ].filter(Boolean).join(' '),
       primaryActionLabel: 'Goedkeuren en verwerken',
       secondaryActionLabel: 'Annuleren',
       testId: 'barcode-import-enrichment-confirmation',
-      onPrimaryAction: () => approveEnrichment(ids, csvText),
+      onPrimaryAction: () => approveEnrichment(ids, csvText, numberlessCount > 0),
     })
   }
 
@@ -414,7 +421,7 @@ export default function BarcodeImportReview() {
           InHuis gebruikt dan uitsluitend een unieke combinatie van winkelketen en exacte bonomschrijving.
           Een kolom Aanvulstatus mag ook. Afgeleide codes uit bonartikelnummers worden ter controle getoond maar niet opgeslagen.
           Goedkeuren slaat alleen toegestane geselecteerde barcodes op; Verwijderen verwijdert alleen voorstellen uit deze lijst.
-          Bij een artikelverrijkingsbestand van ChatGPT kun je uitsluitend exacte, gecontroleerde bronbewijzen goedkeuren. Inlezen wijzigt geen artikelen.</p>
+          Bij een artikelverrijkingsbestand van ChatGPT controleer je de bron en barcode. Zonder bonartikelnummer bevestig je ook de exacte bonomschrijving en oorspronkelijke productvariant. Inlezen wijzigt geen artikelen.</p>
         <label className="rz-input-field">
           <span className="rz-label">CSV-bestand</span>
           <input type="file" className="rz-input" accept=".csv,text/csv"

@@ -42,8 +42,8 @@ MAX_OFF_NAMES = 10
 MAX_ENRICHMENT_APPROVAL = 100
 
 
-# Preview never writes. Only explicit Superuser approval of exact external
-# GTIN evidence may enter the existing central barcode writer.
+# Preview never writes. Exact SKU evidence and explicitly human-confirmed
+# numberless identities use the same existing central barcode writer.
 ENRICHMENT_FORMAT = "inhuis-artikelverrijking-v1"
 ENRICHMENT_SOURCE_FIELDS = (
     "Exportformaat", "Artikelreferentie", "Winkelcode", "Bestaande Catalogusbarcode",
@@ -134,6 +134,7 @@ def _preview_enrichment_rows(source_rows: list[dict], index: dict) -> dict:
         evidence_status = proposal["Bewijsstatus"].lower()
         status = "review_only"
         reason = "Extern voorstel; alleen beoordeling, geen opslag."
+        requires_numberless_confirmation = False
         key = _key(identity.get("retailer_code"), identity.get("receipt_line_text"), identity.get("receipt_article_number"))
         if not ref or len(matches) != 1 or duplicate_refs[ref] != 1:
             status, reason = "geblokkeerd", "Artikelreferentie ontbreekt, is dubbel of bestaat niet meer."
@@ -153,6 +154,30 @@ def _preview_enrichment_rows(source_rows: list[dict], index: dict) -> dict:
         elif gtin and (identity.get("article_code") or identity.get("manual_barcode")):
             # Never offer an external proposal as a replacement of existing evidence.
             status, reason = "geblokkeerd", "Er is al een barcode; geen vervanging via deze import."
+        elif (not key[2] and evidence_status in {"kandidaat", "bewezen"}
+                and gtin and not proposal["Voorgestelde Catalogusreferentie"]):
+            # A candidate without SKU must not be promoted to external proof.
+            # Offer the existing manual confirmation only for the precise,
+            # still unlinked source identity and a concrete global GTIN.
+            # Reuse the legacy import's uniqueness rule across ALL numbers.
+            matching_sources = _matches_for_import(index, key)
+            if (not key[0] or not key[1]
+                    or len(matching_sources) != 1
+                    or str(matching_sources[0].get("id")) != str(identity.get("id"))
+                    or identity.get("link_status") != "unlinked"
+                    or identity.get("identity_status") != "not_identified"
+                    or identity.get("catalog_product_id") or identity.get("identity_catalog_product_id")
+                    or identity.get("pending_global_product_id")):
+                status, reason = "geblokkeerd", "Geen unieke, nog ongeïdentificeerde bonomschrijving zonder winkelartikelnummer."
+            elif (strict_receipt_gtin_key(raw_gtin)
+                    and classify_barcode_scope(gtin)["scope"] == "global_candidate"
+                    and _valid_evidence_url(proposal["Bron-URL"])
+                    and proposal["Onderbouwing"]
+                    and 0 < len(proposal["Gevonden productnaam"]) <= 200):
+                status, reason = "klaar", "Zonder bonartikelnummer: expliciete handmatige product- en variantbevestiging door Superuser vereist."
+                requires_numberless_confirmation = True
+            else:
+                reason = "Alleen beoordelen: product, bron, onderbouwing of geldige wereldwijde GTIN ontbreekt."
         elif evidence_status == "bewezen" and gtin and not proposal["Voorgestelde Catalogusreferentie"]:
             # External assertions are not independent verification. Require
             # literal SKU + GTIN evidence and let the Superuser check the source.
@@ -180,6 +205,7 @@ def _preview_enrichment_rows(source_rows: list[dict], index: dict) -> dict:
             "source": proposal["Bron-URL"], "product_name": proposal["Gevonden productnaam"],
             "external_proposal": proposal, "receipt_item_id": str(identity.get("id") or ""),
             "status": status, "reason": reason,
+            "requires_numberless_confirmation": requires_numberless_confirmation,
             "existing_catalog_gtin": str(identity.get("article_code") or ""),
             "existing_manual_gtin": str(identity.get("manual_barcode") or ""),
             "existing_catalog_product": str(identity.get("catalog_product_name") or ""),
@@ -435,6 +461,7 @@ class ApproveEnrichmentRequest(BaseModel):
     csv_text: str
     lines: list[int]
     confirm_evidence: bool = False
+    confirm_numberless_identity: bool = False
 
 
 @router.post("/approve")
@@ -494,6 +521,8 @@ def _approve_enrichment_batch(payload: ApproveEnrichmentRequest):
                 raise ValueError("Een gekozen regel is niet (meer) goedkeurbaar. Niets opnieuw verwerkt; exporteer opnieuw.")
             selected = sorted((by_line[line] for line in payload.lines),
                               key=lambda row: _key(row["retailer"], row["article"], row["article_number"]))
+            if any(row["requires_numberless_confirmation"] for row in selected) and not payload.confirm_numberless_identity:
+                raise ValueError("Bevestig voor elk artikel zonder bonartikelnummer de exacte bonomschrijving, productvariant en barcode. Niets opgeslagen.")
             for row in selected:
                 source = resolve_external_article_identity(conn, row["receipt_item_id"])
                 identity = _key(source["retailer_code"], source["receipt_text"], source["external_article_code"])
@@ -514,8 +543,12 @@ def _approve_enrichment_batch(payload: ApproveEnrichmentRequest):
                     object_id="|".join(identity),
                     old_value={"gtin": "", "global_product_id": ""},
                     new_value={"format": ENRICHMENT_FORMAT, "proof": proposal,
+                               "confirmation_method": ("manual_numberless_identity" if row["requires_numberless_confirmation"]
+                                                       else "exact_sku_evidence"),
                                "barcode": result["barcode"], "global_product_id": str(result["global_product_id"])},
-                    reason="Superuser heeft de externe bron, winkelartikelnummer en GTIN gecontroleerd.",
+                    reason=("Superuser heeft voor het nummerloze bonartikel de winkel, exacte bonomschrijving, productvariant, externe bron en GTIN handmatig bevestigd."
+                            if row["requires_numberless_confirmation"] else
+                            "Superuser heeft de externe bron, winkelartikelnummer en GTIN gecontroleerd."),
                 )
                 results.append({"line": row["line"], "global_product_id": str(result["global_product_id"]),
                                 "catalog_product_created": result["catalog_product_created"]})

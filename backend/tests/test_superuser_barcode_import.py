@@ -561,6 +561,142 @@ def test_external_approval_blocks_competing_barcode_for_same_sku(monkeypatch):
     assert result["blocked"] == 1 and result["ready"] == 0
 
 
+def _numberless_item(**overrides):
+    return _item(**{"retailer_code": "jumbo", "receipt_line_text": "TEST BONNAAM",
+                    "receipt_article_number": "", "identity_status": "not_identified", **overrides})
+
+
+@pytest.mark.parametrize("evidence_status", ["kandidaat", "bewezen"])
+def test_numberless_enrichment_is_reviewable_for_explicit_manual_confirmation(monkeypatch, evidence_status):
+    _superuser(monkeypatch)
+    item = _numberless_item()
+    monkeypatch.setattr(imports, "list_all_external_articles", lambda: {"items": [item]})
+    monkeypatch.setattr(imports, "materialize_saved_ed2_barcode", lambda *a, **k: pytest.fail("preview wrote"))
+    result = imports.preview_barcode_import(imports.PreviewRequest(
+        csv_text=_enrichment_csv(item, **_external_proposal(Bewijsstatus=evidence_status))))
+    assert (result["ready"], result["review_only"], result["blocked"]) == (1, 0, 0)
+    row = result["items"][0]
+    assert row["requires_numberless_confirmation"] is True
+    assert row["article_number"] == ""
+    assert row["external_proposal"]["Bewijsstatus"] == evidence_status
+
+
+@pytest.mark.parametrize("other", [
+    {"receipt_article_number": "12345"},
+    {"receipt_line_text": "test, bonnaam"},
+])
+def test_numberless_enrichment_blocks_collisions_across_all_article_numbers(monkeypatch, other):
+    _superuser(monkeypatch)
+    item = _numberless_item()
+    collision = _numberless_item(id="receipt-table-line:2", **other)
+    monkeypatch.setattr(imports, "list_all_external_articles", lambda: {"items": [item, collision]})
+    result = imports.preview_barcode_import(imports.PreviewRequest(
+        csv_text=_enrichment_csv(item, **_external_proposal(Bewijsstatus="kandidaat"))))
+    assert result["ready"] == 0 and result["blocked"] == 1
+
+
+@pytest.mark.parametrize("overrides", [
+    {"Voorgestelde barcode": ""}, {"Voorgestelde barcode": "1234567890123"},
+    {"Voorgestelde barcode": "2000000000008"}, {"Bron-URL": "javascript:alert(1)"},
+    {"Bron-URL": ""}, {"Onderbouwing": ""}, {"Gevonden productnaam": ""},
+    {"Voorgestelde Catalogusreferentie": "unverified"},
+    {"Bewijsstatus": "niet_gevonden"}, {"Bewijsstatus": "conflict"},
+    {"Artikelreferentie": "stale"}, {"Artikel": "Andere bonomschrijving"},
+])
+def test_numberless_enrichment_stays_closed_without_safe_proposal(monkeypatch, overrides):
+    _superuser(monkeypatch)
+    item = _numberless_item()
+    monkeypatch.setattr(imports, "list_all_external_articles", lambda: {"items": [item]})
+    result = imports.preview_barcode_import(imports.PreviewRequest(csv_text=_enrichment_csv(
+        item, **_external_proposal(**{"Bewijsstatus": "kandidaat", **overrides}))))
+    assert result["ready"] == 0
+    assert not result["items"][0]["requires_numberless_confirmation"]
+
+
+@pytest.mark.parametrize("overrides", [
+    {"manual_barcode": "04006381333931"}, {"article_code": "04006381333931"},
+    {"pending_global_product_id": "pending"}, {"identity_catalog_product_id": "linked"},
+    {"receipt_line_text": "!!!"}, {"link_status": "linked"},
+])
+def test_numberless_enrichment_never_replaces_existing_identity(monkeypatch, overrides):
+    _superuser(monkeypatch)
+    item = _numberless_item(**overrides)
+    monkeypatch.setattr(imports, "list_all_external_articles", lambda: {"items": [item]})
+    result = imports.preview_barcode_import(imports.PreviewRequest(
+        csv_text=_enrichment_csv(item, **_external_proposal(Bewijsstatus="kandidaat"))))
+    assert result["ready"] == 0 and result["blocked"] == 1
+
+
+def test_numberless_enrichment_batch_requires_explicit_confirmation_and_remains_atomic(monkeypatch):
+    from contextlib import contextmanager
+    from app.services import article_recognition_background_worker as worker
+    _superuser(monkeypatch)
+    first = _numberless_item()
+    second = _numberless_item(id="receipt-table-line:2", receipt_line_text="TEST ANDERE BONNAAM")
+    items = [first, second]
+    proposal = _external_proposal(Bewijsstatus="kandidaat")
+    data = _enrichment_csv(first, **proposal) + _enrichment_csv(second, **proposal).splitlines(keepends=True)[1]
+    written, committed, signals = [], [], []
+
+    class Transaction(list):
+        def execute(self, statement, params):
+            assert "pg_advisory_xact_lock" in str(statement)
+
+    @contextmanager
+    def begin():
+        pending = Transaction()
+        yield pending
+        committed.extend(pending)
+
+    monkeypatch.setattr(imports, "engine", SimpleNamespace(begin=begin))
+    monkeypatch.setattr(imports, "require_platform_permission_from_session", lambda _: SimpleNamespace(user_id="actor"))
+    monkeypatch.setattr(imports, "list_all_external_articles", lambda *, conn: {"items": items})
+    monkeypatch.setattr(imports, "resolve_external_article_identity", lambda conn, ref: {
+        "retailer_code": "jumbo", "receipt_text": next(item["receipt_line_text"] for item in items if item["id"] == ref),
+        "external_article_code": "",
+    })
+    def write(conn, **kwargs):
+        assert kwargs["require_unlinked"] and kwargs["external_article_code"] == ""
+        assert kwargs["confirmed_by"] == "actor"
+        written.append(kwargs)
+        conn.append(("writer", kwargs))
+        return {"status": "confirmed", "barcode": kwargs["barcode"], "global_product_id": "product",
+                "catalog_product_created": True}
+    def audit(conn, **kwargs):
+        assert kwargs["new_value"]["proof"]["Bewijsstatus"] == "kandidaat"
+        assert kwargs["new_value"]["confirmation_method"] == "manual_numberless_identity"
+        assert kwargs["actor_user_id"] == "actor"
+        conn.append(("audit", kwargs))
+    monkeypatch.setattr(imports, "materialize_saved_ed2_barcode", write)
+    monkeypatch.setattr(imports, "write_authorization_audit", audit)
+    monkeypatch.setattr(worker, "signal_receipt_committed", lambda: signals.append(True))
+    params = {"export_format": imports.ENRICHMENT_FORMAT, "csv_text": data, "lines": [2, 3], "confirm_evidence": True}
+    with pytest.raises(HTTPException) as err:
+        imports.approve_barcode_import(imports.ApproveEnrichmentRequest(**params))
+    assert err.value.status_code == 409 and written == committed == signals == []
+    request = imports.ApproveEnrichmentRequest(**params, confirm_numberless_identity=True)
+    result = imports.approve_barcode_import(request)
+    assert result["processed"] == 2 and result["household_changes"] == result["stock_changes"] == 0
+    assert [kind for kind, _ in committed] == ["writer", "audit", "writer", "audit"]
+    assert signals == [True]
+    written.clear()
+    committed.clear()
+    signals.clear()
+    def fail_audit(conn, **kwargs):
+        if "test bonnaam" in kwargs["object_id"]:
+            raise ValueError("conflict")
+        audit(conn, **kwargs)
+    monkeypatch.setattr(imports, "write_authorization_audit", fail_audit)
+    with pytest.raises(HTTPException) as err:
+        imports.approve_barcode_import(request)
+    assert err.value.status_code == 409 and len(written) == 2 and committed == signals == []
+    written.clear()
+    items.append(_numberless_item(id="receipt-table-line:3", receipt_article_number="12345"))
+    with pytest.raises(HTTPException) as err:
+        imports.approve_barcode_import(request)
+    assert err.value.status_code == 409 and written == committed == signals == []
+
+
 def test_both_approval_formats_share_one_public_route_and_keep_distinct_payload_contracts():
     from pydantic import TypeAdapter, ValidationError
     from typing import get_type_hints

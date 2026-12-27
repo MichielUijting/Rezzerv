@@ -910,6 +910,66 @@ test.describe('Superuser barcode-import: zelfstandige tabel met bulkacties', () 
     expect(lookups).toBe(0)
   })
 
+  test('nummerloze externe kandidaten vereisen een bewuste gezamenlijke handmatige bevestiging', async ({ page }) => {
+    const writes = []
+    let lookups = 0
+    await page.route('**/api/**', async (route) => {
+      const path = new URL(route.request().url()).pathname
+      if (path === '/api/session') return route.fulfill({ json: {
+        user_id: 'test-superuser', active_household_id: '0',
+        context_type: 'system', role: 'owner', is_platform_superuser: true,
+        permissions: { 'platform.system_household.access': true, 'platform.external_products.link_existing': true },
+      } })
+      if (path === '/api/onboarding') return route.fulfill({ json: { onboarding_status: 'completed' } })
+      if (path === '/api/features') return route.fulfill({ json: { features: {} } })
+      if (path === '/api/action-buttons') return route.fulfill({ json: { items: [] } })
+      if (path === '/api/catalog/ed2/barcode-import/preview') return route.fulfill({ json: {
+        format: 'inhuis-artikelverrijking-v1', total: 3, skipped: 0, ready: 2, blocked: 0, review_only: 1,
+        items: [
+          ...[2, 3].map((line) => ({
+            line, article: `TEST JUMBO ${line}`, retailer: 'jumbo', article_number: '',
+            gtin: '04006381333931', product_name: 'Testproduct', status: 'klaar',
+            requires_numberless_confirmation: true, external_proposal: {
+              'Gevonden productnaam': 'Testproduct', Bewijsstatus: 'kandidaat',
+              'Bron-URL': 'https://example.test/product', Onderbouwing: 'Productvariant ter controle',
+            },
+          })),
+          { line: 4, article: 'ONZEKER', retailer: 'jumbo', article_number: '',
+            gtin: '', status: 'review_only', external_proposal: { Bewijsstatus: 'niet_gevonden' } },
+        ],
+      } })
+      if (path === '/api/catalog/ed2/barcode-import/approve') {
+        writes.push(route.request().postDataJSON())
+        return route.fulfill({ json: { saved: true, processed: 2, catalog_products_created: 1,
+          items: [{ line: 2, global_product_id: 'p' }, { line: 3, global_product_id: 'p' }] } })
+      }
+      if (path === '/api/catalog/ed2/barcode-import/off-names') lookups += 1
+      return route.fulfill({ json: {} })
+    })
+    await page.goto('/externe-databases-2/importeren')
+    await page.getByLabel('CSV-bestand').setInputFiles({ name: 'inhuis-artikelverrijking-v1.csv',
+      mimeType: 'text/csv', buffer: Buffer.from('Exportformaat;Artikelreferentie\n') })
+    await page.getByTestId('app-feedback-success-overlay').getByRole('button', { name: 'OK' }).click()
+    const table = page.getByTestId('barcode-import-review-table')
+    await expect(table.getByText('Handmatig te bevestigen', { exact: true })).toHaveCount(2)
+    await expect(table.getByText('Bewijsstatus (extern): kandidaat', { exact: true })).toHaveCount(2)
+    await page.getByRole('button', { name: 'Selecteer alle goedkeurbare voorstellen' }).click()
+    await expect(table.getByRole('checkbox', { name: 'Selecteer ONZEKER (regel 4)' })).not.toBeChecked()
+    await page.getByRole('button', { name: 'Goedkeuren', exact: true }).click()
+    const confirmation = page.getByTestId('barcode-import-enrichment-confirmation')
+    await expect(confirmation).toContainText('2 artikel(en) zonder bonartikelnummer')
+    await expect(confirmation).toContainText('oorspronkelijke aankoop')
+    expect(writes).toEqual([])
+    await confirmation.getByRole('button', { name: 'Annuleren' }).click()
+    expect(writes).toEqual([])
+    await page.getByRole('button', { name: 'Goedkeuren', exact: true }).click()
+    await confirmation.getByRole('button', { name: 'Goedkeuren en verwerken' }).click()
+    await expect(page.getByTestId('app-feedback-success-overlay')).toContainText('2 artikelidentiteiten bevestigd')
+    expect(writes).toEqual([{ export_format: 'inhuis-artikelverrijking-v1', csv_text: 'Exportformaat;Artikelreferentie\n',
+      lines: [2, 3], confirm_evidence: true, confirm_numberless_identity: true }])
+    expect(lookups).toBe(0)
+  })
+
   test('geblokkeerde voorstellen kunnen alleen uit de importlijst verwijderd worden', async ({ page }) => {
     let saves = 0
     await page.route('**/api/**', async (route) => {
