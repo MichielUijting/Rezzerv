@@ -194,27 +194,40 @@ fixtures_ready_seconds=$SECONDS
 active_phase=https
 phase_started=$SECONDS
 
+echo "INHUIS_IOS_DIAG_PHASE_START group=$IOS_CI_GROUP phase=https"
 python "$probe/fullstack/serve.py" > "$IOS_CI_TMP/proxy.log" 2>&1 &
 proxy_pid=$!
 for i in $(seq 1 30); do
-    if curl --silent --fail --cacert "$IOS_CI_TMP/ca.crt" https://127.0.0.1:18443/__ios_probe/health >/dev/null; then break; fi
+    if curl --noproxy '*' --silent --fail --connect-timeout 2 --max-time 5 --cacert "$IOS_CI_TMP/ca.crt" https://127.0.0.1:18443/__ios_probe/health >/dev/null; then break; fi
     if [[ "$i" == 30 ]]; then echo 'Trusted HTTPS test server unavailable'; exit 1; fi
     sleep 1
 done
 # Assert that a live shop launch is denied before it reaches the backend.
-test "$(curl --silent --output /dev/null --write-out '%{http_code}' --cacert "$IOS_CI_TMP/ca.crt" https://127.0.0.1:18443/api/receipts/retailers/ah/connect)" = 403
-test "$(curl --silent --output /dev/null --write-out '%{http_code}' --cacert "$IOS_CI_TMP/ca.crt" -X POST https://127.0.0.1:18443/api/receipts/retailers/ah/connect)" = 403
+test "$(curl --noproxy '*' --silent --connect-timeout 2 --max-time 5 --output /dev/null --write-out '%{http_code}' --cacert "$IOS_CI_TMP/ca.crt" https://127.0.0.1:18443/api/receipts/retailers/ah/connect)" = 403
+test "$(curl --noproxy '*' --silent --connect-timeout 2 --max-time 5 --output /dev/null --write-out '%{http_code}' --cacert "$IOS_CI_TMP/ca.crt" -X POST https://127.0.0.1:18443/api/receipts/retailers/ah/connect)" = 403
 https_ready_seconds=$SECONDS
 active_phase=simulator_install
 phase_started=$SECONDS
 
-xcrun simctl install "$IOS_CI_DEVICE" "$app"
+echo "INHUIS_IOS_DIAG_PHASE_START group=$IOS_CI_GROUP phase=simulator_install"
+if [[ "${IOS_CI_NATIVE_DIAGNOSTIC:-}" == true ]]; then
+    python "$probe/fullstack/admit_native_host.py" --observe-install "$app"
+else
+    xcrun simctl install "$IOS_CI_DEVICE" "$app"
+fi
+echo "INHUIS_IOS_DIAG_PHASE_GREEN group=$IOS_CI_GROUP phase=simulator_install seconds=$((SECONDS-phase_started))"
 # A capture service that is not usable is infrastructure failure, not login.
 # Use the same path and per-attempt deadline as actual checkpoint capture.
 active_phase=simulator_capture_preflight
 phase_started=$SECONDS
 python "$probe/fullstack/screenshot_capture.py" "$IOS_CI_DEVICE" \
   "$IOS_CI_TMP/capture-preflight.png" "$IOS_CI_EVIDENCE/screenshot-timing.jsonl"
+if [[ "${IOS_CI_NATIVE_DIAGNOSTIC:-}" == true ]]; then
+    active_phase=runner_admission_before_driver
+    phase_started=$SECONDS
+    python "$probe/fullstack/admit_native_host.py" before_driver
+fi
+echo "INHUIS_IOS_DIAG_PHASE_START group=$IOS_CI_GROUP phase=app_launch"
 xcrun simctl launch --terminate-running-process "$IOS_CI_DEVICE" nl.inhuis.iosprobe
 functional_start=$SECONDS
 active_phase=functional_and_verify
@@ -403,6 +416,14 @@ values = {'email': fixture['email'], 'password': fixture['password'], 'quantity'
 assert all(isinstance(v, str) and v.isascii() and '\n' not in v and '\r' not in v for v in values.values())
 Path(os.environ['IOS_CI_NATIVE_FIXTURE_SOURCE']).write_text('enum NativeFixture {\n' + ''.join('    static let '+k+' = '+json.dumps(v)+'\n' for k,v in values.items())+'}\n')
 PY
+if [[ "${IOS_CI_NATIVE_DIAGNOSTIC:-}" == true ]]; then
+    active_phase=runner_admission_before_xcode
+    phase_started=$SECONDS
+    python "$probe/fullstack/admit_native_host.py" before_xcode
+fi
+active_phase=native_xcuitest
+phase_started=$SECONDS
+echo "INHUIS_IOS_DIAG_PHASE_START group=$IOS_CI_GROUP phase=native_xcuitest"
 ruby "$probe/fullstack/generate-xcuitest.rb"
 # Resolve pinned Swift packages before running any native UI actions. A
 # transient release-asset HTTP 618 must not force a repeat of the UI test.
