@@ -18,6 +18,9 @@ def validate_jumbo_receipt_for_import(envelope: RetailerReceiptEnvelope) -> None
     """
     if envelope.provider != "jumbo":
         return
+    # The canonical normalizer is the single authority for the exceptional
+    # numberless digital stamp role; the wire type stays backward compatible.
+    from app.integrations.retailer_receipts.normalizer import _line_type
     receipt = envelope.receipt
     identifier = str(envelope.external_receipt_id or "")
     # Preserve Jumbo's exact source identifier, including printable punctuation.
@@ -66,7 +69,8 @@ def validate_jumbo_receipt_for_import(envelope: RetailerReceiptEnvelope) -> None
         unit = cents(line.get("unitPrice"))
         amount = cents(line.get("lineTotal"))
         if kind == "product":
-            products += 1
+            if _line_type(line, provider="jumbo") != "loyalty":
+                products += 1
             if amount < 0 or unit < 0:
                 raise ValueError(f"Negatieve Jumbo-productprijs zonder bevestigde financiële bronsoort (regel {line_number})")
         if kind == "unknown" and (amount >= 0 or unit >= 0):

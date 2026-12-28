@@ -34,7 +34,9 @@ from app.integrations.receipt_scanners.schemas.canonical_receipt_v1 import (
 )
 from app.integrations.retailer_receipts.contracts import JUMBO_SIGNED_MODEL_VERSION, RetailerReceiptEnvelope
 from app.receipt_ingestion.line_classifier import receipt_financial_candidate_line_type
-from app.receipt_ingestion.spaarzegels_terms import matches_spaarzegels_value_label
+from app.receipt_ingestion.spaarzegels_terms import (
+    is_jumbo_digital_value_label, matches_spaarzegels_value_label,
+)
 from app.receipt_ingestion.receipt_exclusion_rules import (
     matches_receipt_exclusion, normalize_exclusion_code, seed_receipt_exclusions,
 )
@@ -382,6 +384,15 @@ def _line_type(item: dict[str, Any], *, provider: str = "", exclusion_rules=(), 
         return "tax"
     if raw in {"total", "totaal", "subtotal", "subtotaal"}:
         return "total" if raw in {"total", "totaal"} else "subtotal"
+    if provider == "jumbo" and raw in {"", "product", "article", "item"}:
+        # The structured feed can label a monetary stamp purchase as a product.
+        # Only the exact, numberless source vocabulary with a known amount
+        # qualifies. A conflicting product identifier remains a product.
+        _, code, barcode = _source_line_identity(item)
+        if (is_jumbo_digital_value_label(label) and _decimal(amount) is not None
+                and _decimal(amount) >= 0
+                and not str(code or "").strip() and not str(barcode or "").strip()):
+            return "loyalty"
     if provider == "ah" and raw in {"", "product", "article", "item"}:
         classified = _ah_missing_code_line_type(item, label, amount, exclusion_rules=exclusion_rules, purchase_date=purchase_date)
         if classified is not None:
@@ -726,7 +737,12 @@ def normalize_retailer_receipt(
             and grand_total == _decimal(payload.get("grandTotal"))
             and discount_total == _decimal(payload.get("discountTotal"))
             and deposit_total == _decimal(payload.get("depositTotal"))
-            and all(line.line_type == item["lineType"]
+            and all((line.line_type == item["lineType"]
+                     # The old browser contract sends digital stamp charges as
+                     # products. Only the same server normalizer may refine
+                     # that role, while all original amounts remain exact.
+                     or (item["lineType"] == "product" and line.line_type == "loyalty"
+                         and _line_type(item, provider="jumbo") == "loyalty"))
                     and line.quantity == _decimal(item["quantity"])
                     and line.unit_price == _decimal(item["unitPrice"])
                     and line.line_total == _decimal(item["lineTotal"])

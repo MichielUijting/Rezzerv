@@ -27,6 +27,9 @@
     "pluspunten",
     "pluspunt"
   ],
+  "jumbo_digital_value_labels": [
+    "koopzegel digitaal"
+  ],
   "value_label_patterns": [
     "koopzegels?(?:\\s+premium)?",
     "pluspunten?"
