@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from diagnose_postgres_concurrency import assert_diagnostic_runtime, BRANCH
-from observe_native_runtime import max_gap_ms, process_totals, summarize
+from observe_native_runtime import load_rows, max_gap_ms, observe_existing_outputs, process_totals, summarize
 
 class NativeObserverTests(unittest.TestCase):
     def test_numeric_process_aggregation_never_leaks_other_processes(self):
@@ -33,8 +33,9 @@ class NativeObserverTests(unittest.TestCase):
                          {"event": "activity_sample", "unix_ms": t},
                          {"event": "direct", "unix_ms": t, "transport": "tcp", "ok": True},
                          {"event": "direct", "unix_ms": t, "transport": "socket", "ok": True}])
-        phases = [{"event":"phase","phase":"package_resolution_start","unix_ms":1000},
-                  {"event":"phase","phase":"xcode_test_start","unix_ms":2000},
+        phases = [{"event":"phase","phase":"native_toolchain_start","unix_ms":1000},
+                  {"event":"phase","phase":"package_resolution_start","unix_ms":1000},
+                  {"event":"phase","phase":"xcode_test_start","unix_ms":1000},
                   {"event":"phase","phase":"group_cleanup","unix_ms":22000}]
         return rows, phases, [{"event":"observer_ready"}]
 
@@ -70,6 +71,30 @@ class NativeObserverTests(unittest.TestCase):
             if row["event"] == "host_sample":
                 row["compile_count"] = 0
         self.assertFalse(summarize(rows, phases, engine, False, {}, False)["coverage_ok"])
+
+    def test_existing_output_files_observed_once_without_reading_contents(self):
+        with TemporaryDirectory() as root:
+            evidence = Path(root)
+            output = evidence / "phases.jsonl"
+            seen = set()
+            observe_existing_outputs(evidence, seen, output)
+            self.assertFalse(output.exists())
+            (evidence / "native-package-resolution.txt").write_text("private package output")
+            observe_existing_outputs(evidence, seen, output)
+            (evidence / "native-xcuitest-output.txt").write_text("private test output")
+            observe_existing_outputs(evidence, seen, output)
+            observe_existing_outputs(evidence, seen, output)
+            rows = load_rows(output)
+            self.assertEqual([row["phase"] for row in rows], ["package_resolution_start", "xcode_test_start"])
+            self.assertTrue(all(row["source"] == "existing_output_file_observed" for row in rows))
+            self.assertNotIn("private", output.read_text())
+
+    def test_missing_xcode_invocation_is_not_green_coverage(self):
+        rows, phases, engine = self.evidence()
+        phases = [row for row in phases if row["phase"] != "xcode_test_start"]
+        result = summarize(rows, phases, engine, False, {}, False)
+        self.assertFalse(result["coverage_ok"])
+        self.assertFalse(result["xcode_test_started"])
 
     def test_native_scope_guard_denies_any_other_group(self):
         with TemporaryDirectory() as root:

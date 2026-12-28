@@ -17,7 +17,7 @@ from diagnose_postgres_concurrency import (
 
 PHASES = frozenset({
     "backend_ready", "fixture_ready", "driver_start", "driver_ready",
-    "package_resolution_start", "package_resolution_end",
+    "native_toolchain_start", "package_resolution_start",
     "xcode_test_start", "xcode_test_end", "group_cleanup",
 })
 # Only fixed categories and aggregated counts/CPU/RSS, never process names or args.
@@ -53,6 +53,22 @@ def load_rows(path):
     return [json.loads(line) for line in path.read_text().splitlines() if line]
 
 
+def observe_existing_outputs(evidence, seen, phases):
+    """Observe the original commands' output file creation, never their contents.
+
+    The timestamp is when the existing file was first observed, not the exact
+    invocation time. The protected Swift package/XCTest shell block is untouched.
+    """
+    for name, filename in (
+        ("package_resolution_start", "native-package-resolution.txt"),
+        ("xcode_test_start", "native-xcuitest-output.txt"),
+    ):
+        source = evidence / filename
+        if name not in seen and source.is_file() and not source.is_symlink():
+            emit(phases, "phase", phase=name, source="existing_output_file_observed")
+            seen.add(name)
+
+
 def max_gap_ms(times, start, end):
     """Report gaps including coverage boundaries, not only between samples."""
     if start is None or end is None or end < start:
@@ -68,7 +84,8 @@ def summarize(rows, phases, engine_rows, telemetry_lost, pg_fatals, worker_alive
     counts = Counter(row["event"] for row in rows)
     phase_times = {row["phase"]: row["unix_ms"] for row in phases
                    if row.get("event") == "phase"}
-    start, end = phase_times.get("package_resolution_start"), phase_times.get("group_cleanup")
+    start, end = phase_times.get("native_toolchain_start"), phase_times.get("group_cleanup")
+    xcode_start = phase_times.get("xcode_test_start")
     groups = {
         "host": [r["unix_ms"] for r in rows if r["event"] in {"host_sample", "host_error"}],
         "activity": [r["unix_ms"] for r in rows if r["event"] in {"activity_sample", "activity_error"}],
@@ -79,9 +96,10 @@ def summarize(rows, phases, engine_rows, telemetry_lost, pg_fatals, worker_alive
     # A stalled observer is a finding, not an apparently green test. Explicit
     # failed samples count as observations but are separately recorded as red.
     compile_samples = sum(r["event"] == "host_sample" and r.get("compile_count", 0) > 0
-                          for r in rows)
+                          for r in rows if xcode_start is not None and r["unix_ms"] >= xcode_start)
     covered = (start is not None and end is not None
-               and ("xcode_test_start" not in phase_times or compile_samples > 0)
+               and "package_resolution_start" in phase_times
+               and xcode_start is not None and compile_samples > 0
                and all(groups.values())
                and all(gaps[k] is not None and gaps[k] <= (35000 if k in {"tcp", "socket"} else 20000)
                        for k in groups)
@@ -121,6 +139,12 @@ def observe_native():
     from policy import install_python_egress_guard
     install_python_egress_guard()
     group = Path(os.environ["IOS_CI_TMP"])
+    evidence = Path(os.environ["IOS_CI_EVIDENCE"]).resolve(strict=True)
+    expected_evidence = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True) / "inhuis-ios-fullstack-evidence/native"
+    if evidence != expected_evidence:
+        raise RuntimeError("Refusing unexpected Native evidence directory")
+    phases_path = out / "phase-events.jsonl"
+    observed_outputs = set()
     path = out / "native-measurements.jsonl"
     stop_file = group / "native-monitor.stop"
     ready_file = group / "native-monitor.ready"
@@ -133,6 +157,7 @@ def observe_native():
         while not stop.is_set():
             started = time.monotonic()
             try:
+                observe_existing_outputs(evidence, observed_outputs, phases_path)
                 info = host_sample(socket)
                 try:
                     raw = subprocess.check_output(["ps", "-A", "-o", "comm=,%cpu=,rss="],
@@ -194,6 +219,8 @@ def observe_native():
         for thread in threads:
             thread.join(timeout=max(0, end-time.monotonic()))
     alive = any(t.is_alive() for t in threads)
+    if not alive:
+        observe_existing_outputs(evidence, observed_outputs, phases_path)
     rows = load_rows(path)
     phases = load_rows(out / "phase-events.jsonl")
     engine = load_rows(out / "engine-events.jsonl")

@@ -18,7 +18,8 @@ env:
   CANDIDATE_SHA: b5dd432a9da6d6d0ed40e41168571c37fd4a90b2
   BASE_SHA: 14567645b12e7ddb01332113668e49d3309bf21e
   SOURCE_RUN: '52326393482'
-  PREVIOUS_DIAG_SHA: c8f5dde5e4753b3a8a98095e8b468612522c1d1b
+  PREVIOUS_DIAG_SHA: 460f8d3d47bfcf5fac74dd318adae5e63b8e98a4
+  INITIAL_DIAG_SHA: c8f5dde5e4753b3a8a98095e8b468612522c1d1b
 jobs:
   source:
     name: Verify original candidate and diagnostic-only overlay
@@ -27,7 +28,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 3
+          fetch-depth: 4
           persist-credentials: false
       - name: Confirm exact open Draft PR and original parent
         env:
@@ -36,7 +37,8 @@ jobs:
           set -euo pipefail
           test "$GITHUB_REF" = refs/heads/codex/pr763-intel-postgres-diagnostic-b5dd432a
           test "$(git rev-parse HEAD^)" = "$PREVIOUS_DIAG_SHA"
-          test "$(git rev-parse HEAD^^)" = "$CANDIDATE_SHA"
+          test "$(git rev-parse HEAD^^)" = "$INITIAL_DIAG_SHA"
+          test "$(git rev-parse HEAD^^^)" = "$CANDIDATE_SHA"
           test "$(gh api "repos/$GITHUB_REPOSITORY/pulls/763" --jq '[.state,.draft,.head.sha,.base.sha]|@tsv')" = "$(printf 'open\ttrue\t%s\t%s' "$CANDIDATE_SHA" "$BASE_SHA")"
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$BASE_SHA"
           git diff --name-only "$CANDIDATE_SHA" HEAD | sort > "$RUNNER_TEMP/actual-delta"
@@ -74,7 +76,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 3
+          fetch-depth: 4
           persist-credentials: false
       - name: Reconfirm exact PR before runtime preparation
         env:
@@ -83,7 +85,8 @@ jobs:
           set -euo pipefail
           test "$(uname -m)" = x86_64
           test "$(git rev-parse HEAD^)" = "$PREVIOUS_DIAG_SHA"
-          test "$(git rev-parse HEAD^^)" = "$CANDIDATE_SHA"
+          test "$(git rev-parse HEAD^^)" = "$INITIAL_DIAG_SHA"
+          test "$(git rev-parse HEAD^^^)" = "$CANDIDATE_SHA"
           test "$(gh api "repos/$GITHUB_REPOSITORY/pulls/763" --jq '[.state,.draft,.head.sha,.base.sha]|@tsv')" = "$(printf 'open\ttrue\t%s\t%s' "$CANDIDATE_SHA" "$BASE_SHA")"
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$BASE_SHA"
           xcodebuild -version | tee "$RUNNER_TEMP/diagnostic-xcode-version.txt"

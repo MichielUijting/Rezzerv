@@ -461,11 +461,11 @@ values = {'email': fixture['email'], 'password': fixture['password'], 'quantity'
 assert all(isinstance(v, str) and v.isascii() and '\n' not in v and '\r' not in v for v in values.values())
 Path(os.environ['IOS_CI_NATIVE_FIXTURE_SOURCE']).write_text('enum NativeFixture {\n' + ''.join('    static let '+k+' = '+json.dumps(v)+'\n' for k,v in values.items())+'}\n')
 PY
+diag_phase native_toolchain_start
 ruby "$probe/fullstack/generate-xcuitest.rb"
 # Resolve pinned Swift packages before running any native UI actions. A
 # transient release-asset HTTP 618 must not force a repeat of the UI test.
 # Never retry XCTest itself or suppress a dependency/checksum failure.
-diag_phase package_resolution_start
 for resolve_attempt in 1 2 3; do
     if xcodebuild -resolvePackageDependencies -project "$probe/ios/App/App.xcodeproj" \
         -scheme InhuisNativeUITests -derivedDataPath "$shared/native" \
@@ -482,8 +482,6 @@ for resolve_attempt in 1 2 3; do
     echo "INHUIS_IOS_NATIVE_PACKAGE_HTTP_618_RETRY attempt=$resolve_attempt"
     sleep "$((resolve_attempt * 10))"
 done
-diag_phase package_resolution_end
-diag_phase xcode_test_start
 xcodebuild test -project "$probe/ios/App/App.xcodeproj" -scheme InhuisNativeUITests \
   -destination "platform=iOS Simulator,id=$IOS_CI_DEVICE" \
   -derivedDataPath "$shared/native" \
