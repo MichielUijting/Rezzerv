@@ -29,22 +29,29 @@ SIMULATOR_NAMES = frozenset({"Simulator", "launchd_sim", "CoreSimulatorService",
 
 
 def process_totals(raw):
+    """Parse wide numeric-first BSD ps output; comm is the final field."""
     stats = {label: {"count": 0, "cpu_percent": 0.0, "rss_kib": 0}
              for label in ("compile", "simulator")}
+    parsed = 0
     for line in raw.splitlines():
-        cols = line.strip().rsplit(None, 2)
-        if len(cols) != 3:
+        cols = line.strip().split(None, 3)
+        if len(cols) != 4:
             continue
-        command, cpu, rss = cols
+        pid, cpu, rss, command = cols
+        if not (pid.isdigit() and re.fullmatch(r"[0-9]+(?:[.][0-9]+)?", cpu) and rss.isdigit()):
+            continue
+        parsed += 1
         name = Path(command).name
         label = "compile" if name in COMPILE_NAMES else "simulator" if name in SIMULATOR_NAMES else None
-        if not label or not re.fullmatch(r"[0-9]+(?:[.][0-9]+)?", cpu) or not rss.isdigit():
-            continue
-        stats[label]["count"] += 1
-        stats[label]["cpu_percent"] += float(cpu)
-        stats[label]["rss_kib"] += int(rss)
-    return {f"{label}_{key}": round(value, 2) if isinstance(value, float) else value
-            for label, totals in stats.items() for key, value in totals.items()}
+        if label:
+            stats[label]["count"] += 1
+            stats[label]["cpu_percent"] += float(cpu)
+            stats[label]["rss_kib"] += int(rss)
+    if not parsed:
+        raise ValueError("No parseable process observations")
+    return {"parsed_process_rows": parsed,
+            **{f"{label}_{key}": round(value, 2) if isinstance(value, float) else value
+               for label, totals in stats.items() for key, value in totals.items()}}
 
 
 def load_rows(path):
@@ -85,26 +92,55 @@ def summarize(rows, phases, engine_rows, telemetry_lost, pg_fatals, worker_alive
     phase_times = {row["phase"]: row["unix_ms"] for row in phases
                    if row.get("event") == "phase"}
     start, end = phase_times.get("native_toolchain_start"), phase_times.get("group_cleanup")
-    xcode_start = phase_times.get("xcode_test_start")
+    xcode_start, xcode_end = phase_times.get("xcode_test_start"), phase_times.get("xcode_test_end")
+    cleanup = [r for r in phases if r.get("event") == "phase" and r.get("phase") == "group_cleanup"]
+    original = cleanup[0].get("test_exit_code") if len(cleanup) == 1 else None
+    if type(original) is not int or not 0 <= original <= 255:
+        original = None
+    ordered = (
+        all(t is not None for t in (start, phase_times.get("package_resolution_start"),
+                                    xcode_start, xcode_end, end))
+        and start <= phase_times["package_resolution_start"] <= xcode_start <= xcode_end <= end
+    )
+    # The shell records the original body exit BEFORE observing/cleanup.
+    # An independently red monitor must never be reported as a failed XCTest.
+    body_status = ("passed" if original == 0 and ordered else
+                   "failed" if original is not None and original != 0 else "unproven")
+    # Replay old schema without pretending that missing historical samples exist.
+    process_rows = [r for r in rows if r["event"] in {"process_sample", "process_sample_error"}
+                    or (r["event"] == "host_sample" and
+                        ("compile_count" in r or r.get("compile_process_sample_unavailable")))]
+    successful_process_rows = [r for r in process_rows if "compile_count" in r]
     groups = {
         "host": [r["unix_ms"] for r in rows if r["event"] in {"host_sample", "host_error"}],
         "activity": [r["unix_ms"] for r in rows if r["event"] in {"activity_sample", "activity_error"}],
         "tcp": [r["unix_ms"] for r in rows if r["event"] == "direct" and r["transport"] == "tcp"],
         "socket": [r["unix_ms"] for r in rows if r["event"] == "direct" and r["transport"] == "socket"],
+        "process": [r["unix_ms"] for r in successful_process_rows],
     }
     gaps = {k: max_gap_ms(v, start, end) for k, v in groups.items()}
-    # A stalled observer is a finding, not an apparently green test. Explicit
-    # failed samples count as observations but are separately recorded as red.
-    compile_samples = sum(r["event"] == "host_sample" and r.get("compile_count", 0) > 0
-                          for r in rows if xcode_start is not None and r["unix_ms"] >= xcode_start)
-    covered = (start is not None and end is not None
-               and "package_resolution_start" in phase_times
-               and xcode_start is not None and compile_samples > 0
-               and all(groups.values())
-               and all(gaps[k] is not None and gaps[k] <= (35000 if k in {"tcp", "socket"} else 20000)
-                       for k in groups)
-               and not worker_alive and not telemetry_lost
-               and any(r["event"] == "observer_ready" for r in engine_rows))
+    compile_samples = sum(r.get("compile_count", 0) > 0
+                          for r in successful_process_rows
+                          if xcode_start is not None and xcode_start <= r["unix_ms"]
+                          and (xcode_end is None or r["unix_ms"] <= xcode_end))
+    failures = []
+    if not ordered:
+        failures.append("incomplete_or_unordered_test_phases")
+    if original is None:
+        failures.append("missing_original_group_exit")
+    if not compile_samples:
+        failures.append("compiler_process_not_observed")
+    for k in groups:
+        if not groups[k] or gaps[k] is None:
+            failures.append(k + "_samples_missing")
+        elif gaps[k] > (35000 if k in {"tcp", "socket"} else 20000):
+            failures.append(k + "_sample_gap")
+    if worker_alive:
+        failures.append("observer_worker_alive")
+    if telemetry_lost:
+        failures.append("engine_telemetry_lost")
+    if not any(r["event"] == "observer_ready" for r in engine_rows):
+        failures.append("engine_observer_missing")
     errors = {
         "engine": sum(r["event"] == "engine_error" for r in engine_rows),
         "direct": sum(r["event"] == "direct" and not r["ok"] for r in rows),
@@ -112,10 +148,16 @@ def summarize(rows, phases, engine_rows, telemetry_lost, pg_fatals, worker_alive
         "host": counts["host_error"],
         "worker": counts["worker_error"],
     }
+    monitoring_passed = not failures and not any(errors.values()) and not pg_fatals
     return {
-        "coverage_ok": covered, "xcode_test_started": "xcode_test_start" in phase_times,
-        "xcode_test_finished": "xcode_test_end" in phase_times,
+        "diagnostic_only": True, "native_group_body_status": body_status,
+        "native_group_body_exit_code": original,
+        "monitor_status": "passed" if monitoring_passed else "blocked",
+        "coverage_ok": not failures, "coverage_failures": failures,
+        "xcode_test_started": xcode_start is not None,
+        "xcode_test_finished": xcode_end is not None,
         "samples": {k: len(v) for k, v in groups.items()}, "max_gap_ms": gaps,
+        "process_sample_unavailable": len(process_rows) - len(successful_process_rows),
         "compile_process_samples": compile_samples,
         "errors": errors, "postgres_fatal_categories": pg_fatals,
         "engine_telemetry_lost": telemetry_lost, "observer_worker_alive": worker_alive,
@@ -159,15 +201,23 @@ def observe_native():
             try:
                 observe_existing_outputs(evidence, observed_outputs, phases_path)
                 info = host_sample(socket)
-                try:
-                    raw = subprocess.check_output(["ps", "-A", "-o", "comm=,%cpu=,rss="],
-                                                  text=True, timeout=3, stderr=subprocess.DEVNULL)
-                    info.update(process_totals(raw))
-                except (OSError, subprocess.SubprocessError):
-                    info["compile_process_sample_unavailable"] = True
                 emit(path, "host_sample", sample_ms=round((time.monotonic()-started)*1000), **info)
             except Exception as error:
                 emit(path, "host_error", **error_metadata(error))
+            stop.wait(3)
+
+    def process_loop():
+        # A separate bounded sample: process enumeration cannot delay host
+        # sampling. Wide final comm field avoids cutting off executable names.
+        # Only aggregate numbers are retained; never raw ps output or arguments.
+        while not stop.is_set():
+            try:
+                raw = subprocess.check_output(
+                    ["ps", "-ww", "-A", "-o", "pid=,pcpu=,rss=,comm="],
+                    text=True, timeout=3, stderr=subprocess.DEVNULL)
+                emit(path, "process_sample", **process_totals(raw))
+            except (OSError, ValueError, subprocess.SubprocessError):
+                emit(path, "process_sample_error")
             stop.wait(3)
 
     def activity_loop():
@@ -199,7 +249,7 @@ def observe_native():
         except Exception as error:
             emit(path, "worker_error", worker=label, **error_metadata(error))
 
-    targets = [(host_loop, "host"), (activity_loop, "activity"),
+    targets = [(host_loop, "host"), (process_loop, "process"), (activity_loop, "activity"),
                (lambda: connection_loop("tcp"), "tcp"),
                (lambda: connection_loop("socket"), "socket")]
     threads = [threading.Thread(target=protected, args=(fn, label), daemon=True)
@@ -236,7 +286,7 @@ def observe_native():
     emit(path, "diagnostic_end", **result)
     (out / "native-diagnostic-summary.json").write_text(json.dumps(result, indent=2)+"\n")
     print("INHUIS_PR763_NATIVE_DIAGNOSTIC " + json.dumps(result, sort_keys=True), flush=True)
-    return 0 if result["coverage_ok"] and not any(result["errors"].values()) and not pg_fatals else 1
+    return 0 if result["monitor_status"] == "passed" else 1
 
 
 def main():

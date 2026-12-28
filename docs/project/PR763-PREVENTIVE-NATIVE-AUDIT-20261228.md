@@ -124,3 +124,50 @@ De gemeten vertragingen zijn een concrete infrastructuurbevinding maar geen
 bewezen oorzaak van de historische Native-fout. De echte simulator/API/
 WKWebView/XCTest-omgeving kan nog falen. Alleen een daadwerkelijke run op
 de gekozen runner kan de huidige operationele gereedheid aantonen.
+
+## Resultaat en reparatie 52366008807 — geen nieuwe Native-uitvoering
+
+TEST_LEVEL_PROVISIONAL: L — uitsluitend tijdelijke CI-diagnose. De officiële
+PR-kandidaat blijft ongewijzigd en de diagnosebranch wordt nooit gemergd.
+
+- Alle drie gereedheidscontroles groen, originele artifacts hergebruikt.
+  De echte driver bereikte native-ready, XCTest doorliep artikeldetail,
+  toetsenbord en hervatten na Home. Joblog 161970006633: **TEST SUCCEEDED**,
+  één test / nul failures (152,591 s), lifecycle-green en group-green.
+  De group_cleanup fase in het oorspronkelijke artifact 18081783050 legt
+  test_exit_code=0 vast voordat de monitorresultaten worden verwerkt.
+- De rode job is veroorzaakt door de diagnostische observer, die tijdens
+  cleanup 1 retourneerde vanwege incomplete monitoring. Geen schijnbaar groen
+  officieel bewijs: historisch jobresultaat en group-result blijven rood.
+- Retained artifact SHA-256
+  da6744a485ac88d742fe2ef713516886799892c06908d355423f921cb4ece0e7:
+  166 host-, 402 activity-, 86 TCP- en 87 socketmetingen; 1184 checkouts en
+  1184 checkins; nul engine-/directprobe-/activity-/worker-errors. Max hostgap
+  39082 ms, activitygap 29779 ms, TCP 36602 ms, socket 36505 ms; 30 process
+  samples unavailable, 136 process aggregates zonder waargenomen compiler,
+  retrospectieve process-gap 85635 ms. Compilerprocessen waren er wel volgens
+  Xcode-log, maar het precieze motief van het ontbreken in de oude ps-data
+  is niet aantoonbaar (geen ruwe ps-output bewaard). De hostdruk bleef hoog;
+  TCP max 7996 ms, socket max 7897 ms, artikeldetail HTTP 200 na circa 30,3 s,
+  inventory circa 31,8 s en onboarding circa 34,9 s. Geen bewering dat het
+  historische verbindingsprobleem definitief is opgelost.
+- Reparatie: monitor- en oorspronkelijke group-bodyuitslag expliciet
+  onafhankelijk, met gestructureerde redenen en fail-closed overall verdict.
+  De monitor gebruikt een aparte bounded process-sampler met brede BSD ps
+  numerieke velden eerst en comm als laatste, zodat het extra ps-commando
+  niet meer in serie de hostmetingen vertraagt. Ongeldige output leidt niet
+  tot stilzwijgende nul-observatie. Process-gaps worden afzonderlijk gecontroleerd.
+  Geen verruiming van bestaande 20s/35s gaten of testdeadlines; geen verandering
+  in het beschermde Swift/XCTest-blok of de applicatie. Werkelijke macOS-cadans
+  van de gewijzigde monitor is nog niet geverifieerd; echte OS-stalls kunnen
+  nog steeds een terechte monitoringblokkade veroorzaken.
+- Test de gerepareerde bron en de werkelijke ongewijzigde historische artifact
+  rechtstreeks met een source-only-replay: oorspronkelijke native body PASS,
+  monitor BLOCKED, originele group-exit 1 — géén nieuwe testuitvoering,
+  géén herschrijving van oud bewijs. De nieuwe workflow bevat alleen een
+  Ubuntu bronjob; geen macOS-job of handmatige dispatch. De vijf andere
+  groene Draft-groepen en de geslaagde diagnostische XCTest worden niet
+  herhaald. De officiële rode exacte native authority vereist nog regulier
+  geldig bewijs volgens de repo-gates. Deze reparatie bewijst dat de
+  werkelijke oorzaak van het rode diagnose-resultaat correct is onderscheiden,
+  niet dat de officiële PR mergegereed is.

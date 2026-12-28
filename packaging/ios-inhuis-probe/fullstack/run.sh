@@ -191,21 +191,38 @@ run_group() (
     group_cleanup() {
         rc=$?
         trap - EXIT
-        # Finish sampling before stopping the backend/PostgreSQL and retain
-        # the original failing status, even if telemetry also failed.
+        # Diagnostic-only result axes: preserve original body exit and observer
+        # failure separately. The overall group result is still fail-closed.
+        body_rc=$rc
+        observer_rc=2
+        backend_cleanup_rc=0
         if [[ -n "$diag_pid" ]]; then
-            if ! diag_stop "$rc"; then
-                if (( rc == 0 )); then rc=1; fi
-            fi
+            observer_rc=0
+            diag_stop "$body_rc" || observer_rc=$?
+            if (( observer_rc != 0 && rc == 0 )); then rc=1; fi
         fi
         xcrun simctl terminate "$IOS_CI_DEVICE" nl.inhuis.iosprobe 2>/dev/null || true
         if [[ -n "$proxy_pid" ]]; then kill "$proxy_pid" 2>/dev/null || true; wait "$proxy_pid" 2>/dev/null || true; fi
-        if [[ -n "$backend_pid" ]]; then stop_ci_backend || rc=1; fi
+        if [[ -n "$backend_pid" ]]; then
+            stop_ci_backend || { backend_cleanup_rc=1; rc=1; }
+        fi
+        if [[ "${IOS_CI_NATIVE_DIAGNOSTIC:-}" == true ]]; then
+            # This explicit report cannot serve as official native group proof.
+            # A missing observer is fail-closed, even if the body passed.
+            if (( observer_rc != 0 && rc == 0 )); then rc=1; fi
+            printf '{"diagnostic_only":true,"native_group_body_exit_code":%d,"observer_exit_code":%d,"backend_cleanup_exit_code":%d,"overall_exit_code":%d}\n' \
+                "$body_rc" "$observer_rc" "$backend_cleanup_rc" "$rc" > "$IOS_CI_EVIDENCE/native-diagnostic-outcome.json"
+            echo "INHUIS_PR763_DIAGNOSTIC_OUTCOME body_exit=$body_rc observer_exit=$observer_rc backend_cleanup_exit=$backend_cleanup_rc overall_exit=$rc"
+        fi
         if (( rc != 0 )); then
             echo "INHUIS_IOS_FAILED_PHASE group=$IOS_CI_GROUP phase=$active_phase seconds=$((SECONDS-phase_started))"
             grep -E '^INHUIS_IOS_(BOOT_PHASE=(html|driver|fixture)|NATIVE_STAGE=[a-z-]+|API_RESULT scope=(inventory_write|kassa_write) status=[1-5][0-9][0-9])$' "$IOS_CI_TMP/proxy.log" 2>/dev/null || true
             python "$probe/fullstack/startup_diagnostics.py" "$IOS_CI_TMP/backend.log" "$IOS_CI_EVIDENCE/backend-startup-diagnostic.txt" || true
-            echo "iOS group $IOS_CI_GROUP failed; completed checkpoints:"
+            if [[ "${IOS_CI_NATIVE_DIAGNOSTIC:-}" == true ]]; then
+                echo "Isolated Native diagnostic blocked; inspect separate group body and observer outcomes; completed checkpoints:"
+            else
+                echo "iOS group $IOS_CI_GROUP failed; completed checkpoints:"
+            fi
             cat "$IOS_CI_EVIDENCE/native-checkpoints.json" 2>/dev/null || true
             cat "$IOS_CI_EVIDENCE/native-stage-trace.txt" 2>/dev/null || true
             if [[ -f "$IOS_CI_TMP/failed" ]]; then cat "$IOS_CI_TMP/failed"; fi
