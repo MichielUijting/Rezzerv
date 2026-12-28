@@ -28,7 +28,7 @@ class CheckpointProtocolTests(unittest.TestCase):
         server = Path(__file__).with_name("serve.py").read_text()
         block = server.split('screenshot = EVIDENCE / (step + ".png")', 1)[1]
         self.assertLess(block.index('self.json(503'), block.index('completed.append(step)'))
-        self.assertLess(block.index('screenshot.stat().st_size'), block.index('completed.append(step)'))
+        self.assertLess(block.index('if not capture('), block.index('completed.append(step)'))
         driver = Path(__file__).with_name("driver.js").read_text()
         self.assertIn('response.status === 503 && attempt < 3', driver)
         self.assertIn('attempt === 3 ||', driver)

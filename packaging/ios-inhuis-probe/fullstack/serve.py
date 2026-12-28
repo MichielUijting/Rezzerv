@@ -9,11 +9,11 @@ import http.client
 import json
 from diagnostics import safe_driver_error
 from checkpoint_protocol import classify_checkpoint
+from screenshot_capture import capture
 import mimetypes
 import os
 from pathlib import Path
 import ssl
-import subprocess
 import sys
 import threading
 import time
@@ -288,17 +288,7 @@ class Handler(BaseHTTPRequestHandler):
                 # A transient screenshot failure may be retried with the same
                 # checkpoint; no successful evidence or app action is fabricated.
                 screenshot = EVIDENCE / (step + ".png")
-                try:
-                    subprocess.run(
-                        ["xcrun", "simctl", "io", DEVICE, "screenshot", str(screenshot)],
-                        check=True, timeout=15, stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                    )
-                    if not screenshot.is_file() or screenshot.stat().st_size == 0:
-                        raise OSError("Empty screenshot")
-                except (OSError, subprocess.SubprocessError) as error:
-                    screenshot.unlink(missing_ok=True)
-                    print("INHUIS_IOS_SCREENSHOT_FAILED " + type(error).__name__, flush=True)
+                if not capture(DEVICE, screenshot, EVIDENCE / "screenshot-timing.jsonl", step):
                     self.json(503, {"detail": "Native screenshot unavailable"})
                     return
                 with (EVIDENCE / "native-safe-area.jsonl").open("a") as evidence:

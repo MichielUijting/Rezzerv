@@ -26,9 +26,6 @@ faulthandler.dump_traceback_later(60, repeat=True)
 print("INHUIS_IOS_BACKEND_STARTUP_STAGE=import", flush=True)
 import uvicorn
 from app.session_entrypoint import app
-if os.environ.get("IOS_CI_POSTGRES_DIAGNOSTIC") == "true":
-    from diagnose_postgres_concurrency import install_engine_observer
-    install_engine_observer()
 # Separate completion of imports from actually entering ASGI startup.
 faulthandler.dump_traceback_later(60, repeat=True)
 print("INHUIS_IOS_BACKEND_STARTUP_STAGE=uvicorn", flush=True)
