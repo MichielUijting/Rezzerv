@@ -687,13 +687,41 @@ async function run() {
     await click('my-account-logout')
   } else if (stage === 'native-login') {
     checkpointName = '00-native-ready'
-    await element('login-page')
-    if ((await fetch('/api/session',{cache:'no-store'})).status !== 401)
-      throw Error('Native fixture login not anonymous')
-    await fill('login-email',fixture.almost_out.email)
-    await fill('login-password',fixture.almost_out.password)
-    await click('login-submit')
-    await waitFor(() => location.pathname === '/home','Native fixture login')
+    // The isolated app can finish login just as the runner retries a cold
+    // launch. Keep only a run/attempt-scoped, non-secret UI-submit receipt
+    // across that process restart; never inject or accept an arbitrary session.
+    // The harness uninstalls the app and recreates the DB for every group.
+    mark('Native fixture login')
+    const loginReceipt = 'ios-ci-native-login:' + fixture.email
+    const receipt = localStorage.getItem(loginReceipt)
+    const sessionStatus = async () => {
+      const response = await fetch('/api/session',{credentials:'same-origin',
+        cache:'no-store',signal:AbortSignal.timeout(20000)})
+      lastApi = {scope:'session',status:response.status}
+      if (response.status !== 401 && response.status !== 200)
+        throw Error('Unexpected native fixture session status')
+      return response.status
+    }
+    const status = await sessionStatus()
+    if (receipt === 'submitted') {
+      // A fresh 401 after an interrupted submit is not permission to log in
+      // again. Only the original UI login's real server session can resume.
+      if (status === 401)
+        await waitFor(async () => (await sessionStatus()) === 200,'Native fixture login')
+    } else {
+      if (receipt !== null || status !== 401)
+        throw Error('Native fixture login not anonymous or submit interrupted')
+      await element('login-page')
+      await fill('login-email',fixture.almost_out.email)
+      await fill('login-password',fixture.almost_out.password)
+      // Fail closed on interruption before the actual click completes.
+      localStorage.setItem(loginReceipt,'submitting')
+      await click('login-submit')
+      localStorage.setItem(loginReceipt,'submitted')
+      await waitFor(() => location.pathname === '/home','Native fixture login')
+    }
+    // Both paths must prove the correct email, context, role and household
+    // through the original real server session, before opening Bijna op.
     await authenticated(fixture.almost_out.email)
     move('native-ready','/bijna-op')
   } else if (stage === 'native-ready') {
