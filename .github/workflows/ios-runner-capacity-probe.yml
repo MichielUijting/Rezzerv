@@ -1,6 +1,6 @@
-# ONE-OFF diagnostic branch for PR763. Do not merge this workflow.
-# TEST_LEVEL_PROVISIONAL: L — temporary CI instrumentation only.
-name: PR763 observer repair and archived Native replay (source only)
+# ONE-OFF PO-authorized dispatcher, temporary diagnostic branch only. Never merge.
+# TEST_LEVEL_PROVISIONAL: L — orchestration; official candidate remains unchanged.
+name: PR763 one-off official full iOS Intel validation
 on:
   push:
     branches:
@@ -9,135 +9,99 @@ on:
       - '.github/workflows/ios-runner-capacity-probe.yml'
 permissions:
   contents: read
-  actions: read
   pull-requests: read
+  actions: write
 concurrency:
-  group: pr763-intel-postgres-diagnostic-b5dd432a
+  group: pr763-one-off-full-ios-b5dd432a
   cancel-in-progress: false
 env:
   CANDIDATE_SHA: b5dd432a9da6d6d0ed40e41168571c37fd4a90b2
   BASE_SHA: 14567645b12e7ddb01332113668e49d3309bf21e
-  SOURCE_RUN: '52326393482'
-  PREVIOUS_DIAG_SHA: aa866273673b717dc51068a3f799275d95284ddb
-  PREVIOUS_LAUNCH_SHA: 11d0245cb053c2bfe2348214e086feaaa66870a4
-  APPROVED_AUDIT_SHA: 80d6b30f28ad019b37d52bddd3183be4b1f299ac
-  AUDITED_DIAG_PARENT_SHA: a6f02e38221b025c7a606418c921fb9510f7e514
-  APPROVED_AUDIT_RUN: '52355298749'
-  PRIOR_DIAG_SHA: 460f8d3d47bfcf5fac74dd318adae5e63b8e98a4
-  INITIAL_DIAG_SHA: c8f5dde5e4753b3a8a98095e8b468612522c1d1b
+  TASK_BRANCH: codex/ios-ci-parallel-shared-preparation-20261227
+  PRIOR_DIAG_SHA: 5ff466173e8a85d50e5336d568bf3f65bef6a544
+  OFFICIAL_WORKFLOW: '434906731'
 jobs:
-  source:
-    name: Verify original candidate and diagnostic-only overlay
+  dispatch:
+    name: Authorize exactly one official full iOS run on the pinned candidate
+    if: ${{ github.event_name == 'push' && github.event.before == '5ff466173e8a85d50e5336d568bf3f65bef6a544' && github.run_attempt == 1 && github.ref == 'refs/heads/codex/pr763-intel-postgres-diagnostic-b5dd432a' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 8
+          fetch-depth: 9
           persist-credentials: false
-      - name: Confirm exact open Draft PR and original parent
+      - name: Confirm exact parent, prior green source repair and full official plan
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$GITHUB_REF" = refs/heads/codex/pr763-intel-postgres-diagnostic-b5dd432a
-          test "$(git rev-parse HEAD^)" = "$PREVIOUS_DIAG_SHA"
-          test "$(git rev-parse HEAD^^)" = "$PREVIOUS_LAUNCH_SHA"
-          test "$(git rev-parse HEAD^^^)" = "$APPROVED_AUDIT_SHA"
-          test "$(git rev-parse HEAD^^^^)" = "$AUDITED_DIAG_PARENT_SHA"
-          test "$(git rev-parse HEAD^^^^^)" = "$PRIOR_DIAG_SHA"
-          test "$(git rev-parse HEAD^^^^^^)" = "$INITIAL_DIAG_SHA"
-          test "$(git rev-parse HEAD^^^^^^^)" = "$CANDIDATE_SHA"
-          test "$(gh api "repos/$GITHUB_REPOSITORY/pulls/763" --jq '[.state,.draft,.head.sha,.base.sha]|@tsv')" = "$(printf 'open\ttrue\t%s\t%s' "$CANDIDATE_SHA" "$BASE_SHA")"
-          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$BASE_SHA"
-          git diff --name-only "$PREVIOUS_DIAG_SHA" HEAD | sort > "$RUNNER_TEMP/actual-observer-delta"
-          printf '%s\n' \
-              .github/workflows/ios-runner-capacity-probe.yml \
-              docs/project/PR763-PREVENTIVE-NATIVE-AUDIT-20261228.md \
-              packaging/ios-inhuis-probe/fullstack/observe_native_runtime.py \
-              packaging/ios-inhuis-probe/fullstack/test_observe_native_runtime.py \
-              packaging/ios-inhuis-probe/fullstack/run.sh \
-              | sort | cmp - "$RUNNER_TEMP/actual-observer-delta"
-          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$APPROVED_AUDIT_RUN" --jq '[.head_sha,.status,.conclusion]|@tsv')" = "$(printf '%s\tcompleted\tsuccess' "$APPROVED_AUDIT_SHA")"
-          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/jobs/161933077295" --jq '[.run_id,.conclusion]|@tsv')" = "$(printf '%s\tsuccess' "$APPROVED_AUDIT_RUN")"
-          git diff --name-only "$CANDIDATE_SHA" HEAD | sort > "$RUNNER_TEMP/actual-delta"
-          printf '%s\n' \
-              .github/workflows/ios-runner-capacity-probe.yml \
-              AGENTS.md \
-              docs/project/CHATGPT-CODEX-WORKRULES.md \
-              docs/project/PR763-PREVENTIVE-NATIVE-AUDIT-20261228.md \
-              packaging/ios-inhuis-probe/fullstack/admit_native_host.py \
-              packaging/ios-inhuis-probe/fullstack/test_admit_native_host.py \
-              packaging/ios-inhuis-probe/fullstack/driver.js \
-              packaging/ios-inhuis-probe/fullstack/diagnostics.py \
-              packaging/ios-inhuis-probe/fullstack/test_driver_bootstrap.py \
-              packaging/ios-inhuis-probe/fullstack/diagnose_postgres_concurrency.py \
-              packaging/ios-inhuis-probe/fullstack/observe_native_runtime.py \
-              packaging/ios-inhuis-probe/fullstack/run.sh \
-              packaging/ios-inhuis-probe/fullstack/run_backend.py \
-              packaging/ios-inhuis-probe/fullstack/test_diagnose_postgres_concurrency.py \
-              packaging/ios-inhuis-probe/fullstack/test_observe_native_runtime.py \
-              | sort | cmp - "$RUNNER_TEMP/actual-delta"
-          git diff --check "$CANDIDATE_SHA" HEAD
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22.24.0'
-      - name: Validate diagnostic source and separate outcome contracts
-        run: |
-          set -euo pipefail
-          python3 -m unittest discover -s packaging/ios-inhuis-probe/fullstack -p 'test_*.py'
-          python3 -m py_compile packaging/ios-inhuis-probe/fullstack/*.py
-          python3 quality/ci/validate_long_running_test_contracts.py
-          node --check packaging/ios-inhuis-probe/fullstack/driver.js
-          node --check packaging/ios-inhuis-probe/fullstack/article_trace.js
-          bash -n packaging/ios-inhuis-probe/fullstack/run.sh
-          bash -n packaging/ios-inhuis-probe/fullstack/backend_runtime.sh
-      - name: Replay original archived Native evidence without any native execution
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          run=52366008807
-          id=18081783050
-          digest=da6744a485ac88d742fe2ef713516886799892c06908d355423f921cb4ece0e7
-          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq '[.head_sha,.status,.conclusion]|@tsv')" = "$(printf '%s\tcompleted\tfailure' "$PREVIOUS_DIAG_SHA")"
-          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" --jq '[.name,.expired,.digest,.workflow_run.id,.workflow_run.head_sha]|@tsv')" = "$(printf 'pr763-intel-native-connection-diagnostic\tfalse\tsha256:%s\t%s\t%s' "$digest" "$run" "$PREVIOUS_DIAG_SHA")"
-          zip="$RUNNER_TEMP/pr763-archived-native.zip"
-          curl --fail --silent --show-error --location \
-            --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 60 \
-            -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' \
-            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" -o "$zip"
-          printf '%s  %s\n' "$digest" "$zip" | sha256sum -c -
-          PYTHONPATH=packaging/ios-inhuis-probe/fullstack python - "$zip" <<'PY'
-          import json, sys, zipfile
-          from observe_native_runtime import summarize
-          with zipfile.ZipFile(sys.argv[1]) as archive:
-              def read(name):
-                  matches = [n for n in archive.namelist() if n.endswith("/" + name)]
-                  assert len(matches) == 1
-                  return archive.read(matches[0])
-              def rows(name):
-                  return [json.loads(row) for row in read(name).splitlines()]
-              measurements = rows("native-measurements.jsonl")
-              identity = measurements[0]
-              assert identity["event"] == "diagnostic_start"
-              assert identity["candidate"] == "b5dd432a9da6d6d0ed40e41168571c37fd4a90b2"
-              assert identity["diagnostic_commit"] == "aa866273673b717dc51068a3f799275d95284ddb"
-              assert str(identity["run"]) == "52366008807"
-              assert str(identity["attempt"]) == "1"
-              original = json.loads(read("native-diagnostic-summary.json"))
-              result = summarize(measurements, rows("phase-events.jsonl"), rows("engine-events.jsonl"),
-                                 original["engine_telemetry_lost"], original["postgres_fatal_categories"],
-                                 original["observer_worker_alive"])
-              assert result["diagnostic_only"] is True
-              assert result["native_group_body_status"] == "passed"
-              assert result["native_group_body_exit_code"] == 0
-              assert result["monitor_status"] == "blocked" and not result["coverage_ok"]
-              assert json.loads(read("group-result.json"))["exit_code"] == 1
-              assert {"compiler_process_not_observed", "host_sample_gap", "activity_sample_gap",
-                      "tcp_sample_gap", "socket_sample_gap", "process_sample_gap"} <= set(result["coverage_failures"])
-              print("PR763_ARCHIVED_REPLAY_GREEN_WITH_MONITOR_BLOCKED", json.dumps(result, sort_keys=True))
+          test "$GITHUB_REPOSITORY" = MichielUijting/Rezzerv
+          test "$(git rev-parse HEAD^)" = "$PRIOR_DIAG_SHA"
+          test "$(git rev-parse HEAD~8)" = "$CANDIDATE_SHA"
+          test "$(git diff --name-only "$PRIOR_DIAG_SHA" HEAD)" = .github/workflows/ios-runner-capacity-probe.yml
+          git diff --check "$PRIOR_DIAG_SHA" HEAD
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/52373544707" --jq '[.head_sha,.status,.conclusion]|@tsv')" = "$(printf '%s\tcompleted\tsuccess' "$PRIOR_DIAG_SHA")"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/jobs/161995638370" --jq '[.run_id,.conclusion]|@tsv')" = "$(printf '52373544707\tsuccess')"
+          test "$(git rev-parse "$CANDIDATE_SHA:.github/workflows/ios-inhuis-feasibility.yml")" = 3f0830e582e0be7733114d9607f9cc9188c391ed
+          for p in packaging/ios-inhuis-probe/fullstack/plan.py scripts/ci/exact_candidate_reuse.py; do
+            test "$(git rev-parse "HEAD:$p")" = "$(git rev-parse "$CANDIDATE_SHA:$p")"
+          done
+          test "$(git rev-parse "$CANDIDATE_SHA:packaging/ios-inhuis-probe/fullstack/plan.py")" = 7bfa5aa33529d5d4576db34229dc21dc68203dcc
+          # Actual existing planner with manual/full input. No test runtime.
+          IOS_CI_IS_DRAFT=false IOS_CI_ROUTER_PR=763 GITHUB_EVENT_NAME=workflow_dispatch \
+            GITHUB_OUTPUT="$RUNNER_TEMP/official-ios-plan.txt" python3 packaging/ios-inhuis-probe/fullstack/plan.py
+          python3 - "$RUNNER_TEMP/official-ios-plan.txt" <<'PY'
+          import json, sys
+          from pathlib import Path
+          outputs = dict(line.split("=", 1) for line in Path(sys.argv[1]).read_text().splitlines())
+          groups = ["account", "shopping", "inventory", "kassa", "almost", "native"]
+          assert json.loads(outputs["groups"]) == groups
+          assert json.loads(outputs["carried"]) == []
+          assert outputs["device"] == outputs["simulator"] == "true"
+          assert json.loads(outputs["matrix"]) == {"include": [{"slot": i+1, "groups": [g]} for i,g in enumerate(groups)]}
+          print("PR763_OFFICIAL_MANUAL_COMPLETE_PLAN_VERIFIED")
           PY
+      - name: Reconfirm live PR and dispatch only the existing official iOS workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Do not dispatch if any other official run exists (including active
+          # or successful): no second request or rerun is authorized here.
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$OFFICIAL_WORKFLOW/runs?head_sha=$CANDIDATE_SHA&per_page=100" > "$RUNNER_TEMP/official-ios-runs.json"
+          python3 - "$RUNNER_TEMP/official-ios-runs.json" <<'PY'
+          import json, os, sys
+          from pathlib import Path
+          data = json.loads(Path(sys.argv[1]).read_text())
+          assert data["total_count"] == 1 and len(data["workflow_runs"]) == 1
+          run = data["workflow_runs"][0]
+          assert (run["id"], run["head_sha"], run["status"], run["conclusion"], run["run_attempt"]) == (
+              52326393482, os.environ["CANDIDATE_SHA"], "completed", "failure", 1)
+          PY
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$OFFICIAL_WORKFLOW" --jq '[.path,.state]|@tsv')" = "$(printf '.github/workflows/ios-inhuis-feasibility.yml\tactive')"
+          gh api "repos/$GITHUB_REPOSITORY/pulls/763" > "$RUNNER_TEMP/pr763-live.json"
+          python3 - "$RUNNER_TEMP/pr763-live.json" <<'PY'
+          import json, os, sys
+          from pathlib import Path
+          p = json.loads(Path(sys.argv[1]).read_text())
+          sha, base, repo = os.environ["CANDIDATE_SHA"], os.environ["BASE_SHA"], os.environ["GITHUB_REPOSITORY"]
+          assert p["state"] == "open" and p["draft"] is True and p["number"] == 763
+          assert (p["head"]["sha"], p["head"]["ref"], p["head"]["repo"]["full_name"]) == (sha, os.environ["TASK_BRANCH"], repo)
+          assert (p["base"]["sha"], p["base"]["ref"], p["base"]["repo"]["full_name"]) == (base, "main", repo)
+          lines = (p.get("body") or "").splitlines()
+          assert [x for x in lines if x.startswith("DRAFT_PLATFORM_ACCEPTED_SHA:")] == [f"DRAFT_PLATFORM_ACCEPTED_SHA: {sha}"]
+          assert [x for x in lines if x.startswith("DRAFT_IOS_RUNNER_POOL:")] == [f"DRAFT_IOS_RUNNER_POOL: {sha} intel"]
+          assert f"NATIVE_CI_REVERIFY_ONLY_SHA: {sha}" not in lines
+          payload = {"ref": os.environ["TASK_BRANCH"], "inputs": {
+              "router_draft": False, "router_pr": "763", "router_base": base,
+              "runner_pool": "intel", "retry_failed": True}}
+          Path(os.environ["RUNNER_TEMP"], "pr763-dispatch.json").write_text(json.dumps(payload))
+          PY
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$BASE_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$TASK_BRANCH" --jq .object.sha)" = "$CANDIDATE_SHA"
+          # The only mutating operation: one official workflow_dispatch. The
+          # existing native_exact_gate rechecks exact PR/base and reuse rules.
+          gh api --method POST "repos/$GITHUB_REPOSITORY/actions/workflows/$OFFICIAL_WORKFLOW/dispatches" \
+            --input "$RUNNER_TEMP/pr763-dispatch.json"
+          echo "PR763_OFFICIAL_FULL_IOS_INTEL_DISPATCH_ACCEPTED head=$CANDIDATE_SHA"
