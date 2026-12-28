@@ -183,4 +183,12 @@ run_macos_startup_smoke() {
         python "$probe/fullstack/startup_diagnostics.py" "$IOS_CI_TMP/backend.log" "$RUNNER_TEMP/inhuis-ios-backend-startup-diagnostic.txt"
         return 1
     fi
+    # PR763 diagnostic branch only: same disposable backend, no simulator or
+    # functional proof. Run the existing Native fixture and concurrent reads.
+    if [[ "${IOS_CI_POSTGRES_DIAGNOSTIC:-}" == true ]]; then
+        export IOS_CI_GROUP=native
+        export IOS_CI_DIAGNOSTIC_BACKEND_PID="$backend_pid"
+        python "$probe/fullstack/prepare_fixtures.py"
+        python "$probe/fullstack/diagnose_postgres_concurrency.py"
+    fi
 }

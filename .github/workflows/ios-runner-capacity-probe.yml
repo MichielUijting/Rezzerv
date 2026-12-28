@@ -1,46 +1,135 @@
-name: iOS standard runner capacity probe
+# ONE-OFF diagnostic branch for PR763. Do not merge this workflow.
+# TEST_LEVEL_PROVISIONAL: L — temporary CI instrumentation only.
+name: PR763 Intel PostgreSQL concurrency diagnostic
 on:
-  pull_request:
-    types: [opened, reopened]
+  push:
+    branches:
+      - codex/pr763-intel-postgres-diagnostic-b5dd432a
     paths:
       - '.github/workflows/ios-runner-capacity-probe.yml'
-  workflow_dispatch:
 permissions:
   contents: read
+  actions: read
+  pull-requests: read
+concurrency:
+  group: pr763-intel-postgres-diagnostic-b5dd432a
+  cancel-in-progress: false
+env:
+  CANDIDATE_SHA: b5dd432a9da6d6d0ed40e41168571c37fd4a90b2
+  BASE_SHA: 14567645b12e7ddb01332113668e49d3309bf21e
+  SOURCE_RUN: '52326393482'
 jobs:
-  runner-probe:
-    name: Probe ${{ matrix.pool }}
-    strategy:
-      fail-fast: false
-      max-parallel: 1
-      matrix:
-        pool: [macos-26, macos-26-intel]
-    runs-on: ${{ matrix.pool }}
+  source:
+    name: Verify original candidate and diagnostic-only overlay
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Observe runner architecture and supported simulator
-        env:
-          POOL: ${{ matrix.pool }}
-        run: |
-          set -euo pipefail
-          sw_vers
-          uname -m
-          expected=arm64
-          if [[ "$POOL" == macos-26-intel ]]; then expected=x86_64; fi
-          test "$(uname -m)" = "$expected"
-          xcodebuild -version
-          xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; assert any("iOS-26" in k and any("iPhone" in x["name"] and x.get("isAvailable") for x in v) for k,v in d.items()), "No available iOS 26 iPhone simulator"'
-          echo "Infrastructure readiness only; NOT native functional evidence."
-  observe:
-    if: always()
-    needs: runner-probe
-    runs-on: ubuntu-latest
-    timeout-minutes: 3
-    permissions:
-      actions: read
-    steps:
-      - name: Report actual job timestamps and conclusions
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Confirm exact open Draft PR and original parent
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" --jq '.jobs[] | {name,status,conclusion,created_at,started_at,completed_at,runner_name,labels}' | tee -a "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/codex/pr763-intel-postgres-diagnostic-b5dd432a
+          test "$(git rev-parse HEAD^)" = "$CANDIDATE_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/pulls/763" --jq '[.state,.draft,.head.sha,.base.sha]|@tsv')" = "$(printf 'open\ttrue\t%s\t%s' "$CANDIDATE_SHA" "$BASE_SHA")"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$BASE_SHA"
+          git diff --name-only HEAD^ HEAD | sort > "$RUNNER_TEMP/actual-delta"
+          printf '%s\n' \
+              .github/workflows/ios-runner-capacity-probe.yml \
+              packaging/ios-inhuis-probe/fullstack/backend_runtime.sh \
+              packaging/ios-inhuis-probe/fullstack/diagnose_postgres_concurrency.py \
+              packaging/ios-inhuis-probe/fullstack/run_backend.py \
+              packaging/ios-inhuis-probe/fullstack/test_diagnose_postgres_concurrency.py \
+              | sort | cmp - "$RUNNER_TEMP/actual-delta"
+          git diff --check HEAD^ HEAD
+      - name: Validate diagnostic source before allocating Intel
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s packaging/ios-inhuis-probe/fullstack -p test_diagnose_postgres_concurrency.py
+          python3 -m py_compile packaging/ios-inhuis-probe/fullstack/{diagnose_postgres_concurrency,test_diagnose_postgres_concurrency,run_backend}.py
+          bash -n packaging/ios-inhuis-probe/fullstack/backend_runtime.sh
+  intel-diagnostic:
+    name: Intel PostgreSQL connection and API concurrency (no iPhone build)
+    needs: source
+    runs-on: macos-26-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Reconfirm exact PR before runtime preparation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          test "$(git rev-parse HEAD^)" = "$CANDIDATE_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/pulls/763" --jq '[.state,.draft,.head.sha,.base.sha]|@tsv')" = "$(printf 'open\ttrue\t%s\t%s' "$CANDIDATE_SHA" "$BASE_SHA")"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$BASE_SHA"
+          xcodebuild -version
+          sw_vers
+          mkdir -p "$RUNNER_TEMP/diagnostic-overlay"
+          for file in backend_runtime.sh run_backend.py diagnose_postgres_concurrency.py; do
+            cp "packaging/ios-inhuis-probe/fullstack/$file" "$RUNNER_TEMP/diagnostic-overlay/$file"
+          done
+          # Original wheelhouse identity must match the exact failed source.
+          git switch --detach "$CANDIDATE_SHA"
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Verify and retrieve original Intel dependency artifacts (not test evidence)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" --jq .head_sha)" = "$CANDIDATE_SHA"
+          download() {
+            local id="$1" digest="$2" name="$3" target="$4" zip="$RUNNER_TEMP/pr763-$1.zip"
+            test "$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" --jq '[.name,.expired,.digest,.workflow_run.id,.workflow_run.head_sha]|@tsv')" = "$(printf '%s\tfalse\tsha256:%s\t%s\t%s' "$name" "$digest" "$SOURCE_RUN" "$CANDIDATE_SHA")"
+            curl --fail --silent --show-error --location \
+              --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 180 \
+              -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" -o "$zip"
+            printf '%s  %s\n' "$digest" "$zip" | shasum -a 256 -c -
+            mkdir -p "$target"
+            unzip -q "$zip" -d "$target"
+          }
+          download 18063426641 b5be5022cd41d1df1acb30ba2780e5f6be07b250b39a58aae8a8bbe9d570d9af inhuis-ios-backend-wheels "$RUNNER_TEMP/inhuis-ios-backend-wheels"
+          download 18062378431 09bc5c3d3490f947461f8413172ba80735cc877df9b06fc25140b2dc8c0acebb inhuis-ios-postgresql-17 "$RUNNER_TEMP/inhuis-ios-postgresql-17"
+      - name: Install original verified dependency wheels and pinned PostgreSQL
+        timeout-minutes: 7
+        run: |
+          set -euo pipefail
+          bash packaging/ios-inhuis-probe/fullstack/backend_wheels.sh install "$RUNNER_TEMP/inhuis-ios-backend-wheels"
+          bash packaging/ios-inhuis-probe/fullstack/postgres_runtime.sh install
+      - name: Measure backend-only Native fixture concurrency
+        timeout-minutes: 10
+        env:
+          IOS_CI_MACOS_BACKEND_ONLY: 'true'
+          IOS_CI_POSTGRES_DIAGNOSTIC: 'true'
+        run: |
+          set -euo pipefail
+          for file in backend_runtime.sh run_backend.py diagnose_postgres_concurrency.py; do
+            cp "$RUNNER_TEMP/diagnostic-overlay/$file" "packaging/ios-inhuis-probe/fullstack/$file"
+          done
+          # Existing disposable startup/roles/fixture and cleanup, observation
+          # only. No simulator, Xcode compile, frontend build or native proof.
+          bash packaging/ios-inhuis-probe/fullstack/run.sh
+      - name: Retain sanitized diagnostic measurements only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr763-intel-postgres-diagnostic
+          path: |
+            ${{ runner.temp }}/inhuis-ios-postgres-diagnostic/measurements.jsonl
+            ${{ runner.temp }}/inhuis-ios-postgres-diagnostic/engine-events.jsonl
+            ${{ runner.temp }}/inhuis-ios-backend-startup-diagnostic.txt
+          if-no-files-found: warn
+          retention-days: 7
