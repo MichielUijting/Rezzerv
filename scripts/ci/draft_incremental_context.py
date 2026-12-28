@@ -299,6 +299,96 @@ def enforcement_outcomes(log, step, expected_ids):
     return observed if set(observed) == set(expected_ids) else {}
 
 
+def skipped_shared_contract(workflow_file):
+    """Resolve the actual plan/runner jobs and their all-or-nothing guard."""
+    try:
+        jobs_source = (ROOT / workflow_file).read_text(encoding="utf-8").split("\njobs:\n", 1)[1]
+    except (OSError, IndexError):
+        return None
+    blocks = re.split(r"(?m)^  ([a-z0-9_-]+):[ \t]*\n", jobs_source)
+    if len(blocks) != 5 or blocks[0].strip() or blocks[1] != "plan":
+        return None
+    plan, runner = blocks[2], blocks[4]
+    plan_names = re.findall(r"(?m)^    name: (.+)$", plan)
+    runner_names = re.findall(r"(?m)^    name: (.+)$", runner)
+    selectors = re.findall(r"(?m)^      - name: (Select .* with incremental carry-forward)$", plan)
+    if (len(plan_names) != 1 or len(runner_names) != 1 or len(selectors) != 1
+            or "      any: ${{ steps.plan.outputs.any }}" not in plan.splitlines()
+            or "    needs: plan" not in runner.splitlines()
+            or "    if: needs.plan.outputs.any == 'true'" not in runner.splitlines()):
+        return None
+    return plan_names[0], runner_names[0], selectors[0]
+
+
+def all_skipped_plan_log(log, step, authorities, pr):
+    """Require actual, timed planner output; grep command echoes are not evidence."""
+    try:
+        start = _timestamp(step["started_at"])
+        end = _timestamp(step["completed_at"]) + timedelta(seconds=1)
+        if end <= start:
+            return False
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return False
+    flags = {key.upper() for key in authorities} | {"ANY"}
+    expected = flags | {"DRAFT_INCREMENTAL_CONTEXT_VERIFIED", "SHARED_FULLSTACK_PLAN_REASON"}
+    observed = {key: [] for key in expected}
+    for line in log.splitlines():
+        stamp, sep, payload = line.partition(" ")
+        key, equals, value = payload.partition("=")
+        if not sep or not equals or key not in expected:
+            continue
+        try:
+            if not start <= _timestamp(stamp) < end:
+                continue
+        except (ValueError, TypeError, AttributeError):
+            continue
+        observed[key].append(value)
+    # The existing shell echo/grep guards repeat flag values. All observations
+    # must agree; context and decision must each have one actual output.
+    return (all(observed[key] and set(observed[key]) == {"false"} for key in flags)
+            and observed["DRAFT_INCREMENTAL_CONTEXT_VERIFIED"] == [str(pr)]
+            and observed["SHARED_FULLSTACK_PLAN_REASON"] in [
+                ["synchronize_incremental_prior_green"], ["canonical_version_only_carry_forward"]])
+
+
+def verified_all_skipped_shared_run(repo, run, token, workflow_file, authorities, jobs):
+    """A verified no-execution hop is transparent, never green group evidence.
+
+    Only the original authenticated Draft-router context, successful planner,
+    actual all-false output and entirely unstarted shared runner qualify.
+    The caller must still walk ancestors and independently verify real tests
+    and the complete source-to-candidate dependency delta.
+    """
+    ctx = parse_context(str(run.get("display_title") or "")[len(PREFIX):])
+    if (run.get("conclusion") != "success" or not is_iterative_dispatch(run)
+            or (run.get("actor") or {}).get("login") != BOT
+            or not ctx or ctx["head"] != run.get("head_sha")):
+        return False
+    contract = skipped_shared_contract(workflow_file)
+    if not contract or len(jobs) != 2:
+        return False
+    plan_name, runner_name, selector_name = contract
+    planners = [job for job in jobs if job.get("name") == plan_name]
+    runners = [job for job in jobs if job.get("name") == runner_name]
+    if len(planners) != 1 or len(runners) != 1:
+        return False
+    planner, runner = planners[0], runners[0]
+    if (planner.get("status") != "completed" or planner.get("conclusion") != "success"
+            or runner.get("status") != "completed" or runner.get("conclusion") != "skipped"
+            or runner.get("steps") != []):
+        return False
+    steps = planner.get("steps") or []
+    selectors = [step for step in steps if step.get("name") == selector_name]
+    if (len(selectors) != 1 or any(step.get("status") != "completed"
+                                  or step.get("conclusion") != "success" for step in steps)):
+        return False
+    try:
+        return all_skipped_plan_log(_job_log(repo, planner["id"], token),
+                                    selectors[0], authorities, ctx["pr"])
+    except Exception:
+        return False
+
+
 def shared_authority_results(repo, run, token, workflow_file, authorities):
     if run.get("status") != "completed" or run.get("conclusion") not in {"success", "failure"}:
         return {}
@@ -309,6 +399,10 @@ def shared_authority_results(repo, run, token, workflow_file, authorities):
     enforcement = [(j, step) for j in jobs for step in j.get("steps") or []
                    if str(step.get("name") or "").startswith("Enforce ")
                    and "shared-stack gate" in step["name"]]
+    if not enforcement and verified_all_skipped_shared_run(
+            repo, run, token, workflow_file, authorities, jobs):
+        print(f"DRAFT_INCREMENTAL_GROUPS_UNEXECUTED={run['id']}:verified_all_skipped_plan")
+        return {key: "skipped" for key in authorities}
     if len(enforcement) != 1:
         return {}
     job, gate = enforcement[0]
