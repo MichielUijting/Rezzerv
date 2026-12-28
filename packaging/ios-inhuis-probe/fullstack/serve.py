@@ -4,7 +4,8 @@ Serve the real built frontend and forward permitted API calls to the actual
 server-session backend; do not synthesize auth, session or inventory responses.
 The CI driver is injected only in this temporary server's HTML response.
 """
-from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from http.server import BaseHTTPRequestHandler
+from tls_server import WorkerTLSHTTPServer
 import http.client
 import json
 from diagnostics import safe_driver_error
@@ -362,9 +363,8 @@ if __name__ == "__main__":
     if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_OS") != "macOS":
         sys.exit("CI-only HTTPS server")
     EVIDENCE.mkdir(parents=True, exist_ok=True)
-    server = ThreadingHTTPServer(("127.0.0.1", 18443), Handler)
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.minimum_version = ssl.TLSVersion.TLSv1_2
     tls.load_cert_chain(TMP / "server.crt", TMP / "server.key")
-    server.socket = tls.wrap_socket(server.socket, server_side=True)
+    server = WorkerTLSHTTPServer(("127.0.0.1", 18443), Handler, tls)
     server.serve_forever()
