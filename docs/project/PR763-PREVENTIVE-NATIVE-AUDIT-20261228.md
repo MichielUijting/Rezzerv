@@ -66,3 +66,61 @@ zijn bewust voorlopig: de extreme gemeten overload wordt geweigerd, niet elke
 lichte druk. De goedkope harness bewijst voorspelbare invoer- en foutpaden,
 niet de specifieke historische JS-fout. Andere externe runnerstoringen en
 WKWebView/Xcode gedrag blijven mogelijk.
+
+## Correctie: meetbare gereedheid in plaats van load-drempel
+
+De eerdere tijdelijke load/CPU-grens en de bron-only startstrategie hierboven
+zijn historisch, niet de nieuwe uitvoeringsbeslissing. De PO gaf expliciet GO
+voor één gerichte diagnose na toetsing van een verbeterde gereedheidscontrole.
+
+- Run 52356161100 attempt 1 (job 161936357768): load1 101,05/93,04/85,91,
+  scheduler-overrun 0,001/0/0,001 s, vier CPU's. Attempt 2 (job 161944480873):
+  load1 84,32/77,64/71,51, overrun 0,001/0,059/0,045 s. Beide stopten uitsluitend
+  op de loadgrens vóór artifactinstallatie/runtime. De ontbrekende
+  disk-, netwerk-, DB- en simulatormetingen maken een historisch totaaloordeel
+  onmogelijk. Load blijft geregistreerde context, geen afwijscriterium.
+- Drie onafhankelijke metingen bij runner-entry (vóór zware voorbereiding),
+  vóór driver en vóór Xcode op dezelfde runner. Elke meting: werkelijke
+  scheduler-overrun en kleine CPU-taak, 1 MiB eigen scratch write/fsync/readback,
+  lokale TCP roundtrip op eigen tijdelijke poort. De twee runtimegrenzen
+  meten daarnaast de reeds aanwezige disposable PostgreSQL via TCP en Unix-
+  socket met SELECT 1, backend HTTP health, proxy HTTPS health met de bestaande
+  geverifieerde CA, en een read-only simctl-getenv op de geselecteerde device.
+  Geen extra fixture-, app- of productieactie; geen gewijzigde bestaande
+  test-, HTTP-proxy- of PostgreSQL-applicatietimeouts; bestaande native monitor
+  blijft continu meten. Falen, ontbrekende/ongeldige meting en subprocessdeadline
+  blokkeren; geen retry. Alleen vaste numerieke waarden en foutcategorieën.
+- Voorlopige zachte/harde grenzen (seconden, zelfde metric): scheduler 2/10,
+  CPU 1/5, scratch 2/10, loopback 1/5, PG TCP/socket 2/10 elk, HTTP/HTTPS
+  2/5 elk, simulator 3/8. Twee van drie boven zachte grens óf één op/boven
+  harde grens is ongeschikt, één matige uitschieter is zichtbaar maar niet
+  doorslaggevend. Geen SLA; schijfmeting is geen cold-read benchmark,
+  simctl is geen WKWebView/XCTest-prestatiebewijs.
+- Retrospectief op de **werkelijke elapsed_ms** (connect + query + close)
+  van 18069801119 en 18073253587: backend-only TCP 14–19 ms, socket 5–9 ms,
+  0/5 boven 2 s per transport. Bij de zware run: TCP mediaan 58 ms/max 5521,
+  socket mediaan 31 ms/max 5971; 3/22 boven 2 s per transport. In exact de
+  drie opeenvolgende probes TCP 2998/272/3846 ms en socket 3257/24/3382 ms
+  blokkeert de nieuwe aanhoudende-latencyregel terecht op de gemeten vertraging.
+  Het grootste solitaire gemeten resultaat 5971 ms is geen hard-limit. De
+  overige gemeten prestaties uit die oude runs zijn niet volledig beschikbaar;
+  de nieuwe grenswaarden daarvoor zijn voorlopig gekozen en getest op
+  expliciete grensgevallen, niet empirisch gekalibreerd op echte macOS-runs.
+- Eerdere mislukking door de loadgrens is met een synthetische volledige
+  adequate meetset uitvoerbaar gereproduceerd: historische load/overrun
+  combineren met **hypothetische** adequate overige metrics geeft nu
+  terecht geen load-only afwijzing. Ontbrekende echte metrics blokkeren.
+  Goedkope tests oefenen de echte lokale CPU-, fsync-, loopbackoperaties
+  uit en de fail-closed health-, PostgreSQL-, simulator- en foutpaden.
+- De eenmalige push op deze diagnosebranch mag pas na de volledige goedkope
+  GitHub-sourcejob een Intel-job starten. Parent-chain, exacte PR/head/base,
+  originele artifacts en broncontracten worden opnieuw geverifieerd. Geen
+  herhaling van de vijf andere groepen, app-build of zware groene proofs.
+  Niet integreren of mergen; run is uitsluitend diagnostisch. Bij een
+  gemeten blokkade/nieuwe fout stoppen en objectief rapporteren, niet opnieuw
+  proberen of automatisch wisselen van runnerpool.
+
+De gemeten vertragingen zijn een concrete infrastructuurbevinding maar geen
+bewezen oorzaak van de historische Native-fout. De echte simulator/API/
+WKWebView/XCTest-omgeving kan nog falen. Alleen een daadwerkelijke run op
+de gekozen runner kan de huidige operationele gereedheid aantonen.

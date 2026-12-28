@@ -1,6 +1,6 @@
 # ONE-OFF diagnostic branch for PR763. Do not merge this workflow.
 # TEST_LEVEL_PROVISIONAL: L — temporary CI instrumentation only.
-name: PR763 one-off preventive Intel diagnosis
+name: PR763 one-off measured Intel readiness and Native diagnosis
 on:
   push:
     branches:
@@ -25,7 +25,8 @@ env:
   CANDIDATE_SHA: b5dd432a9da6d6d0ed40e41168571c37fd4a90b2
   BASE_SHA: 14567645b12e7ddb01332113668e49d3309bf21e
   SOURCE_RUN: '52326393482'
-  PREVIOUS_DIAG_SHA: 80d6b30f28ad019b37d52bddd3183be4b1f299ac
+  PREVIOUS_DIAG_SHA: 11d0245cb053c2bfe2348214e086feaaa66870a4
+  APPROVED_AUDIT_SHA: 80d6b30f28ad019b37d52bddd3183be4b1f299ac
   AUDITED_DIAG_PARENT_SHA: a6f02e38221b025c7a606418c921fb9510f7e514
   APPROVED_AUDIT_RUN: '52355298749'
   PRIOR_DIAG_SHA: 460f8d3d47bfcf5fac74dd318adae5e63b8e98a4
@@ -38,7 +39,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 6
+          fetch-depth: 7
           persist-credentials: false
       - name: Confirm exact open Draft PR and original parent
         env:
@@ -47,14 +48,21 @@ jobs:
           set -euo pipefail
           test "$GITHUB_REF" = refs/heads/codex/pr763-intel-postgres-diagnostic-b5dd432a
           test "$(git rev-parse HEAD^)" = "$PREVIOUS_DIAG_SHA"
-          test "$(git rev-parse HEAD^^)" = "$AUDITED_DIAG_PARENT_SHA"
-          test "$(git rev-parse HEAD^^^)" = "$PRIOR_DIAG_SHA"
-          test "$(git rev-parse HEAD^^^^)" = "$INITIAL_DIAG_SHA"
-          test "$(git rev-parse HEAD^^^^^)" = "$CANDIDATE_SHA"
+          test "$(git rev-parse HEAD^^)" = "$APPROVED_AUDIT_SHA"
+          test "$(git rev-parse HEAD^^^)" = "$AUDITED_DIAG_PARENT_SHA"
+          test "$(git rev-parse HEAD^^^^)" = "$PRIOR_DIAG_SHA"
+          test "$(git rev-parse HEAD^^^^^)" = "$INITIAL_DIAG_SHA"
+          test "$(git rev-parse HEAD^^^^^^)" = "$CANDIDATE_SHA"
           test "$(gh api "repos/$GITHUB_REPOSITORY/pulls/763" --jq '[.state,.draft,.head.sha,.base.sha]|@tsv')" = "$(printf 'open\ttrue\t%s\t%s' "$CANDIDATE_SHA" "$BASE_SHA")"
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$BASE_SHA"
-          test "$(git diff --name-only "$PREVIOUS_DIAG_SHA" HEAD)" = .github/workflows/ios-runner-capacity-probe.yml
-          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$APPROVED_AUDIT_RUN" --jq '[.head_sha,.status,.conclusion]|@tsv')" = "$(printf '%s\tcompleted\tsuccess' "$PREVIOUS_DIAG_SHA")"
+          git diff --name-only "$PREVIOUS_DIAG_SHA" HEAD | sort > "$RUNNER_TEMP/actual-readiness-delta"
+          printf '%s\n' \
+              .github/workflows/ios-runner-capacity-probe.yml \
+              docs/project/PR763-PREVENTIVE-NATIVE-AUDIT-20261228.md \
+              packaging/ios-inhuis-probe/fullstack/admit_native_host.py \
+              packaging/ios-inhuis-probe/fullstack/test_admit_native_host.py \
+              | sort | cmp - "$RUNNER_TEMP/actual-readiness-delta"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$APPROVED_AUDIT_RUN" --jq '[.head_sha,.status,.conclusion]|@tsv')" = "$(printf '%s\tcompleted\tsuccess' "$APPROVED_AUDIT_SHA")"
           test "$(gh api "repos/$GITHUB_REPOSITORY/actions/jobs/161933077295" --jq '[.run_id,.conclusion]|@tsv')" = "$(printf '%s\tsuccess' "$APPROVED_AUDIT_RUN")"
           git diff --name-only "$CANDIDATE_SHA" HEAD | sort > "$RUNNER_TEMP/actual-delta"
           printf '%s\n' \
@@ -95,14 +103,14 @@ jobs:
     name: Native iPhone XCTest with continuous Intel PostgreSQL and host monitoring
     needs: source
     # One deliberately authorized launch after the verified source-only run.
-    # No later push or manual invocation can start this job from this recipe.
-    if: ${{ github.event_name == 'push' && github.event.before == '80d6b30f28ad019b37d52bddd3183be4b1f299ac' && github.ref == 'refs/heads/codex/pr763-intel-postgres-diagnostic-b5dd432a' }}
+    # No later push, manual invocation or workflow rerun can start this job.
+    if: ${{ github.event_name == 'push' && github.event.before == '11d0245cb053c2bfe2348214e086feaaa66870a4' && github.run_attempt == 1 && github.ref == 'refs/heads/codex/pr763-intel-postgres-diagnostic-b5dd432a' }}
     runs-on: macos-26-intel
     timeout-minutes: 65
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 6
+          fetch-depth: 7
           persist-credentials: false
       - name: Reconfirm exact PR before runtime preparation
         env:
@@ -111,10 +119,11 @@ jobs:
           set -euo pipefail
           test "$(uname -m)" = x86_64
           test "$(git rev-parse HEAD^)" = "$PREVIOUS_DIAG_SHA"
-          test "$(git rev-parse HEAD^^)" = "$AUDITED_DIAG_PARENT_SHA"
-          test "$(git rev-parse HEAD^^^)" = "$PRIOR_DIAG_SHA"
-          test "$(git rev-parse HEAD^^^^)" = "$INITIAL_DIAG_SHA"
-          test "$(git rev-parse HEAD^^^^^)" = "$CANDIDATE_SHA"
+          test "$(git rev-parse HEAD^^)" = "$APPROVED_AUDIT_SHA"
+          test "$(git rev-parse HEAD^^^)" = "$AUDITED_DIAG_PARENT_SHA"
+          test "$(git rev-parse HEAD^^^^)" = "$PRIOR_DIAG_SHA"
+          test "$(git rev-parse HEAD^^^^^)" = "$INITIAL_DIAG_SHA"
+          test "$(git rev-parse HEAD^^^^^^)" = "$CANDIDATE_SHA"
           test "$(gh api "repos/$GITHUB_REPOSITORY/pulls/763" --jq '[.state,.draft,.head.sha,.base.sha]|@tsv')" = "$(printf 'open\ttrue\t%s\t%s' "$CANDIDATE_SHA" "$BASE_SHA")"
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$BASE_SHA"
           xcodebuild -version | tee "$RUNNER_TEMP/diagnostic-xcode-version.txt"
@@ -135,7 +144,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22.24.0'
-      - name: Admit gross runner capacity before any heavy preparation
+      - name: Measure actual runner readiness before any heavy preparation
         timeout-minutes: 2
         env:
           IOS_CI_NATIVE_DIAGNOSTIC: 'true'
@@ -191,6 +200,14 @@ jobs:
       - name: Install the exact Native test project dependencies
         timeout-minutes: 10
         run: npm ci --prefix packaging/ios-inhuis-probe --no-audit --no-fund
+      - name: Reconfirm exact candidate before isolated runtime
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/pulls/763" --jq '[.state,.draft,.head.sha,.base.sha]|@tsv')" = "$(printf 'open\ttrue\t%s\t%s' "$CANDIDATE_SHA" "$BASE_SHA")"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$BASE_SHA"
       - name: Run existing Native iPhone test only with live diagnostics
         env:
           IOS_CI_POSTGRES_DIAGNOSTIC: 'true'
