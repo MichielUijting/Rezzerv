@@ -10,6 +10,9 @@ DYNAMIC_PREFIXES = (
 )
 OPERATIONS = OPERATIONS | frozenset((
     "group completion confirmation", "stage transition", "checkpoint validation",
+    "bootstrap origin", "bootstrap fixture response", "bootstrap fixture JSON",
+    "bootstrap fixture schema", "bootstrap stage storage", "bootstrap viewport storage",
+    "bootstrap viewport geometry",
     "Shopping fixture login", "Native fixture login",
     "Almost-out thresholds persisted", "Almost-out correction saved",
     "Almost-out transfer selection", "Almost-out transfer action",
@@ -20,7 +23,8 @@ OPERATIONS = OPERATIONS | frozenset((
 GEOMETRY_KEYS = frozenset(("innerHeight", "innerWidth", "visualHeight", "visualWidth",
     "offsetTop", "offsetLeft", "scale", "baselineHeight", "topInset", "bottomInset",
     "actionBottom", "allowedBottom", "navBottom"))
-KINDS = frozenset(("Error", "TypeError", "Unknown"))
+KINDS = frozenset(("Error", "TypeError", "SyntaxError", "SecurityError",
+                   "AbortError", "TimeoutError", "QuotaExceededError", "Unknown"))
 
 def safe_driver_error(data, steps):
     if not isinstance(data, dict):
@@ -51,7 +55,7 @@ def safe_driver_error(data, steps):
             result["geometry"] = values
     # Bounded categories only; never log URLs, cookies or API response bodies.
     api = data.get("lastApi")
-    if isinstance(api, dict) and api.get("scope") in ("session", "inventory", "kassa", "other") and type(api.get("status")) is int and 0 <= api["status"] <= 599:
+    if isinstance(api, dict) and api.get("scope") in ("session", "inventory", "kassa", "other", "fixture") and type(api.get("status")) is int and 0 <= api["status"] <= 599:
         result["last_api"] = {"scope": api["scope"], "status": api["status"]}
     stock = data.get("stockProbe")
     if isinstance(stock, dict) and all(type(stock.get(k)) in (int, float) and -100000 <= stock[k] <= 100000 for k in ("expected", "observed")):

@@ -270,6 +270,9 @@ https_ready_seconds=$SECONDS
 active_phase=simulator_install
 phase_started=$SECONDS
 
+if [[ "${IOS_CI_NATIVE_DIAGNOSTIC:-}" == true ]]; then
+    python "$probe/fullstack/admit_native_host.py" before_driver
+fi
 xcrun simctl install "$IOS_CI_DEVICE" "$app"
 diag_phase driver_start
 xcrun simctl launch --terminate-running-process "$IOS_CI_DEVICE" nl.inhuis.iosprobe
@@ -461,6 +464,9 @@ values = {'email': fixture['email'], 'password': fixture['password'], 'quantity'
 assert all(isinstance(v, str) and v.isascii() and '\n' not in v and '\r' not in v for v in values.values())
 Path(os.environ['IOS_CI_NATIVE_FIXTURE_SOURCE']).write_text('enum NativeFixture {\n' + ''.join('    static let '+k+' = '+json.dumps(v)+'\n' for k,v in values.items())+'}\n')
 PY
+if [[ "${IOS_CI_NATIVE_DIAGNOSTIC:-}" == true ]]; then
+    python "$probe/fullstack/admit_native_host.py" before_xcode
+fi
 diag_phase native_toolchain_start
 ruby "$probe/fullstack/generate-xcuitest.rb"
 # Resolve pinned Swift packages before running any native UI actions. A

@@ -288,3 +288,21 @@ CI-only allowlist; F7 Full blijft exact aan de uiteindelijke kandidaat gebonden.
   Ongeldig bewijs blokkeert; geen groenverklaring op basis van een marker.
   Zonder geschikte bron blijft de normale kandidaatvalidatie gelden.
 - Geen wijziging aan merge-, F7-, release-, productie- of PO-acceptatiegates.
+
+### PO-besluit 28 december 2026 — preventief herstellen in plaats van trial-and-error
+
+Bij een reeks opeenvolgende fouten in een kostbare CI-keten wordt vóór
+de volgende zware uitvoering een integrale failure-mode audit uitgevoerd
+volgens AGENTS.md. Leg per grens de actuele feiten, bekende contracten,
+mogelijk voorzienbare fouten, goedkope reproduceerbare scenario's,
+gezamenlijke herstelactie en resterende platformafhankelijke onzekerheid
+vast. Voer de volledige toepasselijke bestaande goedkope broncontrole en
+nieuwe gerichte positieve/negatieve controles uit op de werkelijk
+veranderde code. Pas na groen bewijs en een aantoonbaar passende
+runner-/runtimevoorbereiding mag één gerichte uitvoering plaatsvinden.
+Een slechte runner of onvolledige diagnose is geen functioneel bewijs;
+stop en rapporteer de concrete categorie en volgende actie in plaats van
+een nieuwe brede testwaterval te starten. Behoud geldig groen bewijs,
+exact-candidate-gates, alle kwaliteits-/veiligheidsnormen, PO-acceptatie,
+Ready/F7- en merge-/releaseautorisatie. Verander niet stilzwijgend de
+officiële kandidaat tijdens een geïsoleerde diagnose.

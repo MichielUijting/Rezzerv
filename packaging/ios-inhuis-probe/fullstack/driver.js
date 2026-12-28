@@ -281,25 +281,57 @@ async function assertNativeApiSession(fixture) {
   }
 }
 
+// Diagnostic overlay: explicit, non-secret checkpoints for every bootstrap
+// boundary. The original fixture URL, identity checks and deadlines remain.
+function validBootstrapGeometry(value) {
+  return value && ['innerHeight','innerWidth','visualHeight','visualWidth','offsetTop','offsetLeft','scale']
+    .every(key => Number.isFinite(value[key])) &&
+    ['innerHeight','innerWidth','visualHeight','visualWidth','scale'].every(key => value[key] > 0)
+}
 async function run() {
+  mark('bootstrap origin')
   if (location.origin !== 'https://127.0.0.1:18443') throw Error('Wrong origin')
-  const fixture = await json('/__ios_probe/fixture')
-  const group = fixture.group || 'full'
+  mark('bootstrap fixture response')
+  const response = await fetch('/__ios_probe/fixture',{credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(20000)})
+  lastApi = {scope:'fixture',status:response.status}
+  if (!response.ok) throw Error('Unexpected fixture status')
+  mark('bootstrap fixture JSON')
+  const fixture = await response.json()
+  mark('bootstrap fixture schema')
   const firstStages = {full:'initial',account:'initial',shopping:'shopping-login',
     inventory:'fixture-login',kassa:'kassa-login',almost:'almost-login',native:'native-login'}
-  if (!Object.hasOwn(firstStages,group)) throw Error('Unknown isolated group')
+  if (!fixture || typeof fixture !== 'object' || Array.isArray(fixture) ||
+      typeof fixture.group !== 'string' || !Object.hasOwn(firstStages,fixture.group)) {
+    throw Error('Invalid isolated fixture group')
+  }
+  const group = fixture.group
+  if (group === 'native' && (!fixture.almost_out ||
+      !['email','password','article_id','initial_quantity','target_quantity'].every(key =>
+        typeof fixture.almost_out[key] === 'string' && fixture.almost_out[key].length > 0))) {
+    throw Error('Incomplete Native fixture contract')
+  }
+  mark('bootstrap stage storage')
   const stage = sessionStorage.getItem('ios-ci-stage') || firstStages[group]
+  if (group === 'native' && !['native-login','native-ready','complete'].includes(stage))
+    throw Error('Invalid Native resume stage')
   mark('stage transition')
   await trace(stage)
   // Store a strict full-screen baseline before any input and independently of
   // which test group first enters the app. Never infer it after typing.
-  if (!sessionStorage.getItem('ios-ci-viewport-baseline')) {
+  mark('bootstrap viewport storage')
+  const cachedBaseline = sessionStorage.getItem('ios-ci-viewport-baseline')
+  if (cachedBaseline) {
+    if (!validBootstrapGeometry(JSON.parse(cachedBaseline)))
+      throw Error('Invalid persisted viewport baseline')
+  } else {
+    mark('bootstrap viewport geometry')
     const baseline = viewportGeometry()
-    if (Math.abs(baseline.scale-1)>0.01 ||
+    if (!validBootstrapGeometry(baseline) || Math.abs(baseline.scale-1)>0.01 ||
         Math.abs(baseline.visualHeight-baseline.innerHeight)>1 ||
         Math.abs(baseline.offsetTop)>1 || Math.abs(baseline.offsetLeft)>1) {
       throw Error('Initial full viewport not established')
     }
+    mark('bootstrap viewport storage')
     sessionStorage.setItem('ios-ci-viewport-baseline', JSON.stringify(baseline))
   }
   if (group === 'shopping') fixture.email = fixture.unpack.email
@@ -835,9 +867,11 @@ async function run() {
 }
 run().catch(async error => {
   // No API payloads, credentials, cookies, or DOM contents in diagnostic output.
-  console.error('iOS CI driver failed at ' + checkpointName + ': ' + error.name)
+  const allowedKinds = ['Error','TypeError','SyntaxError','SecurityError','AbortError','TimeoutError','QuotaExceededError']
+  const kind = allowedKinds.includes(error?.name) ? error.name : 'Unknown'
+  console.error('iOS CI driver failed at ' + checkpointName + ': ' + kind)
   try {
     await fetch('/__ios_probe/error',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({step:checkpointName, operation, geometry, lastApi, stockProbe, kind:error instanceof TypeError ? 'TypeError' : error instanceof Error ? 'Error' : 'Unknown', line: Number(String(error?.stack || '').match(/driver\.js:(\d+):\d+/)?.[1] || 0)}),signal:AbortSignal.timeout(15000)})
+      body:JSON.stringify({step:checkpointName, operation, geometry, lastApi, stockProbe, kind, line: Number(String(error?.stack || '').match(/driver\.js:(\d+):\d+/)?.[1] || 0)}),signal:AbortSignal.timeout(15000)})
   } catch { /* host timeout still fails closed */ }
 })

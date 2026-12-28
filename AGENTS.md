@@ -545,3 +545,27 @@ CI-only allowlist; F7 Full blijft exact aan de uiteindelijke kandidaat gebonden.
   Ongeldig bewijs blokkeert; geen groenverklaring op basis van een marker.
   Zonder geschikte bron blijft de normale kandidaatvalidatie gelden.
 - Geen wijziging aan merge-, F7-, release-, productie- of PO-acceptatiegates.
+
+## Preventieve kwaliteitsborging bij complexe CI-herstelcycli (PO-besluit 28 december 2026)
+
+Bij opeenvolgende fouten in een kostbare samengestelde test is de volgende
+dure uitvoering niet de standaard volgende stap. Stop de automatische
+herstelcyclus en leg vóór een nieuwe uitvoering een integrale failure-mode
+audit vast van de volledige relevante keten, inclusief afhankelijkheden,
+bron-/artifactidentiteit, runtime- en runnercapaciteit, startup/fixtures,
+transport/authenticatie/opslag, testuitvoering, tijdgrenzen, foutdiagnose,
+cleanup en onafhankelijke bewijsgates. Maak onderscheid tussen aangetoonde
+oorzaak, voorzienbaar implementatierisico en onbewezen hypothese.
+
+Herstel gezamenlijk de aantoonbare tekortkomingen binnen de opdracht; voer
+de volledige bestaande goedkope bron-/contractcontrole én gerichte positieve
+en negatieve uitvoerbare scenario's op de werkelijke geraakte code uit vóór
+inzet van een kostbare runner. Een generieke foutmelding die een relevante
+grens niet onderscheidt is zelf een te onderzoeken diagnosetekort. Een
+ongeschikte runner of ontbrekende meting is een infrastructuurblokkade, nooit
+functioneel groen. Een capaciteitsgrens moet meetbaar, conservatief, getest
+en als voorlopig waar niet gekalibreerd beschreven zijn. Geen blinde retries,
+timeoutverruiming of omzeiling van fail-closed bewijs. Hergebruik geldig
+origineel groen bewijs; diagnostische overlays zijn geen officieel bewijs.
+Documenteer restrisico's waarvoor uitsluitend echte platformuitvoering bewijs
+kan leveren. Onbekend blijft onbekend; claim geen volledige foutpreventie.

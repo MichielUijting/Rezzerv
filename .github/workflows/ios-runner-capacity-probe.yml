@@ -1,12 +1,19 @@
 # ONE-OFF diagnostic branch for PR763. Do not merge this workflow.
 # TEST_LEVEL_PROVISIONAL: L — temporary CI instrumentation only.
-name: PR763 Intel Native iPhone connection diagnostic
+name: PR763 preventive Native audit and explicit Intel diagnosis
 on:
   push:
     branches:
       - codex/pr763-intel-postgres-diagnostic-b5dd432a
     paths:
       - '.github/workflows/ios-runner-capacity-probe.yml'
+  workflow_dispatch:
+    inputs:
+      run_native_diagnostic:
+        description: Explicitly authorize one isolated Native diagnostic after preventive source validation
+        required: true
+        default: false
+        type: boolean
 permissions:
   contents: read
   actions: read
@@ -18,7 +25,8 @@ env:
   CANDIDATE_SHA: b5dd432a9da6d6d0ed40e41168571c37fd4a90b2
   BASE_SHA: 14567645b12e7ddb01332113668e49d3309bf21e
   SOURCE_RUN: '52326393482'
-  PREVIOUS_DIAG_SHA: 460f8d3d47bfcf5fac74dd318adae5e63b8e98a4
+  PREVIOUS_DIAG_SHA: a6f02e38221b025c7a606418c921fb9510f7e514
+  PRIOR_DIAG_SHA: 460f8d3d47bfcf5fac74dd318adae5e63b8e98a4
   INITIAL_DIAG_SHA: c8f5dde5e4753b3a8a98095e8b468612522c1d1b
 jobs:
   source:
@@ -28,7 +36,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 4
+          fetch-depth: 5
           persist-credentials: false
       - name: Confirm exact open Draft PR and original parent
         env:
@@ -37,13 +45,22 @@ jobs:
           set -euo pipefail
           test "$GITHUB_REF" = refs/heads/codex/pr763-intel-postgres-diagnostic-b5dd432a
           test "$(git rev-parse HEAD^)" = "$PREVIOUS_DIAG_SHA"
-          test "$(git rev-parse HEAD^^)" = "$INITIAL_DIAG_SHA"
-          test "$(git rev-parse HEAD^^^)" = "$CANDIDATE_SHA"
+          test "$(git rev-parse HEAD^^)" = "$PRIOR_DIAG_SHA"
+          test "$(git rev-parse HEAD^^^)" = "$INITIAL_DIAG_SHA"
+          test "$(git rev-parse HEAD^^^^)" = "$CANDIDATE_SHA"
           test "$(gh api "repos/$GITHUB_REPOSITORY/pulls/763" --jq '[.state,.draft,.head.sha,.base.sha]|@tsv')" = "$(printf 'open\ttrue\t%s\t%s' "$CANDIDATE_SHA" "$BASE_SHA")"
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$BASE_SHA"
           git diff --name-only "$CANDIDATE_SHA" HEAD | sort > "$RUNNER_TEMP/actual-delta"
           printf '%s\n' \
               .github/workflows/ios-runner-capacity-probe.yml \
+              AGENTS.md \
+              docs/project/CHATGPT-CODEX-WORKRULES.md \
+              docs/project/PR763-PREVENTIVE-NATIVE-AUDIT-20261228.md \
+              packaging/ios-inhuis-probe/fullstack/admit_native_host.py \
+              packaging/ios-inhuis-probe/fullstack/test_admit_native_host.py \
+              packaging/ios-inhuis-probe/fullstack/driver.js \
+              packaging/ios-inhuis-probe/fullstack/diagnostics.py \
+              packaging/ios-inhuis-probe/fullstack/test_driver_bootstrap.py \
               packaging/ios-inhuis-probe/fullstack/diagnose_postgres_concurrency.py \
               packaging/ios-inhuis-probe/fullstack/observe_native_runtime.py \
               packaging/ios-inhuis-probe/fullstack/run.sh \
@@ -71,12 +88,15 @@ jobs:
   intel-diagnostic:
     name: Native iPhone XCTest with continuous Intel PostgreSQL and host monitoring
     needs: source
+    # Pushes prove only the inexpensive audit. A new costly diagnostic needs
+    # a deliberate invocation, not an automatic consequence of a source edit.
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_native_diagnostic == true }}
     runs-on: macos-26-intel
     timeout-minutes: 65
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 4
+          fetch-depth: 5
           persist-credentials: false
       - name: Reconfirm exact PR before runtime preparation
         env:
@@ -85,8 +105,9 @@ jobs:
           set -euo pipefail
           test "$(uname -m)" = x86_64
           test "$(git rev-parse HEAD^)" = "$PREVIOUS_DIAG_SHA"
-          test "$(git rev-parse HEAD^^)" = "$INITIAL_DIAG_SHA"
-          test "$(git rev-parse HEAD^^^)" = "$CANDIDATE_SHA"
+          test "$(git rev-parse HEAD^^)" = "$PRIOR_DIAG_SHA"
+          test "$(git rev-parse HEAD^^^)" = "$INITIAL_DIAG_SHA"
+          test "$(git rev-parse HEAD^^^^)" = "$CANDIDATE_SHA"
           test "$(gh api "repos/$GITHUB_REPOSITORY/pulls/763" --jq '[.state,.draft,.head.sha,.base.sha]|@tsv')" = "$(printf 'open\ttrue\t%s\t%s' "$CANDIDATE_SHA" "$BASE_SHA")"
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$BASE_SHA"
           xcodebuild -version | tee "$RUNNER_TEMP/diagnostic-xcode-version.txt"
@@ -95,7 +116,7 @@ jobs:
           test "$(xcrun --sdk iphonesimulator --show-sdk-version)" = '26.5'
           sw_vers
           mkdir -p "$RUNNER_TEMP/diagnostic-overlay"
-          for file in run.sh run_backend.py diagnose_postgres_concurrency.py observe_native_runtime.py; do
+          for file in run.sh run_backend.py diagnose_postgres_concurrency.py observe_native_runtime.py admit_native_host.py driver.js diagnostics.py; do
             cp "packaging/ios-inhuis-probe/fullstack/$file" "$RUNNER_TEMP/diagnostic-overlay/$file"
           done
           # Original wheelhouse identity must match the exact failed source.
@@ -107,6 +128,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22.24.0'
+      - name: Admit gross runner capacity before any heavy preparation
+        timeout-minutes: 2
+        env:
+          IOS_CI_NATIVE_DIAGNOSTIC: 'true'
+        run: python "$RUNNER_TEMP/diagnostic-overlay/admit_native_host.py" runner_entry
       - name: Verify and retrieve original Intel app, frontend and dependency artifacts (not test evidence)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -168,7 +194,7 @@ jobs:
           IOS_CI_PREBUILT_APP_ZIP: ${{ runner.temp }}/inhuis-ios-native/App.zip
         run: |
           set -euo pipefail
-          for file in run.sh run_backend.py diagnose_postgres_concurrency.py observe_native_runtime.py; do
+          for file in run.sh run_backend.py diagnose_postgres_concurrency.py observe_native_runtime.py admit_native_host.py driver.js diagnostics.py; do
             cp "$RUNNER_TEMP/diagnostic-overlay/$file" "packaging/ios-inhuis-probe/fullstack/$file"
           done
           # Same clean database, actual simulator, exact Swift XCTest and
@@ -180,10 +206,12 @@ jobs:
         with:
           name: pr763-intel-native-connection-diagnostic
           path: |
+            ${{ runner.temp }}/inhuis-ios-postgres-diagnostic/runner-admission.jsonl
             ${{ runner.temp }}/inhuis-ios-postgres-diagnostic/native-measurements.jsonl
             ${{ runner.temp }}/inhuis-ios-postgres-diagnostic/phase-events.jsonl
             ${{ runner.temp }}/inhuis-ios-postgres-diagnostic/engine-events.jsonl
             ${{ runner.temp }}/inhuis-ios-postgres-diagnostic/native-diagnostic-summary.json
+            ${{ runner.temp }}/inhuis-ios-fullstack-evidence/native/native-driver-error.json
             ${{ runner.temp }}/inhuis-ios-fullstack-evidence/native/article-api-trace.jsonl
             ${{ runner.temp }}/inhuis-ios-fullstack-evidence/native/backend-startup-diagnostic.txt
             ${{ runner.temp }}/inhuis-ios-fullstack-evidence/native/native-stage-trace.txt
