@@ -484,19 +484,34 @@ async function run() {
     if (getComputedStyle(header).position !== 'sticky') throw Error('Global header is not sticky')
     // Navigate through the actual bottom action and More overlay, not location.assign.
     await click('mobile-global-bottom-nav-meer')
-    const reopened = await element('mobile-more-dialog')
-    const destination = id('mobile-more-dialog-instellingen') ||
-      Array.from(reopened.querySelectorAll('[data-testid^="mobile-more-dialog-"]')).find(x => visible(x) && !['mobile-more-dialog-kassa','mobile-more-dialog-kassabonnen'].includes(x.dataset.testid))
-    if (!destination) throw Error('Meer has no accessible module')
-    const startPath = location.pathname
+    // This synthetic admin has access to Instellingen, which was also
+    // exercised in the preceding settings-save stage. Do not select an
+    // arbitrary fallback module or accept a redirect as successful navigation.
+    const destination = await waitFor(() => {
+      const dialog = id('mobile-more-dialog')
+      const node = dialog?.querySelector('[data-testid="mobile-more-dialog-instellingen"]')
+      return visible(dialog) && visible(node) && !node.disabled && node
+    }, 'mobile-more-dialog')
+    if (location.pathname !== '/home') throw Error('Meer was not opened on the dashboard')
     destination.click()
-    await waitFor(() => location.pathname !== startPath, 'Meer navigates into a real module')
-    await waitFor(() => visible(id('mobile-global-header')) && visible(id('mobile-global-back')), 'module header and back button')
+    await waitFor(() => location.pathname === '/instellingen', 'Meer navigates into a real module')
+    // The route change alone is not proof: AuthGuard mounts the protected
+    // content only after its session/onboarding check. Confirm the real
+    // session and page before looking for the central mobile chrome.
+    await authenticated(fixture.email)
+    await element('settings-page')
+    const {openedHeader, back} = await waitFor(() => {
+      const openedHeader = id('mobile-global-header')
+      const back = openedHeader?.querySelector('[data-testid="mobile-global-back"]')
+      return location.pathname === '/instellingen' && visible(id('settings-page')) &&
+        visible(openedHeader) && openedHeader.querySelector('h1')?.textContent.trim() === 'Instellingen' &&
+        visible(back) && {openedHeader, back}
+    }, 'module header and back button')
     if (visible(id('mobile-more-dialog'))) throw Error('Meer overlay remained open')
-    const openedHeader = await element('mobile-global-header')
+    if (location.pathname !== '/instellingen' || !visible(id('settings-page'))) throw Error('Settings module disappeared before back action')
     if (getComputedStyle(openedHeader).position !== 'sticky') throw Error('Module header lost sticky behavior')
-    const back = await element('mobile-global-back')
-    if (!visible(back) || back.getBoundingClientRect().bottom > window.innerHeight) throw Error('Back control obscured')
+    if (!visible(back) || back.disabled || back.getBoundingClientRect().top < 0 ||
+        back.getBoundingClientRect().bottom > window.innerHeight) throw Error('Back control obscured')
     back.click()
     await waitFor(() => location.pathname === '/home', 'Back to dashboard after Meer navigation')
     await element('mobile-home-page')

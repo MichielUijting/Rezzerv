@@ -20,6 +20,15 @@ final class InhuisNativeUITests: XCTestCase {
         XCTAssertTrue(keyboard.waitForExistence(timeout: 10), "Native iOS keyboard did not open")
     }
 
+    // waitForExistence returns as soon as the keyboard IS present, even while
+    // UIKit is dismissing it. Wait for the opposite state within the original
+    // deadline: a keyboard that remains visible must still fail the test.
+    private func assertKeyboardDismissed(in app: XCUIApplication, timeout: TimeInterval, message: String) {
+        let dismissed = NSPredicate { _, _ in !app.keyboards.firstMatch.exists }
+        let dismissalExpectation = XCTNSPredicateExpectation(predicate: dismissed, object: app)
+        XCTAssertEqual(XCTWaiter.wait(for: [dismissalExpectation], timeout: timeout), .completed, message)
+    }
+
     func testNativeKeyboardAndSessionResume() throws {
         let app = XCUIApplication(bundleIdentifier: "nl.inhuis.iosprobe")
         // The isolated driver has already proved real login and opened Bijna op.
@@ -138,7 +147,7 @@ final class InhuisNativeUITests: XCTestCase {
         let header = app.staticTexts["Bijna op"].firstMatch
         XCTAssertTrue(header.waitForExistence(timeout: 5))
         header.tap()
-        XCTAssertFalse(keyboard.waitForExistence(timeout: 2), "Native keyboard did not close")
+        assertKeyboardDismissed(in: app, timeout: 2, message: "Native keyboard did not close")
 
         // Navigate through the actual bottom action bar / More menu.
         let inventory = app.links["Voorraad"]
@@ -195,7 +204,7 @@ final class InhuisNativeUITests: XCTestCase {
         XCTAssertLessThan(decimal.frame.maxY, keyboard.frame.minY, "Keyboard obscures decimal input")
         // Commit the semantically unchanged quantity, so no extra stock mutation is created.
         detailHeader.tap()
-        XCTAssertFalse(keyboard.waitForExistence(timeout: 5), "Native decimal keyboard did not close on commit")
+        assertKeyboardDismissed(in: app, timeout: 5, message: "Native decimal keyboard did not close on commit")
         let committed = NSPredicate { _, _ in
             String(describing: decimal.value ?? "").replacingOccurrences(of: ",", with: ".") == NativeFixture.quantity
         }
