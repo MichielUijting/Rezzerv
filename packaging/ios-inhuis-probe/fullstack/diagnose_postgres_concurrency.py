@@ -66,8 +66,12 @@ def assert_diagnostic_runtime():
     root = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
     group = Path(os.environ["IOS_CI_TMP"]).resolve(strict=True)
     socket = Path(os.environ["IOS_CI_PG_ADMIN_HOST"]).resolve(strict=True)
+    native = os.environ.get("IOS_CI_NATIVE_DIAGNOSTIC") == "true"
+    expected_group = "group-native" if native else "group-startup"
     if not (socket.parent == root and socket.name.startswith("inhuis-ios-runtime.")
-            and group.parent == socket and group.name == "group-startup"
+            and group.parent == socket and group.name == expected_group
+            and (not native or (os.environ.get("IOS_CI_GROUP") == "native"
+                                and os.environ.get("IOS_CI_GROUPS_JSON") == '["native"]'))
             and (socket / "pgdata/postmaster.pid").is_file()):
         raise RuntimeError("Refusing non-disposable database")
     db = urlsplit(os.environ["DATABASE_URL"])
@@ -95,14 +99,25 @@ def install_engine_observer():
     from app.db import engine
     path = out / "engine-events.jsonl"
     count = 0
+    error_count = 0
+    truncated = False
 
     def snapshot(kind, **values):
-        nonlocal count
-        # The engine is in another process; cap its event output.
+        nonlocal count, error_count, truncated
+        # Bounded normal events must never silently discard the later error.
+        # Errors have a separate budget, and loss is explicitly recorded.
         with LOCK:
-            if count >= 500:
+            if kind == "engine_error":
+                limit = error_count >= 1000
+                error_count += 1
+            else:
+                limit = count >= 5000
+                count += 1
+            if limit:
+                if not truncated:
+                    truncated = True
+                    print("INHUIS_PR763_ENGINE_TELEMETRY_WRITE_FAILED", flush=True)
                 return
-            count += 1
         pool = engine.pool
         try:
             emit(path, kind, checked_out=pool.checkedout(), pool_size=pool.size(),

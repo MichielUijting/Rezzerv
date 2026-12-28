@@ -32,6 +32,11 @@ assert groups==["full"] or set(groups)<=allowed
 print(" ".join(groups))
 PY
 )
+# Temporary diagnostic branch only: never run the other five groups.
+if [[ "${IOS_CI_NATIVE_DIAGNOSTIC:-}" == true ]]; then
+    [[ "$groups" == native && "${IOS_CI_POSTGRES_DIAGNOSTIC:-}" == true &&
+       "$GITHUB_REF" == refs/heads/codex/pr763-intel-postgres-diagnostic-b5dd432a ]]
+fi
 backend_pid=""
 cleanup_shared() {
     rc=$?
@@ -139,6 +144,43 @@ run_group() (
     cd "$GITHUB_WORKSPACE"
     backend_pid=""
     proxy_pid=""
+    diag_pid=""
+    diag_phase() {
+        if [[ "${IOS_CI_NATIVE_DIAGNOSTIC:-}" == true ]]; then
+            python "$probe/fullstack/observe_native_runtime.py" phase "$@"
+        fi
+    }
+    diag_active() {
+        local child
+        for child in $(jobs -pr; jobs -ps); do
+            [[ "$child" == "$diag_pid" ]] && return 0
+        done
+        return 1
+    }
+    diag_stop() {
+        [[ -n "$diag_pid" ]] || return 0
+        local result=0 i
+        diag_phase group_cleanup "$1" || result=1
+        touch "$IOS_CI_TMP/native-monitor.stop" || result=1
+        for i in $(seq 1 25); do
+            if ! diag_active; then break; fi
+            sleep 1
+        done
+        if diag_active; then
+            echo "INHUIS_PR763_NATIVE_MONITOR_FORCED_STOP"
+            # Only the owned observer child, never database or simulator.
+            kill -TERM "$diag_pid" 2>/dev/null || true
+            sleep 1
+            if diag_active; then kill -KILL "$diag_pid" 2>/dev/null || true; fi
+            result=1
+        fi
+        wait "$diag_pid" || result=1
+        if [[ -s "$IOS_CI_TMP/native-monitor.log" ]]; then
+            # This observer writes only allowlisted numeric/status messages.
+            cat "$IOS_CI_TMP/native-monitor.log"
+        fi
+        return "$result"
+    }
     database_ready_seconds=0
     backend_ready_seconds=0
     fixtures_ready_seconds=0
@@ -149,6 +191,13 @@ run_group() (
     group_cleanup() {
         rc=$?
         trap - EXIT
+        # Finish sampling before stopping the backend/PostgreSQL and retain
+        # the original failing status, even if telemetry also failed.
+        if [[ -n "$diag_pid" ]]; then
+            if ! diag_stop "$rc"; then
+                if (( rc == 0 )); then rc=1; fi
+            fi
+        fi
         xcrun simctl terminate "$IOS_CI_DEVICE" nl.inhuis.iosprobe 2>/dev/null || true
         if [[ -n "$proxy_pid" ]]; then kill "$proxy_pid" 2>/dev/null || true; wait "$proxy_pid" 2>/dev/null || true; fi
         if [[ -n "$backend_pid" ]]; then stop_ci_backend || rc=1; fi
@@ -187,10 +236,23 @@ run_group() (
     phase_started=$SECONDS
     start_ci_backend
 backend_ready_seconds=$SECONDS
+if [[ "${IOS_CI_NATIVE_DIAGNOSTIC:-}" == true ]]; then
+    export IOS_CI_DIAGNOSTIC_BACKEND_PID="$backend_pid"
+    diag_phase backend_ready
+    python "$probe/fullstack/observe_native_runtime.py" observe > "$IOS_CI_TMP/native-monitor.log" 2>&1 &
+    diag_pid=$!
+    for i in $(seq 1 10); do
+        [[ -f "$IOS_CI_TMP/native-monitor.ready" ]] && break
+        diag_active || { echo "Native observer exited before test"; exit 1; }
+        sleep 1
+    done
+    test -f "$IOS_CI_TMP/native-monitor.ready"
+fi
 active_phase=fixtures
 phase_started=$SECONDS
 python "$probe/fullstack/prepare_fixtures.py"
 fixtures_ready_seconds=$SECONDS
+diag_phase fixture_ready
 active_phase=https
 phase_started=$SECONDS
 
@@ -209,6 +271,7 @@ active_phase=simulator_install
 phase_started=$SECONDS
 
 xcrun simctl install "$IOS_CI_DEVICE" "$app"
+diag_phase driver_start
 xcrun simctl launch --terminate-running-process "$IOS_CI_DEVICE" nl.inhuis.iosprobe
 functional_start=$SECONDS
 active_phase=functional_and_verify
@@ -254,6 +317,7 @@ for i in $(seq 1 240); do
     if [[ "$i" == 240 ]]; then echo 'Native checkpoint timeout'; exit 1; fi
     sleep 2
 done
+diag_phase driver_ready
 echo "INHUIS_IOS_GROUP_RUNTIME group=$IOS_CI_GROUP setup_s=$functional_start ui_s=$((SECONDS-functional_start))"
 cat "$IOS_CI_TMP/proxy.log"
 screens_full="01-login 02-registration 03-onboarding 04-login-after-logout 05-dashboard 06-voorraad 07-bijna-op 08-instellingen 09-winkelen 10-instellingen-opslaan 11-meer 12-gevulde-voorraad 13-artikeldetail 14-uitpakken 15-uitpakken-verwerkt 16-kassa-bonnen 17-kassa-regel 18-kassa-goedgekeurd 19-bijna-op-gevuld 20-bijna-op-herberekend 21-netwerk-herstel"
@@ -401,6 +465,7 @@ ruby "$probe/fullstack/generate-xcuitest.rb"
 # Resolve pinned Swift packages before running any native UI actions. A
 # transient release-asset HTTP 618 must not force a repeat of the UI test.
 # Never retry XCTest itself or suppress a dependency/checksum failure.
+diag_phase package_resolution_start
 for resolve_attempt in 1 2 3; do
     if xcodebuild -resolvePackageDependencies -project "$probe/ios/App/App.xcodeproj" \
         -scheme InhuisNativeUITests -derivedDataPath "$shared/native" \
@@ -417,6 +482,8 @@ for resolve_attempt in 1 2 3; do
     echo "INHUIS_IOS_NATIVE_PACKAGE_HTTP_618_RETRY attempt=$resolve_attempt"
     sleep "$((resolve_attempt * 10))"
 done
+diag_phase package_resolution_end
+diag_phase xcode_test_start
 xcodebuild test -project "$probe/ios/App/App.xcodeproj" -scheme InhuisNativeUITests \
   -destination "platform=iOS Simulator,id=$IOS_CI_DEVICE" \
   -derivedDataPath "$shared/native" \
@@ -424,6 +491,7 @@ xcodebuild test -project "$probe/ios/App/App.xcodeproj" -scheme InhuisNativeUITe
   CODE_SIGNING_ALLOWED=NO -parallel-testing-enabled NO \
   -only-testing:InhuisNativeUITests/InhuisNativeUITests/testNativeKeyboardAndSessionResume \
   | tee "$IOS_CI_EVIDENCE/native-xcuitest-output.txt"
+diag_phase xcode_test_end
 grep -F '** TEST SUCCEEDED **' "$IOS_CI_EVIDENCE/native-xcuitest-output.txt"
 echo INHUIS_IOS_NATIVE_XCUITEST_KEYBOARD_LIFECYCLE_GREEN
 fi
