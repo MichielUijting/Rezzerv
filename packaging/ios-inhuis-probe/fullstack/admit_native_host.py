@@ -39,7 +39,8 @@ PAYLOAD = b"inhuis-readiness" * 32768
 def guard(phase):
     if (phase not in PHASES or os.environ.get("GITHUB_ACTIONS") != "true"
             or os.environ.get("GITHUB_REPOSITORY") != "MichielUijting/Rezzerv"
-            or os.environ.get("RUNNER_OS") != "macOS" or platform.machine() != "x86_64"
+            or os.environ.get("RUNNER_OS") != "macOS"
+            or os.environ.get("IOS_CI_DIAGNOSTIC_POOL") != "arm64" or platform.machine() != "arm64"
             or os.environ.get("GITHUB_REF") != BRANCH
             or os.environ.get("IOS_CI_NATIVE_DIAGNOSTIC") != "true"):
         raise ValueError("outside isolated diagnostic")

@@ -23,6 +23,22 @@ class ArticleDiagnosisTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 observer.guarded_root()
 
+    def test_observer_arm64_boundary_and_no_pool_fallback(self):
+        with tempfile.TemporaryDirectory() as td, patch.dict(os.environ,{
+            "GITHUB_ACTIONS":"true","GITHUB_REPOSITORY":"MichielUijting/Rezzerv",
+            "RUNNER_OS":"macOS","GITHUB_REF":observer.BRANCH,
+            "IOS_CI_ARTICLE_API_DIAGNOSTIC":"true","IOS_CI_DIAGNOSTIC_POOL":"arm64",
+            "RUNNER_TEMP":td},clear=True):
+            with patch.object(observer.platform,"machine",return_value="arm64"):
+                self.assertEqual(observer.guarded_runner(),Path(td).resolve())
+                os.environ["IOS_CI_DIAGNOSTIC_POOL"]="intel"
+                with self.assertRaises(ValueError):
+                    observer.guarded_runner()
+            os.environ["IOS_CI_DIAGNOSTIC_POOL"]="arm64"
+            with patch.object(observer.platform,"machine",return_value="x86_64"):
+                with self.assertRaises(ValueError):
+                    observer.guarded_runner()
+
     def test_only_actual_paths_and_lightweight_projections(self):
         paths=diagnose.endpoints()
         self.assertIn("include_analysis=false",paths["article"])

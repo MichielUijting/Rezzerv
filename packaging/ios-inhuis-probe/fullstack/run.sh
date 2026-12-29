@@ -96,6 +96,10 @@ openssl x509 -req -days 1 -in "$IOS_CI_TMP/server.csr" -CA "$IOS_CI_TMP/ca.crt" 
 export IOS_CI_DEVICE
 if [[ "${IOS_CI_INTEGRATED_DIAGNOSTIC:-}" == true ]]; then
     [[ "$groups" == native && "${IOS_CI_ARTICLE_API_DIAGNOSTIC:-}" == true && "${IOS_CI_NATIVE_DIAGNOSTIC:-}" == true ]]
+    # Explicit PO-authorized ARM64 diagnostic; Intel-built binaries are
+    # never restored. The app is built by the existing unsigned route below.
+    [[ "${IOS_CI_DIAGNOSTIC_POOL:-}" == arm64 && "$(uname -m)" == arm64 ]]
+    [[ -z "${IOS_CI_PREBUILT_APP_ZIP:-}" ]]
     # Device was admitted once before expensive dependency restoration.
     test -s "$RUNNER_TEMP/pr763-ready-device"
     IFS= read -r IOS_CI_DEVICE < "$RUNNER_TEMP/pr763-ready-device"
@@ -148,6 +152,14 @@ fi
 test -f "$app/Info.plist"
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = nl.inhuis.iosprobe
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")" = "$APP_VERSION"
+
+if [[ "${IOS_CI_INTEGRATED_DIAGNOSTIC:-}" == true ]]; then
+    app_executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Info.plist")
+    [[ "$app_executable" =~ ^[A-Za-z0-9._-]+$ && "$app_executable" != . && "$app_executable" != .. ]]
+    test -f "$app/$app_executable"
+    lipo "$app/$app_executable" -verify_arch arm64
+    echo "PR763_ARM64_APP_ARCH_GREEN"
+fi
 
 shared_setup_seconds=$SECONDS
 echo "INHUIS_IOS_SHARED_SETUP_SECONDS=$shared_setup_seconds"

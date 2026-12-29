@@ -63,6 +63,18 @@ class NativeAdmissionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 gate.guard("runner_entry")
 
+    def test_explicit_arm64_only_no_intel_fallback(self):
+        with tempfile.TemporaryDirectory() as td, patch.dict("os.environ",{
+            "GITHUB_ACTIONS":"true","GITHUB_REPOSITORY":"MichielUijting/Rezzerv",
+            "RUNNER_OS":"macOS","GITHUB_REF":gate.BRANCH,
+            "IOS_CI_DIAGNOSTIC_POOL":"arm64","IOS_CI_NATIVE_DIAGNOSTIC":"true",
+            "RUNNER_TEMP":td},clear=True):
+            with patch.object(gate.platform,"machine",return_value="arm64"):
+                self.assertEqual(gate.guard("runner_entry"),Path(td).resolve())
+            with patch.object(gate.platform,"machine",return_value="x86_64"):
+                with self.assertRaises(ValueError):
+                    gate.guard("runner_entry")
+
     def test_observer_executes_one_real_install_command(self):
         uid="aaaaaaa1-bbbb-cccc-dddd-eeeeeeeeeeee"
         with tempfile.TemporaryDirectory() as td:
