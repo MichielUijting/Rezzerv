@@ -16,7 +16,7 @@
   },
   "overrides": {
     "@capacitor/cli": {
-      "tar": "8.0.4"
+      "tar": "8.2.3"
     },
     "plist": "5.0.1",
     "minimatch": "11.0.10"
