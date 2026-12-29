@@ -232,7 +232,11 @@ function environment(status, storage=new Map(), options={}) {
     def test_native_search_requires_exact_field_value_and_keyboard_absence(self):
         swift = (PROBE / "NativeInputUITests.swift").read_text(encoding="utf-8")
         self.assertIn("focusKeyboard(search, in: app)", swift)
-        self.assertIn("search.typeText(\"iOS\")", swift)
+        self.assertIn('for character in "iOS"', swift)
+        self.assertIn("search.typeText(String(character))", swift)
+        self.assertIn("(search.value as? String) == prefix", swift)
+        self.assertIn("XCTAssertEqual(result, .completed", swift)
+        self.assertLess(swift.index("search.typeText(String(character))"), swift.index("Native typed search not retained"))
         self.assertNotIn("app.typeText(\"iOS\")", swift)
         self.assertIn('(search.value as? String) == "iOS"', swift)
         self.assertIn("XCTWaiter.wait(for: [searchExpectation]", swift)
