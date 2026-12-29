@@ -8,18 +8,22 @@ import os
 from pathlib import Path
 import re
 import socket
+import signal
+import sys
+import tempfile
 import subprocess
 import threading
 import time
 from urllib.parse import urlsplit
 
-from article_api_observer import guarded_root,FIXTURE_ARTICLE
+from article_api_observer import guarded_root,guarded_runner,FIXTURE_ARTICLE
 from policy import allowed_api,install_python_egress_guard
 from simulator_install_probe import host_snapshot,run_stage,select_device,ProbeError
+from screenshot_capture import capture
 
 # Exactly the existing CI proxy upstream request deadline, never extended.
 HTTP_DEADLINE=45
-PERMITTED_PHASES={"backend_only","simulator_booted"}
+PERMITTED_PHASES={"backend_only","simulator_booted","native_ui"}
 COOKIE_NAME="rezzerv_session"
 FIXTURE_HOUSEHOLD="p0-almost-out-recalculation-household"
 EMIT_LOCK=threading.Lock()
@@ -138,7 +142,7 @@ def database_dsn():
 
 
 @contextmanager
-def observe_database(out,phase):
+def observe_database(out,phase,failed=None):
     import psycopg
     stop,ready=threading.Event(),threading.Event()
     successful=[]
@@ -156,6 +160,8 @@ def observe_database(out,phase):
                     ready.set()
                     stop.wait(2)
         except Exception:
+            if failed is not None:
+                failed.set()
             emit(out,event="db_monitor_unavailable",phase=phase)
         finally:
             ready.set()
@@ -206,17 +212,70 @@ def pair(out,phase,fixture,cookie):
     return all(checks.values()) and bool(observations)
 
 
-def boot_only(out,root):
-    import tempfile
-    # Same pool/device-selection algorithm, no app install, CA, build or launch.
-    with tempfile.TemporaryDirectory(prefix="pr763-article-boot-",dir=root) as td:
-        _,raw=run_stage("select_device",["xcrun","simctl","list","devices","available","-j"],30,td,out)
-        device,state,_=select_device(json.loads(raw))
-        if state=="Shutdown":
-            run_stage("simulator_boot",["xcrun","simctl","boot",device],120,td,out)
-        elif state!="Booted":
-            raise ProbeError("unexpected simulator state")
-        run_stage("simulator_bootstatus",["xcrun","simctl","bootstatus",device,"-b"],480,td,out)
+def integrated_guard():
+    root=guarded_runner()
+    if (os.environ.get("IOS_CI_INTEGRATED_DIAGNOSTIC")!="true"
+            or os.environ.get("IOS_CI_NATIVE_DIAGNOSTIC")!="true"
+            or json.loads(os.environ.get("IOS_CI_GROUPS_JSON","[]"))!=["native"]
+            or os.environ.get("IOS_CI_MACOS_BACKEND_ONLY")=="true"):
+        raise ValueError("integrated Native-only diagnostic required")
+    return root
+
+
+def prepare_simulator():
+    """Admit the actual CoreSimulator before dependency restoration or backend start."""
+    root=integrated_guard()
+    marker=root/"pr763-ready-device"
+    out=root/"pr763-article-api-simulator.jsonl"
+    if marker.exists():
+        raise ValueError("unexpected previous simulator admission")
+    try:
+        with tempfile.TemporaryDirectory(prefix="pr763-article-boot-",dir=root) as td:
+            run_stage("keyboard_config",["defaults","write","com.apple.iphonesimulator",
+                      "ConnectHardwareKeyboard","-bool","NO"],20,td,out)
+            _,raw=run_stage("select_device",["xcrun","simctl","list","devices","available","-j"],30,td,out)
+            device,state,_=select_device(json.loads(raw))
+            if state=="Shutdown":
+                run_stage("simulator_boot",["xcrun","simctl","boot",device],120,td,out)
+            elif state!="Booted":
+                raise ProbeError("unexpected simulator state")
+            run_stage("simulator_bootstatus",["xcrun","simctl","bootstatus",device,"-b"],480,td,out)
+            if not capture(device,Path(td)/"ready.png",out,"before_dependencies"):
+                raise ProbeError("simulator_capture")
+        # No device identifier is uploaded or printed. Only this owned
+        # runner may consume the admission marker; no reselect/second boot.
+        with os.fdopen(os.open(marker,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),"w") as f:
+            f.write(device+"\n")
+        emit(out,event="simulator_admission",passed=True)
+        return 0
+    except (ProbeError,OSError,ValueError,KeyError):
+        emit(out,event="simulator_admission",passed=False)
+        return 1
+
+
+def watch_native():
+    """Independent DB activity while the real native UI executes."""
+    root=integrated_guard()
+    guarded_root()
+    if os.environ.get("IOS_CI_GROUP")!="native":
+        raise ValueError("not native runtime")
+    marker=Path(os.environ["IOS_CI_TMP"])/"diagnostic-db-watcher-ready"
+    if marker.exists():
+        raise ValueError("unexpected previous watcher")
+    stop,failed=threading.Event(),threading.Event()
+    signal.signal(signal.SIGTERM,lambda *_:stop.set())
+    out=root/"pr763-native-db-activity.jsonl"
+    install_python_egress_guard()
+    with observe_database(out,"native_ui",failed) as observations:
+        if not observations or failed.is_set():
+            return 1
+        marker.touch(exist_ok=False)
+        emit(out,event="native_db_watch_ready")
+        while not stop.wait(1):
+            if failed.is_set():
+                return 1
+    emit(out,event="native_db_watch_end",samples=len(observations),passed=not failed.is_set())
+    return int(failed.is_set())
 
 
 def main():
@@ -226,7 +285,12 @@ def main():
     fixture=json.loads((Path(os.environ["IOS_CI_TMP"])/"fixture.json").read_text())["almost_out"]
     if fixture["article_id"]!=FIXTURE_ARTICLE or fixture["household_id"]!=FIXTURE_HOUSEHOLD:
         raise ValueError("fixture identity mismatch")
-    phase="backend_only"
+    integrated_guard()
+    if Path(os.environ["IOS_CI_TMP"]).name!="group-startup":
+        raise ValueError("measurement requires separate fresh diagnostic clone")
+    if not (root/"pr763-ready-device").is_file():
+        raise ValueError("simulator not admitted")
+    phase="simulator_booted"
     status,_,cookie=request(out,phase,"login","/api/auth/login","POST",
                              {"email":fixture["email"],"password":fixture["password"]})
     if status!=200 or not cookie:
@@ -238,24 +302,19 @@ def main():
             or session.get("context_type")!="regular" or session.get("role")!="admin"):
         emit(out,event="diagnostic_blocked",reason="session_identity_failed")
         return 1
-    # First execute the real concurrent GETs on a clean prepared database,
-    # no pre-warming of the two detail endpoints and no synthetic stress.
-    if not pair(out,phase,fixture,cookie):
-        emit(out,event="diagnostic_complete",result="backend_pair_failed",functional_test=False)
-        return 1
-    # If the backend-only pair works, compare under actual simulator pressure
-    # without any application build, installation or test group.
-    try:
-        boot_only(root/"pr763-article-api-simulator.jsonl",root)
-    except (ProbeError,OSError,ValueError,KeyError):
-        emit(out,event="diagnostic_complete",result="simulator_context_unavailable",functional_test=False)
-        return 1
-    if not pair(out,"simulator_booted",fixture,cookie):
-        emit(out,event="diagnostic_complete",result="pair_failed_under_simulator",functional_test=False)
-        return 1
-    emit(out,event="diagnostic_complete",result="not_reproduced",functional_test=False)
-    return 0
+    # Prior authenticated baseline proved the same pair without simulator.
+    # Measure once with the already booted real simulator on this runner.
+    passed=pair(out,phase,fixture,cookie)
+    emit(out,event="diagnostic_complete",result="simulator_pair_green" if passed else "simulator_pair_failed",
+         functional_test=False)
+    return 0 if passed else 1
 
 
 if __name__=="__main__":
+    if sys.argv[1:]==["--prepare-simulator"]:
+        raise SystemExit(prepare_simulator())
+    if sys.argv[1:]==["--watch-native"]:
+        raise SystemExit(watch_native())
+    if sys.argv[1:]:
+        raise SystemExit(2)
     raise SystemExit(main())

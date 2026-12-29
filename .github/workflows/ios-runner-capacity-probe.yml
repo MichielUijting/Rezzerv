@@ -1,6 +1,6 @@
 # ONE-OFF diagnostic branch for PR763. Never merge; not official candidate proof.
 # TEST_LEVEL_PROVISIONAL: L — changes to native test execution and CI diagnostics.
-name: PR763 diagnostic-only - concurrent article and stock API
+name: PR763 integrated diagnostic-only - simulator, API and Native
 on:
   push:
     branches:
@@ -12,18 +12,20 @@ permissions:
   pull-requests: read
   actions: read
 concurrency:
-  group: pr763-one-off-article-api-b5dd432a
+  group: pr763-integrated-native-b5dd432a
   cancel-in-progress: false
 env:
   CANDIDATE_SHA: b5dd432a9da6d6d0ed40e41168571c37fd4a90b2
   BASE_SHA: 14567645b12e7ddb01332113668e49d3309bf21e
   SOURCE_RUN: '52375466151'
-  PROVEN_DIAG_RUN: '52404521967'
-  PRIOR_DIAG_SHA: cfe96ca28b0f4a8c6d2013ec2c5b0c28c881627a
+  PROVEN_DIAG_RUN: '52474841712'
+  LAST_NATIVE_RUN: '52404521967'
+  LAST_NATIVE_SHA: cfe96ca28b0f4a8c6d2013ec2c5b0c28c881627a
+  PRIOR_DIAG_SHA: a28892252873ab1ef1088dfefbb9ec3e3f5a5f48
 jobs:
   source:
     name: Verify exact original context and every cheap native source contract
-    if: ${{ github.event_name == 'push' && github.event.before == 'cfe96ca28b0f4a8c6d2013ec2c5b0c28c881627a' && github.run_attempt == 1 && github.ref == 'refs/heads/codex/pr763-intel-postgres-diagnostic-b5dd432a' }}
+    if: ${{ github.event_name == 'push' && github.event.before == 'a28892252873ab1ef1088dfefbb9ec3e3f5a5f48' && github.run_attempt == 1 && github.ref == 'refs/heads/codex/pr763-intel-postgres-diagnostic-b5dd432a' }}
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
@@ -43,10 +45,12 @@ jobs:
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$BASE_SHA"
           test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" --jq '[.head_sha,.status,.conclusion,.run_attempt]|@tsv')" = "$(printf '%s\tcompleted\tfailure\t1' "$CANDIDATE_SHA")"
           test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PROVEN_DIAG_RUN" --jq '[.head_sha,.status,.conclusion,.run_attempt]|@tsv')" = "$(printf '%s\tcompleted\tfailure\t1' "$PRIOR_DIAG_SHA")"
-          for id in 162101056320 162101387951; do
-            test "$(gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$id" --jq '[.run_id,.head_sha,.conclusion]|@tsv')" = "$(printf '%s\t%s\tsuccess' "$PROVEN_DIAG_RUN" "$PRIOR_DIAG_SHA")"
-          done
-          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/jobs/162101387820" --jq '[.run_id,.head_sha,.conclusion]|@tsv')" = "$(printf '%s\t%s\tfailure' "$PROVEN_DIAG_RUN" "$PRIOR_DIAG_SHA")"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/jobs/162334970605" --jq '[.run_id,.head_sha,.conclusion]|@tsv')" = "$(printf '%s\t%s\tsuccess' "$PROVEN_DIAG_RUN" "$PRIOR_DIAG_SHA")"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/jobs/162335204355" --jq '[.run_id,.head_sha,.conclusion]|@tsv')" = "$(printf '%s\t%s\tfailure' "$PROVEN_DIAG_RUN" "$PRIOR_DIAG_SHA")"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18124857815" --jq '[.name,.expired,.digest,.workflow_run.id,.workflow_run.head_sha]|@tsv')" = "$(printf '%s\tfalse\tsha256:%s\t%s\t%s' "pr763-article-api-diagnostic-$PRIOR_DIAG_SHA" 86fa99e9c0834b8cc579ee622cc881565aa494b2314661f0d3ebf0806ac7d6ba "$PROVEN_DIAG_RUN" "$PRIOR_DIAG_SHA")"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$LAST_NATIVE_RUN" --jq '[.head_sha,.status,.conclusion,.run_attempt]|@tsv')" = "$(printf '%s\tcompleted\tfailure\t1' "$LAST_NATIVE_SHA")"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/jobs/162101387951" --jq '[.run_id,.head_sha,.conclusion]|@tsv')" = "$(printf '%s\t%s\tsuccess' "$LAST_NATIVE_RUN" "$LAST_NATIVE_SHA")"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/jobs/162101387820" --jq '[.run_id,.head_sha,.conclusion]|@tsv')" = "$(printf '%s\t%s\tfailure' "$LAST_NATIVE_RUN" "$LAST_NATIVE_SHA")"
           for id in 162007255826 162007255811; do
             test "$(gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$id" --jq '[.run_id,.head_sha,.conclusion]|@tsv')" = "$(printf '%s\t%s\tfailure' "$SOURCE_RUN" "$CANDIDATE_SHA")"
           done
@@ -88,15 +92,16 @@ jobs:
           node --check packaging/ios-inhuis-probe/fullstack/article_trace.js
           bash -n packaging/ios-inhuis-probe/fullstack/run.sh
           bash -n packaging/ios-inhuis-probe/fullstack/backend_runtime.sh
-          echo PR763_ARTICLE_API_SOURCE_GREEN
-  direct-api:
-    name: Intel isolated backend article and stock diagnosis
+          echo PR763_INTEGRATED_NATIVE_SOURCE_GREEN
+  integrated:
+    name: Intel integrated simulator admission, API pair and Native only
     needs: source
     runs-on: macos-26-intel
-    timeout-minutes: 30
+    timeout-minutes: 65
     env:
+      IOS_CI_NATIVE_DIAGNOSTIC: 'true'
       IOS_CI_ARTICLE_API_DIAGNOSTIC: 'true'
-      IOS_CI_MACOS_BACKEND_ONLY: 'true'
+      IOS_CI_INTEGRATED_DIAGNOSTIC: 'true'
       IOS_CI_GROUPS_JSON: '["native"]'
     steps:
       - uses: actions/checkout@v4
@@ -121,12 +126,23 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - name: Admit this exact runner before downloading or installing dependencies
+        run: |
+          set -euo pipefail
+          python packaging/ios-inhuis-probe/fullstack/admit_native_host.py runner_entry
+      - name: Admit CoreSimulator before dependency restoration
+        run: |
+          set -euo pipefail
+          python packaging/ios-inhuis-probe/fullstack/diagnose_article_api.py --prepare-simulator
       - name: Switch to authenticated original inputs for dependency restoration
         run: |
           set -euo pipefail
           git switch --detach "$CANDIDATE_SHA"
           test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
-      - name: Retrieve authenticated original backend dependencies
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.24.0'
+      - name: Retrieve authenticated original frontend, app and dependency artifacts
         env:
           GH_TOKEN: ${{ github.token }}
         timeout-minutes: 8
@@ -145,10 +161,26 @@ jobs:
           }
           download 18083827344 053b78b231a756ca0c4337635f2cac4079677d7a21c6e328086ce7e0b49e7b4d inhuis-ios-backend-wheels "$RUNNER_TEMP/inhuis-ios-backend-wheels"
           download 18085340290 760b1174756c2bd948a68f059cf027991061330673f322a46535f186536ddbcc inhuis-ios-postgresql-17 "$RUNNER_TEMP/inhuis-ios-postgresql-17"
-      - name: Install original verified backend and PostgreSQL dependencies
+          download 18081384887 7506ff524102d1da75c13934f852a417d875fb0d713aa1dc5c8c530cb5d9faaf inhuis-ios-shared-app "$RUNNER_TEMP/inhuis-ios-native"
+          download 18085370211 d7b71bd92b9c0ac204817798c1770a8c2a7cd68e111f0e6eddc8b6cb497dd60c inhuis-ios-shared-frontend "$RUNNER_TEMP/inhuis-ios-shared-frontend"
+          test -s "$RUNNER_TEMP/inhuis-ios-native/App.zip"
+      - name: Restore exact original public frontend and install verified dependencies
         timeout-minutes: 8
         run: |
           set -euo pipefail
+          test "$(node --version)" = v22.24.0
+          test "$(npm --version)" = 10.9.9
+          python - <<'PY'
+          import os, sys
+          from pathlib import Path
+          sys.path.insert(0, "packaging/ios-inhuis-probe/fullstack")
+          from frontend_dist import fingerprint, restore
+          context = {"schema": 1, "head": os.environ["CANDIDATE_SHA"],
+                     "run": os.environ["SOURCE_RUN"], "attempt": 1,
+                     "fingerprint": fingerprint()}
+          restore(Path(os.environ["RUNNER_TEMP"]) / "inhuis-ios-shared-frontend",
+                  Path("frontend/dist"), context)
+          PY
           bash packaging/ios-inhuis-probe/fullstack/backend_wheels.sh install "$RUNNER_TEMP/inhuis-ios-backend-wheels"
           bash packaging/ios-inhuis-probe/fullstack/postgres_runtime.sh install
       - name: Return to diagnostic commit, prove runtime inputs unchanged
@@ -160,10 +192,18 @@ jobs:
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$BASE_SHA"
           git switch --detach "$GITHUB_SHA"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          for path in frontend backend packaging/ios-inhuis-probe/fullstack/backend_runtime.sh packaging/ios-inhuis-probe/fullstack/prepare_fixtures.py packaging/ios-inhuis-probe/fullstack/policy.py; do
+          for path in frontend backend packaging/ios-inhuis-probe/package-lock.json packaging/ios-inhuis-probe/fullstack/frontend_dist.py; do
             test "$(git rev-parse "HEAD:$path")" = "$(git rev-parse "$CANDIDATE_SHA:$path")"
           done
-      - name: Observe actual concurrent API reads before and after simulator boot
+          test -s frontend/dist/index.html
+          # Only Native needs to regenerate the test project. The shared
+          # application binary remains the exact original checked artifact.
+          npm ci --prefix packaging/ios-inhuis-probe --no-audit --no-fund
+      - name: Measure both API reads under admitted simulator then run only Native
+        env:
+          IOS_CI_CARRY_GROUPS_JSON: '[]'
+          IOS_CI_RUNNER_SLOT: '6'
+          IOS_CI_PREBUILT_APP_ZIP: ${{ runner.temp }}/inhuis-ios-native/App.zip
         run: |
           set -euo pipefail
           echo "DIAGNOSTIC_ONLY head=$GITHUB_SHA original=$CANDIDATE_SHA"
@@ -172,11 +212,22 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: pr763-article-api-diagnostic-${{ github.sha }}
+          name: pr763-integrated-native-${{ github.sha }}
           path: |
+            ${{ runner.temp }}/pr763-host-admission.jsonl
             ${{ runner.temp }}/pr763-article-api-client.jsonl
             ${{ runner.temp }}/pr763-article-api-server.jsonl
             ${{ runner.temp }}/pr763-article-api-simulator.jsonl
+            ${{ runner.temp }}/pr763-simulator-current-capture.jsonl
+            ${{ runner.temp }}/pr763-native-db-activity.jsonl
             ${{ runner.temp }}/inhuis-ios-backend-startup-diagnostic.txt
+            ${{ runner.temp }}/inhuis-ios-fullstack-evidence/*/simulator-install-evidence.jsonl
+            ${{ runner.temp }}/inhuis-ios-fullstack-evidence/*/screenshot-timing.jsonl
+            ${{ runner.temp }}/inhuis-ios-fullstack-evidence/*/group-timing.json
+            ${{ runner.temp }}/inhuis-ios-fullstack-evidence/*/group-result.json
+            ${{ runner.temp }}/inhuis-ios-fullstack-evidence/*/native-driver-error.json
+            ${{ runner.temp }}/inhuis-ios-fullstack-evidence/*/native-stage-trace.txt
+            ${{ runner.temp }}/inhuis-ios-fullstack-evidence/*/backend-startup-diagnostic.txt
+            ${{ runner.temp }}/inhuis-ios-fullstack-evidence/*/article-api-trace.jsonl
           if-no-files-found: warn
           retention-days: 7

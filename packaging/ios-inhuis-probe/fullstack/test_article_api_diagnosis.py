@@ -105,5 +105,54 @@ class ArticleDiagnosisTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 diagnose.database_dsn()
 
+class IntegratedNativeTests(unittest.TestCase):
+    def test_prepare_simulator_admits_once_and_never_reboots_running_device(self):
+        device="12345678-1234-1234-1234-123456789abc"
+        data={"devices":{"iOS-26":[{"isAvailable":True,"name":"iPhone","udid":device,"state":"Booted"}]}}
+        with tempfile.TemporaryDirectory() as td, redirect_stdout(io.StringIO()), \
+                patch.object(diagnose,"integrated_guard",return_value=Path(td)), \
+                patch.object(diagnose,"capture",return_value=True), \
+                patch.object(diagnose,"run_stage",side_effect=[(0,""),(0,json.dumps(data)),(0,"")]) as stage:
+            self.assertEqual(diagnose.prepare_simulator(),0)
+            self.assertEqual([x.args[0] for x in stage.call_args_list],
+                             ["keyboard_config","select_device","simulator_bootstatus"])
+            self.assertEqual((Path(td)/"pr763-ready-device").read_text().strip(),device)
+            with self.assertRaises(ValueError):
+                diagnose.prepare_simulator()
+            self.assertNotIn(device,(Path(td)/"pr763-article-api-simulator.jsonl").read_text())
+
+    def test_unresponsive_simulator_blocks_before_dependencies(self):
+        with tempfile.TemporaryDirectory() as td, redirect_stdout(io.StringIO()), \
+                patch.object(diagnose,"integrated_guard",return_value=Path(td)), \
+                patch.object(diagnose,"run_stage",side_effect=[(0,""),diagnose.ProbeError("select_device")]):
+            self.assertEqual(diagnose.prepare_simulator(),1)
+            self.assertFalse((Path(td)/"pr763-ready-device").exists())
+
+    def test_guard_rejects_non_native_and_backend_only(self):
+        with patch.object(diagnose,"guarded_runner",return_value=Path("/tmp")), \
+                patch.dict(os.environ,{"IOS_CI_INTEGRATED_DIAGNOSTIC":"true",
+                     "IOS_CI_NATIVE_DIAGNOSTIC":"true","IOS_CI_GROUPS_JSON":'["account"]'},clear=True):
+            with self.assertRaises(ValueError):
+                diagnose.integrated_guard()
+            os.environ["IOS_CI_GROUPS_JSON"]='["native"]'
+            self.assertEqual(diagnose.integrated_guard(),Path("/tmp"))
+            os.environ["IOS_CI_MACOS_BACKEND_ONLY"]="true"
+            with self.assertRaises(ValueError):
+                diagnose.integrated_guard()
+
+    def test_phase_order_and_fresh_clone(self):
+        runner=Path(diagnose.__file__).with_name("run.sh").read_text()
+        section=runner[runner.index("# Separate fresh diagnostic clone"):runner.index("simulator_prep_end_seconds=$SECONDS")]
+        stages=["screenshot_capture.py","run_macos_startup_smoke","prepare_fixtures.py",
+                "diagnose_article_api.py","stop_ci_backend",'export IOS_CI_TMP="$shared"']
+        positions=[section.index(stage) for stage in stages]
+        self.assertEqual(positions,sorted(positions))
+        # The actual Native group still performs its own clean clone.
+        after=runner[runner.index("run_group() ("):]
+        self.assertLess(after.index("clone_ci_database"),after.index("prepare_fixtures.py"))
+        self.assertLess(after.index("--watch-native"),after.index("phase=app_launch"))
+        self.assertLess(after.index("phase=app_launch"),after.index("xcodebuild test"))
+        self.assertIn("testNativeKeyboardAndSessionResume",after)
+
 if __name__=="__main__":
     unittest.main()

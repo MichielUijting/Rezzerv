@@ -39,14 +39,18 @@ STACK_GROUPS = (
 )
 
 
-def guarded_root():
+def guarded_runner():
     if (os.environ.get("GITHUB_ACTIONS") != "true"
             or os.environ.get("GITHUB_REPOSITORY") != "MichielUijting/Rezzerv"
             or os.environ.get("RUNNER_OS") != "macOS" or platform.machine() != "x86_64"
             or os.environ.get("GITHUB_REF") != BRANCH
             or os.environ.get("IOS_CI_ARTICLE_API_DIAGNOSTIC") != "true"):
         raise ValueError("outside isolated article diagnosis")
-    root = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+    return Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+
+
+def guarded_root():
+    root = guarded_runner()
     tmp = Path(os.environ["IOS_CI_TMP"]).resolve(strict=True)
     if (tmp.parent.parent != root or not tmp.parent.name.startswith("inhuis-ios-runtime.")
             or tmp.name not in {"group-startup", "group-native"}):

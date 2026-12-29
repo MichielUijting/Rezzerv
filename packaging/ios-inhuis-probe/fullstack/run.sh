@@ -61,19 +61,14 @@ postgres_init_seconds=$SECONDS
 # no simulator/app, fixtures, cross-run data or functional proof is produced.
 if [[ "${IOS_CI_MACOS_BACKEND_ONLY:-}" == true ]]; then
     run_macos_startup_smoke
-    if [[ "${IOS_CI_ARTICLE_API_DIAGNOSTIC:-}" == true ]]; then
-        export IOS_CI_GROUP=native
-        export IOS_CI_DIAGNOSTIC_BACKEND_PID="$backend_pid"
-        python "$probe/fullstack/prepare_fixtures.py"
-        python "$probe/fullstack/diagnose_article_api.py"
-        exit 0
-    fi
     echo "INHUIS_IOS_MACOS_REAL_BACKEND_STARTUP_GREEN seconds=$SECONDS"
     exit 0
 fi
 # Prepare the simulator/CA once, but every group gets a fresh app container.
 # Exercise the real software keyboard on this disposable macOS runner.
-defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool NO
+if [[ "${IOS_CI_INTEGRATED_DIAGNOSTIC:-}" != true ]]; then
+    defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool NO
+fi
 # Trust only a new temporary CA in this disposable simulator. No ATS bypass.
 cat > "$IOS_CI_TMP/ca.cnf" <<'CONF'
 [req]
@@ -99,11 +94,33 @@ openssl req -newkey rsa:2048 -nodes -subj '/CN=127.0.0.1' -config "$IOS_CI_TMP/l
 openssl x509 -req -days 1 -in "$IOS_CI_TMP/server.csr" -CA "$IOS_CI_TMP/ca.crt" -CAkey "$IOS_CI_TMP/ca.key" -CAcreateserial -extfile "$IOS_CI_TMP/leaf.cnf" -extensions server -out "$IOS_CI_TMP/server.crt"
 
 export IOS_CI_DEVICE
-IOS_CI_DEVICE=$(xcrun simctl list devices available -j | node -e 'let s="";process.stdin.on("data",x=>s+=x);process.stdin.on("end",()=>{const d=Object.entries(JSON.parse(s).devices).filter(([k])=>k.includes("iOS-26")).flatMap(([,v])=>v).find(x=>x.isAvailable&&x.name.startsWith("iPhone"));if(!d)process.exit(1);console.log(d.udid)})')
-test -n "$IOS_CI_DEVICE"
-xcrun simctl boot "$IOS_CI_DEVICE"
-xcrun simctl bootstatus "$IOS_CI_DEVICE" -b
+if [[ "${IOS_CI_INTEGRATED_DIAGNOSTIC:-}" == true ]]; then
+    [[ "$groups" == native && "${IOS_CI_ARTICLE_API_DIAGNOSTIC:-}" == true && "${IOS_CI_NATIVE_DIAGNOSTIC:-}" == true ]]
+    # Device was admitted once before expensive dependency restoration.
+    test -s "$RUNNER_TEMP/pr763-ready-device"
+    IFS= read -r IOS_CI_DEVICE < "$RUNNER_TEMP/pr763-ready-device"
+    [[ "$IOS_CI_DEVICE" =~ ^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$ ]]
+else
+    IOS_CI_DEVICE=$(xcrun simctl list devices available -j | node -e 'let s="";process.stdin.on("data",x=>s+=x);process.stdin.on("end",()=>{const d=Object.entries(JSON.parse(s).devices).filter(([k])=>k.includes("iOS-26")).flatMap(([,v])=>v).find(x=>x.isAvailable&&x.name.startsWith("iPhone"));if(!d)process.exit(1);console.log(d.udid)})')
+    test -n "$IOS_CI_DEVICE"
+    xcrun simctl boot "$IOS_CI_DEVICE"
+    xcrun simctl bootstatus "$IOS_CI_DEVICE" -b
+fi
 xcrun simctl keychain "$IOS_CI_DEVICE" add-root-cert "$IOS_CI_TMP/ca.crt"
+# Separate fresh diagnostic clone: never pass its login/session into Native.
+if [[ "${IOS_CI_INTEGRATED_DIAGNOSTIC:-}" == true ]]; then
+    python "$probe/fullstack/screenshot_capture.py" "$IOS_CI_DEVICE" \
+      "$shared/diagnostic-capture.png" "$RUNNER_TEMP/pr763-simulator-current-capture.jsonl"
+    run_macos_startup_smoke
+    export IOS_CI_GROUP=native
+    export IOS_CI_DIAGNOSTIC_BACKEND_PID="$backend_pid"
+    python "$probe/fullstack/prepare_fixtures.py"
+    python "$probe/fullstack/diagnose_article_api.py"
+    stop_ci_backend
+    unset IOS_CI_DIAGNOSTIC_BACKEND_PID IOS_CI_GROUP
+    export IOS_CI_TMP="$shared"
+    echo "PR763_SIMULATOR_PAIR_GREEN_FRESH_NATIVE_CLONE_REQUIRED"
+fi
 simulator_prep_end_seconds=$SECONDS
 # Generate a CI-only config in the disposable checkout; the committed app
 # remains the offline probe. No remote host, arbitrary URL or retailer bridge.
@@ -146,6 +163,7 @@ run_group() (
     cd "$GITHUB_WORKSPACE"
     backend_pid=""
     proxy_pid=""
+    diagnostic_db_watcher_pid=""
     database_ready_seconds=0
     backend_ready_seconds=0
     fixtures_ready_seconds=0
@@ -156,6 +174,12 @@ run_group() (
     group_cleanup() {
         rc=$?
         trap - EXIT
+        if [[ -n "$diagnostic_db_watcher_pid" ]]; then
+            if kill -0 "$diagnostic_db_watcher_pid" 2>/dev/null; then
+                kill -TERM "$diagnostic_db_watcher_pid" 2>/dev/null || true
+            fi
+            wait "$diagnostic_db_watcher_pid" || rc=1
+        fi
         xcrun simctl terminate "$IOS_CI_DEVICE" nl.inhuis.iosprobe 2>/dev/null || true
         if [[ -n "$proxy_pid" ]]; then kill "$proxy_pid" 2>/dev/null || true; wait "$proxy_pid" 2>/dev/null || true; fi
         if [[ -n "$backend_pid" ]]; then stop_ci_backend || rc=1; fi
@@ -233,6 +257,20 @@ if [[ "${IOS_CI_NATIVE_DIAGNOSTIC:-}" == true ]]; then
     active_phase=runner_admission_before_driver
     phase_started=$SECONDS
     python "$probe/fullstack/admit_native_host.py" before_driver
+fi
+if [[ "${IOS_CI_INTEGRATED_DIAGNOSTIC:-}" == true ]]; then
+    active_phase=native_db_watcher_admission
+    phase_started=$SECONDS
+    export IOS_CI_DIAGNOSTIC_BACKEND_PID="$backend_pid"
+    python "$probe/fullstack/diagnose_article_api.py" --watch-native &
+    diagnostic_db_watcher_pid=$!
+    for attempt in $(seq 1 10); do
+        kill -0 "$diagnostic_db_watcher_pid"
+        [[ ! -f "$IOS_CI_TMP/diagnostic-db-watcher-ready" ]] || break
+        sleep 1
+    done
+    test -f "$IOS_CI_TMP/diagnostic-db-watcher-ready"
+    kill -0 "$diagnostic_db_watcher_pid"
 fi
 echo "INHUIS_IOS_DIAG_PHASE_START group=$IOS_CI_GROUP phase=app_launch"
 xcrun simctl launch --terminate-running-process "$IOS_CI_DEVICE" nl.inhuis.iosprobe
@@ -460,6 +498,11 @@ xcodebuild test -project "$probe/ios/App/App.xcodeproj" -scheme InhuisNativeUITe
   | tee "$IOS_CI_EVIDENCE/native-xcuitest-output.txt"
 grep -F '** TEST SUCCEEDED **' "$IOS_CI_EVIDENCE/native-xcuitest-output.txt"
 echo INHUIS_IOS_NATIVE_XCUITEST_KEYBOARD_LIFECYCLE_GREEN
+fi
+if [[ "${IOS_CI_INTEGRATED_DIAGNOSTIC:-}" == true ]]; then
+    # A Native result without the independent runtime observation is not the
+    # requested integrated diagnosis. Never forge official group proof.
+    kill -0 "$diagnostic_db_watcher_pid"
 fi
 echo "INHUIS_IOS_GROUP_GREEN group=$IOS_CI_GROUP elapsed_seconds=$SECONDS"
 # group_cleanup always persists phase timing, including on a failing group.
