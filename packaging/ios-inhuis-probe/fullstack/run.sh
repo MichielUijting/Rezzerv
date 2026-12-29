@@ -61,6 +61,13 @@ postgres_init_seconds=$SECONDS
 # no simulator/app, fixtures, cross-run data or functional proof is produced.
 if [[ "${IOS_CI_MACOS_BACKEND_ONLY:-}" == true ]]; then
     run_macos_startup_smoke
+    if [[ "${IOS_CI_ARTICLE_API_DIAGNOSTIC:-}" == true ]]; then
+        export IOS_CI_GROUP=native
+        export IOS_CI_DIAGNOSTIC_BACKEND_PID="$backend_pid"
+        python "$probe/fullstack/prepare_fixtures.py"
+        python "$probe/fullstack/diagnose_article_api.py"
+        exit 0
+    fi
     echo "INHUIS_IOS_MACOS_REAL_BACKEND_STARTUP_GREEN seconds=$SECONDS"
     exit 0
 fi

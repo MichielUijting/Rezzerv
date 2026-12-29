@@ -1,0 +1,109 @@
+"""Cheap diagnostic checks: no external networking or production runtime."""
+import asyncio
+from contextlib import contextmanager, redirect_stdout
+import io
+import json
+import os
+from pathlib import Path
+import tempfile
+import threading
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch, MagicMock
+
+import article_api_observer as observer
+import diagnose_article_api as diagnose
+
+FIXTURE = {"article_id": observer.FIXTURE_ARTICLE, "inventory_id": "expected-row",
+           "initial_quantity":"1"}
+
+class ArticleDiagnosisTests(unittest.TestCase):
+    def test_denies_non_ci_runtime(self):
+        with patch.dict(os.environ, {}, clear=True):
+            with self.assertRaises(ValueError):
+                observer.guarded_root()
+
+    def test_only_actual_paths_and_lightweight_projections(self):
+        paths=diagnose.endpoints()
+        self.assertIn("include_analysis=false",paths["article"])
+        self.assertIn("include_gpc=false",paths["inventory"])
+        self.assertTrue(all(diagnose.allowed_api("GET",p) for p in paths.values()))
+        self.assertIsNone(observer.request_label({"type":"http","method":"GET","path":"/api/health"}))
+        self.assertEqual(observer.phase_label({"headers":[(b"x-inhuis-diagnostic-phase",b"private-value")]}),"native_ui")
+
+    def test_sql_summary_and_response_unchanged(self):
+        async def run(path):
+            obs=observer.Observer(path,MagicMock(size=lambda:5,checkedout=lambda:1,
+                                                checkedin=lambda:4,overflow=lambda:0))
+            sent=[]
+            async def send(message):
+                sent.append(message)
+            async def app(scope,receive,send):
+                ctx=SimpleNamespace()
+                obs.checkout(None,None,None)
+                obs.before(None,None,"SELECT * FROM inventory WHERE id = 'secret'",{"id":"private"},ctx,False)
+                obs.after(None,None,None,None,ctx,False)
+                await send({"type":"http.response.start","status":200})
+                await send({"type":"http.response.body","body":b"secret-body"})
+            await observer.DiagnosticMiddleware(app,obs)(
+                {"type":"http","method":"GET","path":"/api/household-articles/"+observer.FIXTURE_ARTICLE,
+                 "headers":[(b"x-inhuis-diagnostic-phase",b"backend_only")]},None,send)
+            self.assertEqual(sent[-1]["body"],b"secret-body")
+            self.assertIsNone(observer.REQUEST.get())
+            raw=path.read_text()
+            self.assertNotIn("secret",raw)
+            self.assertNotIn("private",raw)
+            row=json.loads(raw.splitlines()[-1])
+            self.assertEqual(row["queries"]["inventory"]["count"],1)
+            self.assertEqual(row["checkouts"],1)
+            self.assertTrue(row["response_complete"])
+            self.assertEqual(row["status"],200)
+        with tempfile.TemporaryDirectory() as td:
+            asyncio.run(run(Path(td)/"test.jsonl"))
+
+    def test_pair_is_actually_concurrent_and_fails_closed(self):
+        barrier=threading.Barrier(2,timeout=2)
+        def request(out,phase,label,path,cookie):
+            self.assertEqual(cookie,"fixture-session")
+            barrier.wait()
+            if label=="article":
+                return 200,{"household_article_id":FIXTURE["article_id"],"inventory":[]}, ""
+            return 200,{"rows":[{"id":"expected-row","household_article_id":FIXTURE["article_id"],"aantal":1}]},""
+        @contextmanager
+        def monitor(*args):
+            yield [True]
+        with tempfile.TemporaryDirectory() as td, redirect_stdout(io.StringIO()), \
+                patch.object(diagnose,"request",request), patch.object(diagnose,"host"), \
+                patch.object(diagnose,"observe_database",monitor):
+            self.assertTrue(diagnose.pair(Path(td)/"out.jsonl","backend_only",FIXTURE,"fixture-session"))
+        self.assertFalse(diagnose.validate("inventory",(200,{"rows":[{"id":"wrong"}]},""),FIXTURE))
+        self.assertFalse(diagnose.validate("article",(502,None,""),FIXTURE))
+
+    def test_actual_http_request_construction_and_no_secret_log(self):
+        response=MagicMock(status=200)
+        response.read.return_value=b'{"ok":true}'
+        response.getheaders.return_value=[("Set-Cookie","rezzerv_session=private-session; Secure; HttpOnly")]
+        with tempfile.TemporaryDirectory() as td, redirect_stdout(io.StringIO()), \
+                patch.object(diagnose.http.client,"HTTPConnection") as fn:
+            conn=fn.return_value
+            conn.getresponse.return_value=response
+            path=Path(td)/"out.jsonl"
+            status,data,cookie=diagnose.request(path,"backend_only","login","/api/auth/login","POST",
+                                               {"email":"private-email","password":"private-password"})
+            self.assertEqual((status,data,cookie),(200,{"ok":True},"rezzerv_session=private-session"))
+            fn.assert_called_once_with("127.0.0.1",18000,timeout=45)
+            self.assertEqual(conn.request.call_args.kwargs["headers"]["X-Forwarded-Proto"],"https")
+            self.assertNotIn("private",path.read_text())
+            conn.close.assert_called_once()
+
+    def test_db_observation_sanitizes_and_preserves_wait_class(self):
+        row=diagnose.safe_activity((123,"active","Lock","transactionid",123,456,[789]))
+        self.assertEqual(row["blocking_pids"],[789])
+        self.assertEqual(row["wait_type"],"Lock")
+        self.assertEqual(diagnose.safe_activity((1,"x\nsecret",None,None,None,None,[]))["state"],"other")
+        with patch.dict(os.environ,{"DATABASE_URL":"postgresql://rezzerv_app:x@remote:15432/inhuis_ios_ci"}):
+            with self.assertRaises(ValueError):
+                diagnose.database_dsn()
+
+if __name__=="__main__":
+    unittest.main()

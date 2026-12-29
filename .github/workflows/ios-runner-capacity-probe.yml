@@ -1,6 +1,6 @@
 # ONE-OFF diagnostic branch for PR763. Never merge; not official candidate proof.
 # TEST_LEVEL_PROVISIONAL: L — changes to native test execution and CI diagnostics.
-name: PR763 admitted Intel - Account and Native only
+name: PR763 diagnostic-only - concurrent article and stock API
 on:
   push:
     branches:
@@ -12,18 +12,18 @@ permissions:
   pull-requests: read
   actions: read
 concurrency:
-  group: pr763-one-off-account-native-repair-b5dd432a
+  group: pr763-one-off-article-api-b5dd432a
   cancel-in-progress: false
 env:
   CANDIDATE_SHA: b5dd432a9da6d6d0ed40e41168571c37fd4a90b2
   BASE_SHA: 14567645b12e7ddb01332113668e49d3309bf21e
   SOURCE_RUN: '52375466151'
-  PROVEN_DIAG_RUN: '52399786818'
-  PRIOR_DIAG_SHA: db4724bcba943361296edd92494c1715f95e981d
+  PROVEN_DIAG_RUN: '52404521967'
+  PRIOR_DIAG_SHA: cfe96ca28b0f4a8c6d2013ec2c5b0c28c881627a
 jobs:
   source:
     name: Verify exact original context and every cheap native source contract
-    if: ${{ github.event_name == 'push' && github.event.before == 'db4724bcba943361296edd92494c1715f95e981d' && github.run_attempt == 1 && github.ref == 'refs/heads/codex/pr763-intel-postgres-diagnostic-b5dd432a' }}
+    if: ${{ github.event_name == 'push' && github.event.before == 'cfe96ca28b0f4a8c6d2013ec2c5b0c28c881627a' && github.run_attempt == 1 && github.ref == 'refs/heads/codex/pr763-intel-postgres-diagnostic-b5dd432a' }}
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
@@ -42,10 +42,11 @@ jobs:
           test "$(gh api "repos/$GITHUB_REPOSITORY/pulls/763" --jq '[.state,.draft,.head.sha,.base.sha]|@tsv')" = "$(printf 'open\ttrue\t%s\t%s' "$CANDIDATE_SHA" "$BASE_SHA")"
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$BASE_SHA"
           test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" --jq '[.head_sha,.status,.conclusion,.run_attempt]|@tsv')" = "$(printf '%s\tcompleted\tfailure\t1' "$CANDIDATE_SHA")"
-          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PROVEN_DIAG_RUN" --jq '[.head_sha,.status,.conclusion,.run_attempt]|@tsv')" = "$(printf '%s\tcompleted\tsuccess\t1' "$PRIOR_DIAG_SHA")"
-          for id in 162088553833 162088789780; do
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PROVEN_DIAG_RUN" --jq '[.head_sha,.status,.conclusion,.run_attempt]|@tsv')" = "$(printf '%s\tcompleted\tfailure\t1' "$PRIOR_DIAG_SHA")"
+          for id in 162101056320 162101387951; do
             test "$(gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$id" --jq '[.run_id,.head_sha,.conclusion]|@tsv')" = "$(printf '%s\t%s\tsuccess' "$PROVEN_DIAG_RUN" "$PRIOR_DIAG_SHA")"
           done
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/jobs/162101387820" --jq '[.run_id,.head_sha,.conclusion]|@tsv')" = "$(printf '%s\t%s\tfailure' "$PROVEN_DIAG_RUN" "$PRIOR_DIAG_SHA")"
           for id in 162007255826 162007255811; do
             test "$(gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$id" --jq '[.run_id,.head_sha,.conclusion]|@tsv')" = "$(printf '%s\t%s\tfailure' "$SOURCE_RUN" "$CANDIDATE_SHA")"
           done
@@ -54,6 +55,10 @@ jobs:
               .github/workflows/ios-runner-capacity-probe.yml \
               packaging/ios-inhuis-probe/fullstack/NativeInputUITests.swift \
               packaging/ios-inhuis-probe/fullstack/run.sh \
+              packaging/ios-inhuis-probe/fullstack/run_backend.py \
+              packaging/ios-inhuis-probe/fullstack/article_api_observer.py \
+              packaging/ios-inhuis-probe/fullstack/diagnose_article_api.py \
+              packaging/ios-inhuis-probe/fullstack/test_article_api_diagnosis.py \
               packaging/ios-inhuis-probe/fullstack/screenshot_capture.py \
               packaging/ios-inhuis-probe/fullstack/serve.py \
               packaging/ios-inhuis-probe/fullstack/test_checkpoint_protocol.py \
@@ -83,24 +88,16 @@ jobs:
           node --check packaging/ios-inhuis-probe/fullstack/article_trace.js
           bash -n packaging/ios-inhuis-probe/fullstack/run.sh
           bash -n packaging/ios-inhuis-probe/fullstack/backend_runtime.sh
-          echo PR763_TARGETED_REPAIR_SOURCE_GREEN
-  targeted:
-    name: Admitted Intel targeted diagnosis - ${{ matrix.group }}
+          echo PR763_ARTICLE_API_SOURCE_GREEN
+  direct-api:
+    name: Intel isolated backend article and stock diagnosis
     needs: source
-    # Deliberately only the two actually failed groups, no official proof.
-    strategy:
-      fail-fast: false
-      max-parallel: 1
-      matrix:
-        include:
-          - group: account
-            slot: 1
-          - group: native
-            slot: 6
     runs-on: macos-26-intel
-    timeout-minutes: 65
+    timeout-minutes: 30
     env:
-      IOS_CI_NATIVE_DIAGNOSTIC: 'true'
+      IOS_CI_ARTICLE_API_DIAGNOSTIC: 'true'
+      IOS_CI_MACOS_BACKEND_ONLY: 'true'
+      IOS_CI_GROUPS_JSON: '["native"]'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -124,19 +121,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: Admit this exact runner before downloading or installing dependencies
-        run: |
-          set -euo pipefail
-          python packaging/ios-inhuis-probe/fullstack/admit_native_host.py runner_entry
       - name: Switch to authenticated original inputs for dependency restoration
         run: |
           set -euo pipefail
           git switch --detach "$CANDIDATE_SHA"
           test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22.24.0'
-      - name: Retrieve authenticated original frontend, app and dependency artifacts
+      - name: Retrieve authenticated original backend dependencies
         env:
           GH_TOKEN: ${{ github.token }}
         timeout-minutes: 8
@@ -155,26 +145,10 @@ jobs:
           }
           download 18083827344 053b78b231a756ca0c4337635f2cac4079677d7a21c6e328086ce7e0b49e7b4d inhuis-ios-backend-wheels "$RUNNER_TEMP/inhuis-ios-backend-wheels"
           download 18085340290 760b1174756c2bd948a68f059cf027991061330673f322a46535f186536ddbcc inhuis-ios-postgresql-17 "$RUNNER_TEMP/inhuis-ios-postgresql-17"
-          download 18081384887 7506ff524102d1da75c13934f852a417d875fb0d713aa1dc5c8c530cb5d9faaf inhuis-ios-shared-app "$RUNNER_TEMP/inhuis-ios-native"
-          download 18085370211 d7b71bd92b9c0ac204817798c1770a8c2a7cd68e111f0e6eddc8b6cb497dd60c inhuis-ios-shared-frontend "$RUNNER_TEMP/inhuis-ios-shared-frontend"
-          test -s "$RUNNER_TEMP/inhuis-ios-native/App.zip"
-      - name: Restore exact original public frontend and install verified dependencies
+      - name: Install original verified backend and PostgreSQL dependencies
         timeout-minutes: 8
         run: |
           set -euo pipefail
-          test "$(node --version)" = v22.24.0
-          test "$(npm --version)" = 10.9.9
-          python - <<'PY'
-          import os, sys
-          from pathlib import Path
-          sys.path.insert(0, "packaging/ios-inhuis-probe/fullstack")
-          from frontend_dist import fingerprint, restore
-          context = {"schema": 1, "head": os.environ["CANDIDATE_SHA"],
-                     "run": os.environ["SOURCE_RUN"], "attempt": 1,
-                     "fingerprint": fingerprint()}
-          restore(Path(os.environ["RUNNER_TEMP"]) / "inhuis-ios-shared-frontend",
-                  Path("frontend/dist"), context)
-          PY
           bash packaging/ios-inhuis-probe/fullstack/backend_wheels.sh install "$RUNNER_TEMP/inhuis-ios-backend-wheels"
           bash packaging/ios-inhuis-probe/fullstack/postgres_runtime.sh install
       - name: Return to diagnostic commit, prove runtime inputs unchanged
@@ -186,21 +160,10 @@ jobs:
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$BASE_SHA"
           git switch --detach "$GITHUB_SHA"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          for path in frontend backend packaging/ios-inhuis-probe/package-lock.json packaging/ios-inhuis-probe/fullstack/frontend_dist.py; do
+          for path in frontend backend packaging/ios-inhuis-probe/fullstack/backend_runtime.sh packaging/ios-inhuis-probe/fullstack/prepare_fixtures.py packaging/ios-inhuis-probe/fullstack/policy.py; do
             test "$(git rev-parse "HEAD:$path")" = "$(git rev-parse "$CANDIDATE_SHA:$path")"
           done
-          test -s frontend/dist/index.html
-          # Only Native needs to regenerate the test project. The shared
-          # application binary remains the exact original checked artifact.
-          if [[ '${{ matrix.group }}' == native ]]; then
-            npm ci --prefix packaging/ios-inhuis-probe --no-audit --no-fund
-          fi
-      - name: Run only the independently failed group on the repaired diagnostic source
-        env:
-          IOS_CI_GROUPS_JSON: '["${{ matrix.group }}"]'
-          IOS_CI_CARRY_GROUPS_JSON: '[]'
-          IOS_CI_RUNNER_SLOT: ${{ matrix.slot }}
-          IOS_CI_PREBUILT_APP_ZIP: ${{ runner.temp }}/inhuis-ios-native/App.zip
+      - name: Observe actual concurrent API reads before and after simulator boot
         run: |
           set -euo pipefail
           echo "DIAGNOSTIC_ONLY head=$GITHUB_SHA original=$CANDIDATE_SHA"
@@ -209,16 +172,11 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: pr763-diagnostic-repair-${{ matrix.group }}-${{ github.sha }}
+          name: pr763-article-api-diagnostic-${{ github.sha }}
           path: |
-            ${{ runner.temp }}/pr763-host-admission.jsonl
-            ${{ runner.temp }}/inhuis-ios-fullstack-evidence/*/simulator-install-evidence.jsonl
-            ${{ runner.temp }}/inhuis-ios-fullstack-evidence/*/screenshot-timing.jsonl
-            ${{ runner.temp }}/inhuis-ios-fullstack-evidence/*/group-timing.json
-            ${{ runner.temp }}/inhuis-ios-fullstack-evidence/*/group-result.json
-            ${{ runner.temp }}/inhuis-ios-fullstack-evidence/*/native-driver-error.json
-            ${{ runner.temp }}/inhuis-ios-fullstack-evidence/*/native-stage-trace.txt
-            ${{ runner.temp }}/inhuis-ios-fullstack-evidence/*/backend-startup-diagnostic.txt
-            ${{ runner.temp }}/inhuis-ios-fullstack-evidence/*/article-api-trace.jsonl
+            ${{ runner.temp }}/pr763-article-api-client.jsonl
+            ${{ runner.temp }}/pr763-article-api-server.jsonl
+            ${{ runner.temp }}/pr763-article-api-simulator.jsonl
+            ${{ runner.temp }}/inhuis-ios-backend-startup-diagnostic.txt
           if-no-files-found: warn
           retention-days: 7

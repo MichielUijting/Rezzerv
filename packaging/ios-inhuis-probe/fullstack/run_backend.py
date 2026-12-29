@@ -26,6 +26,11 @@ faulthandler.dump_traceback_later(60, repeat=True)
 print("INHUIS_IOS_BACKEND_STARTUP_STAGE=import", flush=True)
 import uvicorn
 from app.session_entrypoint import app
+# Diagnostics are opt-in only on the exact separate PR763 Intel branch.
+if os.environ.get("IOS_CI_ARTICLE_API_DIAGNOSTIC") == "true":
+    from app.db import engine
+    from article_api_observer import install
+    install(app, engine)
 # Separate completion of imports from actually entering ASGI startup.
 faulthandler.dump_traceback_later(60, repeat=True)
 print("INHUIS_IOS_BACKEND_STARTUP_STAGE=uvicorn", flush=True)
