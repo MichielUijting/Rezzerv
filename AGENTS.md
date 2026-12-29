@@ -373,15 +373,20 @@ onderzocht. Hergebruik van groene resultaten vereist traceerbare bewijsherkomst 
 ongewijzigde relevante afhankelijkheden; ontbrekend of ongeldig bewijs is nooit groen.
 Behoud de volledige exacte eindkandidaatacceptatie voor risiconiveau L.
 
-**iOS-autoriteit (PO 23 december 2026):** Zes afzonderlijke atomaire groepsjobs,
-maximaal één gelijktijdige functionele macOS-runner per workflow.
+**iOS-autoriteit (PO 23 december 2026, aangepast 27 december 2026):** Zes afzonderlijke atomaire groepsjobs,
+maximaal drie gelijktijdige functionele macOS-runners per workflow (voordien één).
 Binnen iedere runner blijven één migratie-/simulatorvoorbereiding en afzonderlijke
 schone groepsdatabases, sessies en appinstallaties verplicht. Onafhankelijke
 native-compilatie en Linux-validatie starten na goedkope preflight parallel.
 Elke runner publiceert een uniek resultaat; een afzonderlijke finale aggregatie
 weigert ontbrekende/dubbele resultaten, andere head-/run-/attemptidentiteit of
 onbewezen groene carries. Op de definitieve kandidaat blijven alle zes groepen
-verplicht. Meet naast doorlooptijd ook de totale runnercapaciteit.
+verplicht. De macOS-broncontrole en bron-/toolchain-gefingerprinte publieke frontend-build
+worden eenmaal uitgevoerd in de verplichte gedeelde voorbereidingsjob; iedere
+functionele runner verifieert het oorspronkelijke exacte run-/headgebonden
+frontendartefact vóór executie. Geen gedeelde sessies, databases of secrets.
+Meet naast doorlooptijd ook de totale runnercapaciteit; verdere batching van
+simulatoren vereist eerst aantoonbaar behoud van onafhankelijk origineel bewijs.
 
 
 ### Platformspecifieke CI (PR #736)
@@ -503,8 +508,8 @@ onvolledige, verlopen of afwijkende bewijzen blijven blokkeren. Geen gewone
 Draft-carry, cross-head testdelta, receiptketen of verruiming van de bestaande
 CI-only allowlist; F7 Full blijft exact aan de uiteindelijke kandidaat gebonden.
 
-- Een groep is één stabiele iOS-job; maximaal één gelijktijdige functionele groep
-  per workflow. De oorspronkelijke zes groepen, onafhankelijke Linux- en native
+- Een groep is één stabiele iOS-job; vanaf het PO-optimalisatiebesluit van
+  27 december maximaal drie gelijktijdige functionele groepen per workflow. De oorspronkelijke zes groepen, onafhankelijke Linux- en native
   buildcontroles, exacte aggregatie en F7 blijven verplicht. Herhaal alleen
   mislukte of ontbrekende jobs; groen bewijs uit een eerdere poging wordt
   onafhankelijk geverifieerd. Bestaande volledige v2-bewijzen blijven geldig
