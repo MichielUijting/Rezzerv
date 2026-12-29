@@ -1,45 +1,220 @@
-name: iOS standard runner capacity probe
+# ONE-OFF diagnostic; never merge. No official native proof.
+# TEST_LEVEL_PROVISIONAL: L — CI diagnostic orchestration.
+name: PR763 diagnostic-only - parallel ARM Account and Shopping
 on:
-  pull_request:
-    types: [opened, reopened]
+  push:
+    branches:
+      - codex/pr763-pair-account-shopping-diagnostic-ac37390
     paths:
       - '.github/workflows/ios-runner-capacity-probe.yml'
-  workflow_dispatch:
 permissions:
   contents: read
+  pull-requests: read
+  actions: read
+concurrency:
+  group: pr763-diag-pair-ac37390
+  cancel-in-progress: false
+env:
+  CANDIDATE_SHA: ac373908dded86003299c4ef11dd76e74cbd476b
+  BASE_SHA: 14567645b12e7ddb01332113668e49d3309bf21e
+  SOURCE_RUN: '52497329402'
+  APP_FINGERPRINT: e7ad607a4d69498f0cf6f1b3e63b5a1fedbb88966fff299032d313f1e1a84315
 jobs:
-  runner-probe:
-    name: Probe ${{ matrix.pool }}
-    strategy:
-      fail-fast: false
-      max-parallel: 1
-      matrix:
-        pool: [macos-26, macos-26-intel]
-    runs-on: ${{ matrix.pool }}
-    timeout-minutes: 5
+  source:
+    name: Verify unchanged candidate and original ARM artifacts
+    if: github.event_name == 'push' && github.event.before == 'ac373908dded86003299c4ef11dd76e74cbd476b' && github.run_attempt == 1 && github.ref == 'refs/heads/codex/pr763-pair-account-shopping-diagnostic-ac37390'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    outputs:
+      source_attempt: ${{ steps.guard.outputs.source_attempt }}
     steps:
-      - name: Observe runner architecture and supported simulator
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Confirm exact Ready PR, base, source jobs and restricted diagnostic delta
+        id: guard
         env:
-          POOL: ${{ matrix.pool }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          test "$GITHUB_REPOSITORY" = MichielUijting/Rezzerv
+          test "$(git rev-parse HEAD^)" = "$CANDIDATE_SHA"
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/ios-runner-capacity-probe.yml
+          git diff --check HEAD^ HEAD
+          test "$(gh api "repos/$GITHUB_REPOSITORY/pulls/763" --jq '[.state,.draft,.head.sha,.base.sha]|@tsv')" = "$(printf 'open\tfalse\t%s\t%s' "$CANDIDATE_SHA" "$BASE_SHA")"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$BASE_SHA"
+          source_json=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN")
+          test "$(jq -r '.head_sha' <<<"$source_json")" = "$CANDIDATE_SHA"
+          test "$(jq -r '.head_branch' <<<"$source_json")" = codex/ios-ci-parallel-shared-preparation-20261227
+          test "$(jq -r '.status' <<<"$source_json")" = completed
+          test "$(jq -r '.conclusion' <<<"$source_json")" = cancelled
+          test "$(jq -r '.workflow_id' <<<"$source_json")" = 434906731
+          attempt=$(jq -er '.run_attempt | select(type=="number" and .>0)' <<<"$source_json")
+          echo "source_attempt=$attempt" >> "$GITHUB_OUTPUT"
+          for id in 162699708270 162699709906 162699710613 162699711120; do
+            test "$(gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$id" --jq '[.run_id,.head_sha,.conclusion]|@tsv')" = "$(printf '%s\t%s\tsuccess' "$SOURCE_RUN" "$CANDIDATE_SHA")"
+          done
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/jobs/162699708867" --jq '[.run_id,.head_sha,.conclusion]|@tsv')" = "$(printf '%s\t%s\tcancelled' "$SOURCE_RUN" "$CANDIDATE_SHA")"
+          verify_artifact() {
+            local id=$1 name=$2 digest=$3
+            test "$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" --jq '[.name,.expired,.digest,.workflow_run.id,.workflow_run.head_sha]|@tsv')" = "$(printf '%s\tfalse\t%s\t%s\t%s' "$name" "$digest" "$SOURCE_RUN" "$CANDIDATE_SHA")"
+          }
+          verify_artifact 18147428557 inhuis-ios-shared-app sha256:7b7e14223a47fbe808bbf6c29d6e00822858ed2664002f7625954aca3ae93728
+          verify_artifact 18134398043 inhuis-ios-backend-wheels sha256:260ef8c53f8e913462b1a822ec034950ba3703139eb1f258491a6a86297ffe08
+          verify_artifact 18134378086 inhuis-ios-postgresql-17 sha256:dd1b9b9b59abfec6f411f4af219320299b87610074240d87ae92818c5d327cb9
+          verify_artifact 18133704372 inhuis-ios-shared-frontend sha256:4d1ab4957be8d86576c357cdc93f06acd735a7b0d03755ae67390c128291f7d1
+          git switch --detach "$CANDIDATE_SHA"
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.24.0'
+      - name: Source and syntax contracts before either Mac runner
+        run: |
+          set -euo pipefail
+          python -m unittest discover -s packaging/ios-inhuis-probe/fullstack -p 'test_*.py'
+          python -m py_compile packaging/ios-inhuis-probe/fullstack/*.py
+          python quality/ci/validate_long_running_test_contracts.py
+          node --check packaging/ios-inhuis-probe/fullstack/driver.js
+          node --check packaging/ios-inhuis-probe/fullstack/article_trace.js
+          node --test frontend/tests/native-ios-api-transport.contract.mjs
+          bash -n packaging/ios-inhuis-probe/fullstack/run.sh
+          bash -n packaging/ios-inhuis-probe/fullstack/backend_wheels.sh
+          bash -n packaging/ios-inhuis-probe/fullstack/postgres_runtime.sh
+          echo 'DIAGNOSTIC_ONLY: two independent ARM jobs queued together after this guard'
+  pair:
+    name: ARM diagnostic shard ${{ matrix.slot }} - ${{ matrix.group }}
+    needs: source
+    runs-on: macos-26
+    timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - slot: 1
+            group: account
+          - slot: 2
+            group: shopping
+    steps:
+      - name: Record actual runner admission
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          echo "DIAGNOSTIC_ONLY ARM runner assigned at $(date -u +%FT%TZ)"
           sw_vers
-          uname -m
-          expected=arm64
-          if [[ "$POOL" == macos-26-intel ]]; then expected=x86_64; fi
-          test "$(uname -m)" = "$expected"
-          xcodebuild -version
-          xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; assert any("iOS-26" in k and any("iPhone" in x["name"] and x.get("isAvailable") for x in v) for k,v in d.items()), "No available iOS 26 iPhone simulator"'
-          echo "Infrastructure readiness only; NOT native functional evidence."
+          xcodebuild -version | awk '/^Xcode / {print; split($2,v,"."); if (v[1] >= 26) ok=1} END {exit !ok}'
+          xcrun --sdk iphonesimulator --show-sdk-version
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+      - name: Reconfirm live context before executing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/pulls/763" --jq '[.state,.draft,.head.sha,.base.sha]|@tsv')" = "$(printf 'open\tfalse\t%s\t%s' "$CANDIDATE_SHA" "$BASE_SHA")"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$BASE_SHA"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.24.0'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Verify canonical ARM app build fingerprint
+        run: |
+          set -euo pipefail
+          {
+            uname -m
+            xcodebuild -version
+            xcrun --sdk iphonesimulator --show-sdk-version
+            printf '%s\n' 'unsigned-https-loopback-debug' 'https://127.0.0.1:18443'
+            git ls-files -z packaging/ios-inhuis-probe | while IFS= read -r -d '' path; do
+              case "$path" in
+                packaging/ios-inhuis-probe/fullstack/*|packaging/ios-inhuis-probe/probe.test.mjs) continue;;
+              esac
+              shasum -a 256 "$GITHUB_WORKSPACE/$path"
+            done
+          } > "$RUNNER_TEMP/inhuis-native-build-input.txt"
+          # The original recipe fingerprints the same hosted workspace paths.
+          test "$(shasum -a 256 "$RUNNER_TEMP/inhuis-native-build-input.txt" | awk '{print $1}')" = "$APP_FINGERPRINT"
+      - name: Download original exact candidate artifacts and verify official ZIP hashes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          restore_artifact() {
+            local id=$1 digest=$2 dest=$3 zip="$RUNNER_TEMP/diagnostic-$1.zip"
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$zip"
+            test "$(shasum -a 256 "$zip" | awk '{print $1}')" = "$digest"
+            mkdir -p "$RUNNER_TEMP/$dest"
+            unzip -q "$zip" -d "$RUNNER_TEMP/$dest"
+            rm "$zip"
+          }
+          restore_artifact 18147428557 7b7e14223a47fbe808bbf6c29d6e00822858ed2664002f7625954aca3ae93728 inhuis-ios-native
+          restore_artifact 18134398043 260ef8c53f8e913462b1a822ec034950ba3703139eb1f258491a6a86297ffe08 inhuis-ios-backend-wheels
+          restore_artifact 18134378086 dd1b9b9b59abfec6f411f4af219320299b87610074240d87ae92818c5d327cb9 inhuis-ios-postgresql-17
+          restore_artifact 18133704372 4d1ab4957be8d86576c357cdc93f06acd735a7b0d03755ae67390c128291f7d1 inhuis-ios-shared-frontend
+          test -s "$RUNNER_TEMP/inhuis-ios-native/App.zip"
+          test -s "$RUNNER_TEMP/inhuis-ios-backend-wheels/identity.txt"
+          test -s "$RUNNER_TEMP/inhuis-ios-backend-wheels/SHA256SUMS"
+          test -s "$RUNNER_TEMP/inhuis-ios-postgresql-17/Postgres-2.9.7-17.dmg"
+      - name: Restore authenticated source-run public frontend for diagnosis only
+        env:
+          SOURCE_ATTEMPT: ${{ needs.source.outputs.source_attempt }}
+        run: |
+          set -euo pipefail
+          # Use the unchanged canonical validator with explicit original context;
+          # do not change this diagnostic run's GitHub identity or original manifest.
+          python - <<'PY'
+          import os, sys
+          from pathlib import Path
+          sys.path.insert(0, "packaging/ios-inhuis-probe/fullstack")
+          import frontend_dist as fd
+          expected = fd.identity()
+          expected["run"] = os.environ["SOURCE_RUN"]
+          expected["attempt"] = int(os.environ["SOURCE_ATTEMPT"])
+          fd.restore(Path(os.environ["RUNNER_TEMP"])/"inhuis-ios-shared-frontend", fd.ROOT/"frontend/dist", expected)
+          print("DIAGNOSTIC_ONLY: authenticated original frontend restored")
+          PY
+      - name: Install original verified runtime dependencies
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          bash packaging/ios-inhuis-probe/fullstack/backend_wheels.sh install "$RUNNER_TEMP/inhuis-ios-backend-wheels"
+          bash packaging/ios-inhuis-probe/fullstack/postgres_runtime.sh install
+      - name: Run only assigned original functional group
+        env:
+          IOS_CI_GROUPS_JSON: '["${{ matrix.group }}"]'
+          IOS_CI_CARRY_GROUPS_JSON: '[]'
+          IOS_CI_RUNNER_SLOT: ${{ matrix.slot }}
+          IOS_CI_PREBUILT_APP_ZIP: ${{ runner.temp }}/inhuis-ios-native/App.zip
+        run: |
+          set -euo pipefail
+          echo "DIAGNOSTIC_ONLY candidate=$CANDIDATE_SHA run=$GITHUB_RUN_ID"
+          bash packaging/ios-inhuis-probe/fullstack/run.sh
+      - name: Preserve diagnostic data; never original authority evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr763-pair-diagnostic-${{ matrix.slot }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/inhuis-ios-fullstack-evidence/
+          if-no-files-found: warn
+          retention-days: 7
   observe:
+    name: Report both runner assignments and conclusions (diagnostic only)
     if: always()
-    needs: runner-probe
+    needs: [source, pair]
     runs-on: ubuntu-latest
     timeout-minutes: 3
-    permissions:
-      actions: read
     steps:
-      - name: Report actual job timestamps and conclusions
+      - name: Report actual runner metadata
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
