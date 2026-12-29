@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { dismissHeaderTextInput } from '../src/ui/mobileHeaderKeyboard.js'
 
 const mobileAlmostOutSource = readFileSync(new URL('../src/features/almostOut/MobileAlmostOut.jsx', import.meta.url), 'utf8')
 const mobileShoppingSource = readFileSync(new URL('../src/features/shopping/MobileShopping.jsx', import.meta.url), 'utf8')
@@ -99,6 +100,24 @@ assert.match(
 )
 assert.match(mobileModuleHeaderSource, /import BrandLogo from '\.\/BrandLogo\.jsx'/)
 assert.match(mobileModuleHeaderSource, /<BrandLogo variant="mobile" \/>/)
+assert.match(mobileModuleHeaderSource, /onClick=\{dismissHeaderTextInput\}/)
+{
+  let blurs = 0
+  const active = { matches: (selector) => selector.includes('input[type="search"]'), blur: () => { blurs += 1 } }
+  const ownerDocument = { activeElement: active }
+  const event = { currentTarget: { ownerDocument }, target: { closest: () => null } }
+  dismissHeaderTextInput(event)
+  assert.equal(blurs, 1, 'A non-interactive title dismisses the focused text input')
+  dismissHeaderTextInput({ ...event, target: { closest: () => ({}) } })
+  assert.equal(blurs, 1, 'An interactive header control is not intercepted')
+  ownerDocument.activeElement = { ...active, matches: () => false }
+  dismissHeaderTextInput(event)
+  assert.equal(blurs, 1, 'Non-text focus is not changed')
+  ownerDocument.activeElement = { ...active, matches: () => false, isContentEditable: true }
+  dismissHeaderTextInput(event)
+  assert.equal(blurs, 2, 'Contenteditable text input is dismissed as well')
+}
+
 assert.match(mobileAppChromeSource, /<MobileModuleHeader[\s\S]*className="rz-mobile-app-header"[\s\S]*showBack/)
 assert.match(mobileAppChromeSource, /mobileRouteTitle\(location\.pathname\)/)
 

@@ -221,6 +221,16 @@ test.describe('Mobiele Boodschappen', () => {
     await expect(page.getByTestId('mobile-shopping-page')).toBeVisible()
     await expect(page.getByTestId('shopping-page')).toHaveCount(0)
     await expect(page.getByText('Mijn boodschappen', { exact: true })).toBeVisible()
+    const headerSearch = page.getByRole('searchbox', { name: 'Artikel toevoegen', exact: true })
+    await headerSearch.focus()
+    await expect(headerSearch).toBeFocused()
+    // Suppress default mouse focus transfer: the shared chrome must explicitly
+    // dismiss the active field, including on native webviews retaining focus.
+    const globalTitle = page.getByTestId('mobile-global-header').getByRole('heading', { name: 'Boodschappen', exact: true })
+    await globalTitle.evaluate((node) => node.addEventListener('mousedown', (event) => event.preventDefault(), { once: true }))
+    await globalTitle.click()
+    await expect(headerSearch).not.toBeFocused()
+
     await expect(page.getByTestId('mobile-shopping-search-mode')).toContainText('Specifiek')
     await expect(page.getByText('2 artikelen • 2 nog te kopen • 0 in winkelwagen', { exact: true })).toBeVisible()
     await expect(page.getByRole('region', { name: 'Nog te kopen', exact: true })).toBeVisible()

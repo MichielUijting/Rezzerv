@@ -18,7 +18,7 @@ import sys
 import threading
 import time
 import itertools
-from article_trace import article_scope, safe_client_event
+from article_trace import proxy_read_scope, safe_client_event, shopping_list_state
 from urllib.parse import urlsplit
 from policy import ORIGIN, allowed_api
 
@@ -130,6 +130,11 @@ class Handler(BaseHTTPRequestHandler):
                 article_trace({"side": "proxy", "scope": self.article_scope, "request": self.article_trace_id,
                                "phase": "backend_body_done", "status": response.status,
                                "elapsed_ms": int((time.monotonic() - self.article_started) * 1000)})
+                if self.article_scope == "shopping_list" and response.status == 200:
+                    article_trace({"side": "proxy", "scope": self.article_scope, "request": self.article_trace_id,
+                                   "phase": "list_state", "status": response.status,
+                                   "state": shopping_list_state(payload),
+                                   "elapsed_ms": int((time.monotonic() - self.article_started) * 1000)})
             # Never follow upstream redirects to stores or other external sites.
             location = response.getheader("Location")
             if 300 <= response.status < 400 and location and not location.startswith("/"):
@@ -316,7 +321,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.json(503, {"detail": "Testserver tijdelijk niet bereikbaar"})
                 return
             self.article_trace_id = None
-            scope = article_scope(self.command, self.path) if GROUP == "native" else None
+            scope = proxy_read_scope(self.command, self.path, GROUP)
             outcome = "complete"
             if scope:
                 self.article_scope = scope

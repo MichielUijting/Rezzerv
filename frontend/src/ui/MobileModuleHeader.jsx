@@ -1,5 +1,6 @@
 import { useNavigate } from 'react-router-dom'
 import BrandLogo from './BrandLogo.jsx'
+import { dismissHeaderTextInput } from './mobileHeaderKeyboard.js'
 import './mobileComponents.css'
 
 export function MobileBackControl({ testId = 'mobile-global-back', onBack = null }) {
@@ -42,7 +43,7 @@ export default function MobileModuleHeader({
   className = '',
 }) {
   return (
-    <header className={`rz-mobile-module-header ${className}`.trim()} data-testid={testId}>
+    <header className={`rz-mobile-module-header ${className}`.trim()} data-testid={testId} onClick={dismissHeaderTextInput}>
       <div className="rz-mobile-module-header-leading">
         {showBack ? <MobileBackControl testId={backTestId} onBack={onBack} /> : null}
         <h1>{title}</h1>
