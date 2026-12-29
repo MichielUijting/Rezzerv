@@ -130,34 +130,40 @@ final class InhuisNativeUITests: XCTestCase {
         XCTAssertTrue(search.waitForExistence(timeout: 20), "Real Almost-out search input missing")
         let keyboard = app.keyboards.firstMatch
         focusKeyboard(search, in: app)
-        // The Intel failure occurred after the keyboard opened: typing at the
-        // application level did not prove that the WKWebView search field held
-        // the text. Require the exact real field and confirm every keystroke
-        // against its accessibility value, just like the native login input.
         let initialSearch = (search.value as? String) ?? ""
         XCTAssertTrue(initialSearch.isEmpty || initialSearch == (search.placeholderValue ?? ""),
                       "Native search did not start empty")
-        let searchTerm = "iOS"
-        var enteredSearch = ""
-        for character in searchTerm {
+        // A synthesized multi-key burst can return successfully without any
+        // change to the focused WebKit input (observed in the exact XCResult).
+        // Use the existing native per-key approach already used for login;
+        // fail at the first missing key. Never inject text or accept a prefix.
+        var typedSearch = ""
+        for character in "iOS" {
             search.typeText(String(character))
-            enteredSearch.append(character)
-            let prefix = enteredSearch
-            let searchPrefix = NSPredicate { _, _ in
-                (search.value as? String) == prefix
-            }
-            let searchPrefixExpectation = XCTNSPredicateExpectation(predicate: searchPrefix, object: search)
-            XCTAssertEqual(XCTWaiter.wait(for: [searchPrefixExpectation], timeout: 10), .completed,
-                           "Native search keystroke did not persist at position \(prefix.count)")
+            typedSearch.append(character)
+            let prefix = typedSearch
+            let prefixPredicate = NSPredicate { _, _ in (search.value as? String) == prefix }
+            let prefixExpectation = XCTNSPredicateExpectation(predicate: prefixPredicate, object: search)
+            let result = XCTWaiter.wait(for: [prefixExpectation], timeout: 10)
+            print("INHUIS_IOS_NATIVE_SEARCH_PREFIX_LENGTH=\(prefix.count) delivered=\(result == .completed)")
+            XCTAssertEqual(result, .completed, "Native search keystroke did not persist at position \(prefix.count)")
         }
-        XCTAssertEqual(search.value as? String, searchTerm, "Native typed search not retained exactly")
+        // WebKit can update the accessibility snapshot asynchronously. Require
+        // the exact value of this search field after genuine native keystrokes.
+        let enteredSearch = NSPredicate { _, _ in (search.value as? String) == "iOS" }
+        let searchExpectation = XCTNSPredicateExpectation(predicate: enteredSearch, object: search)
+        XCTAssertEqual(XCTWaiter.wait(for: [searchExpectation], timeout: 10), .completed,
+                       "Native typed search not retained")
         XCTAssertLessThan(search.frame.maxY, keyboard.frame.minY, "Keyboard obscures the search field")
 
         // Tapping the top module header must close the native keyboard.
         let header = app.staticTexts["Bijna op"].firstMatch
         XCTAssertTrue(header.waitForExistence(timeout: 5))
         header.tap()
-        XCTAssertFalse(keyboard.waitForExistence(timeout: 2), "Native keyboard did not close")
+        let keyboardClosed = NSPredicate { _, _ in !keyboard.exists }
+        let searchDismissed = XCTNSPredicateExpectation(predicate: keyboardClosed, object: keyboard)
+        XCTAssertEqual(XCTWaiter.wait(for: [searchDismissed], timeout: 2), .completed,
+                       "Native keyboard did not close")
 
         // Navigate through the actual bottom action bar / More menu.
         let inventory = app.links["Voorraad"]
@@ -238,7 +244,9 @@ final class InhuisNativeUITests: XCTestCase {
         XCTAssertLessThan(decimal.frame.maxY, keyboard.frame.minY, "Keyboard obscures decimal input")
         // Commit the semantically unchanged quantity, so no extra stock mutation is created.
         detailHeader.tap()
-        XCTAssertFalse(keyboard.waitForExistence(timeout: 5), "Native decimal keyboard did not close on commit")
+        let decimalDismissed = XCTNSPredicateExpectation(predicate: keyboardClosed, object: keyboard)
+        XCTAssertEqual(XCTWaiter.wait(for: [decimalDismissed], timeout: 5), .completed,
+                       "Native decimal keyboard did not close on commit")
         let committed = NSPredicate { _, _ in
             String(describing: decimal.value ?? "").replacingOccurrences(of: ",", with: ".") == NativeFixture.quantity
         }

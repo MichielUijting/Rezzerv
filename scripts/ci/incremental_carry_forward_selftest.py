@@ -8,6 +8,7 @@ from unittest.mock import patch
 from types import SimpleNamespace
 import os
 import json
+import re
 import urllib.request
 import urllib.error
 from email.message import Message
@@ -17,7 +18,112 @@ import shared_fullstack_plan as shared
 from draft_incremental_context import encode_context, parse_context, source_matches, is_iterative_dispatch, PREFIX
 
 
+def test_fully_carried_shared_runs():
+    """PR764: a green plan-only hop must not hide an older actual authority."""
+    root = Path(__file__).resolve().parents[2]
+    cfg = json.loads((root / "quality/ci/f7_pr_fast_regression_gate.json").read_text())
+    base, old, newer, head = (ch * 40 for ch in "abcd")
+    for cluster in cfg["clusters"]:
+        workflow = cluster["workflow_file"]
+        keys = json.loads((root / cluster["manifest"]).read_text())["authorities"]
+        source = (root / workflow).read_text()
+        job_names = re.findall(r"(?m)^    name: (.+)$", source)
+        selector = re.findall(r"(?m)^      - name: (Select .* with incremental carry-forward)$", source)[0]
+        assert len(job_names) == 2, workflow
+        step = {"name": selector, "status": "completed", "conclusion": "success",
+                "started_at": "2026-12-27T22:37:54Z", "completed_at": "2026-12-27T22:37:56Z"}
+        plan = {"id": 20, "name": job_names[0], "status": "completed", "conclusion": "success",
+                "steps": [step]}
+        runner = {"id": 21, "name": job_names[1], "status": "completed",
+                  "conclusion": "skipped", "steps": []}
+        carried = {"id": 2, "event": "workflow_dispatch", "status": "completed",
+                   "conclusion": "success", "head_sha": newer, "actor": {"login": context.BOT},
+                   "display_title": PREFIX + encode_context(764, base, old, newer, 123)}
+        lines = ["DRAFT_INCREMENTAL_CONTEXT_VERIFIED=764",
+                 "SHARED_FULLSTACK_PLAN_REASON=synchronize_incremental_prior_green",
+                 *(key.upper() + "=false" for key in keys), "ANY=false"]
+        log = "\n".join("2026-12-27T22:37:56.100Z " + row for row in lines + lines[2:])
+        with patch.object(context, "jobs_for_run", return_value=[plan, runner]), \
+             patch.object(context, "_job_log", return_value=log):
+            assert context.shared_authority_results("owner/repo", carried, "token", workflow, keys) == {
+                key: "skipped" for key in keys}, workflow
+
+        # A skip is never a success. The only reusable proof must be original
+        # actual authority steps at the earlier SHA, with unchanged dependencies.
+        original = dict(carried, id=1, head_sha=old)
+        gate = next(line.strip().removeprefix("- name: ") for line in source.splitlines()
+                    if line.strip().startswith("- name: Enforce ") and "shared-stack gate" in line)
+        genuine = {"id": 10, "steps": [
+            {"name": name, "status": "completed", "conclusion": "success"}
+            for name, _ in context.shared_steps(workflow, keys).values()] +
+            [{"name": gate, "status": "completed", "conclusion": "success"}]}
+        with patch.object(context, "jobs_for_run", side_effect=lambda repo, run, token:
+                          [plan, runner] if run["id"] == 2 else [genuine]), \
+             patch.object(context, "_job_log", return_value=log), \
+             patch.object(shared, "_run", return_value=SimpleNamespace(
+                 returncode=0, stdout=newer+"\n"+old+"\n")), \
+             patch.object(shared, "_changed_files", return_value=["docs/note.md"]):
+            with patch.object(shared, "source_runs", side_effect=[[carried], [original]]):
+                proof, forced = cumulative_group_proof("owner/repo", workflow, base, newer,
+                    head, "764", "task", "token", keys)
+                assert proof == {key: {"sha": old, "run_id": 1} for key in keys} and not forced
+            with patch.object(shared, "source_runs", side_effect=[[carried], []]):
+                proof, _ = cumulative_group_proof("owner/repo", workflow, base, newer,
+                    head, "764", "task", "token", keys)
+                assert not proof
+            with patch.object(shared, "source_runs", side_effect=[[carried], [original]]), \
+                 patch.object(shared, "_changed_files", return_value=["scripts/ci/unknown_probe.py"]):
+                proof, forced = cumulative_group_proof("owner/repo", workflow, base, newer,
+                    head, "764", "task", "token", keys)
+                assert not proof and forced == set(keys)
+            # A mapped change forces the impacted group even through a valid
+            # plan-only hop; an invalid newer hop must block all older proof.
+            affected = next(iter(keys))
+            changed_path = next(path for path in keys[affected]["paths"]
+                                if path.endswith(".fullstack.spec.js"))
+            with patch.object(shared, "source_runs", side_effect=[[carried], [original]]), \
+                 patch.object(shared, "_changed_files", return_value=[changed_path]):
+                proof, forced = cumulative_group_proof("owner/repo", workflow, base, newer,
+                    head, "764", "task", "token", keys)
+                assert affected in forced and affected not in proof
+            with patch.object(shared, "source_runs", side_effect=[[carried], [original]]) as sources, \
+                 patch.object(context, "_job_log", return_value="missing evidence"):
+                proof, forced = cumulative_group_proof("owner/repo", workflow, base, newer,
+                    head, "764", "task", "token", keys)
+                assert not proof and forced == set(keys) and sources.call_count == 1
+
+        bad_logs = [log.replace("ANY=false", "ANY=true"),
+                    log.replace("DRAFT_INCREMENTAL_CONTEXT_VERIFIED=764", "DRAFT_INCREMENTAL_CONTEXT_VERIFIED=765"),
+                    log.replace("SHARED_FULLSTACK_PLAN_REASON=synchronize_incremental_prior_green", ""),
+                    log.replace(next(iter(keys)).upper()+"=false", ""),
+                    log + "\n2026-12-27T22:37:56.200Z ANY=true",
+                    log.replace("22:37:56.100Z", "22:37:53.100Z"),
+                    "2026-12-27T22:37:56.100Z grep -Fx 'ANY=false' plan.log"]
+        for bad in bad_logs:
+            with patch.object(context, "jobs_for_run", return_value=[plan, runner]), \
+                 patch.object(context, "_job_log", return_value=bad):
+                assert not context.shared_authority_results("owner/repo", carried, "token", workflow, keys)
+        for bad_run in (dict(carried, conclusion="failure"), dict(carried, status="in_progress"),
+                        dict(carried, actor={"login": "human"}), dict(carried, display_title="Manual"),
+                        dict(carried, head_sha=head)):
+            with patch.object(context, "jobs_for_run", return_value=[plan, runner]), \
+                 patch.object(context, "_job_log", return_value=log):
+                assert not context.shared_authority_results("owner/repo", bad_run, "token", workflow, keys)
+        for bad_jobs in ([plan], [dict(plan, conclusion="failure"), runner],
+                         [plan, dict(runner, conclusion="cancelled")],
+                         [plan, dict(runner, steps=[step])], [plan, dict(runner, steps=None)],
+                         [plan, runner, runner],
+                         [dict(plan, steps=[dict(step, conclusion="skipped")]), runner]):
+            with patch.object(context, "jobs_for_run", return_value=bad_jobs), \
+                 patch.object(context, "_job_log", return_value=log):
+                assert not context.shared_authority_results("owner/repo", carried, "token", workflow, keys)
+        with patch.object(context, "jobs_for_run", return_value=[plan, runner]), \
+             patch.object(context, "_job_log", side_effect=OSError("unavailable")):
+            assert not context.shared_authority_results("owner/repo", carried, "token", workflow, keys)
+
+
 def main() -> int:
+    test_fully_carried_shared_runs()
     workflow_patterns = ["frontend/src/**", "frontend/tests/e2e/**", "frontend/tests/*.contract.mjs", "frontend/package.json"]
     assert classify_incremental_files(
         ["frontend/tests/mobile-ui-conformity.contract.mjs"],

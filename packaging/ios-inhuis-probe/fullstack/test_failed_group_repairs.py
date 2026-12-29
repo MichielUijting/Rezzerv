@@ -75,11 +75,13 @@ async function run(errors, phase='checkpoint submission', lastApi={scope:'other'
         swift = (PROBE / "NativeInputUITests.swift").read_text()
         stage = swift.split("focusKeyboard(search, in: app)", 1)[1].split("// Tapping the top module header", 1)[0]
         self.assertNotIn('app.typeText("iOS")', stage)
-        self.assertIn('for character in searchTerm', stage)
+        self.assertIn('for character in "iOS"', stage)
         self.assertIn('search.typeText(String(character))', stage)
         self.assertIn('(search.value as? String) == prefix', stage)
-        self.assertIn('XCTWaiter.wait(for: [searchPrefixExpectation]', stage)
-        self.assertIn('XCTAssertEqual(search.value as? String, searchTerm', stage)
+        self.assertIn('XCTWaiter.wait(for: [prefixExpectation]', stage)
+        self.assertIn('XCTAssertEqual(result, .completed', stage)
+        self.assertIn('(search.value as? String) == "iOS"', stage)
+        self.assertIn('XCTWaiter.wait(for: [searchExpectation]', stage)
         self.assertIn('XCTAssertLessThan(search.frame.maxY, keyboard.frame.minY', stage)
 
     def test_native_article_recovery_is_read_only_bounded_and_still_requires_input(self):
