@@ -1,46 +1,375 @@
-name: iOS standard runner capacity probe
+# ONE-OFF diagnostic branch only; never merge. No official native proof.
+# TEST_LEVEL_PROVISIONAL: L — isolated CI diagnosis approved by PO.
+# One Intel runner, one disposable simulator, no Inhuis app/build/backend,
+# no functional group and no change to the existing screenshot deadline.
+name: PR759 diagnostic-only - Intel screenshot service timing
 on:
-  pull_request:
-    types: [opened, reopened]
+  push:
+    branches:
+      - codex/pr759-intel-screenshot-service-42821a1d
     paths:
       - '.github/workflows/ios-runner-capacity-probe.yml'
-  workflow_dispatch:
 permissions:
   contents: read
+  pull-requests: read
+  actions: read
+concurrency:
+  group: pr759-intel-screen-service-42821a1d
+  cancel-in-progress: false
+env:
+  CANDIDATE_SHA: 42821a1d2bf44fc28481e29cefd112bf5b7b359f
+  BASE_SHA: 177b1e37e0ff32f5c27e2c1f847684106201a85c
 jobs:
-  runner-probe:
-    name: Probe ${{ matrix.pool }}
-    strategy:
-      fail-fast: false
-      max-parallel: 1
-      matrix:
-        pool: [macos-26, macos-26-intel]
-    runs-on: ${{ matrix.pool }}
-    timeout-minutes: 5
+  diagnose:
+    name: Intel CoreSimulator screenshot service only
+    if: github.event_name == 'push' && github.event.before == '42821a1d2bf44fc28481e29cefd112bf5b7b359f' && github.run_attempt == 1 && github.ref == 'refs/heads/codex/pr759-intel-screenshot-service-42821a1d'
+    runs-on: macos-26-intel
+    timeout-minutes: 30
     steps:
-      - name: Observe runner architecture and supported simulator
-        env:
-          POOL: ${{ matrix.pool }}
-        run: |
-          set -euo pipefail
-          sw_vers
-          uname -m
-          expected=arm64
-          if [[ "$POOL" == macos-26-intel ]]; then expected=x86_64; fi
-          test "$(uname -m)" = "$expected"
-          xcodebuild -version
-          xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; assert any("iOS-26" in k and any("iPhone" in x["name"] and x.get("isAvailable") for x in v) for k,v in d.items()), "No available iOS 26 iPhone simulator"'
-          echo "Infrastructure readiness only; NOT native functional evidence."
-  observe:
-    if: always()
-    needs: runner-probe
-    runs-on: ubuntu-latest
-    timeout-minutes: 3
-    permissions:
-      actions: read
-    steps:
-      - name: Report actual job timestamps and conclusions
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Confirm exact open Draft PR and restricted diagnostic delta
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" --jq '.jobs[] | {name,status,conclusion,created_at,started_at,completed_at,runner_name,labels}' | tee -a "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = MichielUijting/Rezzerv
+          test "$(git rev-parse HEAD^)" = "$CANDIDATE_SHA"
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/ios-runner-capacity-probe.yml
+          git diff --check HEAD^ HEAD
+          test "$(gh api "repos/$GITHUB_REPOSITORY/pulls/759" --jq '[.state,.draft,.head.sha,.base.sha]|@tsv')" = "$(printf 'open\ttrue\t%s\t%s' "$CANDIDATE_SHA" "$BASE_SHA")"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$BASE_SHA"
+          git switch --detach "$CANDIDATE_SHA"
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+      - name: Confirm Intel runner and matching iOS toolchain
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          echo "DIAGNOSTIC_ONLY Intel runner assigned at $(date -u +%FT%TZ)"
+          sw_vers
+          xcodebuild -version | awk '/^Xcode / {print; split($2,v,"."); if (v[1] >= 26) ok=1} END {exit !ok}'
+          xcrun --sdk iphonesimulator --show-sdk-version
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Observe cold and warm captures, stage timestamps and runner load
+        run: |
+          set -euo pipefail
+          umask 077
+          cat > "$RUNNER_TEMP/pr759-simctl-observe.py" <<'PYCODE'
+          """Diagnostic-only measurements on a disposable GitHub Intel runner.
+          No Inhuis app, backend, business test, screenshot artifact or authority proof.
+          """
+          import collections
+          import importlib.util
+          import json
+          import os
+          from pathlib import Path
+          import queue
+          import re
+          import signal
+          import subprocess
+          import sys
+          import tempfile
+          import threading
+          import time
+
+          # Observation budget only: never changes the functional 15-second contract.
+          OBSERVATION_SECONDS = 120
+          CONTRACT_SECONDS = 15
+          KNOWN_PROCESSES = {
+              "CoreSimulatorService", "Simulator", "SimulatorTrampoline", "simctl",
+              "SpringBoard", "backboardd", "WindowServer", "launchd_sim",
+              "SimulatorBridge", "SimulatorScreen", "RenderServer", "runningboardd",
+              "com.apple.CoreSimulator.CoreSimulatorService",
+          }
+          STAGES = {
+              "boot": (
+                  ("data_migration", r"Waiting on Data Migration"),
+                  ("system_app", r"Waiting on System App"),
+                  ("boot_finished", r"\bFinished\b"),
+              ),
+              "capture": (
+                  ("format", r"Detected file type"),
+                  ("display", r"Defaulting to display|Using display|Selected display"),
+                  ("written", r"Wrote screenshot"),
+                  ("no_display", r"No display (?:available|found)"),
+                  ("service_timeout", r"timed out|timeout"),
+                  ("connection_error", r"connection (?:invalid|interrupted|refused|failed)|XPC.*(?:error|failed)"),
+                  ("busy", r"busy|not responding|unavailable"),
+                  ("command_error", r"An error was encountered|Error Domain="),
+              ),
+          }
+
+
+          def elapsed(started):
+              return round(time.monotonic() - started, 3)
+
+
+          def emit(message, **data):
+              print("PR759_SIMCTL_OBSERVATION " + json.dumps({"event": message, **data}, sort_keys=True), flush=True)
+
+
+          def png_complete(path):
+              try:
+                  if path.stat().st_size < 24:
+                      return False
+                  with path.open("rb") as stream:
+                      return stream.read(8) == b"\x89PNG\r\n\x1a\n" and (
+                          stream.seek(-12, os.SEEK_END) is not None
+                          and stream.read(12) == b"\x00\x00\x00\x00IEND\xaeB\x60\x82"
+                      )
+              except OSError:
+                  return False
+
+
+          def process_metrics():
+              # Allowlisted executable basenames and aggregate numeric metrics only.
+              try:
+                  raw = subprocess.check_output(
+                      ["ps", "-axo", "pcpu=,pmem=,comm="], text=True, timeout=4,
+                      stderr=subprocess.DEVNULL,
+                  )
+              except (OSError, subprocess.SubprocessError):
+                  return {"available": False}
+              values = {}
+              for line in raw.splitlines():
+                  bits = line.strip().split(None, 2)
+                  if len(bits) != 3:
+                      continue
+                  name = Path(bits[2]).name
+                  if name not in KNOWN_PROCESSES:
+                      continue
+                  try:
+                      cpu, mem = float(bits[0]), float(bits[1])
+                  except ValueError:
+                      continue
+                  v = values.setdefault(name, {"count": 0, "cpu_pct": 0.0, "mem_pct": 0.0})
+                  v["count"] += 1
+                  v["cpu_pct"] = round(v["cpu_pct"] + cpu, 2)
+                  v["mem_pct"] = round(v["mem_pct"] + mem, 2)
+              return values
+
+
+          def observe(command, label, kind, budget, screenshot=None, metrics=True):
+              started = time.monotonic()
+              events = {}
+              q = queue.Queue()
+              process = subprocess.Popen(
+                  command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                  text=True, errors="replace", bufsize=1, start_new_session=True,
+              )
+              def reader():
+                  try:
+                      with process.stdout as stream:
+                          for line in stream:
+                              q.put((elapsed(started), line))
+                  finally:
+                      q.put(None)
+              t = threading.Thread(target=reader, daemon=True)
+              t.start()
+              next_sample = 0.0
+              timed_out = False
+              stream_closed = False
+
+              def drain():
+                  nonlocal stream_closed
+                  while True:
+                      try:
+                          entry = q.get_nowait()
+                      except queue.Empty:
+                          return
+                      if entry is None:
+                          stream_closed = True
+                          continue
+                      seconds, line = entry
+                      # Never log arbitrary subprocess output, device UUID or app data.
+                      for stage, pattern in STAGES.get(kind, ()):
+                          if stage not in events and re.search(pattern, line, re.I):
+                              events[stage] = seconds
+                              emit("stage", label=label, stage=stage, seconds=seconds)
+
+              emit("start", label=label, diagnostic_budget_seconds=budget)
+              while process.poll() is None:
+                  drain()
+                  seconds = elapsed(started)
+                  if seconds >= budget:
+                      timed_out = True
+                      # Only the diagnostic command's own process group is terminated;
+                      # never kill CoreSimulator, SpringBoard or other runner processes.
+                      try:
+                          os.killpg(process.pid, signal.SIGTERM)
+                      except ProcessLookupError:
+                          pass
+                      try:
+                          process.wait(timeout=5)
+                      except subprocess.TimeoutExpired:
+                          try:
+                              os.killpg(process.pid, signal.SIGKILL)
+                          except ProcessLookupError:
+                              pass
+                          process.wait(timeout=5)
+                      break
+                  if seconds >= next_sample:
+                      info = {"label": label, "seconds": seconds}
+                      if screenshot is not None:
+                          try:
+                              info["file_bytes"] = screenshot.stat().st_size
+                          except OSError:
+                              info["file_bytes"] = 0
+                      if metrics:
+                          info["processes"] = process_metrics()
+                      emit("sample", **info)
+                      next_sample = seconds + (10 if kind == "capture" else 30)
+                  time.sleep(0.1)
+              t.join(timeout=3)
+              drain()
+              result = {
+                  "label": label, "seconds": elapsed(started),
+                  "exit_code": process.returncode, "observation_timeout": timed_out,
+                  "stages": events, "output_complete": stream_closed,
+              }
+              if screenshot is not None:
+                  result["png_complete"] = png_complete(screenshot)
+                  result["within_existing_15s"] = (
+                      process.returncode == 0 and not timed_out
+                      and result["png_complete"] and result["seconds"] <= CONTRACT_SECONDS
+                  )
+              emit("result", **result)
+              return result
+
+
+          def redacted_system_log_summary():
+              # No raw diagnostic logs, usernames, device IDs, paths or arbitrary text.
+              predicate = ('process == "CoreSimulatorService" OR process == "Simulator" '
+                           'OR process == "simctl" OR process == "WindowServer" OR '
+                           'subsystem CONTAINS[c] "CoreSimulator"')
+              try:
+                  completed = subprocess.run(
+                      ["/usr/bin/log", "show", "--last", "8m", "--style", "compact",
+                       "--predicate", predicate],
+                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                      text=True, timeout=20, check=False,
+                  )
+              except (OSError, subprocess.SubprocessError) as error:
+                  return {"available": False, "error_class": type(error).__name__}
+              if completed.returncode:
+                  return {"available": False, "exit_code": completed.returncode}
+              categories = {
+                  "timeout": r"timed out|timeout",
+                  "render_or_surface": r"render|Metal|IOSurface|framebuffer",
+                  "display": r"display|screen",
+                  "connection_failure": r"XPC.*(?:error|failed|interrupted)|connection.*(?:invalid|interrupted|failed)",
+                  "busy_or_stall": r"busy|not responding|hang|stall|unavailable",
+              }
+              counts = collections.Counter()
+              for line in completed.stdout.splitlines():
+                  for key, pattern in categories.items():
+                      if re.search(pattern, line, re.I):
+                          counts[key] += 1
+              return {"available": True, "category_counts": dict(counts)}
+
+
+          def main():
+              if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_OS") != "macOS":
+                  raise SystemExit("CI-only disposable simulator diagnosis")
+              if subprocess.check_output(["uname", "-m"], text=True).strip() != "x86_64":
+                  raise SystemExit("Expected Intel runner")
+              all_devices = json.loads(subprocess.check_output(
+                  ["xcrun", "simctl", "list", "devices", "available", "-j"], text=True, timeout=30
+              ))["devices"]
+              chosen = next((item for runtime, devices in all_devices.items() if "iOS-26" in runtime
+                             for item in devices if item.get("isAvailable") and item["name"].startswith("iPhone")), None)
+              if not chosen:
+                  raise SystemExit("No iOS 26 iPhone simulator")
+              device = chosen["udid"]
+              emit("selected_device", name=chosen["name"], initial_state=chosen["state"])
+              results = []
+              summary = Path(os.environ["RUNNER_TEMP"]) / "pr759-simctl-observation" / "report.json"
+              summary.parent.mkdir(parents=True, exist_ok=True)
+              with tempfile.TemporaryDirectory(prefix="pr759-screenshot-", dir=os.environ["RUNNER_TEMP"]) as temp:
+                  temp = Path(temp)
+                  def capture(label):
+                      output = temp / (label + ".png")
+                      result = observe(["xcrun", "simctl", "io", device, "screenshot", str(output)],
+                                       label, "capture", OBSERVATION_SECONDS, output)
+                      output.unlink(missing_ok=True)
+                      results.append(result)
+                      return result
+                  try:
+                      # Follow the same device selection and boot sequence as the PR.
+                      if chosen["state"] != "Booted":
+                          boot = observe(["xcrun", "simctl", "boot", device],
+                                         "boot_command", "boot", 90, metrics=False)
+                          results.append(boot)
+                          if boot["exit_code"] != 0 or boot["observation_timeout"]:
+                              raise RuntimeError("boot_command_failed")
+                      boot_status = observe(["xcrun", "simctl", "bootstatus", device, "-b"],
+                                            "boot_status", "boot", 720, metrics=False)
+                      results.append(boot_status)
+                      if boot_status["exit_code"] != 0 or boot_status["observation_timeout"]:
+                          raise RuntimeError("boot_status_failed")
+                      # No Inhuis code or database; separate first capture from warm capture.
+                      capture("first_after_boot")
+                      launch = observe(["xcrun", "simctl", "launch", device, "com.apple.Preferences"],
+                                       "system_app_launch", "boot", 90, metrics=False)
+                      results.append(launch)
+                      if launch["exit_code"] == 0 and not launch["observation_timeout"]:
+                          capture("after_system_app_launch")
+                          capture("warm_system_app")
+                      else:
+                          emit("system_app_unavailable", exit_code=launch["exit_code"])
+                          capture("warm_home_screen")
+                      # Execute the real candidate primitive, unchanged, only after the
+                      # instrumented captures. This measures the existing 15s contract.
+                      spec = importlib.util.spec_from_file_location(
+                          "candidate_screenshot_readiness",
+                          Path(os.environ["GITHUB_WORKSPACE"]) /
+                          "packaging/ios-inhuis-probe/fullstack/screenshot_readiness.py",
+                      )
+                      module = importlib.util.module_from_spec(spec)
+                      spec.loader.exec_module(module)
+                      started = time.monotonic()
+                      rc = module.verify_readiness(device, temp / "candidate-helper.png")
+                      secs = elapsed(started)
+                      result = {"label": "unchanged_candidate_helper_warm", "exit_code": rc,
+                                "seconds": secs, "within_existing_15s": rc == 0 and secs <= CONTRACT_SECONDS}
+                      results.append(result)
+                      emit("result", **result)
+                  finally:
+                      logs = redacted_system_log_summary()
+                      report = {"diagnostic_only": True, "functional_tests": 0, "arch": "x86_64",
+                                "candidate": os.environ["CANDIDATE_SHA"], "existing_contract_seconds": CONTRACT_SECONDS,
+                                "observation_budget_seconds": OBSERVATION_SECONDS,
+                                "results": results, "system_logs": logs}
+                      summary.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+                      emit("system_log_summary", **logs)
+              captures = [item for item in results if "within_existing_15s" in item]
+              # Explicitly distinguish an observed late-but-real PNG from an unresponsive
+              # service. A diagnostic result is not app test proof, even if all are fast.
+              return 0 if len(captures) == 4 and all(item["within_existing_15s"] for item in captures) else 1
+
+
+          if __name__ == "__main__":
+              sys.exit(main())
+          PYCODE
+          python "$RUNNER_TEMP/pr759-simctl-observe.py"
+      - name: Publish only timing and allowlisted status data
+        if: always()
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/pr759-simctl-observation/report.json"
+          if [[ -s "$report" ]]; then
+            cat "$report" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'DIAGNOSTIC_ONLY: no complete timing report; inspect failed step' | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pr759-intel-screenshot-timing-diagnostic-only-${{ github.run_id }}
+          path: ${{ runner.temp }}/pr759-simctl-observation/report.json
+          if-no-files-found: warn
+          retention-days: 7
