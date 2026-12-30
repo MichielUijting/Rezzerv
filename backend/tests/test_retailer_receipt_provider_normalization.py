@@ -1047,3 +1047,53 @@ def test_jumbo_validator_leaves_other_retailer_payloads_untouched(provider):
     original = envelope.stable_json_bytes()
     validate_jumbo_receipt_for_import(envelope)
     assert envelope.stable_json_bytes() == original
+
+
+
+@pytest.mark.parametrize("label,barcode,expected_type", [
+    ("KOOPZEGEL DIGITAAL", None, "loyalty"),
+    ("  Koopzegel   Digitaal ", None, "loyalty"),
+    ("Koopzegel digitaal map", None, "product"),
+    ("KOOPZEGEL DIGITAAL", "8712345678906", "product"),
+])
+def test_jumbo_signed_digital_stamp_keeps_money_and_canonical_role(label, barcode, expected_type):
+    from app.services.jumbo_receipt_validation import validate_jumbo_receipt_for_import
+    from app.receipt_ingestion.receipt_line_semantics import derive_receipt_line_semantics
+    from app.receipt_ingestion.service_parts.receipt_result_helpers import determine_final_parse_status
+
+    stamp = {"description": label, "lineType": "product", "quantity": 2,
+             "unitPrice": "0.10", "lineTotal": "0.20"}
+    if barcode:
+        stamp["barcode"] = barcode
+    envelope = RetailerReceiptEnvelope(
+        provider="jumbo", external_receipt_id="CI-STAMPS-01", receipt={
+            "transactionId": "CI-STAMPS-01", "purchaseDateTime": "2026-10-11T12:00:00",
+            "grandTotal": "2.20", "depositTotal": "0.00", "discountTotal": "0.00",
+            "items": [{"description": "CI brood", "lineType": "product", "quantity": 1,
+                       "unitPrice": "2.00", "lineTotal": "2.00"}, stamp],
+        },
+    )
+    original = envelope.stable_json_bytes()
+    validate_jumbo_receipt_for_import(envelope)
+    canonical = normalize_retailer_receipt(envelope, scan_id="signed_stamp", document_sha256="d" * 64)
+    assert envelope.stable_json_bytes() == original
+    assert canonical.receipt.totals.grand_total == Decimal("2.20")
+    assert canonical.receipt.lines[1].line_total == Decimal("0.20")
+    assert canonical.receipt.lines[1].line_type == expected_type
+    legacy = canonical_to_receipt_parse_result(canonical)
+    assert derive_receipt_line_semantics(legacy.lines[0])["inventory_eligible"] is True
+    assert derive_receipt_line_semantics(legacy.lines[1])["inventory_eligible"] == (expected_type == "product")
+    assert determine_final_parse_status(legacy) == "approved"
+
+
+def test_jumbo_stamp_is_not_proof_of_a_physical_product():
+    from app.services.jumbo_receipt_validation import validate_jumbo_receipt_for_import
+
+    envelope = RetailerReceiptEnvelope(provider="jumbo", external_receipt_id="CI-STAMPS-02", receipt={
+        "transactionId": "CI-STAMPS-02", "purchaseDateTime": "2026-10-11T12:00:00",
+        "grandTotal": "0.20", "depositTotal": "0.00", "discountTotal": "0.00",
+        "items": [{"description": "KOOPZEGEL DIGITAAL", "lineType": "product",
+                   "quantity": 2, "unitPrice": "0.10", "lineTotal": "0.20"}],
+    })
+    with pytest.raises(ValueError, match="geen producten"):
+        validate_jumbo_receipt_for_import(envelope)

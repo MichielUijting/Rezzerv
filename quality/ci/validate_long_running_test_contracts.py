@@ -11,7 +11,7 @@ POLICY = Path("quality/ci/long_running_test_contracts.json")
 def audit_exact_candidate_reuse(root=ROOT):
     """The decision contract is mandatory, including during the rollout."""
     errors = []
-    for name in ("test_exact_candidate_reuse.py", "test_native_exact_gate.py"):
+    for name in ("test_exact_candidate_reuse.py", "test_native_exact_gate.py", "test_ios_validation_policy.py"):
         test = root / "quality/ci" / name
         if not test.is_file():
             errors.append("Exact-candidate reuse contract test missing: " + name)
@@ -86,7 +86,23 @@ def audit(root=ROOT):
           "disposable database": "mktemp -d" in runner and "initdb -D" in runner,
           "complete group gate": "completed != STEPS" in server and "/__ios_probe/finish" in driver,
           "timings": "group-timing.json" in runner and "functional_start=$SECONDS" in runner,
-          "atomic serial group jobs": "max-parallel: 1" in workflow and "fail-fast: false" in workflow and "fromJSON(needs.preflight.outputs.matrix)" in workflow and "def shard_matrix(groups)" in planner,
+          "bounded parallel atomic group jobs": (
+              re.search(r"(?m)^      max-parallel: 3$", workflow) is not None
+              and workflow.count("max-parallel:") == 1
+              and "fail-fast: false" in workflow and "fromJSON(needs.preflight.outputs.matrix)" in workflow
+              and "def shard_matrix(groups)" in planner),
+          "one exact-run verified public frontend build": (
+              workflow.count("name: Build frontend once when source/toolchain fingerprint changed") == 1
+              and workflow.count("name: inhuis-ios-shared-frontend") == 2
+              and 0 <= workflow.find("frontend_dist.py publish") < workflow.find("native-fullstack:")
+              and workflow.find("native-fullstack:") < workflow.find("frontend_dist.py restore") < workflow.find("Run selected independent groups")
+              and "ios-frontend-dist-v2-" in workflow
+              and "frontend_dist.py fingerprint" in workflow
+              and (root/"packaging/ios-inhuis-probe/fullstack/test_frontend_dist.py").is_file()),
+          "single macOS source guard before functional runners": (
+              workflow.count("name: Verify CI isolation guard and script syntax") == 1
+              and workflow.find("native-dependencies:") < workflow.find("name: Verify CI isolation guard and script syntax") < workflow.find("native-fullstack:")
+              and "python -m unittest discover -s packaging/ios-inhuis-probe/fullstack" in workflow),
           "no empty functional runner": '"include": [' in planner and "if group in chosen" in planner and '"groups": [group]' in planner,
           "single fail-closed macOS dependency gate": (
               "native-dependencies:" in workflow
@@ -127,7 +143,9 @@ def audit(root=ROOT):
           "error diagnostics": "native-stall.png" in runner and "native-driver-error.json" in server,
           "real authentication": "await authenticated(" in driver and "HTTPConnection" in server,
         }
-        if (entry.get("max_parallel_functional_runners") != 1
+        if (entry.get("max_parallel_functional_runners") != 3
+                or not entry.get("shared_public_frontend_artifact")
+                or not entry.get("single_macos_source_guard")
                 or entry.get("atomic_functional_group_count") != 6
                 or not entry.get("exact_head_run_attempt_and_group_aggregation")
                 or not entry.get("source_lineage_provenance_for_carried_groups")

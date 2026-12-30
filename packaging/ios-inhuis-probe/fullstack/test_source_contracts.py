@@ -3,6 +3,7 @@ import ast
 import json
 from pathlib import Path
 import re
+import subprocess
 import unittest
 
 from diagnostics import OPERATIONS
@@ -136,6 +137,115 @@ class SourceArchitectureContractTests(unittest.TestCase):
         self.assertIn("XCUIDevice.shared.press(.home)\n        app.activate()", swift)
         self.assertIn("Authenticated Inhuis navigation did not survive suspend/resume", swift)
 
+    def test_native_cold_restart_resumes_only_the_original_ui_login(self):
+        # Execute the actual Native stage and session predicate with an isolated
+        # storage/transport harness. A mock proves the control flow, not iOS.
+        stage = self.driver.split("} else if (stage === 'native-login') {", 1)[1]
+        stage = stage.split("} else if (stage === 'native-ready')", 1)[0]
+        authenticate = self.driver.split("async function authenticated(email) {", 1)[1]
+        authenticate = authenticate.split("\nfunction move(", 1)[0]
+        script = """
+const assert = require('node:assert/strict')
+const execute = new (Object.getPrototypeOf(async function(){}).constructor)(
+  'fixture','localStorage','fetch','json','element','fill','click','waitFor','location','move',
+  'let checkpointName, lastApi; const mark = () => {}; async function authenticated(email) {' +
+  AUTH_SOURCE + STAGE_SOURCE
+)
+const fixture = {email:'ios-probe-1-1@example.com',
+  almost_out:{email:'fixture@example.com',password:'test-secret'}}
+const key = 'ios-ci-native-login:' + fixture.email
+const canonical = {email:fixture.almost_out.email, context_type:'regular', role:'admin',
+  active_household_id:42}
+function environment(status, storage=new Map(), options={}) {
+  const calls = [], location = {pathname:'/login'}
+  const run = () => execute(fixture,{
+    getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v)
+  }, async path=>{assert.equal(path,'/api/session'); return {status}},
+  async path=>{assert.equal(path,'/api/session'); assert.equal(status,200);
+    return options.session??canonical},
+  async name=>{calls.push(['element',name])},
+  async (name,value)=>{calls.push(['fill',name,value])},
+  async name=>{
+    calls.push(['click',name])
+    if (options.interruptClick) throw Error('interrupted during submit')
+    status=200; location.pathname='/home'
+  },
+  async predicate=>{
+    if (options.interruptAfterClick) throw Error('cold relaunch after submit')
+    if (!await predicate()) throw Error('unresolved original login')
+  }, location,(stage,path)=>calls.push(['move',stage,path]))
+  return {run,calls,storage}
+}
+(async()=>{
+  const fresh=environment(401)
+  await fresh.run()
+  assert.deepEqual(fresh.calls,[
+    ['element','login-page'],['fill','login-email',fixture.almost_out.email],
+    ['fill','login-password',fixture.almost_out.password],['click','login-submit'],
+    ['move','native-ready','/bijna-op']])
+  assert.deepEqual([...fresh.storage],[[key,'submitted']])
+
+  const interrupted=environment(401,new Map(),{interruptAfterClick:true})
+  await assert.rejects(interrupted.run(),/cold relaunch/)
+  assert.equal(interrupted.storage.get(key),'submitted')
+  const resumed=environment(200,interrupted.storage)
+  await resumed.run()
+  assert.deepEqual(resumed.calls,[['move','native-ready','/bijna-op']])
+
+  const noReceipt=environment(200)
+  await assert.rejects(noReceipt.run(),/not anonymous/)
+  assert.deepEqual(noReceipt.calls,[])
+  const stale=environment(200,new Map([['ios-ci-native-login:old','submitted']]))
+  await assert.rejects(stale.run(),/not anonymous/)
+  assert.deepEqual(stale.calls,[])
+
+  const unfinished=environment(401,new Map(),{interruptClick:true})
+  await assert.rejects(unfinished.run(),/interrupted during submit/)
+  assert.equal(unfinished.storage.get(key),'submitting')
+  for (const status of [401,200]) {
+    const restart=environment(status,unfinished.storage)
+    await assert.rejects(restart.run(),/submit interrupted/)
+    assert.deepEqual(restart.calls,[])
+  }
+  const unresolved=environment(401,interrupted.storage)
+  await assert.rejects(unresolved.run(),/unresolved original login/)
+  assert.deepEqual(unresolved.calls,[])
+
+  for (const session of [
+    {...canonical,email:'wrong@example.com'},{...canonical,context_type:'platform'},
+    {...canonical,role:'member'},{...canonical,active_household_id:0},
+    {...canonical,active_household_id:'0'}
+  ]) {
+    const wrong=environment(200,interrupted.storage,{session})
+    await assert.rejects(wrong.run(),/Actual server session not verified/)
+    assert.deepEqual(wrong.calls,[])
+  }
+  const unavailable=environment(503,interrupted.storage)
+  await assert.rejects(unavailable.run(),/Unexpected native fixture session status/)
+  assert.deepEqual(unavailable.calls,[])
+})().catch(error=>{console.error(error);process.exitCode=1})
+"""
+        script = ("const AUTH_SOURCE = " + json.dumps(authenticate) +
+                  "\nconst STAGE_SOURCE = " + json.dumps(stage) + "\n" + script)
+        subprocess.run(["node", "-"], input=script, text=True, check=True, timeout=15)
+
+    def test_native_search_requires_exact_field_value_and_keyboard_absence(self):
+        swift = (PROBE / "NativeInputUITests.swift").read_text(encoding="utf-8")
+        self.assertIn("focusKeyboard(search, in: app)", swift)
+        self.assertIn('for character in "iOS"', swift)
+        self.assertIn("search.typeText(String(character))", swift)
+        self.assertIn("(search.value as? String) == prefix", swift)
+        self.assertIn("XCTAssertEqual(result, .completed", swift)
+        self.assertLess(swift.index("search.typeText(String(character))"), swift.index("Native typed search not retained"))
+        self.assertNotIn("app.typeText(\"iOS\")", swift)
+        self.assertIn('(search.value as? String) == "iOS"', swift)
+        self.assertIn("XCTWaiter.wait(for: [searchExpectation]", swift)
+        self.assertIn("Native search did not start empty", swift)
+        self.assertIn("let keyboardClosed = NSPredicate { _, _ in !keyboard.exists }", swift)
+        self.assertIn("XCTWaiter.wait(for: [searchDismissed]", swift)
+        self.assertIn("XCTWaiter.wait(for: [decimalDismissed]", swift)
+        self.assertNotIn("XCTAssertFalse(keyboard.waitForExistence", swift)
+
     def test_native_password_targets_secure_field_and_preserves_login_proof(self):
         swift = (PROBE / "NativeInputUITests.swift").read_text(encoding="utf-8")
         self.assertIn("for character in NativeFixture.email", swift)
@@ -158,15 +268,23 @@ class SourceArchitectureContractTests(unittest.TestCase):
         swift = (PROBE / "NativeInputUITests.swift").read_text(encoding="utf-8")
         # A visible keyboard must not satisfy the post-tap wait. Retain the
         # original two deadlines, the real taps and the decimal normalization.
-        self.assertIn("let dismissed = NSPredicate { _, _ in !app.keyboards.firstMatch.exists }", swift)
-        self.assertIn("XCTNSPredicateExpectation(predicate: dismissed, object: app)", swift)
-        self.assertIn("XCTAssertEqual(XCTWaiter.wait(for: [dismissalExpectation], timeout: timeout), .completed, message)", swift)
+        # Main already implements the same inverse predicate on the
+        # first-match keyboard. Keep its tested implementation rather
+        # than introducing a second dismissal helper.
+        self.assertIn("let keyboard = app.keyboards.firstMatch", swift)
+        predicate = "let keyboardClosed = NSPredicate { _, _ in !keyboard.exists }"
+        self.assertIn(predicate, swift)
+        self.assertIn("let searchDismissed = XCTNSPredicateExpectation(predicate: keyboardClosed, object: keyboard)", swift)
+        self.assertIn("let decimalDismissed = XCTNSPredicateExpectation(predicate: keyboardClosed, object: keyboard)", swift)
         self.assertNotIn("XCTAssertFalse(keyboard.waitForExistence", swift)
-        search_dismissal = 'assertKeyboardDismissed(in: app, timeout: 2, message: "Native keyboard did not close")'
-        decimal_dismissal = 'assertKeyboardDismissed(in: app, timeout: 5, message: "Native decimal keyboard did not close on commit")'
-        self.assertLess(swift.index("header.tap()"), swift.index(search_dismissal))
+        search_dismissal = "XCTAssertEqual(XCTWaiter.wait(for: [searchDismissed], timeout: 2), .completed,"
+        decimal_dismissal = "XCTAssertEqual(XCTWaiter.wait(for: [decimalDismissed], timeout: 5), .completed,"
+        self.assertLess(swift.index("header.tap()"), swift.index(predicate))
+        self.assertLess(swift.index(predicate), swift.index(search_dismissal))
         self.assertLess(swift.index("detailHeader.tap()"), swift.index(decimal_dismissal))
         self.assertLess(swift.index(decimal_dismissal), swift.index("let committed = NSPredicate"))
+        self.assertIn('"Native keyboard did not close"', swift)
+        self.assertIn('"Native decimal keyboard did not close on commit"', swift)
         self.assertIn("Semantically unchanged quantity did not commit and normalize", swift)
 
     def test_more_navigation_proves_settings_session_and_central_back_control(self):

@@ -33,6 +33,50 @@ Deze regels vullen `AGENTS.md` en `docs/project/DEVELOPMENT-TEST-RELEASE.md` aan
 16c. De router verandert geen testinhoud of definitieve dekking. Bij **Ready for review** draaien de gerouteerde workflows weer rechtstreeks volgens hun volledige bestaande PR-pathcontracten; Voor Android/iOS is volledig geauthenticeerd exact PR/base/head-bewijs verplicht herbruikbaar zonder zware heruitvoering. F7 Full exact-candidate blijft voor niveau L altijd exact-SHA-gebonden en wordt nooit door Draft-routerbewijs vervangen.
 16d. Alleen workflows met een aantoonbaar veilige `workflow_dispatch`-route mogen door de Draft-router worden beheerd. Niet-gerouteerde security-, governance-, release- en andere fail-closed checks blijven rechtstreeks actief totdat zij expliciet en veilig zijn gemigreerd.
 
+### Tijdelijk PO-besluit 30 december 2026 — uitsluitend zware iOS-validatie uitgesteld
+
+De PO heeft expliciet bepaald dat de zware iOS-tests tot nader order worden
+uitgesteld en in één toekomstige, afzonderlijk goedgekeurde herkwalificatie-PR
+worden hervat. Dit is een tijdelijke uitzondering op alléén de zware native
+iOS-verplichting hierboven; geen wijziging van het S/M/L-risiconiveau, Android,
+F7-02, de 21 F7 Full Regression authorities, releasepackage/versiechecks,
+security-, data- of autorisatiegates.
+
+De machineleesbare schakelaar is `ios_native_validation.mode` in
+`quality/ci/long_running_test_contracts.json`. In modus `deferred` blijven de
+bestaande goedkope bron-, syntax-, contract- en dependency-audits verplicht
+bij een toepasselijke iOS-authority. De iOS-planner voor zware uitvoering,
+Linux native backend-startup, ARM/Intel macOS-builds, simulator, unsigned
+device-compile, zes functionele groepen en native-aggregatie starten niet.
+Ready en handmatige dispatch respecteren dezelfde schakelaar; Draft blijft
+schedule-first. De onafhankelijke finalejob verifieert de exacte checkout,
+groene preflight en het daadwerkelijk overslaan van alle zware jobs. Hij
+registreert uitsluitend `IOS_NATIVE_DEFERRED_UNPROVEN`, produceert geen
+native-context, group-aggregate of herbruikbare native-proof receipt.
+Een groene workflowconclusie betekent hier uitsluitend beleidsconforme,
+geslaagde goedkope controle; het iOS-runtimebewijs is expliciet openstaand,
+niet groen, niet "niet van toepassing" en niet herbruikbaar. Bestaande
+oorspronkelijke bewijsartefacten worden niet gewijzigd.
+
+De overige gates blijven volledig volgens repositorybeleid; Ready/merge mag
+onder deze uitzondering pas wanneer alle overigens vereiste controles en
+PO-besluiten geldig zijn. Geen release/signing/TestFlight/App Store-actie voor
+iOS zolang de uitzondering geldt. Er is geen Apple-publicatieworkflow op de
+huidige main; iedere toekomstige iOS-releaseprocedure moet minimaal
+`python quality/ci/ios_validation_policy.py require-ios-release` én volledige
+onafhankelijke exacte iOS-proof eisen, naast afzonderlijke PO-GO.
+
+De PO bepaalt later de specifieke herkwalificatie-PR. Alleen die afzonderlijk
+goedgekeurde PR brengt de machineleesbare modus terug naar `required` met
+een nieuw besluitrecord, herstelt de volledige iOS-gates, en bewijst de
+definitieve kandidaat inclusief alle zes groepen en technische
+authorities via de bestaande fail-closed proof-gates. Alleen daadwerkelijk
+geldig origineel bewijs mag worden hergebruikt; een deferral telt nooit mee.
+Geen automatische reactivatie, poolwisseling, merge of publicatie. Zolang een
+bestaande branch het beleidscommit niet bevat, blijven zijn oude workflow-
+definities gelden; eerst gecontroleerd integreren, nooit checks op een oude
+SHA als bewijs van een nieuwe kandidaat gebruiken.
+
 ## 4. Testen, Docker en PO-gebruik
 
 17. Vóór merge moet het toepasselijke integrale testplatform aantonen dat de definitieve kandidaat geen relevante regressie veroorzaakt. De zwaarte van de testset volgt de bestaande repositorycontracten en risicoclassificatie.
@@ -115,14 +159,22 @@ run de wachttijd, voorbereiding, build, database, simulator, functionele en
 verificatieduur afzonderlijk, en beschouw streeftijden pas gehaald na meting.
 Verminder geen formele S/M/L-, P0-, security- of F7-dekking.
 
-### PO-besluit: atomaire iOS-functionele runners (23 december 2026)
+### PO-besluit: atomaire iOS-functionele runners (23 december 2026, aangepast 27 december 2026)
 
-Zes stabiele groepsjobs, maximaal één gelijktijdige functionele macOS-runner per
-workflow, zonder fail-fast. Elke groep heeft een schone database, CA, sessie en
+Zes stabiele groepsjobs, maximaal drie gelijktijdige functionele macOS-runners per
+workflow (voordien één), zonder fail-fast. Elke groep heeft een schone database, CA, sessie en
 appinstallatie; één geverifieerde architectuurspecifieke build wordt gedeeld.
 Herhaal bij een fout alleen de getroffen job, niet een groene buurgroep.
 Alle zes groepen en alle oorspronkelijke technische gates blijven verplicht.
 De onafhankelijke aggregatie verifieert de oorspronkelijke jobs en artefacten.
+De macOS-broncontrole en publieke frontend-build worden éénmaal in de bestaande
+verplichte voorbereidingsjob uitgevoerd. Functionele jobs verifiëren het exacte
+run-/headgebonden, bron-/toolchain-gefingerprinte frontendartefact fail-closed;
+geen sessies, databases of credentials in cache of artefact. Meet netto totale
+runnercapaciteit en wachttijd; drie parallelle jobs is een begrensde eerste
+optimalisatie, geen bewezen tijdwinst. Een gedeelde simulatorbatch is pas
+acceptabel na afzonderlijk bewezen behoud van onafhankelijke groepsbewijzen,
+ook bij annulering of timeout van een latere groep.
 
 ### Platformspecifieke CI (PR #736)
 Native Android en iOS worden tijdens Draft via de centrale schedule-first router ingepland in twee fasen. Functionele ontwikkeling is de standaard: zware native authorities worden uitgesteld (ook eerder rood/actief), expliciet als openstaand en nooit als groen geregistreerd. Na expliciete functionele PO-acceptatie voor dezelfde kandidaat legt ChatGPT/Codex `DRAFT_PLATFORM_ACCEPTED_SHA: <volledige head-SHA>` vast in de PR-body; een body-edit activeert de platformfase op die exacte SHA. Elke nieuwe head maakt de vrijgave ongeldig, behalve bij expliciet PO-akkoord voor voortzetting na een aantoonbaar uitsluitend CI-bewijs/policy-delta volgens de onderstaande uitzondering; registreer ook dan de nieuwe exacte SHA, nooit een oude marker. In de platformfase geldt de volledige toepasselijke PR-padselectie, eerdere rode/actieve authorities en de bestaande fail-closed impactselectie; de iOS-groepsplanner hergebruikt uitsluitend gecontroleerde bronbewijzen en herhaalt getroffen of mislukte groepen. Android behoudt alle protocol-, beveiligings- en APK-controles. Ready en handmatige validatie behouden volledige toepasselijke platformdekking na de fail-closed native impactbeslissing. Volledig bewezen groen origineel native bewijs op exact dezelfde PR, branch, base, head, workflow en bewijscontract moet worden hergebruikt; onafhankelijk opnieuw verifiëren, niet opnieuw zwaar uitvoeren. Uitsluitend de hieronder gespecificeerde en PO-goedgekeurde CI-only en merged-source uitzonderingen staan head-overstijgende finale native herverificatie toe. Gewone Draft-carry vervangt geen finale native proof of F7-proof. Een andere of geparkeerde PR mag nooit als blokkade voor deze kandidaat worden gebruikt. Geen automatische release of merge. Meet werkelijk bespaarde tijd en runnercapaciteit.
@@ -243,8 +295,8 @@ onvolledige, verlopen of afwijkende bewijzen blijven blokkeren. Geen gewone
 Draft-carry, cross-head testdelta, receiptketen of verruiming van de bestaande
 CI-only allowlist; F7 Full blijft exact aan de uiteindelijke kandidaat gebonden.
 
-- Een groep is één stabiele iOS-job; maximaal één gelijktijdige functionele groep
-  per workflow. De oorspronkelijke zes groepen, onafhankelijke Linux- en native
+- Een groep is één stabiele iOS-job; vanaf het PO-optimalisatiebesluit van
+  27 december maximaal drie gelijktijdige functionele groepen per workflow. De oorspronkelijke zes groepen, onafhankelijke Linux- en native
   buildcontroles, exacte aggregatie en F7 blijven verplicht. Herhaal alleen
   mislukte of ontbrekende jobs; groen bewijs uit een eerdere poging wordt
   onafhankelijk geverifieerd. Bestaande volledige v2-bewijzen blijven geldig
