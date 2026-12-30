@@ -66,7 +66,12 @@ run_group() (
         self.assertIn("IOS_CI_MACOS_BACKEND_ONLY: 'true'", workflow)
         self.assertIn("needs: [preflight, backend-startup, native-app, native-dependencies]", workflow)
         self.assertLess(workflow.index("Prove real backend startup"), workflow.index("native-fullstack:"))
-        self.assertLess(workflow.index("Fail early on missing downloaded artifacts"), workflow.index("Build frontend only when"))
+        self.assertLess(workflow.index("Fail early on missing downloaded artifacts"),
+                        workflow.index("Verify exact shared public frontend artifact before execution"))
+        self.assertLess(workflow.index("Verify exact shared public frontend artifact before execution"),
+                        workflow.index("Install native and server test dependencies"))
+        self.assertLess(workflow.index("Package exact run public frontend artifact"),
+                        workflow.index("native-fullstack:"))
         self.assertIn("--noproxy '*' --silent --connect-timeout 2 --max-time 5", helper)
         self.assertIn("SECONDS - started < 240", helper)
 

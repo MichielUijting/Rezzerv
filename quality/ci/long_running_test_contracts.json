@@ -1,5 +1,11 @@
 {
   "schema_version": 1,
+  "ios_native_validation": {
+    "mode": "deferred",
+    "decision": "PO 2026-12-30: temporarily defer expensive iOS validation until a separately approved dedicated requalification PR; no native success, signing or TestFlight authorization.",
+    "status": "IOS_NATIVE_DEFERRED_UNPROVEN",
+    "reactivation": "dedicated_po_approved_requalification_pr"
+  },
   "long_running_tests": [
     {
       "workflow": ".github/workflows/ios-inhuis-feasibility.yml",
@@ -47,14 +53,16 @@
       "reusable_unsigned_build": true,
       "per_group_timing": true,
       "diagnostics": true,
-      "exception": "Mandatory full Ready/dispatch exact-candidate coverage; authenticated original proof reused through independent native-proof, including explicitly verified merged-source CI-only equivalence; incomplete Draft coverage is never full final proof.",
-      "shared_setup": "Six independent atomic functional jobs, maximum one concurrent functional runner; one verified architecture-specific compiled app shared across jobs; fresh migrated disposable database, CA, app and session per group; fail-closed exact candidate aggregation",
+      "exception": "In required mode: mandatory full Ready/dispatch exact-candidate coverage; authenticated original proof reused through independent native-proof, including explicitly verified merged-source CI-only equivalence; incomplete Draft coverage is never full final proof.",
+      "shared_setup": "Six independent atomic functional jobs, maximum three concurrent functional runners; one verified architecture-specific compiled app and one exact-run public frontend artifact shared across jobs; one macOS source guard; fresh migrated disposable database, CA, app and session per group; fail-closed exact candidate aggregation",
       "required_cheap_source_contract": "packaging/ios-inhuis-probe/fullstack/test_source_contracts.py",
       "ordered_checkpoint_retry": true,
       "redacted_operation_diagnostics": true,
       "required_linux_backend_gate": "backend-startup",
       "shared_backend_runtime": "packaging/ios-inhuis-probe/fullstack/backend_runtime.sh",
-      "max_parallel_functional_runners": 1,
+      "max_parallel_functional_runners": 3,
+      "shared_public_frontend_artifact": true,
+      "single_macos_source_guard": true,
       "nonempty_dynamic_matrix": true,
       "runner_local_shared_setup": true,
       "fresh_group_database_app_and_session": true,

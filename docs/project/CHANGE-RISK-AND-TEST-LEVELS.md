@@ -36,6 +36,18 @@ expliciete kandidaatgebonden functionele PO-acceptatie en platformvalidatie)
 verandert het risiconiveau of de definitieve verplichte gates niet. Een
 uitgestelde native authority is openstaand/onbewezen, nooit groen.
 
+**Tijdelijke iOS-uitzondering (PO 30 december 2026):** conform
+`docs/project/CHATGPT-CODEX-WORKRULES.md` en de machineleesbare
+`ios_native_validation.mode` in `quality/ci/long_running_test_contracts.json`
+mag zware iOS-uitvoering worden uitgesteld in modus `deferred`, mits
+de afzonderlijke goedkope iOS-preflight groen is en de onafhankelijke gate
+`IOS_NATIVE_DEFERRED_UNPROVEN` vaststelt. Dit is geen native testbewijs.
+De oorspronkelijke volledige native iOS-bewijsvereiste herleeft uitsluitend
+in de door de PO aangewezen herkwalificatie-PR (modus `required`).
+Geen afschaling van S/M/L, Android, F7-02 of de 21 exacte F7 Full Regression
+authorities; geen iOS-signing, TestFlight of publicatie tijdens uitstel.
+
+
 ## S — Small/Fast
 
 Voor documentatie en aantoonbaar laag-risico metadata.
@@ -256,8 +268,8 @@ onvolledige, verlopen of afwijkende bewijzen blijven blokkeren. Geen gewone
 Draft-carry, cross-head testdelta, receiptketen of verruiming van de bestaande
 CI-only allowlist; F7 Full blijft exact aan de uiteindelijke kandidaat gebonden.
 
-- Een groep is één stabiele iOS-job; maximaal één gelijktijdige functionele groep
-  per workflow. De oorspronkelijke zes groepen, onafhankelijke Linux- en native
+- Een groep is één stabiele iOS-job; vanaf het PO-optimalisatiebesluit van
+  27 december maximaal drie gelijktijdige functionele groepen per workflow. De oorspronkelijke zes groepen, onafhankelijke Linux- en native
   buildcontroles, exacte aggregatie en F7 blijven verplicht. Herhaal alleen
   mislukte of ontbrekende jobs; groen bewijs uit een eerdere poging wordt
   onafhankelijk geverifieerd. Bestaande volledige v2-bewijzen blijven geldig
