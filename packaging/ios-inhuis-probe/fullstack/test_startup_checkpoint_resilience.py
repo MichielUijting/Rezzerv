@@ -85,6 +85,88 @@ class StartupCheckpointResilience(unittest.TestCase):
                 capture_screenshot("synthetic", output)
             self.assertEqual(output.read_bytes(), b"test screenshot")
 
+    def test_real_fixture_handler_requires_fresh_rendered_screenshot_once(self):
+        # Exercise the actual server handler and capture primitive. The mock
+        # rejects a capture before the simulated app has rendered; no fixture,
+        # checkpoint or readiness screenshot may survive a failed probe.
+        for mode in ("timeout", "empty", "rendered"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as work:
+                path = Path(work)
+                (path / "fixture.json").write_text('{"synthetic": true}')
+                spec = importlib.util.spec_from_file_location("isolated_readiness_server", PROBE / "serve.py")
+                server = importlib.util.module_from_spec(spec)
+                with patch.dict(os.environ, {"GITHUB_WORKSPACE": work, "IOS_CI_TMP": work,
+                                             "IOS_CI_EVIDENCE": work, "IOS_CI_DEVICE": "synthetic",
+                                             "IOS_CI_GROUP": "account"}):
+                    spec.loader.exec_module(server)
+                screenshot = path / "simulator-readiness.png"
+                screenshot.write_bytes(b"stale")
+                calls = []
+                def fake_capture(args, **kwargs):
+                    calls.append(args)
+                    self.assertEqual(args, ["xcrun", "simctl", "io", "synthetic", "screenshot", str(screenshot)])
+                    self.assertEqual(kwargs["timeout"], 15)
+                    self.assertFalse(screenshot.exists())
+                    self.assertTrue(server.lock.acquire(blocking=False))
+                    server.lock.release()
+                    if mode == "timeout":
+                        screenshot.write_bytes(b"partial")
+                        raise subprocess.TimeoutExpired("simctl", 15)
+                    if mode == "rendered":
+                        screenshot.write_bytes(b"fresh screenshot")
+                replies = []
+                with patch("screenshot_readiness.subprocess.run", side_effect=fake_capture):
+                    for _ in range(2):
+                        handler = object.__new__(server.Handler)
+                        handler.headers = {"Host": "127.0.0.1:18443"}
+                        handler.path, handler.command = "/__ios_probe/fixture", "GET"
+                        handler.json = lambda code, data: replies.append((code, data))
+                        handler.handle_request()
+                self.assertEqual(len(calls), 1)
+                self.assertEqual([code for code, _ in replies], [200, 200] if mode == "rendered" else [503, 503])
+                if mode != "rendered":
+                    self.assertTrue(all("synthetic" not in data for _, data in replies))
+                self.assertFalse(screenshot.exists())
+                self.assertFalse((path / "native-checkpoints.json").exists())
+                self.assertEqual(server.completed, [])
+
+    def test_driver_waits_for_real_login_before_fixture_and_never_repeats_readiness_on_navigation(self):
+        driver = (PROBE / "driver.js").read_text()
+        start = driver.split("async function run() {", 1)[1].split("const group = fixture.group", 1)[0]
+        harness = r"""
+const assert = require('node:assert/strict')
+const execute = new (Object.getPrototypeOf(async function(){}).constructor)(
+  'location','sessionStorage','element','mark','json',SOURCE)
+async function scenario(stage, loginReady) {
+  const calls=[]
+  let err
+  try {
+    await execute({origin:'https://127.0.0.1:18443'},
+      {getItem:()=>stage},
+      async name=>{calls.push(name); if (!loginReady) throw Error('login unavailable')},
+      label=>calls.push(label),
+      async route=>{calls.push(route); return {}})
+  } catch(e) {err=e}
+  return {calls,err}
+}
+;(async()=>{
+  assert.deepEqual((await scenario(null,true)).calls,
+    ['login-page','simulator readiness','/__ios_probe/fixture'])
+  const failed=await scenario(null,false)
+  assert.deepEqual(failed.calls,['login-page'])
+  assert.match(failed.err.message,/login unavailable/)
+  assert.deepEqual((await scenario('inventory',false)).calls,
+    ['simulator readiness','/__ios_probe/fixture'])
+})().catch(err=>{console.error(err);process.exitCode=1})
+"""
+        script = harness.replace("SOURCE", json.dumps(start), 1)
+        subprocess.run(["node", "-"], input=script, text=True, check=True, timeout=15)
+        runner = (PROBE / "run.sh").read_text()
+        self.assertNotIn("screenshot_readiness.py", runner)
+        self.assertLess(runner.index('xcrun simctl bootstatus'), runner.index('xcrun simctl install'))
+        self.assertLess(runner.index('xcrun simctl install'), runner.index('xcrun simctl launch --terminate-running-process'))
+        self.assertIn("SCREENSHOT_(READINESS_)?FAILED", runner)
+
     def test_capture_does_not_hold_api_lock_and_failure_wins(self):
         with tempfile.TemporaryDirectory() as work:
             path = Path(work)
@@ -184,7 +266,7 @@ async function scenario(replies) {
         self.assertNotIn("--terminate-running-process", recovery)
         self.assertIn("xcrun simctl launch", recovery)
         self.assertGreater(recovery.rindex("INHUIS_IOS_BOOT_PHASE"), recovery.index("native-before-cold-retry.png"))
-        self.assertIn("screenshot_readiness.py", runner)
+        self.assertIn("verify_readiness(DEVICE, TMP /", (PROBE / "serve.py").read_text())
 
 
 if __name__ == "__main__":

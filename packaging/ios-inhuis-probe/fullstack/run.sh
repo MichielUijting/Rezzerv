@@ -96,9 +96,9 @@ IOS_CI_DEVICE=$(xcrun simctl list devices available -j | node -e 'let s="";proce
 test -n "$IOS_CI_DEVICE"
 xcrun simctl boot "$IOS_CI_DEVICE"
 xcrun simctl bootstatus "$IOS_CI_DEVICE" -b
-# Verify actual screenshot service readiness before any functional operation.
-# This is not a group screenshot or test proof.
-python "$probe/fullstack/screenshot_readiness.py" "$IOS_CI_DEVICE" "$IOS_CI_TMP/simulator-readiness.png"
+# bootstatus proves boot, not a responsive screenshot service. The real app
+# must render before the CI-only fixture endpoint checks screenshot readiness.
+# No driver actions can start before that per-group readiness gate succeeds.
 xcrun simctl keychain "$IOS_CI_DEVICE" add-root-cert "$IOS_CI_TMP/ca.crt"
 simulator_prep_end_seconds=$SECONDS
 # Generate a CI-only config in the disposable checkout; the committed app
@@ -157,7 +157,7 @@ run_group() (
         if [[ -n "$backend_pid" ]]; then stop_ci_backend || rc=1; fi
         if (( rc != 0 )); then
             echo "INHUIS_IOS_FAILED_PHASE group=$IOS_CI_GROUP phase=$active_phase seconds=$((SECONDS-phase_started))"
-            grep -E '^INHUIS_IOS_(BOOT_PHASE=(html|driver|fixture)|NATIVE_STAGE=[a-z-]+|NATIVE_CHECKPOINT=[a-z0-9-]+|SCREENSHOT_FAILED (TimeoutExpired|CalledProcessError|OSError|FileNotFoundError)|SCREENSHOT_CAPTURED seconds=[0-9]+|CHECKPOINT_REJECTED|CHECKPOINT_ORIGIN_REJECTED|CLIENT_DISCONNECTED|API_RESULT scope=(inventory_write|kassa_write) status=[1-5][0-9][0-9])$' "$IOS_CI_TMP/proxy.log" 2>/dev/null || true
+            grep -E '^INHUIS_IOS_(BOOT_PHASE=(html|driver|fixture)|NATIVE_STAGE=[a-z-]+|NATIVE_CHECKPOINT=[a-z0-9-]+|SCREENSHOT_(READINESS_)?FAILED (TimeoutExpired|CalledProcessError|OSError|FileNotFoundError)|SCREENSHOT_READINESS_GREEN seconds=[0-9]+|SCREENSHOT_CAPTURED seconds=[0-9]+|CHECKPOINT_REJECTED|CHECKPOINT_ORIGIN_REJECTED|CLIENT_DISCONNECTED|API_RESULT scope=(inventory_write|kassa_write) status=[1-5][0-9][0-9])$' "$IOS_CI_TMP/proxy.log" 2>/dev/null || true
             python "$probe/fullstack/startup_diagnostics.py" "$IOS_CI_TMP/backend.log" "$IOS_CI_EVIDENCE/backend-startup-diagnostic.txt" || true
             echo "iOS group $IOS_CI_GROUP failed; completed checkpoints:"
             cat "$IOS_CI_EVIDENCE/native-checkpoints.json" 2>/dev/null || true

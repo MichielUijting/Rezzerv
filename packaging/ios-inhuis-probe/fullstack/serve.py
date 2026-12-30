@@ -9,7 +9,7 @@ import http.client
 import json
 from diagnostics import safe_driver_error
 from checkpoint_protocol import classify_checkpoint
-from screenshot_readiness import capture_screenshot
+from screenshot_readiness import capture_screenshot, verify_readiness
 import mimetypes
 import os
 from pathlib import Path
@@ -49,6 +49,10 @@ lock = threading.Lock()
 # The potentially slow simulator IO must never hold the state/API lock.
 # Serialize competing checkpoint retransmissions independently.
 checkpoint_lock = threading.Lock()
+# The first fixture request occurs only after the actual login page renders.
+# Serialize readiness only; never block the general API/state lock during IO.
+readiness_lock = threading.Lock()
+readiness_passed = None
 completed = []
 acknowledged = {}
 failed = False
@@ -169,7 +173,7 @@ class Handler(BaseHTTPRequestHandler):
             conn.close()
 
     def handle_request(self):
-        global failed, offline
+        global failed, offline, readiness_passed
         if self.headers.get("Host") != "127.0.0.1:18443":
             self.json(403, {"detail": "Invalid loopback origin"})
             return
@@ -198,6 +202,16 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/__ios_probe/fixture" and self.command == "GET":
             print("INHUIS_IOS_BOOT_PHASE=fixture", flush=True)
+            # Do not release credentials or start the driver until simctl has
+            # captured the rendered app. Reuse only this group's successful
+            # readiness result; a failure stays closed, not a repeated probe.
+            with readiness_lock:
+                if readiness_passed is None:
+                    readiness_passed = verify_readiness(DEVICE, TMP / "simulator-readiness.png") == 0
+                ready = readiness_passed
+            if not ready:
+                self.json(503, {"detail": "Native screenshot service not ready"})
+                return
             self.json(200, FIXTURE)
             return
         if path == "/__ios_probe/driver.js" and self.command == "GET":

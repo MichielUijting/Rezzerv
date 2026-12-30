@@ -285,6 +285,11 @@ async function assertNativeApiSession(fixture) {
 
 async function run() {
   if (location.origin !== 'https://127.0.0.1:18443') throw Error('Wrong origin')
+  // Every isolated group starts with a fresh app container at login.
+  // Wait for the actual login UI, not just OS boot or a fixed sleep. Later
+  // navigations reuse only the same group's server-side readiness result.
+  if (!sessionStorage.getItem('ios-ci-stage')) await element('login-page')
+  mark('simulator readiness')
   const fixture = await json('/__ios_probe/fixture')
   const group = fixture.group || 'full'
   const firstStages = {full:'initial',account:'initial',shopping:'shopping-login',

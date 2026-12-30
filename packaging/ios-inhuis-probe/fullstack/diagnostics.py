@@ -9,7 +9,7 @@ DYNAMIC_PREFIXES = (
     "mobile-article-stock-", "article-details-input-",
 )
 OPERATIONS = OPERATIONS | frozenset((
-    "group completion confirmation", "stage transition", "checkpoint validation",
+    "group completion confirmation", "stage transition", "checkpoint validation", "simulator readiness",
     "Shopping fixture login", "Native fixture login",
     "Almost-out thresholds persisted", "Almost-out correction saved",
     "Almost-out transfer selection", "Almost-out transfer action",

@@ -23,10 +23,11 @@ def capture_screenshot(device, screenshot):
         raise
 
 
-def main():
-    if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_OS") != "macOS":
-        raise SystemExit("CI-only simulator readiness")
-    device, filename = sys.argv[1:]
+def verify_readiness(device, filename):
+    """Check a live, rendered app before the test driver receives its fixture.
+
+    This temporary screenshot is never checkpoint evidence.
+    """
     screenshot = Path(filename)
     started = time.monotonic()
     try:
@@ -38,6 +39,12 @@ def main():
         screenshot.unlink(missing_ok=True)
     print(f"INHUIS_IOS_SCREENSHOT_READINESS_GREEN seconds={int(time.monotonic()-started)}", flush=True)
     return 0
+
+
+def main():
+    if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_OS") != "macOS":
+        raise SystemExit("CI-only simulator readiness")
+    return verify_readiness(*sys.argv[1:])
 
 
 if __name__ == "__main__":
