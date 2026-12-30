@@ -141,8 +141,10 @@ async function checkpoint(name) {
   // Only retry a lost acknowledgement with identical native evidence.
   const body = JSON.stringify({step:name, native:'ios', width:window.innerWidth,safeArea})
   let checkpointStatus = 0
+  lastApi = {scope:'other',status:0}
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
+      lastApi = {scope:'other',status:0}
       const response = await fetch('/__ios_probe/checkpoint', {
         method:'POST', headers:{'Content-Type':'application/json'},
         body, signal:AbortSignal.timeout(20000),
@@ -156,7 +158,7 @@ async function checkpoint(name) {
       if (!response.ok) throw Error('Checkpoint rejected with HTTP ' + checkpointStatus)
       return
     } catch (error) {
-      if (attempt === 3 || !(error instanceof TypeError || error?.name === 'TimeoutError')) throw error
+      if (attempt === 3 || !(error instanceof TypeError || ['AbortError','NetworkError','TimeoutError'].includes(error?.name))) throw error
       await sleep(400 * attempt)
     }
   }

@@ -9,6 +9,7 @@ import http.client
 import json
 from diagnostics import safe_driver_error
 from checkpoint_protocol import classify_checkpoint
+from screenshot_readiness import capture_screenshot
 import mimetypes
 import os
 from pathlib import Path
@@ -45,6 +46,9 @@ if GROUP not in GROUP_STEPS:
 STEPS = GROUP_STEPS[GROUP]
 FIXTURE["group"] = GROUP
 lock = threading.Lock()
+# The potentially slow simulator IO must never hold the state/API lock.
+# Serialize competing checkpoint retransmissions independently.
+checkpoint_lock = threading.Lock()
 completed = []
 acknowledged = {}
 failed = False
@@ -267,52 +271,57 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, KeyError, TypeError):
                 self.json(400, {"detail": "Invalid checkpoint"})
                 return
-            with lock:
-                if path.endswith("/error"):
+            if path.endswith("/error"):
+                with lock:
                     failed = True
                     diagnostic = safe_driver_error(data, STEPS)
                     (TMP / "failed").write_text(json.dumps(diagnostic))
                     (EVIDENCE / "native-driver-error.json").write_text(json.dumps(diagnostic, indent=2))
                     self.json(200, {"ok": True})
                     return
-                action, signature = classify_checkpoint(data, STEPS, completed, acknowledged, failed)
-                if action == "duplicate":
-                    # A lost acknowledgement must not append native evidence twice.
-                    if ((EVIDENCE / (step + ".png")).is_file()
-                            and (EVIDENCE / "native-checkpoints.json").is_file()):
-                        self.json(200, {"ok": True, "already_recorded": True})
-                    else:
-                        self.json(409, {"detail": "Checkpoint evidence missing"})
-                    return
-                if action != "record":
-                    print("INHUIS_IOS_CHECKPOINT_REJECTED", flush=True)
-                    self.json(409, {"detail": "Unexpected or invalid checkpoint"})
-                    return
+            with checkpoint_lock:
+                with lock:
+                    action, signature = classify_checkpoint(data, STEPS, completed, acknowledged, failed)
+                    if action == "duplicate":
+                        # A lost acknowledgement must not append native evidence twice.
+                        if ((EVIDENCE / (step + ".png")).is_file()
+                                and (EVIDENCE / "native-checkpoints.json").is_file()):
+                            self.json(200, {"ok": True, "already_recorded": True})
+                        else:
+                            self.json(409, {"detail": "Checkpoint evidence missing"})
+                        return
+                    if action != "record":
+                        print("INHUIS_IOS_CHECKPOINT_REJECTED", flush=True)
+                        self.json(409, {"detail": "Unexpected or invalid checkpoint"})
+                        return
                 area = data["safeArea"]
                 # Persist proof only after a real, nonempty simulator screenshot.
                 # A transient screenshot failure may be retried with the same
                 # checkpoint; no successful evidence or app action is fabricated.
                 screenshot = EVIDENCE / (step + ".png")
+                capture_started = time.monotonic()
                 try:
-                    subprocess.run(
-                        ["xcrun", "simctl", "io", DEVICE, "screenshot", str(screenshot)],
-                        check=True, timeout=15, stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                    )
-                    if not screenshot.is_file() or screenshot.stat().st_size == 0:
-                        raise OSError("Empty screenshot")
+                    capture_screenshot(DEVICE, screenshot)
                 except (OSError, subprocess.SubprocessError) as error:
                     screenshot.unlink(missing_ok=True)
                     print("INHUIS_IOS_SCREENSHOT_FAILED " + type(error).__name__, flush=True)
                     self.json(503, {"detail": "Native screenshot unavailable"})
                     return
-                with (EVIDENCE / "native-safe-area.jsonl").open("a") as evidence:
-                    evidence.write(json.dumps({"step": step, "top": area["top"], "bottom": area["bottom"]}) + "\n")
-                completed.append(step)
-                (EVIDENCE / "native-checkpoints.json").write_text(json.dumps(completed, indent=2))
-                acknowledged[step] = signature
-                print("INHUIS_IOS_NATIVE_CHECKPOINT=" + step, flush=True)
-                self.json(200, {"ok": True})
+                # Revalidate after capture: a concurrently reported driver error
+                # must never become successful evidence.
+                with lock:
+                    if classify_checkpoint(data, STEPS, completed, acknowledged, failed) != ("record", signature):
+                        screenshot.unlink(missing_ok=True)
+                        self.json(409, {"detail": "Checkpoint invalidated during capture"})
+                        return
+                    print(f"INHUIS_IOS_SCREENSHOT_CAPTURED seconds={int(time.monotonic()-capture_started)}", flush=True)
+                    with (EVIDENCE / "native-safe-area.jsonl").open("a") as evidence:
+                        evidence.write(json.dumps({"step": step, "top": area["top"], "bottom": area["bottom"]}) + "\n")
+                    completed.append(step)
+                    (EVIDENCE / "native-checkpoints.json").write_text(json.dumps(completed, indent=2))
+                    acknowledged[step] = signature
+                    print("INHUIS_IOS_NATIVE_CHECKPOINT=" + step, flush=True)
+                    self.json(200, {"ok": True})
             return
         if path.startswith("/api/"):
             with lock:

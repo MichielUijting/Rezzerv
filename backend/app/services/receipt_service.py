@@ -128,6 +128,7 @@ from app.receipt_ingestion.service_parts.image_ocr_flow import (
     get_last_paddle_bbox_payload,
     _ocr_image_text_with_tesseract,
     warm_receipt_ocr_runtime,
+    _load_paddle_ocr_class,
 )
 from app.receipt_ingestion.service_parts.store_specific_parsers import _parse_store_specific_result
 from app.receipt_ingestion.parsing.store_profile_line_enrichment import enrich_lines_with_store_profile_pairs
@@ -162,10 +163,12 @@ try:
 except Exception:  # pragma: no cover
     ocrmypdf = None
 
-try:
-    from paddleocr import PaddleOCR
-except Exception:  # pragma: no cover
-    PaddleOCR = None
+def __getattr__(name):
+    # Legacy explicit attribute access uses the canonical lazy OCR loader.
+    # Do not import PaddleX at receipt service initialization.
+    if name == "PaddleOCR":
+        return _load_paddle_ocr_class()
+    raise AttributeError(name)
 
 
 try:
@@ -2456,6 +2459,7 @@ def serialize_receipt_row(row: dict[str, Any]) -> dict[str, Any]:
         key: (normalize_datetime(value) if key in datetime_keys else normalize_number(value))
         for key, value in row.items()
     }
+
 
 
 

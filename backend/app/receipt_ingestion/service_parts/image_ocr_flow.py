@@ -20,6 +20,7 @@ import re
 import subprocess
 import tempfile
 from pathlib import Path
+from functools import lru_cache
 from statistics import median
 from typing import Any
 
@@ -29,10 +30,26 @@ from app.receipt_ingestion.service_parts.plus_photo_line_grouping_fallback impor
 from app.receipt_ingestion.service_parts.plus_photo_preprocessed_fallback_ocr import guarded_plus_preprocessed_ocr_fallback
 from app.receipt_ingestion.service_parts.text_extraction import _normalize_text_lines
 
-try:
-    from paddleocr import PaddleOCR
-except Exception:  # pragma: no cover
-    PaddleOCR = None
+# Keep OCR availability lazy: importing the receipt API otherwise imports
+# PaddleX/Pandas even when OCR warm-up is explicitly disabled.
+@lru_cache(maxsize=1)
+def _load_paddle_ocr_class():
+    try:
+        from paddleocr import PaddleOCR
+    except Exception:  # Preserve optional-dependency behavior.
+        return None
+    return PaddleOCR
+
+
+_PADDLE_CLASS_UNLOADED = object()
+
+
+def __getattr__(name):
+    # Preserve the old module attribute for explicit consumers/test patches,
+    # without triggering the heavy import on normal backend startup.
+    if name == "PaddleOCR":
+        return _load_paddle_ocr_class()
+    raise AttributeError(name)
 
 try:
     from PIL import Image
@@ -66,7 +83,10 @@ def _get_paddle_ocr():
     global _PADDLE_OCR_INSTANCE
     if _PADDLE_OCR_INSTANCE is not None:
         return _PADDLE_OCR_INSTANCE
-    if PaddleOCR is None:
+    paddle_class = globals().get("PaddleOCR", _PADDLE_CLASS_UNLOADED)
+    if paddle_class is _PADDLE_CLASS_UNLOADED:
+        paddle_class = _load_paddle_ocr_class()
+    if paddle_class is None:
         return None
 
     constructors = [
@@ -86,7 +106,7 @@ def _get_paddle_ocr():
     ]
     for kwargs in constructors:
         try:
-            _PADDLE_OCR_INSTANCE = PaddleOCR(**kwargs)
+            _PADDLE_OCR_INSTANCE = paddle_class(**kwargs)
             break
         except TypeError:
             continue
