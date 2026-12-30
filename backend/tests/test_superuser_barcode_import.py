@@ -508,7 +508,7 @@ def test_external_approval_uses_canonical_writer_and_audit_atomically(monkeypatc
 
     monkeypatch.setattr(imports, "engine", SimpleNamespace(begin=begin))
     monkeypatch.setattr(imports, "require_platform_permission_from_session", lambda _: SimpleNamespace(user_id="actor"))
-    monkeypatch.setattr(imports, "list_all_external_articles", lambda *, conn: {"items": [first, second]})
+    monkeypatch.setattr(imports, "list_all_external_articles", lambda *, conn=None: {"items": [first, second]})
     monkeypatch.setattr(imports, "resolve_external_article_identity", lambda conn, ref: {
         "retailer_code": "ah", "receipt_text": first["receipt_line_text"] if ref == first["id"] else second["receipt_line_text"],
         "external_article_code": "12345" if ref == first["id"] else "12346",
@@ -532,6 +532,26 @@ def test_external_approval_uses_canonical_writer_and_audit_atomically(monkeypatc
     assert [kind for kind, _ in committed] == ["writer", "audit", "writer", "audit"]
     assert signals == [True]
     assert all(call["confirmed_product_name"] == "Testartikel" for call in calls)
+    # The next preview uses the same immutable CSV against live identities.
+    # A previous committed batch must remain intact even if a stale selection
+    # is submitted again; the rejection names exactly the changed row.
+    first["manual_barcode"] = "04006381333931"
+    previously_committed = list(committed)
+    preview = imports.preview_barcode_import(imports.PreviewRequest(csv_text=data))
+    assert preview["ready"] == 1 and preview["blocked"] == 1
+    assert [(row["line"], row["status"]) for row in preview["items"]] == [(2, "geblokkeerd"), (3, "klaar")]
+    calls.clear()
+    with pytest.raises(HTTPException) as err:
+        imports.approve_barcode_import(request)
+    assert err.value.status_code == 409
+    assert err.value.detail == {
+        "code": "enrichment_selection_changed",
+        "message": "Een of meer gekozen voorstellen zijn niet meer goedkeurbaar. Geen enkel voorstel uit deze batch verwerkt.",
+        "rows": [{"line": 2, "article": first["receipt_line_text"],
+                  "reason": preview["items"][0]["reason"]}],
+    }
+    assert calls == [] and committed == previously_committed and signals == [True]
+    first["manual_barcode"] = ""
     committed.clear()
     signals.clear()
 
@@ -550,6 +570,11 @@ def test_external_approval_uses_canonical_writer_and_audit_atomically(monkeypatc
         imports.approve_barcode_import(request)
     assert err.value.status_code == 409
     assert calls == committed == signals == []
+    assert err.value.detail["code"] == "enrichment_selection_changed"
+    assert err.value.detail["rows"] == [{
+        "line": 3, "article": "Bon 2",
+        "reason": "Bronartikel of bestaande identiteit is gewijzigd; exporteer opnieuw.",
+    }]
 
 
 def test_external_approval_blocks_competing_barcode_for_same_sku(monkeypatch):
