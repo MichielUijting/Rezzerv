@@ -11,6 +11,12 @@ import {
 test.describe('Kassa frontend-regressie', () => {
   test('Kassa hoofdscherm laadt zonder frontendcorruptie', async ({ page }) => {
     const consoleErrors = attachConsoleErrorCollector(page);
+    const personalAhRequests = [];
+    page.on('request', (request) => {
+      if (/\/api\/receipts\/retailers\/ah\/(status|sync)$/.test(new URL(request.url()).pathname)) {
+        personalAhRequests.push(request.method());
+      }
+    });
 
     await expectRouteLoads(page, '/kassa', [
       'Kassa',
@@ -31,6 +37,9 @@ test.describe('Kassa frontend-regressie', () => {
 
     await expect(page.getByRole('button', { name: 'Inleeskwaliteit' })).toHaveCount(0);
     await expect(page.getByTestId('kassa-parse-quality-diagnostics')).toHaveCount(0);
+    // The documented PR253 fixture uses system household 0. Kassa may
+    // display its receipts, but must not request personal retailer credentials.
+    expect(personalAhRequests).toEqual([]);
     await expectNoConsoleErrors(consoleErrors);
   });
 
@@ -59,7 +68,7 @@ for (const mobile of [false, true]) {
     const session = {
       user: { id: 'a6-admin', email: 'admin@example.test' },
       user_id: 'a6-admin', context_type: 'regular', active_household_id: 'a6-household',
-      role: 'admin', display_role: 'admin', permissions: { 'article.create': true },
+      role: 'admin', display_role: 'admin', permissions: { 'article.create': true, 'household_settings.manage': true },
     }
     const normal = {
       id: 'a6-normal', receipt_table_id: 'a6-normal', store_name: 'Albert Heijn',
@@ -68,6 +77,7 @@ for (const mobile of [false, true]) {
     }
     const requests = []
     const writes = []
+    const ahStatusRequests = []
     let delayedActive = false
     let releaseOld
     let oldStarted
@@ -81,6 +91,10 @@ for (const mobile of [false, true]) {
       let body = { items: [] }
       if (path === '/api/session') body = session
       if (path === '/api/household') body = { ...session, id: 'a6-household' }
+      if (path === '/api/receipts/retailers/ah/status') {
+        ahStatusRequests.push(request.method())
+        body = { connected: false }
+      }
       if (path === '/api/kassa/receipts-page') {
         const history = url.searchParams.get('financially_handled') === 'true'
         requests.push({ history, initialize: url.searchParams.get('initialize') })
@@ -101,6 +115,8 @@ for (const mobile of [false, true]) {
     const toggle = page.getByTestId(mobile ? 'mobile-kassa-financial-history' : 'kassa-financial-history')
     const count = page.getByTestId(mobile ? 'mobile-kassa-financial-count' : 'kassa-financial-count')
     await expect(row).toBeVisible()
+    // A regular, authorised session still checks its own AH connection.
+    await expect.poll(() => ahStatusRequests).toContain('GET')
     await expect(toggle).toBeEnabled()
     if (!mobile) {
       delayedActive = true
