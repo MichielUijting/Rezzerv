@@ -1,46 +1,221 @@
-name: iOS standard runner capacity probe
+# ONE-OFF diagnostic branch only; never merge. No official native proof.
+# TEST_LEVEL_PROVISIONAL: L — isolated CI diagnosis approved by PO.
+# Optimisation: one affected group on one Intel runner; no Android, other
+# groups, unsigned device or F7. Only canonical architecture-bound caches.
+name: PR759 diagnostic-only - Intel simulator readiness
 on:
-  pull_request:
-    types: [opened, reopened]
+  push:
+    branches:
+      - codex/pr759-intel-screenshot-readiness-42821a1d
     paths:
       - '.github/workflows/ios-runner-capacity-probe.yml'
-  workflow_dispatch:
 permissions:
   contents: read
+  pull-requests: read
+  actions: read
+concurrency:
+  group: pr759-intel-readiness-42821a1d
+  cancel-in-progress: false
+env:
+  CANDIDATE_SHA: 42821a1d2bf44fc28481e29cefd112bf5b7b359f
+  BASE_SHA: 177b1e37e0ff32f5c27e2c1f847684106201a85c
+
 jobs:
-  runner-probe:
-    name: Probe ${{ matrix.pool }}
-    strategy:
-      fail-fast: false
-      max-parallel: 1
-      matrix:
-        pool: [macos-26, macos-26-intel]
-    runs-on: ${{ matrix.pool }}
-    timeout-minutes: 5
-    steps:
-      - name: Observe runner architecture and supported simulator
-        env:
-          POOL: ${{ matrix.pool }}
-        run: |
-          set -euo pipefail
-          sw_vers
-          uname -m
-          expected=arm64
-          if [[ "$POOL" == macos-26-intel ]]; then expected=x86_64; fi
-          test "$(uname -m)" = "$expected"
-          xcodebuild -version
-          xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; assert any("iOS-26" in k and any("iPhone" in x["name"] and x.get("isAvailable") for x in v) for k,v in d.items()), "No available iOS 26 iPhone simulator"'
-          echo "Infrastructure readiness only; NOT native functional evidence."
-  observe:
-    if: always()
-    needs: runner-probe
+  source:
+    name: Verify unchanged Draft candidate and cheap readiness contracts
+    if: github.event_name == 'push' && github.event.before == '42821a1d2bf44fc28481e29cefd112bf5b7b359f' && github.run_attempt == 1 && github.ref == 'refs/heads/codex/pr759-intel-screenshot-readiness-42821a1d'
     runs-on: ubuntu-latest
-    timeout-minutes: 3
-    permissions:
-      actions: read
+    timeout-minutes: 8
     steps:
-      - name: Report actual job timestamps and conclusions
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Confirm exact PR, base and restricted diagnostic delta
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" --jq '.jobs[] | {name,status,conclusion,created_at,started_at,completed_at,runner_name,labels}' | tee -a "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = MichielUijting/Rezzerv
+          test "$(git rev-parse HEAD^)" = "$CANDIDATE_SHA"
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/ios-runner-capacity-probe.yml
+          git diff --check HEAD^ HEAD
+          test "$(gh api "repos/$GITHUB_REPOSITORY/pulls/759" --jq '[.state,.draft,.head.sha,.base.sha]|@tsv')" = "$(printf 'open\ttrue\t%s\t%s' "$CANDIDATE_SHA" "$BASE_SHA")"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$BASE_SHA"
+          git switch --detach "$CANDIDATE_SHA"
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Cheap exact source and execution-order checks
+        run: |
+          set -euo pipefail
+          python -m unittest discover -s packaging/ios-inhuis-probe/fullstack -p 'test_*.py'
+          python -m py_compile packaging/ios-inhuis-probe/fullstack/*.py
+          python quality/ci/validate_long_running_test_contracts.py
+          node --check packaging/ios-inhuis-probe/fullstack/driver.js
+          node --check packaging/ios-inhuis-probe/fullstack/article_trace.js
+          node --test frontend/tests/native-ios-api-transport.contract.mjs
+          bash -n packaging/ios-inhuis-probe/fullstack/run.sh
+          bash -n packaging/ios-inhuis-probe/fullstack/backend_wheels.sh
+          bash -n packaging/ios-inhuis-probe/fullstack/postgres_runtime.sh
+          (cd packaging/ios-inhuis-probe && npm test)
+          echo 'DIAGNOSTIC_ONLY: single affected inventory group on Intel; no official proof'
+  inventory:
+    name: Intel diagnostic - inventory readiness and original group
+    needs: source
+    runs-on: macos-26-intel
+    timeout-minutes: 65
+    steps:
+      - name: Record actual Intel runner and compatible Xcode
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          echo "DIAGNOSTIC_ONLY Intel runner assigned at $(date -u +%FT%TZ)"
+          sw_vers
+          xcodebuild -version | awk '/^Xcode / {print; split($2,v,"."); if (v[1] >= 26) ok=1} END {exit !ok}'
+          xcrun --sdk iphonesimulator --show-sdk-version
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+      - name: Reconfirm live exact context before preparation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/pulls/759" --jq '[.state,.draft,.head.sha,.base.sha]|@tsv')" = "$(printf 'open\ttrue\t%s\t%s' "$CANDIDATE_SHA" "$BASE_SHA")"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$BASE_SHA"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            frontend/package-lock.json
+            packaging/ios-inhuis-probe/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Compute canonical app fingerprint on Intel
+        id: app-fingerprint
+        run: |
+          set -euo pipefail
+          {
+            uname -m
+            xcodebuild -version
+            xcrun --sdk iphonesimulator --show-sdk-version
+            printf '%s\n' 'unsigned-https-loopback-debug' 'https://127.0.0.1:18443'
+            git ls-files -z packaging/ios-inhuis-probe | while IFS= read -r -d '' path; do
+              case "$path" in
+                packaging/ios-inhuis-probe/fullstack/*|packaging/ios-inhuis-probe/probe.test.mjs) continue;;
+              esac
+              shasum -a 256 "$GITHUB_WORKSPACE/$path"
+            done
+          } > "$RUNNER_TEMP/inhuis-native-build-input.txt"
+          key=$(shasum -a 256 "$RUNNER_TEMP/inhuis-native-build-input.txt" | awk '{print $1}')
+          [[ "$key" =~ ^[0-9a-f]{64}$ ]]
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        id: native-cache
+        with:
+          path: ${{ runner.temp }}/inhuis-ios-native/App.zip
+          key: inhuis-ios-ci-macos26-${{ runner.arch }}-${{ steps.app-fingerprint.outputs.key }}
+      - name: Build unsigned diagnostic app only when no compatible cache exists
+        if: steps.native-cache.outputs.cache-hit != 'true'
+        working-directory: packaging/ios-inhuis-probe
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          npm audit --audit-level=high
+          INHUIS_IOS_ENV=test INHUIS_IOS_TEST_SERVER_URL=https://127.0.0.1:18443 INHUIS_IOS_TEST_SERVER_HOST=127.0.0.1 INHUIS_IOS_CI_LOOPBACK=true node configure-test-server.mjs
+          INHUIS_IOS_CI_LOOPBACK=true npm run build
+          npx --no-install cap add ios --packagemanager SPM
+          npx --no-install cap sync ios
+          bash prepare-native-assets.sh
+          version=$(node -p "require('./package.json').version")
+          xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/ios-build" CODE_SIGNING_ALLOWED=NO MARKETING_VERSION="$version" CURRENT_PROJECT_VERSION=1 build
+          mkdir -p "$RUNNER_TEMP/inhuis-ios-native"
+          ditto -c -k --sequesterRsrc --keepParent "$RUNNER_TEMP/ios-build/Build/Products/Debug-iphonesimulator/App.app" "$RUNNER_TEMP/inhuis-ios-native/App.zip"
+      - name: Verify actual Intel app architecture and identity
+        working-directory: packaging/ios-inhuis-probe
+        run: |
+          set -euo pipefail
+          unzip -t "$RUNNER_TEMP/inhuis-ios-native/App.zip" >/dev/null
+          mkdir -p "$RUNNER_TEMP/check-ios"
+          ditto -x -k "$RUNNER_TEMP/inhuis-ios-native/App.zip" "$RUNNER_TEMP/check-ios"
+          app="$RUNNER_TEMP/check-ios/App.app"
+          lipo "$app/App" -verify_arch x86_64
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = nl.inhuis.iosprobe
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")" = "$(node -p "require('./package.json').version")"
+          echo "DIAGNOSTIC_ONLY app fingerprint ${{ steps.app-fingerprint.outputs.key }} cache_hit=${{ steps.native-cache.outputs.cache-hit }}"
+      - name: Compute canonical frontend fingerprint
+        id: frontend-fingerprint
+        run: |
+          set -euo pipefail
+          key=$(python packaging/ios-inhuis-probe/fullstack/frontend_dist.py fingerprint)
+          [[ "$key" =~ ^[0-9a-f]{64}$ ]]
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        id: frontend-cache
+        with:
+          path: frontend/dist
+          key: ios-frontend-dist-v2-${{ steps.frontend-fingerprint.outputs.key }}
+      - name: Build public frontend only when no compatible cache exists
+        if: steps.frontend-cache.outputs.cache-hit != 'true'
+        working-directory: frontend
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          npm run build
+      - name: Validate public frontend contents with canonical artifact contract
+        run: python packaging/ios-inhuis-probe/fullstack/frontend_dist.py publish "$RUNNER_TEMP/pr759-diagnostic-frontend"
+      - name: Prepare exact candidate backend wheelhouse and Python runtime
+        run: bash packaging/ios-inhuis-probe/fullstack/backend_wheels.sh build "$RUNNER_TEMP/inhuis-ios-backend-wheels"
+      - name: Prepare pinned PostgreSQL 17 runtime on Intel
+        timeout-minutes: 8
+        run: bash packaging/ios-inhuis-probe/fullstack/postgres_runtime.sh prepare
+      - name: Reconfirm live context before executing targeted group
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/pulls/759" --jq '[.state,.draft,.head.sha,.base.sha]|@tsv')" = "$(printf 'open\ttrue\t%s\t%s' "$CANDIDATE_SHA" "$BASE_SHA")"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$BASE_SHA"
+      - name: Run only previously failing inventory group using unmodified candidate runner
+        env:
+          IOS_CI_GROUPS_JSON: '["inventory"]'
+          IOS_CI_CARRY_GROUPS_JSON: '[]'
+          IOS_CI_RUNNER_SLOT: '3'
+          IOS_CI_PREBUILT_APP_ZIP: ${{ runner.temp }}/inhuis-ios-native/App.zip
+        run: |
+          set -euo pipefail
+          umask 077
+          echo "DIAGNOSTIC_ONLY candidate=$CANDIDATE_SHA run=$GITHUB_RUN_ID"
+          bash packaging/ios-inhuis-probe/fullstack/run.sh 2>&1 | tee "$RUNNER_TEMP/pr759-readiness.raw.log"
+          grep -Eq '^INHUIS_IOS_SCREENSHOT_READINESS_GREEN seconds=[0-9]+$' "$RUNNER_TEMP/pr759-readiness.raw.log"
+      - name: Preserve only bounded diagnostic status, never official authority evidence
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/pr759-readiness-diagnostic"
+          out="$RUNNER_TEMP/pr759-readiness-diagnostic/status.txt"
+          printf 'DIAGNOSTIC_ONLY candidate=%s runner=%s run=%s\n' "$CANDIDATE_SHA" "$(uname -m)" "$GITHUB_RUN_ID" > "$out"
+          if [[ -f "$RUNNER_TEMP/pr759-readiness.raw.log" ]]; then
+            grep -E '^INHUIS_IOS_(BOOT_PHASE=(html|driver|fixture)|SCREENSHOT_READINESS_(GREEN seconds=[0-9]+|FAILED (TimeoutExpired|CalledProcessError|OSError|FileNotFoundError))|NATIVE_CHECKPOINT=[a-z0-9-]+|FAILED_PHASE group=inventory phase=[a-z_]+ seconds=[0-9]+|GROUP_EXIT group=inventory code=[0-9]+)$' "$RUNNER_TEMP/pr759-readiness.raw.log" >> "$out" || true
+            rm "$RUNNER_TEMP/pr759-readiness.raw.log"
+          fi
+          cat "$out" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pr759-intel-readiness-diagnostic-only-${{ github.run_id }}
+          path: ${{ runner.temp }}/pr759-readiness-diagnostic/status.txt
+          if-no-files-found: warn
+          retention-days: 7
