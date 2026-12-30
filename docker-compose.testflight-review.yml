@@ -3,6 +3,11 @@
 name: inhuis_testflight_${INHUIS_REVIEW_ID:?explicit review instance required}
 services:
   backend:
+    build:
+      context: ./backend
+      labels:
+        org.opencontainers.image.version: ${INHUIS_REVIEW_VERSION:?exact review version required}
+        org.opencontainers.image.revision: ${INHUIS_REVIEW_COMMIT:?exact review commit required}
     ports: !reset []
     networks: !override [review_private]
     environment:
@@ -49,6 +54,9 @@ services:
       args:
         REZZERV_VERSION: ${INHUIS_REVIEW_VERSION:?exact review version required}
         REZZERV_COMMIT: ${INHUIS_REVIEW_COMMIT:?exact review commit required}
+      labels:
+        org.opencontainers.image.version: ${INHUIS_REVIEW_VERSION:?exact review version required}
+        org.opencontainers.image.revision: ${INHUIS_REVIEW_COMMIT:?exact review commit required}
 networks:
   review_private:
     internal: true

@@ -9,6 +9,7 @@ import http.client
 import json
 from diagnostics import safe_driver_error
 from checkpoint_protocol import classify_checkpoint
+from screenshot_readiness import capture_screenshot, verify_readiness
 import mimetypes
 import os
 from pathlib import Path
@@ -18,7 +19,7 @@ import sys
 import threading
 import time
 import itertools
-from article_trace import article_scope, safe_client_event
+from article_trace import proxy_read_scope, safe_client_event, shopping_list_state
 from urllib.parse import urlsplit
 from policy import ORIGIN, allowed_api
 
@@ -45,6 +46,13 @@ if GROUP not in GROUP_STEPS:
 STEPS = GROUP_STEPS[GROUP]
 FIXTURE["group"] = GROUP
 lock = threading.Lock()
+# The potentially slow simulator IO must never hold the state/API lock.
+# Serialize competing checkpoint retransmissions independently.
+checkpoint_lock = threading.Lock()
+# The first fixture request occurs only after the actual login page renders.
+# Serialize readiness only; never block the general API/state lock during IO.
+readiness_lock = threading.Lock()
+readiness_passed = None
 completed = []
 acknowledged = {}
 failed = False
@@ -130,6 +138,11 @@ class Handler(BaseHTTPRequestHandler):
                 article_trace({"side": "proxy", "scope": self.article_scope, "request": self.article_trace_id,
                                "phase": "backend_body_done", "status": response.status,
                                "elapsed_ms": int((time.monotonic() - self.article_started) * 1000)})
+                if self.article_scope == "shopping_list" and response.status == 200:
+                    article_trace({"side": "proxy", "scope": self.article_scope, "request": self.article_trace_id,
+                                   "phase": "list_state", "status": response.status,
+                                   "state": shopping_list_state(payload),
+                                   "elapsed_ms": int((time.monotonic() - self.article_started) * 1000)})
             # Never follow upstream redirects to stores or other external sites.
             location = response.getheader("Location")
             if 300 <= response.status < 400 and location and not location.startswith("/"):
@@ -160,7 +173,7 @@ class Handler(BaseHTTPRequestHandler):
             conn.close()
 
     def handle_request(self):
-        global failed, offline
+        global failed, offline, readiness_passed
         if self.headers.get("Host") != "127.0.0.1:18443":
             self.json(403, {"detail": "Invalid loopback origin"})
             return
@@ -189,6 +202,16 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/__ios_probe/fixture" and self.command == "GET":
             print("INHUIS_IOS_BOOT_PHASE=fixture", flush=True)
+            # Do not release credentials or start the driver until simctl has
+            # captured the rendered app. Reuse only this group's successful
+            # readiness result; a failure stays closed, not a repeated probe.
+            with readiness_lock:
+                if readiness_passed is None:
+                    readiness_passed = verify_readiness(DEVICE, TMP / "simulator-readiness.png") == 0
+                ready = readiness_passed
+            if not ready:
+                self.json(503, {"detail": "Native screenshot service not ready"})
+                return
             self.json(200, FIXTURE)
             return
         if path == "/__ios_probe/driver.js" and self.command == "GET":
@@ -262,52 +285,57 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, KeyError, TypeError):
                 self.json(400, {"detail": "Invalid checkpoint"})
                 return
-            with lock:
-                if path.endswith("/error"):
+            if path.endswith("/error"):
+                with lock:
                     failed = True
                     diagnostic = safe_driver_error(data, STEPS)
                     (TMP / "failed").write_text(json.dumps(diagnostic))
                     (EVIDENCE / "native-driver-error.json").write_text(json.dumps(diagnostic, indent=2))
                     self.json(200, {"ok": True})
                     return
-                action, signature = classify_checkpoint(data, STEPS, completed, acknowledged, failed)
-                if action == "duplicate":
-                    # A lost acknowledgement must not append native evidence twice.
-                    if ((EVIDENCE / (step + ".png")).is_file()
-                            and (EVIDENCE / "native-checkpoints.json").is_file()):
-                        self.json(200, {"ok": True, "already_recorded": True})
-                    else:
-                        self.json(409, {"detail": "Checkpoint evidence missing"})
-                    return
-                if action != "record":
-                    print("INHUIS_IOS_CHECKPOINT_REJECTED", flush=True)
-                    self.json(409, {"detail": "Unexpected or invalid checkpoint"})
-                    return
+            with checkpoint_lock:
+                with lock:
+                    action, signature = classify_checkpoint(data, STEPS, completed, acknowledged, failed)
+                    if action == "duplicate":
+                        # A lost acknowledgement must not append native evidence twice.
+                        if ((EVIDENCE / (step + ".png")).is_file()
+                                and (EVIDENCE / "native-checkpoints.json").is_file()):
+                            self.json(200, {"ok": True, "already_recorded": True})
+                        else:
+                            self.json(409, {"detail": "Checkpoint evidence missing"})
+                        return
+                    if action != "record":
+                        print("INHUIS_IOS_CHECKPOINT_REJECTED", flush=True)
+                        self.json(409, {"detail": "Unexpected or invalid checkpoint"})
+                        return
                 area = data["safeArea"]
                 # Persist proof only after a real, nonempty simulator screenshot.
                 # A transient screenshot failure may be retried with the same
                 # checkpoint; no successful evidence or app action is fabricated.
                 screenshot = EVIDENCE / (step + ".png")
+                capture_started = time.monotonic()
                 try:
-                    subprocess.run(
-                        ["xcrun", "simctl", "io", DEVICE, "screenshot", str(screenshot)],
-                        check=True, timeout=15, stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                    )
-                    if not screenshot.is_file() or screenshot.stat().st_size == 0:
-                        raise OSError("Empty screenshot")
+                    capture_screenshot(DEVICE, screenshot)
                 except (OSError, subprocess.SubprocessError) as error:
                     screenshot.unlink(missing_ok=True)
                     print("INHUIS_IOS_SCREENSHOT_FAILED " + type(error).__name__, flush=True)
                     self.json(503, {"detail": "Native screenshot unavailable"})
                     return
-                with (EVIDENCE / "native-safe-area.jsonl").open("a") as evidence:
-                    evidence.write(json.dumps({"step": step, "top": area["top"], "bottom": area["bottom"]}) + "\n")
-                completed.append(step)
-                (EVIDENCE / "native-checkpoints.json").write_text(json.dumps(completed, indent=2))
-                acknowledged[step] = signature
-                print("INHUIS_IOS_NATIVE_CHECKPOINT=" + step, flush=True)
-                self.json(200, {"ok": True})
+                # Revalidate after capture: a concurrently reported driver error
+                # must never become successful evidence.
+                with lock:
+                    if classify_checkpoint(data, STEPS, completed, acknowledged, failed) != ("record", signature):
+                        screenshot.unlink(missing_ok=True)
+                        self.json(409, {"detail": "Checkpoint invalidated during capture"})
+                        return
+                    print(f"INHUIS_IOS_SCREENSHOT_CAPTURED seconds={int(time.monotonic()-capture_started)}", flush=True)
+                    with (EVIDENCE / "native-safe-area.jsonl").open("a") as evidence:
+                        evidence.write(json.dumps({"step": step, "top": area["top"], "bottom": area["bottom"]}) + "\n")
+                    completed.append(step)
+                    (EVIDENCE / "native-checkpoints.json").write_text(json.dumps(completed, indent=2))
+                    acknowledged[step] = signature
+                    print("INHUIS_IOS_NATIVE_CHECKPOINT=" + step, flush=True)
+                    self.json(200, {"ok": True})
             return
         if path.startswith("/api/"):
             with lock:
@@ -316,7 +344,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.json(503, {"detail": "Testserver tijdelijk niet bereikbaar"})
                 return
             self.article_trace_id = None
-            scope = article_scope(self.command, self.path) if GROUP == "native" else None
+            scope = proxy_read_scope(self.command, self.path, GROUP)
             outcome = "complete"
             if scope:
                 self.article_scope = scope

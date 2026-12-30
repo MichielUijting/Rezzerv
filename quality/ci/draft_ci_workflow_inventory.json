@@ -887,7 +887,7 @@
       "category": "mandatory_direct",
       "reason": "Releasepackage-/version-/buildcontract; zelfstandig preflightbewijs vóór Ready.",
       "execution_profile": "mandatory_gate",
-      "optimization_review": "TestFlight review: validate five cheap negative/positive configuration contracts and render the canonical resolved Compose model using synthetic temporary inputs before any existing Docker build. No new runner, workflow, runtime startup, deployment or platform test; no credentials printed or uploaded. Existing mandatory release and exact-candidate evidence policies unchanged."
+      "optimization_review": "TestFlight review: validate cheap negative/positive configuration and running-topology contracts and render the canonical resolved Compose model using synthetic temporary inputs before any existing Docker build. Runtime inspection tests use synthetic Docker metadata; no new runner, workflow, runtime startup, deployment or platform test; no credentials printed or uploaded. Existing mandatory release and exact-candidate evidence policies unchanged."
     },
     {
       "file": "pr671-catalog-identity-postgresql.yml",

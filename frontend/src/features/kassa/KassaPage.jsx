@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { readStoredAuthContext } from '../../lib/authSession.js'
 import { useMobileAppViewport } from '../../app/mobileViewport.js'
 import DesktopKassaPage from '../receipts/KassaPage.jsx'
 import { fetchJson } from '../stores/storeImportShared.jsx'
@@ -31,13 +32,20 @@ export default function KassaPage() {
       // The existing session-scoped AH import only runs while Kassa is open.
       // Hidden pages cannot safely promise permanent/background syncing.
       if (cancelled || inFlight || document.visibilityState === 'hidden') return
+      // AH imports are personal; system/no-household contexts have no personal
+      // retailer account. Use the existing server-resolved session context.
+      const session = readStoredAuthContext()
+      if (session?.context_type !== 'regular' || session.is_viewer) return
       const now = Date.now()
       if (now - lastAttempt < minimumInterval) return
       lastAttempt = now
       inFlight = true
       try {
         const status = await fetchJson('/api/receipts/retailers/ah/status')
-        if (!status?.connected || cancelled) return
+        const currentSession = readStoredAuthContext()
+        if (!status?.connected || cancelled || currentSession?.context_type !== 'regular'
+          || currentSession.is_viewer || currentSession.user_id !== session.user_id
+          || currentSession.active_household_id !== session.active_household_id) return
         const result = await fetchJson('/api/receipts/retailers/ah/sync', {
           method: 'POST',
           body: JSON.stringify({ limit: 100 }),

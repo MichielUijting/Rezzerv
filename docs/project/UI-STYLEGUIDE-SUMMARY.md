@@ -127,6 +127,7 @@ Voor alle **aangemelde Inhuis-schermen** op mobiele viewports (maximaal 720px) g
 - In de mobiele app-shell zijn oude schermheaders niet afzonderlijk zichtbaar; op desktop blijven de bestaande headers en gebruikerscontext onveranderd.
 - Dit contract geldt voor alle door de aangemelde router beschermde schermen, waaronder dashboard, Voorraad, Boodschappen, Uitpakken, Catalogus, Instellingen, onboarding, detailpagina's en platformfuncties. Publieke toegangsschermen (login, registratie en wachtwoordherstel) behouden hun eigen toegangspresentatie.
 - De gedeelde Terug-knop bewaart bestaande uitzonderingen: vanaf Dashboard vraagt de knop bevestiging voor verlaten/uitloggen en in Kassa krijgt de actuele Kassa-flow eerst de gelegenheid interne navigatie af te handelen.
+- Een tik op de niet-interactieve mobiele header (zoals de paginatitel) geeft de focus van een actief tekst-, zoek- of numeriek invoerveld of bewerkbaar tekstgebied expliciet vrij, zodat het schermtoetsenbord sluit. Bestaande veldwaarden, commit-/blurregels en acties van knoppen, links en andere bedieningselementen blijven ongewijzigd. Dit gedrag wordt centraal uitgevoerd door `MobileModuleHeader`; geen afzonderlijke schermimplementaties.
 
 Voor de **mobiele Voorraadlijst** geldt daarnaast:
 

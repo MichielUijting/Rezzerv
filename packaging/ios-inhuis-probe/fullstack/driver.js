@@ -141,8 +141,10 @@ async function checkpoint(name) {
   // Only retry a lost acknowledgement with identical native evidence.
   const body = JSON.stringify({step:name, native:'ios', width:window.innerWidth,safeArea})
   let checkpointStatus = 0
+  lastApi = {scope:'other',status:0}
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
+      lastApi = {scope:'other',status:0}
       const response = await fetch('/__ios_probe/checkpoint', {
         method:'POST', headers:{'Content-Type':'application/json'},
         body, signal:AbortSignal.timeout(20000),
@@ -156,7 +158,7 @@ async function checkpoint(name) {
       if (!response.ok) throw Error('Checkpoint rejected with HTTP ' + checkpointStatus)
       return
     } catch (error) {
-      if (attempt === 3 || !(error instanceof TypeError || error?.name === 'TimeoutError')) throw error
+      if (attempt === 3 || !(error instanceof TypeError || ['AbortError','NetworkError','TimeoutError'].includes(error?.name))) throw error
       await sleep(400 * attempt)
     }
   }
@@ -283,6 +285,11 @@ async function assertNativeApiSession(fixture) {
 
 async function run() {
   if (location.origin !== 'https://127.0.0.1:18443') throw Error('Wrong origin')
+  // Every isolated group starts with a fresh app container at login.
+  // Wait for the actual login UI, not just OS boot or a fixed sleep. Later
+  // navigations reuse only the same group's server-side readiness result.
+  if (!sessionStorage.getItem('ios-ci-stage')) await element('login-page')
+  mark('simulator readiness')
   const fixture = await json('/__ios_probe/fixture')
   const group = fixture.group || 'full'
   const firstStages = {full:'initial',account:'initial',shopping:'shopping-login',
@@ -474,9 +481,30 @@ async function run() {
   } else if (stage === 'more') {
     checkpointName = '11-meer'
     await element('mobile-home-page')
+    // The failed Intel run captured the open Meer overlay while Dashboard
+    // was still loading. Use the existing dashboard-ready contract before
+    // requesting the checkpoint; do not race the outstanding dashboard reads.
+    await waitFor(() => visible(document.querySelector('.rz-dashboard-shared-legend')),'loaded dashboard')
     await click('mobile-global-bottom-nav-meer')
     await element('mobile-more-dialog')
-    await checkpoint('11-meer')
+    try {
+      await checkpoint('11-meer')
+    } catch (error) {
+      // The Intel run persisted all three ordered checkpoints and screenshots
+      // but the browser received HTTP 503 at the last submission. The server
+      // uses 503 specifically for unavailable native screenshot capture.
+      // Recover only that transient status or transport failure; never a
+      // protocol rejection, failed assertion, or an arbitrary API failure.
+      const transientScreenshot = lastApi.scope === 'other' && lastApi.status === 503 &&
+        error?.message === 'Checkpoint rejected with HTTP 503'
+      const transientTransport = ['AbortError','NetworkError','TimeoutError','TypeError'].includes(error?.name)
+      if (operation !== 'checkpoint submission' || !(transientScreenshot || transientTransport)) throw error
+      // Exactly one re-entry on the same live overlay; checkpoint validates
+      // safe area and the server accepts only identical acknowledged evidence.
+      // Even if a screenshot already exists, require real HTTP success.
+      await element('mobile-more-dialog')
+      await checkpoint('11-meer')
+    }
     const close = await waitFor(()=>document.querySelector('button[aria-label="Sluit Meer"]'),'close more')
     close.click()
     await waitFor(()=>!visible(id('mobile-more-dialog')),'more closed')

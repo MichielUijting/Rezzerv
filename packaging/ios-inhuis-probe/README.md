@@ -284,3 +284,9 @@ afzonderlijke PO-GO.
 Het opt-in infrastructuurprofiel voor de afzonderlijke testbackend staat in
 [TESTFLIGHT-REVIEW-ENVIRONMENT.md](../../docs/deployment/TESTFLIGHT-REVIEW-ENVIRONMENT.md).
 De read-only configuratiecontrole vervangt niet de werkelijke reviewdoelkwalificatie.
+
+De operationele [read-only review-runtimecontrole](../../docs/deployment/TESTFLIGHT-REVIEW-ENVIRONMENT.md)
+controleert vóór de publieke HTTPS-kwalificatie de daadwerkelijk draaiende
+Docker-attachment en gerapporteerde versie-/database-identiteit op de
+afzonderlijk goedgekeurde host. Een groen configuratie- of runtimecontract is
+geen toestemming om te signen, te uploaden of een host in gebruik te nemen.

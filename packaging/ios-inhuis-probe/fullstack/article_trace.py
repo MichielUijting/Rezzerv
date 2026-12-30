@@ -1,4 +1,5 @@
-"""Allowlisted diagnostic events for the isolated native article-detail test."""
+"""Allowlisted diagnostic events for isolated native and shopping reads."""
+import json
 import re
 from urllib.parse import urlsplit
 
@@ -19,6 +20,28 @@ def article_scope(method, target):
     if path == "/api/onboarding":
         return "onboarding"
     return None
+
+def proxy_read_scope(method, target, group):
+    if group == "native":
+        return article_scope(method, target)
+    url = urlsplit(target)
+    if group in ("shopping", "full") and method == "GET" and url.path == "/api/shopping-list" and not url.query:
+        return "shopping_list"
+    return None
+
+def shopping_list_state(payload):
+    # Only classify schema/emptiness; never expose or retain response content.
+    if len(payload) > 1_000_000:
+        return "oversized"
+    try:
+        data = json.loads(payload)
+    except (ValueError, UnicodeError, RecursionError):
+        return "invalid"
+    if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+        return "invalid"
+    if "item_count" in data and (type(data["item_count"]) is not int or data["item_count"] != len(data["items"])):
+        return "invalid"
+    return "nonempty" if data["items"] else "empty"
 
 def safe_client_event(data):
     if type(data) is not dict or set(data) != {"scope", "phase", "request", "status", "elapsed_ms"}:

@@ -207,6 +207,30 @@ final class InhuisNativeUITests: XCTestCase {
         let decimal = app.textFields.matching(
             NSPredicate(format: "label CONTAINS %@", "Tik om aan te passen")
         ).firstMatch
+        // In the failed Intel run, article, inventory and onboarding reads all
+        // exceeded the proxy's 45s deadline and returned 502. The loading
+        // progress disappeared because the page entered its real error state,
+        // not because the editable quantity became available. Distinguish the
+        // two states and exercise the real read-only recovery button once.
+        let retry = app.buttons["Opnieuw proberen"]
+        let unavailable = app.staticTexts["Artikel niet beschikbaar"]
+        let articleState = NSPredicate { _, _ in
+            decimal.exists || (unavailable.exists && retry.exists)
+        }
+        let articleStateExpectation = XCTNSPredicateExpectation(predicate: articleState, object: app)
+        XCTAssertEqual(XCTWaiter.wait(for: [articleStateExpectation], timeout: 20), .completed,
+                       "Article detail exposed neither exact quantity nor the real error state")
+        if !decimal.exists {
+            XCTAssertTrue(unavailable.exists && retry.exists && retry.isHittable,
+                          "Article read failed without its usable recovery action")
+            print("INHUIS_IOS_NATIVE_ARTICLE_READ_RETRY")
+            retry.tap()
+            // No mutation or login retry. A second failed read must stay red;
+            // the real input is still required before any typing or commit.
+            XCTAssertTrue(decimal.waitForExistence(timeout: 55),
+                          "Exact quantity input missing after one read-only recovery")
+            XCTAssertFalse(unavailable.exists, "Article detail remained unavailable after recovery")
+        }
         XCTAssertTrue(decimal.waitForExistence(timeout: 20), "Exact quantity input missing")
         XCTAssertTrue(decimal.isEnabled, "Exact quantity input is not enabled")
         focusKeyboard(decimal, in: app)
@@ -215,7 +239,7 @@ final class InhuisNativeUITests: XCTestCase {
         // replacement, not an appended string that happens to contain 4.0.
         let separator = Locale.current.decimalSeparator ?? "."
         let typed = NativeFixture.quantity + separator + "0"
-        app.typeText(typed)
+        decimal.typeText(typed)
         XCTAssertEqual(String(describing: decimal.value ?? "").replacingOccurrences(of: ",", with: "."), NativeFixture.quantity + ".0", "Native decimal input was not replaced exactly")
         XCTAssertLessThan(decimal.frame.maxY, keyboard.frame.minY, "Keyboard obscures decimal input")
         // Commit the semantically unchanged quantity, so no extra stock mutation is created.
