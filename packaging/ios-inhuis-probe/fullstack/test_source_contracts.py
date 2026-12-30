@@ -264,6 +264,57 @@ function environment(status, storage=new Map(), options={}) {
                         swift.index("submit.tap()"))
         self.assertIn("Authenticated Inhuis navigation did not survive suspend/resume", swift)
 
+    def test_native_keyboard_dismissal_waits_for_absence_not_presence(self):
+        swift = (PROBE / "NativeInputUITests.swift").read_text(encoding="utf-8")
+        # A visible keyboard must not satisfy the post-tap wait. Retain the
+        # original two deadlines, the real taps and the decimal normalization.
+        # Main already implements the same inverse predicate on the
+        # first-match keyboard. Keep its tested implementation rather
+        # than introducing a second dismissal helper.
+        self.assertIn("let keyboard = app.keyboards.firstMatch", swift)
+        predicate = "let keyboardClosed = NSPredicate { _, _ in !keyboard.exists }"
+        self.assertIn(predicate, swift)
+        self.assertIn("let searchDismissed = XCTNSPredicateExpectation(predicate: keyboardClosed, object: keyboard)", swift)
+        self.assertIn("let decimalDismissed = XCTNSPredicateExpectation(predicate: keyboardClosed, object: keyboard)", swift)
+        self.assertNotIn("XCTAssertFalse(keyboard.waitForExistence", swift)
+        search_dismissal = "XCTAssertEqual(XCTWaiter.wait(for: [searchDismissed], timeout: 2), .completed,"
+        decimal_dismissal = "XCTAssertEqual(XCTWaiter.wait(for: [decimalDismissed], timeout: 5), .completed,"
+        self.assertLess(swift.index("header.tap()"), swift.index(predicate))
+        self.assertLess(swift.index(predicate), swift.index(search_dismissal))
+        self.assertLess(swift.index("detailHeader.tap()"), swift.index(decimal_dismissal))
+        self.assertLess(swift.index(decimal_dismissal), swift.index("let committed = NSPredicate"))
+        self.assertIn('"Native keyboard did not close"', swift)
+        self.assertIn('"Native decimal keyboard did not close on commit"', swift)
+        self.assertIn("Semantically unchanged quantity did not commit and normalize", swift)
+
+    def test_more_navigation_proves_settings_session_and_central_back_control(self):
+        stage = self.driver.split("stage === 'more'", 1)[1].split("stage ===", 1)[0]
+        chrome = (ROOT / "frontend/src/app/MobileAppChrome.jsx").read_text(encoding="utf-8")
+        router = (ROOT / "frontend/src/app/router/AppRouter.jsx").read_text(encoding="utf-8")
+        settings = (ROOT / "frontend/src/features/settings/SettingsPage.jsx").read_text(encoding="utf-8")
+        routes = (ROOT / "frontend/src/features/home/recentActionUsage.js").read_text(encoding="utf-8")
+        self.assertIn('data-testid={`mobile-more-dialog-${tile.key}`}', chrome)
+        self.assertIn("instellingen: '/instellingen'", routes)
+        self.assertIn("path: '/instellingen', element: <ProtectedSettingsRoute><SettingsPage />", router)
+        self.assertIn('data-testid="settings-page"', settings)
+        self.assertIn('backTestId="mobile-global-back"', chrome)
+        self.assertIn("dialog?.querySelector('[data-testid=\"mobile-more-dialog-instellingen\"]')", stage)
+        self.assertIn("visible(dialog) && visible(node) && !node.disabled", stage)
+        self.assertNotIn("location.pathname !== startPath", stage)
+        self.assertEqual(stage.count("await click('mobile-global-bottom-nav-meer')"), 2)
+        ordered = ("checkpoint('11-meer')", "close.click()", "destination.click()",
+                   "location.pathname === '/instellingen'", "authenticated(fixture.email)",
+                   "element('settings-page')", "openedHeader?.querySelector('[data-testid=\"mobile-global-back\"]')",
+                   "getComputedStyle(openedHeader).position", "back.click()",
+                   "location.pathname === '/home'", "element('mobile-home-page')", "move('settings-reopen'")
+        positions = [stage.rindex(token) if token == "element('mobile-home-page')" or token == "location.pathname === '/home'" else stage.index(token)
+                     for token in ordered]
+        self.assertEqual(positions, sorted(positions))
+        self.assertIn("openedHeader.querySelector('h1')?.textContent.trim() === 'Instellingen'", stage)
+        self.assertIn("back.getBoundingClientRect().bottom > window.innerHeight", stage)
+        self.assertTrue({"mobile-more-dialog", "Meer navigates into a real module",
+                         "settings-page", "module header and back button"} <= OPERATIONS)
+
     def test_registration_and_unpacking_preserve_native_assertions(self):
         register = self.driver.split("stage === 'register'", 1)[1].split("stage ===", 1)[0]
         self.assertIn("parseFloat(style.paddingTop) > 0 && parseFloat(style.paddingBottom) > 0", register)

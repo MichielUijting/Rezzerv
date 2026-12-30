@@ -100,3 +100,39 @@ end-to-end-leesprojectieproef zonder klassieke koppeling of classificatie.
 De volledige PostgreSQL- en CI-controles en PO-praktijkacceptatie blijven
 vereist op de nieuwe kandidaat; geen herimport of herstelwrite nodig om
 de reeds opgeslagen bevestigingen opnieuw te projecteren.
+
+## PO-uitbreiding 27 december 2026 — handmatige bevestiging in bulk zonder bonartikelnummer
+
+De PO heeft expliciet opdracht gegeven de bestaande handmatige bevestiging
+voor nummerloze bonartikelen (onder meer Jumbo) ook vanuit een verrijkingsbestand
+gezamenlijk te kunnen uitvoeren. Dit is geen automatische externe bewijsclaim.
+Het reguliere exacte SKU-bewijscontract voor genummerde artikelen hierboven
+blijft onveranderd; uitsluitend voor werkelijk nummerloze artikelen is nu een
+afzonderlijke, menselijke bevestigingsvorm binnen dezelfde batch toegestaan.
+
+- Een actuele, nog ongeïdentificeerde bronreferentie moet overeenkomen met de
+  onveranderde exportvelden en een unieke exacte combinatie van winkel en
+  genormaliseerde bonomschrijving **over alle artikelnummers**. Hiervoor wordt
+  de bestaande importidentiteitscontrole hergebruikt; een genummerde of
+  meervoudige gelijknamige bron, bestaande barcode/koppeling of wachtende
+  Catalogusclaim blokkeert. Geen nieuw naam-matchcontract of verzonnen SKU.
+- Alleen een voorstel `kandidaat` of `bewezen` met geldige letterlijke mondiale
+  GTIN, concrete productnaam, bron-URL en onderbouwing is handmatig te
+  bevestigen. De externe bewijsstatus blijft ongewijzigd. Conflict, niet
+  gevonden, onvolledig bewijs, winkelinterne code en onbewezen
+  Catalogusreferentie komen niet voor goedkeuring in aanmerking.
+- De bestaande selectiekop, bulkactie en centrale Melding maken de afwijkende
+  handmatige bevestiging zichtbaar. De Superuser bevestigt expliciet voor elk
+  geselecteerd nummerloos artikel de winkel, exacte bonomschrijving,
+  productvariant, verpakking en barcode van de oorspronkelijke aankoop.
+  Een extra expliciete requestbevestiging is verplicht; alleen de oude
+  `confirm_evidence` is daarvoor onvoldoende. De backend bepaalt zelf de
+  toepasselijkheid na herlezing van bron en CSV binnen de transactie.
+- Dezelfde atomaire batch, limiet (100), actor-/permissioncontrole, centrale
+  bronresolver en `materialize_saved_ed2_barcode(require_unlinked=True)`
+  blijven gelden. Audit onderscheidt `manual_numberless_identity` van
+  `exact_sku_evidence`, bewaart de originele externe claim en registreert de
+  menselijke bevestiging. Geen tweede writer, nieuwe route, schema,
+  productmatcher, directe huishoud-/voorraadmutatie of automatische
+  goedkeuring. Alle bestaande conflicten en herstel-/replayblokkades blijven
+  van kracht.

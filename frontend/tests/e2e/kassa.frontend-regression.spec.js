@@ -8,9 +8,20 @@ import {
   expectRouteLoads,
 } from './helpers/rezzervAssertions.js';
 
+function collectAhAutoImportRequests(page) {
+  const requests = [];
+  page.on('request', request => {
+    if (/^\/api\/receipts\/retailers\/ah\/(status|sync)$/.test(new URL(request.url()).pathname)) {
+      requests.push(request.method() + ' ' + new URL(request.url()).pathname);
+    }
+  });
+  return requests;
+}
+
 test.describe('Kassa frontend-regressie', () => {
   test('Kassa hoofdscherm laadt zonder frontendcorruptie', async ({ page }) => {
     const consoleErrors = attachConsoleErrorCollector(page);
+    const ahRequests = collectAhAutoImportRequests(page);
 
     await expectRouteLoads(page, '/kassa', [
       'Kassa',
@@ -32,10 +43,12 @@ test.describe('Kassa frontend-regressie', () => {
     await expect(page.getByRole('button', { name: 'Inleeskwaliteit' })).toHaveCount(0);
     await expect(page.getByTestId('kassa-parse-quality-diagnostics')).toHaveCount(0);
     await expectNoConsoleErrors(consoleErrors);
+    expect(ahRequests).toEqual([]);
   });
 
   test('Kassa nieuw-route blijft naar dezelfde flow leiden', async ({ page }) => {
     const consoleErrors = attachConsoleErrorCollector(page);
+    const ahRequests = collectAhAutoImportRequests(page);
 
     await expectRouteLoads(page, '/kassa/nieuw', [
       'Bon toevoegen',
@@ -48,6 +61,7 @@ test.describe('Kassa frontend-regressie', () => {
     await expect(page.getByRole('button', { name: 'Inleeskwaliteit' })).toHaveCount(0);
     await expect(page.getByTestId('kassa-parse-quality-diagnostics')).toHaveCount(0);
     await expectNoConsoleErrors(consoleErrors);
+    expect(ahRequests).toEqual([]);
   });
 });
 

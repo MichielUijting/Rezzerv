@@ -1,3 +1,4 @@
+import './ah-auto-sync.contract.mjs'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { deriveStoreConnectionRows } from '../src/features/storeConnections/storeConnectionsModel.js'
