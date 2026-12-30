@@ -10,6 +10,8 @@ on:
       - 'backend/**'
       - 'quality/ci/draft_ci_workflow_inventory.json'
       - 'quality/ci/long_running_test_contracts.json'
+      - 'quality/ci/ios_validation_policy.py'
+      - 'quality/ci/test_ios_validation_policy.py'
       - 'quality/ci/validate_long_running_test_contracts.py'
       - 'scripts/ci/draft_workflow_router.py'
       - 'scripts/ci/native_exact_gate.py'
@@ -75,11 +77,12 @@ jobs:
         run: python quality/ci/validate_long_running_test_contracts.py
   preflight:
     needs: [impact, reuse-plan]
-    if: needs.impact.outputs.required == 'true' && needs.reuse-plan.outputs.action == 'execute'
+    if: needs.impact.outputs.required == 'true' && (needs.reuse-plan.outputs.action == 'execute' || needs.reuse-plan.outputs.action == 'deferred')
     name: Cheap source, syntax and contract checks
     runs-on: ubuntu-latest
     timeout-minutes: 8
     outputs:
+      execution: ${{ needs.reuse-plan.outputs.action }}
       groups: ${{ steps.plan.outputs.groups }}
       device: ${{ steps.plan.outputs.device }}
       simulator: ${{ steps.plan.outputs.simulator }}
@@ -126,6 +129,7 @@ jobs:
           npm ci --no-audit --no-fund
           npm audit --audit-level=high
       - name: Plan isolated groups from head delta and prior failures
+        if: needs.reuse-plan.outputs.action == 'execute'
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
@@ -137,7 +141,7 @@ jobs:
   backend-startup:
     name: Linux real backend repeated startup and API contract
     needs: preflight
-    if: needs.preflight.outputs.groups != '[]'
+    if: needs.preflight.outputs.execution == 'execute' && needs.preflight.outputs.groups != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
@@ -176,7 +180,7 @@ jobs:
         run: bash packaging/ios-inhuis-probe/fullstack/linux_backend_startup.sh
   simulator:
     needs: preflight
-    if: needs.preflight.outputs.simulator == 'true'
+    if: needs.preflight.outputs.execution == 'execute' && needs.preflight.outputs.simulator == 'true'
     runs-on: ${{ inputs.runner_pool == 'intel' && 'macos-26-intel' || 'macos-26' }}
     timeout-minutes: 35
     defaults:
@@ -254,7 +258,7 @@ jobs:
 
   device-compile:
     needs: preflight
-    if: needs.preflight.outputs.device == 'true'
+    if: needs.preflight.outputs.execution == 'execute' && needs.preflight.outputs.device == 'true'
     name: Compile unsigned physical iPhone target (not installable)
     runs-on: ${{ inputs.runner_pool == 'intel' && 'macos-26-intel' || 'macos-26' }}
     timeout-minutes: 35
@@ -339,7 +343,7 @@ jobs:
   native-app:
     name: Source-fingerprinted unsigned HTTPS simulator app
     needs: preflight
-    if: needs.preflight.outputs.groups != '[]'
+    if: needs.preflight.outputs.execution == 'execute' && needs.preflight.outputs.groups != '[]'
     runs-on: ${{ inputs.runner_pool == 'intel' && 'macos-26-intel' || 'macos-26' }}
     timeout-minutes: 40
     defaults:
@@ -419,7 +423,7 @@ jobs:
   native-dependencies:
     name: Prepare verified macOS backend dependency wheels
     needs: preflight
-    if: needs.preflight.outputs.groups != '[]'
+    if: needs.preflight.outputs.execution == 'execute' && needs.preflight.outputs.groups != '[]'
     runs-on: ${{ inputs.runner_pool == 'intel' && 'macos-26-intel' || 'macos-26' }}
     timeout-minutes: 35
     steps:
@@ -518,7 +522,7 @@ jobs:
   native-fullstack:
     name: iPhone functional shard (${{ matrix.slot }})
     needs: [preflight, backend-startup, native-app, native-dependencies]
-    if: needs.preflight.outputs.groups != '[]'
+    if: needs.preflight.outputs.execution == 'execute' && needs.preflight.outputs.groups != '[]'
     strategy:
       fail-fast: false
       # Bounded parallel capacity; each group retains its own stable job/proof.
@@ -612,7 +616,7 @@ jobs:
   aggregate-ios-proof:
     name: Aggregate exact iPhone group evidence
     needs: [preflight, backend-startup, native-app, native-fullstack]
-    if: always() && needs.preflight.result == 'success'
+    if: always() && needs.preflight.result == 'success' && needs.preflight.outputs.execution == 'execute'
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
@@ -620,7 +624,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/download-artifact@v4
-        if: needs.preflight.outputs.groups != '[]'
+        if: needs.preflight.outputs.execution == 'execute' && needs.preflight.outputs.groups != '[]'
         with:
           pattern: inhuis-ios-group-results-*
           path: ${{ runner.temp }}/inhuis-ios-run-results
@@ -657,12 +661,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 8
     outputs:
-      action: ${{ steps.native.outputs.action }}
+      action: ${{ steps.policy.outputs.action || steps.native.outputs.action }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Read explicit iOS-only validation policy
+        id: policy
+        run: python quality/ci/ios_validation_policy.py plan
       - name: Verify exact candidate and choose native action
+        if: steps.policy.outputs.mode == 'required'
         id: native
         env:
           GH_TOKEN: ${{ github.token }}
@@ -674,6 +682,7 @@ jobs:
           NATIVE_DRAFT: ${{ github.event.pull_request.draft || inputs.router_draft || false }}
         run: python scripts/ci/native_exact_gate.py plan --workflow .github/workflows/ios-inhuis-feasibility.yml --output "$RUNNER_TEMP/native-context/context.json"
       - uses: actions/upload-artifact@v4
+        if: steps.policy.outputs.mode == 'required'
         with:
           name: inhuis-native-context-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/native-context/context.json
@@ -699,8 +708,14 @@ jobs:
         if: needs.impact.outputs.required == 'true'
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Confirm PO-authorized iOS deferral (not native proof)
+        if: needs.impact.outputs.required == 'true' && needs.reuse-plan.outputs.action == 'deferred'
+        env:
+          NATIVE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          NATIVE_NEEDS: ${{ toJSON(needs) }}
+        run: python quality/ci/ios_validation_policy.py verify-deferred
       - name: Verify original or reused native proof
-        if: needs.impact.outputs.required == 'true'
+        if: needs.impact.outputs.required == 'true' && needs.reuse-plan.outputs.action != 'deferred'
         env:
           GH_TOKEN: ${{ github.token }}
           NATIVE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -713,7 +728,7 @@ jobs:
         run: python scripts/ci/native_exact_gate.py final --workflow .github/workflows/ios-inhuis-feasibility.yml --output "$RUNNER_TEMP/native-proof/proof.json"
       - name: Determine whether complete proof was produced
         id: proof-file
-        if: needs.impact.outputs.required == 'true'
+        if: needs.impact.outputs.required == 'true' && needs.reuse-plan.outputs.action != 'deferred'
         run: |
           if test -s "$RUNNER_TEMP/native-proof/proof.json"; then
             echo "complete=true" >> "$GITHUB_OUTPUT"

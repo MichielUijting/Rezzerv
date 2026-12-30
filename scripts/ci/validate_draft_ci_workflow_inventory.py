@@ -125,9 +125,9 @@ def validate_profile(entry, text, shared):
     if profile != expected_profile(entry, shared):
         raise ValueError(f"{name}: missing or incompatible execution_profile")
     if profile in {"native_groups", "native_atomic"}:
-        from native_ci_impact import impact_adapter, GATE, NATIVE_JOBS
+        from native_ci_impact import impact_adapter, execution_gate, NATIVE_JOBS
         job = NATIVE_JOBS[(WORKFLOW_DIR / name).as_posix()]
-        anchor = "jobs:\n" + impact_adapter(job) + f"  {job}:\n" + GATE
+        anchor = "jobs:\n" + impact_adapter(job) + f"  {job}:\n" + execution_gate(job)
         if text.count(anchor) != 1:
             raise ValueError(f"{name}: required fail-closed native impact adapter missing or modified")
     if profile in {"shared_groups", "frontend_specs", "native_groups", "native_atomic"}:

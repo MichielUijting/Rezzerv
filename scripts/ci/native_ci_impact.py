@@ -96,6 +96,17 @@ GATE = """    needs: [impact, reuse-plan]
 """
 
 
+# The iOS policy path must still run the same inexpensive preflight. It is
+# deliberately distinct from the Android gate and is NOT projected away.
+IOS_GATE = """    needs: [impact, reuse-plan]
+    if: needs.impact.outputs.required == 'true' && (needs.reuse-plan.outputs.action == 'execute' || needs.reuse-plan.outputs.action == 'deferred')
+"""
+
+
+def execution_gate(job):
+    return IOS_GATE if job == "preflight" else GATE
+
+
 def git(*args):
     return subprocess.check_output(["git", *args], text=True, encoding="utf-8")
 
@@ -112,11 +123,11 @@ def impact_adapter(job):
 
 def execution_projection(source, job):
     """Remove only the exact adapter and the exact gate at the known entry job."""
-    original = "jobs:\n" + impact_adapter(job) + f"  {job}:\n" + GATE
+    original = "jobs:\n" + impact_adapter(job) + f"  {job}:\n" + execution_gate(job)
     if source.count(original) == 1:
         # Keep the new reuse gate in the projection: it is execution logic,
         # not a governance-only exemption. Workflow changes still require tests.
-        return source.replace(original, f"jobs:\n  {job}:\n" + GATE, 1)
+        return source.replace(original, f"jobs:\n  {job}:\n" + execution_gate(job), 1)
     legacy = "jobs:\n" + impact_adapter(job) + f"  {job}:\n" + LEGACY_GATE
     if source.count(legacy) == 1:
         return source.replace(legacy, f"jobs:\n  {job}:\n", 1)
@@ -164,7 +175,7 @@ def decide(event, base, head):
 def self_test():
     for path, job in NATIVE_JOBS.items():
         source = Path(path).read_text(encoding="utf-8")
-        anchor = "jobs:\n" + impact_adapter(job) + f"  {job}:\n" + GATE
+        anchor = "jobs:\n" + impact_adapter(job) + f"  {job}:\n" + execution_gate(job)
         assert source.count(anchor) == 1, (path, "missing or changed impact adapter")
         if job == "build-apk":
             assert source.index("Reject stale owner-command") < source.index("actions/checkout@v4")
@@ -176,7 +187,7 @@ def self_test():
         assert not governance_only([path], "base", "head",
                                    lambda ref, _: old if ref == "base" else source)
         assert not governance_only([path], "base", "head", lambda ref, _: old if ref == "base" else source+"\n# unreviewed execution change\n")
-        assert not governance_only([path], "base", "head", lambda ref, _: old if ref == "base" else source.replace(GATE, "    if: false\n", 1))
+        assert not governance_only([path], "base", "head", lambda ref, _: old if ref == "base" else source.replace(execution_gate(job), "    if: false\n", 1))
     assert governance_only(["quality/ci/draft_ci_workflow_inventory.json"], "base", "head")
     for path in ("frontend/src/main.jsx", "backend/app/api/router.py",
                  "packaging/mobile-inhuis-app/package-lock.json",

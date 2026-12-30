@@ -6,6 +6,18 @@ zonder Apple-aanmelding, signing, upload of productieactie. Gebruik steeds de
 gedeelde runtime en bestaande bewijzen; geen review-bypass, tweede functionele
 route, eigen reviewbackendlogica of live winkelcredentials.
 
+## Tijdelijke iOS-herkwalificatiepauze (PO 30 december 2026)
+
+De zware iOS-platformvalidatie is in modus `deferred` formeel
+`IOS_NATIVE_DEFERRED_UNPROVEN`. Historisch groen bewijs hieronder blijft
+historisch; de huidige kandidaat is niet gekwalificeerd voor iOS.
+Geen signing, TestFlight, fysieke distributie of Apple Review Readiness-
+afsluiting. De PO wijst later één aparte herkwalificatie-PR aan die de
+modus `required` herstelt en de huidige volledige iOS-dekking opnieuw
+onafhankelijk bewijst volgens de geldende exacte bewijsregels. Zie
+`docs/project/CHATGPT-CODEX-WORKRULES.md`. Geen publicatieautorisatie door
+een beleidsconforme groene CI-status.
+
 ## Reviewmatrix — eerste bronreview
 
 Eerste bronreview op main 4fad6542041f3827bac3ae89cc9ffe60cfb7366a, met
