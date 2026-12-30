@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import AppShell from '../../app/AppShell'
 import ScreenCard from '../../ui/ScreenCard'
 import DataTable from '../../ui/DataTable'
+import { useMobileAppViewport } from '../../app/mobileViewport.js'
+import BarcodeImportDetail, { importRowStatus } from './BarcodeImportDetail.jsx'
 import Button from '../../ui/Button'
 import { fetchJsonWithAuth } from '../../lib/authSession'
 import { useAppFeedback } from '../../ui/AppFeedbackProvider.jsx'
@@ -58,6 +60,9 @@ function barcodeApprovalPayload(row) {
 
 export default function BarcodeImportReview() {
   const { showFeedback } = useAppFeedback()
+  const isMobile = useMobileAppViewport()
+  const [detailLine, setDetailLine] = useState(null)
+  const detailOpener = useRef(null)
   const [preview, setPreview] = useState(null)
   const [previewStale, setPreviewStale] = useState(false)
   const originalCsv = useRef("")
@@ -156,12 +161,12 @@ export default function BarcodeImportReview() {
       ...row,
       product_name: offNameFor(row),
       preview_status: approved.includes(row.line) ? 'approved' : row.status,
-      reason: approved.includes(row.line) ? 'In deze importsessie bevestigd; wordt niet opnieuw verwerkt.' : row.reason,
+      reason: approved.includes(row.line) ? 'In deze importsessie bevestigd; wordt niet opnieuw verwerkt.' : failures[row.line] || row.reason,
       status: approved.includes(row.line) ? 'Goedgekeurd'
-        : failures[row.line] ? `Niet opgeslagen: ${failures[row.line]}`
+        : failures[row.line] ? 'Niet opgeslagen'
           : row.status === 'manual_candidate' ? 'Kandidaat: individueel te bevestigen'
             : row.status === 'klaar' ? (row.requires_numberless_confirmation ? 'Handmatig te bevestigen' : 'Te beoordelen')
-              : row.reason || 'Geblokkeerd',
+              : importRowStatus(row),
     })), [preview, removed, approved, failures, foundProducts, offNames])
   // Geblokkeerde voorstellen mogen wel uit de importlijst worden verwijderd,
   // maar kunnen nooit ter goedkeuring worden aangeboden.
@@ -171,20 +176,33 @@ export default function BarcodeImportReview() {
   const selectedRows = useMemo(() => items.filter((row) => (
     selectedIds.includes(row.line) && selectableIds.has(row.line)
   )), [items, selectedIds, selectableIds])
+  const detailRow = items.find((row) => row.line === detailLine)
   const selectedCount = selectedRows.length
   const selectedOnPageCount = selectedRows.filter((row) => pageIds.includes(row.line)).length
   const selectedElsewhereCount = selectedCount - selectedOnPageCount
   const externalImport = preview?.format === ARTICLE_ENRICHMENT_FORMAT
   const approvableIds = items.filter((row) => row.preview_status === 'klaar' && row.status !== 'Goedgekeurd').map((row) => row.line)
   const candidateCount = items.filter((row) => row.preview_status === 'manual_candidate').length
-  const selectedCandidate = externalImport && selectedCount === 1 && selectedRows[0].preview_status === 'manual_candidate'
-    ? selectedRows[0] : null
-  const canApproveSelection = selectedCount > 0 && (!externalImport || (!previewStale && selectedCount <= 100)) &&
-    (Boolean(selectedCandidate) || selectedRows.every((row) => row.preview_status === 'klaar'))
+  const candidateFor = (rows) => externalImport && rows.length === 1 && rows[0].preview_status === 'manual_candidate'
+    ? rows[0] : null
+  const canApproveRows = (rows) => rows.length > 0 && (!externalImport || (!previewStale && rows.length <= 100)) &&
+    (Boolean(candidateFor(rows)) || rows.every((row) => row.preview_status === 'klaar'))
+  const selectedCandidate = candidateFor(selectedRows)
+  const canApproveSelection = canApproveRows(selectedRows)
+  function openDetail(row, event) {
+    if (busy) return
+    detailOpener.current = event.currentTarget
+    setDetailLine(row.line)
+  }
+  function closeDetail() {
+    setDetailLine(null)
+    detailOpener.current?.focus()
+    detailOpener.current = null
+  }
   const selectionGuidance = !externalImport || !selectedCount || canApproveSelection ? '' :
     previewStale ? 'Actuele controle vereist.'
       : selectedRows.some((row) => row.preview_status === 'manual_candidate') ? 'Selecteer één kandidaat afzonderlijk.'
-        : selectedRows.some((row) => row.preview_status !== 'klaar') ? 'Selectie bevat niet-goedkeurbare voorstellen; zie Status.'
+        : selectedRows.some((row) => row.preview_status !== 'klaar') ? 'Selectie bevat niet-goedkeurbare voorstellen; open de artikelregel voor uitleg.'
           : 'Selecteer maximaal 100 goedkeurbare voorstellen.'
   const selectablePageIds = pageIds.filter((id) => selectableIds.has(id))
   const allPageSelected = selectablePageIds.length > 0 && selectablePageIds.every((id) => selectedIds.includes(id))
@@ -201,6 +219,8 @@ export default function BarcodeImportReview() {
   }) : column), [allPageSelected, busy, selectablePageIds])
 
   async function loadFile(event) {
+    setDetailLine(null)
+    detailOpener.current = null
     const file = event.target.files?.[0]
     setPreview(null)
     setPreviewStale(false)
@@ -245,9 +265,9 @@ export default function BarcodeImportReview() {
     }
   }
 
-  function deleteSelected() {
-    if (!selectedCount || busy) return
-    const ids = selectedRows.map((row) => row.line)
+  function deleteRows(rows) {
+    if (!rows.length || busy) return
+    const ids = rows.map((row) => row.line)
     showFeedback({
       variant: 'warning',
       title: 'Importvoorstellen verwijderen',
@@ -375,7 +395,7 @@ export default function BarcodeImportReview() {
       variant: failed ? 'warning' : 'success',
       title: 'Importresultaat',
       message: `${succeeded} barcodes opgeslagen, ${failed} niet opgeslagen.`,
-      detail: failed ? 'Mislukte regels blijven in de tabel staan met hun foutmelding.' : '',
+      detail: failed ? 'Open een mislukte artikelregel voor de foutmelding en vervolgacties.' : '',
     })
   }
 
@@ -444,7 +464,7 @@ export default function BarcodeImportReview() {
         const changes = Array.isArray(approvalError.enrichmentChanges) ? approvalError.enrichmentChanges : []
         const detail = changes.slice(0, 5).map((row) =>
           `${row.article || 'Artikel'} (regel ${row.line}): ${row.reason}`)
-        if (changes.length > 5) detail.push(`Nog ${changes.length - 5} gewijzigde voorstellen; zie de statuskolom.`)
+        if (changes.length > 5) detail.push(`Nog ${changes.length - 5} gewijzigde voorstellen; open de artikelregel voor de details.`)
         detail.push('De lijst is opnieuw gecontroleerd. Selecteer de actuele goedkeurbare voorstellen; er is niets automatisch opnieuw verwerkt.')
         showFeedback({ variant: 'error', title: 'Verwerking niet bevestigd',
           message: approvalError.message, detail: detail.join(' · '), dedupeMs: 0 })
@@ -522,7 +542,7 @@ export default function BarcodeImportReview() {
               Geblokkeerd: {items.filter((row) => row.preview_status === 'geblokkeerd').length} · </>}
             Goedgekeurd: {approved.length}</p> : <p role="status">Ingelezen: {preview.total} · Overgeslagen: {preview.skipped} ·
             In importlijst: {items.length} · Geblokkeerd: {items.filter((row) => row.status !== 'Te beoordelen'
-              && row.status !== 'Goedgekeurd' && !row.status.startsWith('Niet opgeslagen:')).length} ·
+              && row.status !== 'Goedgekeurd' && row.status !== 'Niet opgeslagen').length} ·
             Goedgekeurd: {approved.length}</p>}
           <div className="rz-mobile-table-select-row">
             {externalImport && previewStale ? <Button type="button" variant="secondary"
@@ -539,6 +559,7 @@ export default function BarcodeImportReview() {
                 : [...new Set([...current, ...selectableFilteredIds])])} />
               Alle artikelen op alle pagina’s</label>
           </div>
+          <p className="rz-external-databases-muted">{isMobile ? 'Tik op een artikelregel' : 'Dubbelklik op een artikelregel'} voor bron, bewijs en vervolgacties.</p>
           <DataTable
             columns={tableColumns}
             data={items}
@@ -553,8 +574,17 @@ export default function BarcodeImportReview() {
             onPageRowsChange={onPageRowsChange}
             onFilteredRowsChange={onFilteredRowsChange}
             emptyMessage="Geen barcodevoorstellen voor deze filters."
-            renderRow={(row) => <tr key={row.line}>
-              <td><input type="checkbox" aria-label={`Selecteer ${row.article} (regel ${row.line})`}
+            renderRow={(row) => <tr key={row.line} tabIndex={0} className="rz-barcode-import-detail-row"
+              onClick={(event) => { if (isMobile) openDetail(row, event) }}
+              onDoubleClick={(event) => { if (!isMobile) openDetail(row, event) }}
+              onKeyDown={(event) => {
+                if (event.target !== event.currentTarget || busy) return
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault()
+                  openDetail(row, event)
+                }
+              }}>
+              <td onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}><input type="checkbox" aria-label={`Selecteer ${row.article} (regel ${row.line})`}
                 checked={selectedIds.includes(row.line)}
                 disabled={busy || !selectableIds.has(row.line)}
                 onChange={() => setSelectedIds((current) => current.includes(row.line)
@@ -563,34 +593,8 @@ export default function BarcodeImportReview() {
               <td>{row.retailer}</td>
               <td>{row.article_number}</td>
               <td>{row.gtin}</td>
-              <td title={offNames[row.gtin]?.status === 'found' ? [row.product_name,
-                offNames[row.gtin]?.brand, offNames[row.gtin]?.quantity].filter(Boolean).join(' · ') : row.product_name}>
-                {row.product_name}
-                {row.external_proposal ? <div>
-                  <small>{[row.external_proposal.Merk, row.external_proposal.Variant, row.external_proposal.Verpakking].filter(Boolean).join(' · ')}</small>
-                  <div><small>Bewijsstatus (extern): {row.external_proposal.Bewijsstatus || 'Onbekend'}</small></div>
-                  {row.external_proposal['Voorgestelde Catalogusreferentie'] ? <div><small>Catalogusvoorstel: {row.external_proposal['Voorgestelde Catalogusreferentie']}</small></div> : null}
-                  {row.external_proposal['Bron-URL'] || row.external_proposal.Onderbouwing ? <details style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
-                    <summary>Bron en bewijs</summary>
-                    <div><small>Bron: {row.external_proposal['Bron-URL']}</small></div>
-                    <div><small>{row.external_proposal.Onderbouwing}</small></div>
-                  </details> : null}
-                </div> : null}
-              </td>
-              <td title={[
-                row.reason,
-                row.existing_catalog_product ? `Catalogusproduct: ${row.existing_catalog_product}` : '',
-                row.existing_catalog_gtin ? `Catalogusbarcode: ${row.existing_catalog_gtin}` : '',
-                row.existing_manual_gtin ? `Handmatige barcode: ${row.existing_manual_gtin}` : '',
-              ].filter(Boolean).join(' · ')}>
-                <span style={row.external_proposal ? { whiteSpace: 'normal', overflowWrap: 'anywhere' } : undefined}>{row.status}</span>
-                {row.existing_catalog_product && row.status !== 'Te beoordelen'
-                  ? <div><small>Catalogus: {row.existing_catalog_product}</small></div> : null}
-                {row.has_barcode_conflict ? <div>
-                  <small>Catalogus: {row.existing_catalog_gtin || 'geen barcode'}</small>
-                  <div><small>Handmatig: {row.existing_manual_gtin || 'geen barcode'}</small></div>
-                </div> : null}
-              </td>
+              <td>{row.product_name}</td>
+              <td>{row.status}</td>
             </tr>}
           />
           <div className="rz-mobile-table-bulk-actions rz-external-ed2-bulk-actions">
@@ -598,11 +602,16 @@ export default function BarcodeImportReview() {
               Elders geselecteerd: {selectedElsewhereCount} · Totaal: {selectedCount}
               {selectionGuidance ? ` · ${selectionGuidance}` : ''}</span>
             <Button type="button" variant="secondary" disabled={!selectedCount || busy}
-              onClick={deleteSelected}>Verwijderen</Button>
+              onClick={() => deleteRows(selectedRows)}>Verwijderen</Button>
             <Button type="button" disabled={!canApproveSelection || busy}
               onClick={confirmApproval}>Goedkeuren</Button>
           </div>
         </> : null}
+        {detailRow ? <BarcodeImportDetail key={detailRow.line} row={detailRow} offProduct={offNames[detailRow.gtin]} busy={busy} stale={previewStale}
+          canSelect={!busy && selectableIds.has(detailRow.line) && canApproveRows([detailRow])}
+          canRemove={selectableIds.has(detailRow.line)} onClose={closeDetail}
+          onSelect={() => { setSelectedIds([detailRow.line]); closeDetail() }}
+          onRemove={() => { closeDetail(); deleteRows([detailRow]) }} /> : null}
       </div>
     </ScreenCard>
   </AppShell>

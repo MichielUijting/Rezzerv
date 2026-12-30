@@ -193,3 +193,25 @@ en het bulkproces voor bewezen artikelen blijven ongewijzigd.
   automatisering, matcher of directe huishoud-/voorraadmutatie.
 
 TEST_LEVEL_PROVISIONAL: L — gedeelde functionele importbeslisroute en UI.
+
+## Praktijkfeedback PR 769 — bronbewijs buiten de tabel (30 december 2026)
+
+De importtabel toont uitsluitend compacte artikel-, winkel-, artikelnummer-,
+barcode-, product- en statuswaarden. Dubbelklik op desktop, tik op mobiel
+of Enter/Spatie op een gefocuste rij opent een afzonderlijke detaildialoog
+volgens de bestaande Inhuis-modalstijl. De selectievakjes doen alleen selectie.
+De importlijst, filters, paginering, selecties en eerder bevestigde regels
+blijven bij sluiten intact.
+
+Het detail onderscheidt de originele bonidentiteit, extern gevonden product,
+voorgestelde en eventueel bestaande code, externe bewijsstatus en status van
+Inhuis. De originele bronverantwoording blijft volledig beschikbaar, met
+een korte weergave van de eerste bronzinnen; dit blijft onbetrouwbare externe
+tekst en is geen bewijsbeslissing of nieuwe barcodevoorstelgenerator.
+Een geldige HTTP(S)-bron kan uitsluitend op een bewuste gebruikersklik worden
+geopend; geen server-side aanvraag. De gebruikersopties volgen de bestaande
+previewstatus: afzonderlijk selecteren voor de bestaande goedkeuring (alleen
+waar reeds toegestaan), actuele controle, bron/variant/Catalogus onderzoeken,
+nieuwe export na herstel, voorstel behouden of alleen uit de importlijst
+verwijderen via de bestaande bevestiging. Een bronconflict krijgt nooit een
+override of goedkeuractie. Geen extra API, writer, bronresolver of matchingregel.

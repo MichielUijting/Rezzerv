@@ -2262,3 +2262,17 @@ geselecteerde winkels en de beginvoorraad volgens het bestaande contract
 zijn bevestigd verschijnt een afrondingsmelding bij het Dashboard.
 Gedeeltelijke resultaten, pauzes, fouten en onbevestigde verwerking blijven
 onderscheiden; geen succes op alleen een volledige teller.
+
+### Artikelbeheer — bronbewijs en concrete vervolgacties in importdetails (30 december 2026)
+
+De importlijst van Identificeren gebruikt de gedeelde DataTable met compacte
+product- en statuscellen; lange bronnotities en bestaande identificatiegegevens
+staan uitsluitend in een afzonderlijke detaildialoog. Open de detaildialoog
+met dubbelklik op desktop, tik op mobiel of Enter/Spatie op de gefocuste rij.
+Een klik op de selectiekolom opent geen details. De bestaande modal-/knopstijl,
+mobiele viewporthelper en feedbackbevestiging worden hergebruikt. In de
+dialoog staan bonidentiteit, gevonden product, status, bron en bewijs en
+statusafhankelijke vervolgacties. Volledige bronverantwoording is opvraagbaar,
+niet standaard als lange tabeltekst. Sluiten behoudt de importlijst,
+selecties, filters en pagina. Verwijderen betreft uitsluitend het voorstel;
+goedkeuren blijft dezelfde bestaande expliciete backendbevestiging.
