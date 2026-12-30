@@ -460,7 +460,7 @@ def test_exact_external_evidence_is_approvable_but_preview_never_writes(monkeypa
 
 
 @pytest.mark.parametrize("override", [
-    {"Bewijsstatus": "kandidaat"}, {"Voorgestelde Catalogusreferentie": "unverified"},
+    {"Voorgestelde Catalogusreferentie": "unverified"},
     {"Onderbouwing": "GTIN 04006381333931, artikelnummer 123456"},
 ])
 def test_external_evidence_without_exact_proof_is_not_approvable(monkeypatch, override):
@@ -469,6 +469,138 @@ def test_external_evidence_without_exact_proof_is_not_approvable(monkeypatch, ov
     monkeypatch.setattr(imports, "list_all_external_articles", lambda: {"items": [item]})
     result = imports.preview_barcode_import(imports.PreviewRequest(csv_text=_enrichment_csv(item, **_exact_proposal(**override))))
     assert result["ready"] == 0
+
+
+def test_numbered_candidate_is_individually_confirmable_not_bulk_ready(monkeypatch):
+    _superuser(monkeypatch)
+    item = _item(identity_status="not_identified")
+    monkeypatch.setattr(imports, "list_all_external_articles", lambda: {"items": [item]})
+    monkeypatch.setattr(imports, "materialize_saved_ed2_barcode", lambda *a, **k: pytest.fail("preview wrote"))
+    result = imports.preview_barcode_import(imports.PreviewRequest(csv_text=_enrichment_csv(
+        item, **_exact_proposal(Bewijsstatus="kandidaat"))))
+    assert (result["ready"], result["manual_candidate"], result["review_only"], result["blocked"]) == (0, 1, 0, 0)
+    assert result["items"][0]["status"] == "manual_candidate"
+    assert result["items"][0]["external_proposal"]["Bewijsstatus"] == "kandidaat"
+    assert not result["items"][0]["requires_numberless_confirmation"]
+
+
+@pytest.mark.parametrize("overrides", [
+    {"Bron-URL": "javascript:alert(1)"}, {"Bron-URL": ""},
+    {"Gevonden productnaam": ""}, {"Onderbouwing": "GTIN 04006381333931, artikelnummer 123456"},
+    {"Voorgestelde barcode": ""}, {"Voorgestelde barcode": "1234567890123"},
+    {"Voorgestelde barcode": "2000000000008"}, {"Voorgestelde Catalogusreferentie": "unverified"},
+    {"Bewijsstatus": "conflict"}, {"Bewijsstatus": "niet_gevonden"},
+    {"Artikelreferentie": "stale"}, {"Artikel": "Andere bonomschrijving"},
+])
+def test_numbered_candidate_needs_safe_evidence_and_current_identity(monkeypatch, overrides):
+    _superuser(monkeypatch)
+    item = _item(identity_status="not_identified")
+    monkeypatch.setattr(imports, "list_all_external_articles", lambda: {"items": [item]})
+    result = imports.preview_barcode_import(imports.PreviewRequest(csv_text=_enrichment_csv(
+        item, **_exact_proposal(**{"Bewijsstatus": "kandidaat", **overrides}))))
+    assert result["ready"] == result["manual_candidate"] == 0
+
+
+def test_numbered_candidate_conflicting_same_sku_proposals_are_blocked(monkeypatch):
+    _superuser(monkeypatch)
+    first = _item(identity_status="not_identified")
+    second = _item(id="receipt-table-line:2", receipt_line_text="Bon 2", identity_status="not_identified")
+    monkeypatch.setattr(imports, "list_all_external_articles", lambda: {"items": [first, second]})
+    data = _enrichment_csv(first, **_exact_proposal(Bewijsstatus="kandidaat"))
+    data += _enrichment_csv(second, **_exact_proposal(
+        **{"Voorgestelde barcode": "8712345678906", "Onderbouwing": "12345; 8712345678906"})).splitlines(keepends=True)[1]
+    result = imports.preview_barcode_import(imports.PreviewRequest(csv_text=data))
+    assert result["ready"] == result["manual_candidate"] == 0
+    assert result["blocked"] == 2
+
+
+def test_numbered_candidate_requires_one_explicit_confirmation_and_preserves_existing_approvals(monkeypatch):
+    from contextlib import contextmanager
+    from app.services import article_recognition_background_worker as worker
+    _superuser(monkeypatch)
+    first = _item(identity_status="not_identified")
+    second = _item(id="receipt-table-line:2", receipt_line_text="Bon 2", receipt_article_number="12346",
+                   identity_status="not_identified")
+    third = _item(id="receipt-table-line:3", receipt_line_text="Bon 3", receipt_article_number="12347",
+                  identity_status="not_identified")
+    items = [first, second, third]
+    data = _enrichment_csv(first, **_exact_proposal(Bewijsstatus="kandidaat"))
+    data += _enrichment_csv(second, **_exact_proposal(
+        Bewijsstatus="kandidaat", Onderbouwing="12346; 04006381333931")).splitlines(keepends=True)[1]
+    data += _enrichment_csv(third, **_exact_proposal(
+        Onderbouwing="12347; 04006381333931")).splitlines(keepends=True)[1]
+    calls, committed, signals = [], [], []
+
+    class Transaction(list):
+        def execute(self, statement, params):
+            assert "pg_advisory_xact_lock" in str(statement)
+
+    @contextmanager
+    def begin():
+        pending = Transaction()
+        yield pending
+        committed.extend(pending)
+
+    monkeypatch.setattr(imports, "engine", SimpleNamespace(begin=begin))
+    monkeypatch.setattr(imports, "require_platform_permission_from_session", lambda _: SimpleNamespace(user_id="actor"))
+    monkeypatch.setattr(imports, "list_all_external_articles", lambda *, conn=None: {"items": items})
+    def resolve(conn, ref):
+        item = next(item for item in items if item["id"] == ref)
+        return {"retailer_code": item["retailer_code"], "receipt_text": item["receipt_line_text"],
+                "external_article_code": item["receipt_article_number"]}
+    monkeypatch.setattr(imports, "resolve_external_article_identity", resolve)
+    def write(conn, **kwargs):
+        assert kwargs["require_unlinked"] and kwargs["confirmed_by"] == "actor"
+        calls.append(kwargs)
+        conn.append(("writer", kwargs))
+        return {"status": "confirmed", "barcode": kwargs["barcode"], "global_product_id": "product",
+                "catalog_product_created": False}
+    monkeypatch.setattr(imports, "materialize_saved_ed2_barcode", write)
+    monkeypatch.setattr(imports, "write_authorization_audit", lambda conn, **kw: conn.append(("audit", kw)))
+    monkeypatch.setattr(worker, "signal_receipt_committed", lambda: signals.append(True))
+    params = {"export_format": imports.ENRICHMENT_FORMAT, "csv_text": data, "confirm_evidence": True}
+    def approve(lines, **options):
+        return imports.approve_barcode_import(imports.ApproveEnrichmentRequest(**params, lines=lines, **options))
+    for lines, flags in [([2], {}), ([2, 3], {"confirm_candidate_identity": True}),
+                         ([2, 4], {"confirm_candidate_identity": True}),
+                         ([4], {"confirm_candidate_identity": True}),
+                         ([2], {"confirm_candidate_identity": True, "confirm_numberless_identity": True})]:
+        with pytest.raises(HTTPException) as err:
+            approve(lines, **flags)
+        assert err.value.status_code == 409
+        assert calls == committed == signals == []
+    _superuser(monkeypatch, False)
+    with pytest.raises(HTTPException) as err:
+        approve([2], confirm_candidate_identity=True)
+    assert err.value.status_code == 403
+    assert calls == committed == signals == []
+    _superuser(monkeypatch)
+    # First approve the regular proven proposal; a later candidate must not
+    # touch that earlier committed identity or its original audit.
+    result = approve([4])
+    assert result["processed"] == 1
+    third["manual_barcode"] = "04006381333931"
+    result = approve([2], confirm_candidate_identity=True)
+    assert result["processed"] == 1 and result["stock_changes"] == result["household_changes"] == 0
+    assert len(calls) == 2 and signals == [True, True]
+    assert [kind for kind, _ in committed] == ["writer", "audit", "writer", "audit"]
+    audit = committed[3][1]
+    assert audit["actor_user_id"] == "actor"
+    assert audit["new_value"]["confirmation_method"] == "manual_numbered_candidate_identity"
+    assert audit["new_value"]["proof"]["Bewijsstatus"] == "kandidaat"
+    first["manual_barcode"] = "04006381333931"
+    previously_committed = list(committed)
+    with pytest.raises(HTTPException) as err:
+        approve([2], confirm_candidate_identity=True)
+    assert err.value.status_code == 409
+    assert err.value.detail["rows"][0]["line"] == 2
+    assert committed == previously_committed and len(calls) == 2 and signals == [True, True]
+    # The next candidate becomes unsafe if its same-SKU identity changes.
+    second["manual_barcode"] = "8712345678906"
+    with pytest.raises(HTTPException) as err:
+        approve([3], confirm_candidate_identity=True)
+    assert err.value.status_code == 409 and len(calls) == 2
+    assert committed == previously_committed and signals == [True, True]
 
 
 def test_external_approval_requires_superuser_and_confirmation(monkeypatch):

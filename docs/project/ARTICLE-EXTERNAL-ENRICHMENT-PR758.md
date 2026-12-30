@@ -155,3 +155,41 @@ afzonderlijke, menselijke bevestigingsvorm binnen dezelfde batch toegestaan.
   goedkeuren geblokkeerd; Opnieuw controleren voert alleen de leesslag uit.
 - Geen tweede writer, previewroute, matchingregel of opslagmodel. De
   bestaande audit, toestemming, bewijscontrole en limiet van 100 blijven gelden.
+
+## PO-uitbreiding — individuele bevestiging van genummerde kandidaten (30 december 2026)
+
+De PO heeft na het praktijkgebruik van PR 768 opdracht gegeven de Superuser
+ook een genummerd kandidaatvoorstel individueel te laten bevestigen wanneer
+de operator de bron, het precieze winkelartikelnummer, GTIN, productvariant
+en verpakking zelf heeft gecontroleerd. De eerdere uitsluiting van kandidaten
+met bonartikelnummer in dit document geldt daarom niet meer voor deze
+afgebakende expliciete route. Het bestaande proces voor nummerloze artikelen
+en het bulkproces voor bewezen artikelen blijven ongewijzigd.
+
+- Eén actuele unieke nog ongeïdentificeerde bronreferentie, onveranderde
+  exportmomentopname, geldige wereldwijde niet-afgeleide GTIN, productnaam,
+  bron-URL en letterlijk winkelartikelnummer plus GTIN in de onderbouwing
+  blijven vereist. Tegenstrijdige GTIN-claims voor dezelfde winkel/SKU
+  (inclusief relevante kandidaatclaims), bestaande of wachtende identiteiten,
+  conflicten, onvolledig bewijs, en onbewezen Catalogusreferenties kunnen
+  niet worden overruled.
+- De bestaande preview onderscheidt `manual_candidate` van `klaar`.
+  Kandidaten tellen afzonderlijk en zijn uitgesloten van de automatische
+  bulkselectie. Alleen één kandidaat, zonder andere geselecteerde regels,
+  kan via de bestaande Melding en Goedkeuren worden bevestigd. Toon de
+  bonidentiteit, productvariant, verpakking, bron en barcode; bij annuleren
+  volgt geen write. De tabelstatus en selectieteller verklaren waarom
+  goedkeuren niet beschikbaar is.
+- De backend herberekent de toelatingsstatus in dezelfde transactie en vereist
+  `confirm_evidence` plus `confirm_candidate_identity` voor precies één
+  `manual_candidate`. Geen toestemming via een bulk- of nummerloze marker,
+  geen wijziging van de originele externe bewijsstatus. Dezelfde actor,
+  authorisatie, lock, resolver, writer met `require_unlinked=True`, audit en
+  post-commit hercontrole blijven van toepassing. Auditmethode:
+  `manual_numbered_candidate_identity`.
+- De oorspronkelijke CSV, eerdere goedkeuringen en bestaande Catalogus-
+  en huishoudkoppelingen blijven beschermd. Na verwerking gelden de bestaande
+  PR 768-herlees- en fail-closed replayregels. Geen nieuwe route, opslag,
+  automatisering, matcher of directe huishoud-/voorraadmutatie.
+
+TEST_LEVEL_PROVISIONAL: L — gedeelde functionele importbeslisroute en UI.

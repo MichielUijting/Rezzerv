@@ -1064,6 +1064,103 @@ test.describe('Superuser barcode-import: zelfstandige tabel met bulkacties', () 
     expect(lookups).toBe(0)
   })
 
+  test('genummerde kandidaten alleen individueel bevestigen en bestaande koppelingen behouden', async ({ page }) => {
+    const csv = 'Exportformaat;Artikelreferentie\n'
+    const writes = []
+    const committed = new Set()
+    let lookups = 0
+    const candidate = (line) => ({
+      line, article: `TEST KANDIDAAT ${line}`, retailer: 'ah', article_number: String(12340 + line),
+      gtin: '04006381333931', product_name: 'Testproduct', status: 'manual_candidate',
+      reason: 'Kandidaat: individueel te bevestigen',
+      external_proposal: { 'Gevonden productnaam': 'Testproduct', Bewijsstatus: 'kandidaat', Verpakking: '150 g',
+        'Bron-URL': 'https://example.test/product', Onderbouwing: 'Exacte broncombinatie ter controle' },
+    })
+    await page.route('**/api/**', async (route) => {
+      const path = new URL(route.request().url()).pathname
+      if (path === '/api/session') return route.fulfill({ json: {
+        user_id: 'test-superuser', active_household_id: '0',
+        context_type: 'system', role: 'owner', is_platform_superuser: true,
+        permissions: { 'platform.system_household.access': true, 'platform.external_products.link_existing': true },
+      } })
+      if (path === '/api/onboarding') return route.fulfill({ json: { onboarding_status: 'completed' } })
+      if (path === '/api/features') return route.fulfill({ json: { features: {} } })
+      if (path === '/api/action-buttons') return route.fulfill({ json: { items: [] } })
+      if (path === '/api/catalog/ed2/barcode-import/preview') {
+        expect(route.request().postDataJSON()).toEqual({ csv_text: csv })
+        const items = [candidate(2), candidate(3),
+          { ...candidate(4), article: 'TEST BEWEZEN', status: 'klaar',
+            external_proposal: { 'Gevonden productnaam': 'Testproduct', Bewijsstatus: 'bewezen' } },
+          { ...candidate(5), article: 'TEST CONFLICT', status: 'review_only',
+            reason: 'Tegenstrijdig extern bewijs; los het conflict eerst op. Geen opslag.',
+            external_proposal: { Bewijsstatus: 'conflict' } },
+          { ...candidate(6), article: 'TEST BESTAAND', status: 'geblokkeerd',
+            reason: 'Bronartikel of bestaande identiteit is gewijzigd; exporteer opnieuw.' },
+        ].map((row) => committed.has(row.line) ? { ...row, status: 'geblokkeerd' } : row)
+        return route.fulfill({ json: { format: 'inhuis-artikelverrijking-v1', total: items.length,
+          skipped: 0, items, ready: items.filter((row) => row.status === 'klaar').length,
+          manual_candidate: items.filter((row) => row.status === 'manual_candidate').length,
+          blocked: items.filter((row) => row.status === 'geblokkeerd').length, review_only: 1 } })
+      }
+      if (path === '/api/catalog/ed2/barcode-import/approve') {
+        const payload = route.request().postDataJSON()
+        writes.push(payload)
+        expect(payload.lines).toHaveLength(1)
+        expect(committed.has(payload.lines[0])).toBe(false)
+        committed.add(payload.lines[0])
+        return route.fulfill({ json: { saved: true, processed: 1, catalog_products_created: 0,
+          items: [{ line: payload.lines[0], global_product_id: 'p' }] } })
+      }
+      if (path === '/api/catalog/ed2/barcode-import/off-names') lookups += 1
+      return route.fulfill({ json: {} })
+    })
+    await page.goto('/externe-databases-2/importeren')
+    await page.getByLabel('CSV-bestand').setInputFiles({ name: 'enrichment.csv', mimeType: 'text/csv', buffer: Buffer.from(csv) })
+    await page.getByTestId('app-feedback-success-overlay').getByRole('button', { name: 'OK' }).click()
+    const table = page.getByTestId('barcode-import-review-table')
+    const approveButton = page.getByRole('button', { name: 'Goedkeuren', exact: true })
+    const confirmation = page.getByTestId('barcode-import-enrichment-confirmation')
+    const first = table.getByRole('checkbox', { name: 'Selecteer TEST KANDIDAAT 2 (regel 2)' })
+    const second = table.getByRole('checkbox', { name: 'Selecteer TEST KANDIDAAT 3 (regel 3)' })
+    const proven = table.getByRole('checkbox', { name: 'Selecteer TEST BEWEZEN (regel 4)' })
+    const conflict = table.getByRole('checkbox', { name: 'Selecteer TEST CONFLICT (regel 5)' })
+    const existing = table.getByRole('checkbox', { name: 'Selecteer TEST BESTAAND (regel 6)' })
+    await expect(page.getByText('Kandidaten individueel te bevestigen: 2', { exact: false })).toBeVisible()
+    await page.getByRole('button', { name: 'Selecteer alle goedkeurbare voorstellen' }).click()
+    await expect(proven).toBeChecked()
+    await expect(first).not.toBeChecked()
+    await expect(second).not.toBeChecked()
+    await first.check()
+    await expect(approveButton).toBeDisabled()
+    await expect(page.getByTestId('barcode-import-selection-count')).toContainText('Selecteer één kandidaat afzonderlijk.')
+    await proven.uncheck()
+    await second.check()
+    await expect(approveButton).toBeDisabled()
+    await second.uncheck()
+    await conflict.check()
+    await expect(approveButton).toBeDisabled()
+    await conflict.uncheck()
+    await existing.check()
+    await expect(approveButton).toBeDisabled()
+    await existing.uncheck()
+    await approveButton.click()
+    await expect(confirmation).toContainText('12342')
+    await expect(confirmation).toContainText('04006381333931')
+    await expect(confirmation).toContainText('150 g')
+    await expect(confirmation).toContainText('https://example.test/product')
+    await confirmation.getByRole('button', { name: 'Annuleren' }).click()
+    expect(writes).toEqual([])
+    await approveButton.click()
+    await confirmation.getByRole('button', { name: 'Kandidaat bevestigen en verwerken' }).click()
+    await page.getByTestId('app-feedback-success-overlay').getByRole('button', { name: 'OK' }).click()
+    await expect(first).toBeDisabled()
+    await expect(page.getByText('Kandidaten individueel te bevestigen: 1', { exact: false })).toBeVisible()
+    await expect(page.getByText('Goedgekeurd: 1', { exact: false })).toBeVisible()
+    expect(writes).toEqual([{ export_format: 'inhuis-artikelverrijking-v1', csv_text: csv, lines: [2],
+      confirm_evidence: true, confirm_candidate_identity: true }])
+    expect(lookups).toBe(0)
+  })
+
   test('geblokkeerde voorstellen kunnen alleen uit de importlijst verwijderd worden', async ({ page }) => {
     let saves = 0
     await page.route('**/api/**', async (route) => {

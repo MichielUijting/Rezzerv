@@ -159,8 +159,9 @@ export default function BarcodeImportReview() {
       reason: approved.includes(row.line) ? 'In deze importsessie bevestigd; wordt niet opnieuw verwerkt.' : row.reason,
       status: approved.includes(row.line) ? 'Goedgekeurd'
         : failures[row.line] ? `Niet opgeslagen: ${failures[row.line]}`
-          : row.status === 'klaar' ? (row.requires_numberless_confirmation ? 'Handmatig te bevestigen' : 'Te beoordelen')
-            : row.reason || 'Geblokkeerd',
+          : row.status === 'manual_candidate' ? 'Kandidaat: individueel te bevestigen'
+            : row.status === 'klaar' ? (row.requires_numberless_confirmation ? 'Handmatig te bevestigen' : 'Te beoordelen')
+              : row.reason || 'Geblokkeerd',
     })), [preview, removed, approved, failures, foundProducts, offNames])
   // Geblokkeerde voorstellen mogen wel uit de importlijst worden verwijderd,
   // maar kunnen nooit ter goedkeuring worden aangeboden.
@@ -175,8 +176,16 @@ export default function BarcodeImportReview() {
   const selectedElsewhereCount = selectedCount - selectedOnPageCount
   const externalImport = preview?.format === ARTICLE_ENRICHMENT_FORMAT
   const approvableIds = items.filter((row) => row.preview_status === 'klaar' && row.status !== 'Goedgekeurd').map((row) => row.line)
+  const candidateCount = items.filter((row) => row.preview_status === 'manual_candidate').length
+  const selectedCandidate = externalImport && selectedCount === 1 && selectedRows[0].preview_status === 'manual_candidate'
+    ? selectedRows[0] : null
   const canApproveSelection = selectedCount > 0 && (!externalImport || (!previewStale && selectedCount <= 100)) &&
-    selectedRows.every((row) => row.preview_status === 'klaar')
+    (Boolean(selectedCandidate) || selectedRows.every((row) => row.preview_status === 'klaar'))
+  const selectionGuidance = !externalImport || !selectedCount || canApproveSelection ? '' :
+    previewStale ? 'Actuele controle vereist.'
+      : selectedRows.some((row) => row.preview_status === 'manual_candidate') ? 'Selecteer één kandidaat afzonderlijk.'
+        : selectedRows.some((row) => row.preview_status !== 'klaar') ? 'Selectie bevat niet-goedkeurbare voorstellen; zie Status.'
+          : 'Selecteer maximaal 100 goedkeurbare voorstellen.'
   const selectablePageIds = pageIds.filter((id) => selectableIds.has(id))
   const allPageSelected = selectablePageIds.length > 0 && selectablePageIds.every((id) => selectedIds.includes(id))
   const selectableFilteredIds = filteredIds.filter((id) => selectableIds.has(id))
@@ -225,7 +234,7 @@ export default function BarcodeImportReview() {
       showFeedback({ variant: 'success', title: 'Importbestand ingelezen',
         message: `${result.items.length} voorstellen ingelezen.`,
         detail: result.format === ARTICLE_ENRICHMENT_FORMAT
-          ? `${result.ready} goedkeurbaar na broncontrole · ${result.review_only} alleen beoordelen · ${result.blocked} geblokkeerd. Nog niets opgeslagen.`
+          ? `${result.ready} goedkeurbaar na broncontrole · ${result.manual_candidate || 0} kandidaten individueel te bevestigen · ${result.review_only} alleen beoordelen · ${result.blocked} geblokkeerd. Nog niets opgeslagen.`
           : `${result.ready} te beoordelen · ${result.blocked} geblokkeerd · ${result.skipped} overgeslagen.`,
         dedupeMs: 0 })
     } catch (err) {
@@ -406,7 +415,7 @@ export default function BarcodeImportReview() {
     }
   }
 
-  async function approveEnrichment(ids, csvText, confirmNumberlessIdentity = false) {
+  async function approveEnrichment(ids, csvText, confirmNumberlessIdentity = false, confirmCandidateIdentity = false) {
     setBusy(true)
     setPreviewStale(true)
     showFeedback({ variant: 'progress', title: 'Artikelverrijking verwerken',
@@ -418,6 +427,7 @@ export default function BarcodeImportReview() {
       const response = await submitApproval({
         export_format: ARTICLE_ENRICHMENT_FORMAT, csv_text: csvText, lines: ids, confirm_evidence: true,
         ...(confirmNumberlessIdentity ? { confirm_numberless_identity: true } : {}),
+        ...(confirmCandidateIdentity ? { confirm_candidate_identity: true } : {}),
       })
       if (!response.saved || response.processed !== ids.length || response.items?.length !== ids.length ||
           !ids.every((id) => response.items.some((item) => item.line === id))) {
@@ -464,19 +474,27 @@ export default function BarcodeImportReview() {
     }
     const csvText = originalCsv.current
     const numberlessCount = selectedRows.filter((row) => row.requires_numberless_confirmation).length
-    const numberedCount = ids.length - numberlessCount
+    const numberedCount = ids.length - numberlessCount - Number(Boolean(selectedCandidate))
+    const candidateProposal = selectedCandidate?.external_proposal
     showFeedback({
-      variant: 'warning', title: 'Externe bronbewijzen goedkeuren',
-      message: `${ids.length} geselecteerde artikelidentiteiten definitief bevestigen?`,
+      variant: 'warning', title: selectedCandidate ? 'Kandidaat individueel bevestigen' : 'Externe bronbewijzen goedkeuren',
+      message: selectedCandidate ? `Bevestig je ${selectedCandidate.article} als ${selectedCandidate.product_name}?`
+        : `${ids.length} geselecteerde artikelidentiteiten definitief bevestigen?`,
       detail: [
+        selectedCandidate ? [
+          `Winkel: ${selectedCandidate.retailer} · Bonartikelnummer: ${selectedCandidate.article_number} · Barcode: ${selectedCandidate.gtin}`,
+          [candidateProposal?.Merk, candidateProposal?.Variant, candidateProposal?.Verpakking].filter(Boolean).join(' · '),
+          `Bron: ${candidateProposal?.['Bron-URL'] || ''}`,
+          'Ik heb zelf de bron, het exacte winkelartikelnummer, de productvariant, verpakking en barcode gecontroleerd. De externe kandidaat is op zichzelf geen bewezen koppeling.',
+        ].filter(Boolean).join(' · ') : '',
         numberedCount ? 'Ik heb de bron, het exacte winkelartikelnummer en de barcode van elk geselecteerd artikel met bonartikelnummer gecontroleerd.' : '',
         numberlessCount ? `Voor ${numberlessCount} artikel(en) zonder bonartikelnummer bevestig ik handmatig dat de winkel, exacte bonomschrijving, productvariant, verpakking en barcode bij de oorspronkelijke aankoop horen. De externe kandidaat is op zichzelf geen bewezen koppeling.` : '',
         'De bevestiging en bronverantwoording worden centraal opgeslagen; bestaande gegevens worden niet overschreven.',
       ].filter(Boolean).join(' '),
-      primaryActionLabel: 'Goedkeuren en verwerken',
+      primaryActionLabel: selectedCandidate ? 'Kandidaat bevestigen en verwerken' : 'Goedkeuren en verwerken',
       secondaryActionLabel: 'Annuleren',
       testId: 'barcode-import-enrichment-confirmation',
-      onPrimaryAction: () => approveEnrichment(ids, csvText, numberlessCount > 0),
+      onPrimaryAction: () => approveEnrichment(ids, csvText, numberlessCount > 0, Boolean(selectedCandidate)),
     })
   }
 
@@ -488,7 +506,9 @@ export default function BarcodeImportReview() {
           InHuis gebruikt dan uitsluitend een unieke combinatie van winkelketen en exacte bonomschrijving.
           Een kolom Aanvulstatus mag ook. Afgeleide codes uit bonartikelnummers worden ter controle getoond maar niet opgeslagen.
           Goedkeuren slaat alleen toegestane geselecteerde barcodes op; Verwijderen verwijdert alleen voorstellen uit deze lijst.
-          Bij een artikelverrijkingsbestand van ChatGPT controleer je de bron en barcode. Zonder bonartikelnummer bevestig je ook de exacte bonomschrijving en oorspronkelijke productvariant. Inlezen wijzigt geen artikelen.</p>
+          Bij een artikelverrijkingsbestand van ChatGPT controleer je de bron en barcode.
+          Een genummerde kandidaat bevestig je afzonderlijk na eigen bron- en variantcontrole.
+          Zonder bonartikelnummer bevestig je ook de exacte bonomschrijving en oorspronkelijke productvariant. Inlezen wijzigt geen artikelen.</p>
         <label className="rz-input-field">
           <span className="rz-label">CSV-bestand</span>
           <input type="file" className="rz-input" accept=".csv,text/csv"
@@ -498,7 +518,7 @@ export default function BarcodeImportReview() {
           {preview.format === ARTICLE_ENRICHMENT_FORMAT ? <p role="status">
             Ingelezen: {preview.total} · Overgeslagen: {preview.skipped} · In importlijst: {items.length} ·
             {previewStale ? 'Actuele controle vereist · ' : <>
-              Goedkeurbaar na broncontrole: {approvableIds.length} · Alleen beoordelen: {items.filter((row) => row.preview_status === 'review_only').length} ·
+              Goedkeurbaar na broncontrole: {approvableIds.length} · Kandidaten individueel te bevestigen: {candidateCount} · Alleen beoordelen: {items.filter((row) => row.preview_status === 'review_only').length} ·
               Geblokkeerd: {items.filter((row) => row.preview_status === 'geblokkeerd').length} · </>}
             Goedgekeurd: {approved.length}</p> : <p role="status">Ingelezen: {preview.total} · Overgeslagen: {preview.skipped} ·
             In importlijst: {items.length} · Geblokkeerd: {items.filter((row) => row.status !== 'Te beoordelen'
@@ -563,7 +583,7 @@ export default function BarcodeImportReview() {
                 row.existing_catalog_gtin ? `Catalogusbarcode: ${row.existing_catalog_gtin}` : '',
                 row.existing_manual_gtin ? `Handmatige barcode: ${row.existing_manual_gtin}` : '',
               ].filter(Boolean).join(' · ')}>
-                <span>{row.status}</span>
+                <span style={row.external_proposal ? { whiteSpace: 'normal', overflowWrap: 'anywhere' } : undefined}>{row.status}</span>
                 {row.existing_catalog_product && row.status !== 'Te beoordelen'
                   ? <div><small>Catalogus: {row.existing_catalog_product}</small></div> : null}
                 {row.has_barcode_conflict ? <div>
@@ -575,7 +595,8 @@ export default function BarcodeImportReview() {
           />
           <div className="rz-mobile-table-bulk-actions rz-external-ed2-bulk-actions">
             <span data-testid="barcode-import-selection-count">Op deze pagina geselecteerd: {selectedOnPageCount} ·
-              Elders geselecteerd: {selectedElsewhereCount} · Totaal: {selectedCount}</span>
+              Elders geselecteerd: {selectedElsewhereCount} · Totaal: {selectedCount}
+              {selectionGuidance ? ` · ${selectionGuidance}` : ''}</span>
             <Button type="button" variant="secondary" disabled={!selectedCount || busy}
               onClick={deleteSelected}>Verwijderen</Button>
             <Button type="button" disabled={!canApproveSelection || busy}
