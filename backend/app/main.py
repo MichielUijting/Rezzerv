@@ -5612,7 +5612,7 @@ def sync_receipt_table_line_product_links(conn, receipt_table_id: str, line_id: 
     receipt_header = conn.execute(
         text(
             """
-            SELECT id, household_id, store_name
+            SELECT id, household_id, store_name, store_chain
             FROM receipt_tables
             WHERE id = :receipt_table_id
             LIMIT 1
@@ -5625,26 +5625,39 @@ def sync_receipt_table_line_product_links(conn, receipt_table_id: str, line_id: 
     line = conn.execute(
         text(
             """
-            SELECT id,
-                   barcode,
-                   external_article_code,
-                   COALESCE(corrected_raw_label, raw_label) AS article_name,
-                   matched_article_id,
-                   matched_global_product_id
-            FROM receipt_table_lines
-            WHERE id = :line_id AND receipt_table_id = :receipt_table_id
+            SELECT rtl.id, rtl.barcode, rtl.external_article_code,
+                   COALESCE(NULLIF(rtl.corrected_raw_label, ''), NULLIF(rtl.normalized_label, ''), rtl.raw_label) AS article_name,
+                   rtl.matched_article_id, rtl.matched_global_product_id,
+                   rtl.line_role, rtl.inventory_eligible, rtl.article_match_status,
+                   ha.global_product_id AS household_catalog_id
+            FROM receipt_table_lines rtl
+            LEFT JOIN household_articles ha ON ha.id = rtl.matched_article_id
+                AND ha.household_id = :household_id
+                AND COALESCE(ha.status, 'active') = 'active'
+            WHERE rtl.id = :line_id AND rtl.receipt_table_id = :receipt_table_id
             LIMIT 1
             """
         ),
-        {'line_id': str(line_id), 'receipt_table_id': str(receipt_table_id)},
+        {'line_id': str(line_id), 'receipt_table_id': str(receipt_table_id),
+         'household_id': str(receipt_header['household_id'])},
     ).mappings().first()
     if not line:
         return None
+    # The numberless source tuple is already explicitly confirmed in Catalogus.
+    # Supply the same exact receipt description used by Artikelbeheer; never
+    # infer an identity from a bare name, and never identify a financial line.
+    numberless_product = (
+        not str(line.get('external_article_code') or '').strip()
+        and line.get('line_role') == 'product'
+        and bool(line.get('inventory_eligible'))
+    )
     identity = resolve_catalog_identity(
         conn,
         gtin=line.get('barcode'),
-        retailer_code=receipt_header.get('store_name'),
+        retailer_code=(receipt_header.get('store_chain') or receipt_header.get('store_name')
+                       if numberless_product else receipt_header.get('store_name')),
         external_article_code=line.get('external_article_code'),
+        receipt_text=line.get('article_name') if numberless_product else None,
     )
     existing_id = str(line.get('matched_global_product_id') or '').strip() or None
     exact_id = (
@@ -5669,6 +5682,22 @@ def sync_receipt_table_line_product_links(conn, receipt_table_id: str, line_id: 
             'conflict_reason': identity.get('status'),
         }
 
+    # A newly proven central tuple must not silently contradict or attach a
+    # private/foreign household article. Historical repair retains its existing
+    # owned-anchor/stock guards; this path never changes household identity.
+    numberless_confirmation = numberless_product and exact_id and (
+        'confirmed_receipt_tuple' in identity.get('evidence', ())
+    )
+    if numberless_confirmation and line.get('matched_article_id') and (
+        str(line.get('household_catalog_id') or '').strip() != exact_id
+    ):
+        return {
+            'matched_global_product_id': existing_id,
+            'matched_household_article_id': None,
+            'match_method': 'identity:conflict',
+            'conflict_reason': 'household_article_disagrees_with_confirmed_receipt_tuple',
+        }
+
     resolved = {
         'matched_global_product_id': exact_id or existing_id,
         'matched_household_article_id': None,
@@ -5678,7 +5707,7 @@ def sync_receipt_table_line_product_links(conn, receipt_table_id: str, line_id: 
             else None
         ),
     }
-    conn.execute(
+    updated = conn.execute(
         text(
             """
             UPDATE receipt_table_lines
@@ -5686,11 +5715,34 @@ def sync_receipt_table_line_product_links(conn, receipt_table_id: str, line_id: 
                 matched_article_id = COALESCE(CAST(:matched_household_article_id AS TEXT), matched_article_id),
                 article_match_status = CASE
                     WHEN CAST(:matched_household_article_id AS TEXT) IS NOT NULL THEN 'matched'
+                    WHEN :preserve_owned_match THEN article_match_status
                     WHEN CAST(:matched_global_product_id AS TEXT) IS NOT NULL THEN 'product_matched'
                     ELSE 'unmatched'
                 END,
                 updated_at = CURRENT_TIMESTAMP
             WHERE id = :line_id AND receipt_table_id = :receipt_table_id
+              AND (NOT :confirmed_tuple OR (
+                  line_role='product' AND CAST(inventory_eligible AS INTEGER)=1
+                  AND COALESCE(is_deleted,FALSE)=FALSE
+                  AND external_article_code IS NOT DISTINCT FROM :observed_sku
+                  AND barcode IS NOT DISTINCT FROM :observed_barcode
+                  AND COALESCE(NULLIF(corrected_raw_label,''), NULLIF(normalized_label,''), raw_label)
+                      IS NOT DISTINCT FROM :observed_label
+                  AND matched_global_product_id IS NOT DISTINCT FROM :observed_product_id
+                  AND matched_article_id IS NOT DISTINCT FROM :observed_article_id
+                  AND EXISTS (
+                      SELECT 1 FROM receipt_tables rt
+                      WHERE rt.id=:receipt_table_id AND rt.household_id=:household_id
+                        AND rt.deleted_at IS NULL
+                  )
+                  AND (matched_article_id IS NULL OR EXISTS (
+                      SELECT 1 FROM household_articles ha
+                      WHERE ha.id=receipt_table_lines.matched_article_id
+                        AND ha.household_id=:household_id
+                        AND COALESCE(ha.status,'active')='active'
+                        AND ha.global_product_id=:matched_global_product_id
+                  ))
+              ))
             """
         ),
         {
@@ -5698,8 +5750,24 @@ def sync_receipt_table_line_product_links(conn, receipt_table_id: str, line_id: 
             'receipt_table_id': str(receipt_table_id),
             'matched_global_product_id': resolved.get('matched_global_product_id'),
             'matched_household_article_id': resolved.get('matched_household_article_id'),
+            'preserve_owned_match': bool(numberless_confirmation and line.get('matched_article_id')
+                                          and line.get('article_match_status') == 'matched'),
+            'confirmed_tuple': bool(numberless_confirmation),
+            'household_id': str(receipt_header['household_id']),
+            'observed_sku': line.get('external_article_code'),
+            'observed_barcode': line.get('barcode'),
+            'observed_label': line.get('article_name'),
+            'observed_product_id': line.get('matched_global_product_id'),
+            'observed_article_id': line.get('matched_article_id'),
         },
     )
+    if numberless_confirmation and updated.rowcount != 1:
+        return {
+            'matched_global_product_id': existing_id,
+            'matched_household_article_id': None,
+            'match_method': 'identity:conflict',
+            'conflict_reason': 'confirmed_receipt_tuple_source_changed',
+        }
     return resolved
 
 

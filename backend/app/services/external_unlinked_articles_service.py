@@ -259,7 +259,8 @@ def _source_articles(conn):
         item["external_article_code"] = row["external_article_code"]
         # The source projection does not establish a GTIN from a store code.
         item["gtin"] = ""
-        yield item
+        if not is_spaarzegels_flow_excluded(item):
+            yield item
 
     # Receipt-derived Uitpakken/import rows are copies, not another source of
     # product truth. Read their canonical receipt once below, with its current
@@ -287,7 +288,8 @@ def _source_articles(conn):
         # The legacy placeholder fills gtin from retailer_article_number.
         # Use ONLY the canonical barcode field as GTIN evidence.
         item["gtin"] = str(row["source_gtin"] or "")
-        yield item
+        if not is_spaarzegels_flow_excluded(item):
+            yield item
 
 
 def list_articles_without_catalog_barcode() -> dict:

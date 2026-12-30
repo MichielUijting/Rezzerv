@@ -539,7 +539,7 @@ def _persist_confirmed_historical_catalog_line(conn, *, owner, row, article_id, 
         SET matched_global_product_id=:product_id
         WHERE rtl.id=:line_id AND rtl.receipt_table_id=:receipt_id
           AND rtl.matched_article_id=:article_id
-          AND rtl.matched_global_product_id IS NULL
+          AND NULLIF(TRIM(COALESCE(rtl.matched_global_product_id,'')),'') IS NULL
           AND rtl.article_match_status IN ('matched','product_matched')
           AND COALESCE(rtl.is_deleted,FALSE)=FALSE
           AND rtl.line_role='product' AND CAST(rtl.inventory_eligible AS INTEGER)=1
@@ -578,12 +578,13 @@ def _persist_confirmed_historical_catalog_line(conn, *, owner, row, article_id, 
             "had_no_correction": row.get("corrected_raw_label") is None}).rowcount or 0)
 
 
-def _repair_verified_ah_free_campaign_lines(conn, owner, cutoff):
-    """Repair derived historical roles through the original AH normalizer.
+def _repair_verified_historical_nonproduct_lines(conn, owner, cutoff):
+    """Repair derived historical roles through the original retailer normalizer.
 
     The ordinary historical replay alone may expire its untouched baseline.
     Preserve source files, money, original code and household article records.
-    Only registered exact campaign vocabulary; no user edits, current purchase or catalog changes.
+    Only exact AH campaign and Jumbo digital-stamp vocabulary; no user edits,
+    current purchase or catalog changes.
     """
     from collections import Counter, defaultdict
     from decimal import Decimal
@@ -595,23 +596,29 @@ def _repair_verified_ah_free_campaign_lines(conn, owner, cutoff):
     from app.integrations.retailer_receipts.source_document_evidence import read_bounded
     from app.receipt_ingestion.receipt_exclusion_rules import normalize_exclusion_label
     from app.services.receipt_exclusion_register import read_receipt_exclusions
+    from app.receipt_ingestion.spaarzegels_terms import (
+        is_jumbo_digital_value_label, jumbo_digital_value_labels,
+    )
+    from app.services.loyalty_stamp_transaction_service import sync_loyalty_stamp_transactions_for_receipt_table
 
     # Use the same configured source boundary as the digital retailer importer.
     root = Path(os.getenv("RETAILER_RECEIPT_STORAGE_ROOT", "/app/data/retailer-receipts/raw"))
     rules = read_receipt_exclusions(conn)
     ah_rules = tuple(rule for rule in rules if rule.provider == "ah" and rule.article_code == "0")
     labels = sorted({rule.label for rule in ah_rules})
-    if not labels:
-        return 0
+    jumbo_labels = list(jumbo_digital_value_labels())
+    changed = {"ah": 0, "jumbo": 0}
+    if not labels and not jumbo_labels:
+        return changed
     rows = conn.execute(text("""
-        SELECT rtl.id, rtl.raw_label, rtl.quantity, rtl.matched_article_id,
-               rt.id AS receipt_id, rr.storage_path, rr.sha256_hash
+        SELECT rtl.id, rtl.raw_label, rtl.quantity, rtl.line_total, rtl.unit_price, rtl.matched_article_id,
+               rt.id AS receipt_id, rr.storage_path, rr.sha256_hash, rs.source_path AS provider
         FROM receipt_table_lines rtl
         JOIN receipt_tables rt ON rt.id=rtl.receipt_table_id
         JOIN raw_receipts rr ON rr.id=rt.raw_receipt_id AND rr.household_id=rt.household_id
         JOIN receipt_sources rs ON rs.id=rr.source_id AND rs.household_id=rt.household_id
         WHERE rt.household_id=:owner
-          AND rs.type='retailer_api' AND rs.source_path='ah'
+          AND rs.type='retailer_api' AND rs.source_path IN ('ah','jumbo')
           AND rt.deleted_at IS NULL AND rr.deleted_at IS NULL
           AND rr.duplicate_of_raw_receipt_id IS NULL
           AND COALESCE(rt.workflow_state,'active')='active'
@@ -621,10 +628,18 @@ def _repair_verified_ah_free_campaign_lines(conn, owner, cutoff):
           AND LOWER(TRIM(COALESCE(rt.purchase_at_source,'')))<>'import_default'
           AND COALESCE(rtl.is_deleted,FALSE)=FALSE
           AND rtl.line_role='product' AND rtl.inventory_eligible=1
-          AND LOWER(TRIM(rtl.raw_label))=ANY(:labels)
-          AND TRIM(COALESCE(rtl.external_article_code,'')) ~ '^0+$'
           AND NULLIF(TRIM(COALESCE(rtl.barcode,'')),'') IS NULL
-          AND rtl.line_total=0 AND (rtl.unit_price IS NULL OR rtl.unit_price=0)
+          AND (
+            (rs.source_path='ah'
+             AND LOWER(TRIM(rtl.raw_label))=ANY(CAST(:labels AS TEXT[]))
+             AND TRIM(COALESCE(rtl.external_article_code,'')) ~ '^0+$'
+             AND rtl.line_total=0 AND (rtl.unit_price IS NULL OR rtl.unit_price=0))
+            OR
+            (rs.source_path='jumbo'
+             AND LOWER(TRIM(rtl.raw_label))=ANY(CAST(:jumbo_labels AS TEXT[]))
+             AND NULLIF(TRIM(COALESCE(rtl.external_article_code,'')),'') IS NULL
+             AND rtl.line_total IS NOT NULL AND rtl.line_total>0)
+          )
           AND rtl.quantity>0
           AND rtl.matched_global_product_id IS NULL
           AND NOT COALESCE(rtl.is_validated,FALSE)
@@ -633,43 +648,54 @@ def _repair_verified_ah_free_campaign_lines(conn, owner, cutoff):
         ORDER BY rt.id,rtl.id
         LIMIT 20001
         FOR UPDATE OF rt,rr,rtl
-    """), {"owner": owner, "cutoff": cutoff, "labels": labels}).mappings().all()
+    """), {"owner": owner, "cutoff": cutoff, "labels": labels, "jumbo_labels": jumbo_labels}).mappings().all()
     if len(rows) > 20000:
-        return 0
+        return changed
     by_receipt = defaultdict(list)
     for row in rows:
         by_receipt[str(row["receipt_id"])].append(dict(row))
 
-    def key(label, quantity):
-        return (" ".join(str(label or "").casefold().split()), Decimal(str(quantity)))
-
-    changed = 0
+    def key(label, quantity, total, unit_price=None):
+        return (" ".join(str(label or "").casefold().split()), Decimal(str(quantity)),
+                Decimal(str(total)), Decimal(str(unit_price)) if unit_price is not None else None)
     for candidates in by_receipt.values():
         first = candidates[0]
+        provider = first["provider"]
+        role = "metadata" if provider == "ah" else "loyalty"
+        expected_type = "footer" if provider == "ah" else "loyalty"
         try:
             raw = read_bounded(Path(str(first["storage_path"])), root)
             if sha256(raw).hexdigest() != str(first["sha256_hash"]):
                 continue
             envelope = RetailerReceiptEnvelope.model_validate_json(raw)
-            if envelope.provider != "ah":
+            if envelope.provider != provider:
                 continue
             canonical = normalize_retailer_receipt(
                 envelope, scan_id="historical-campaign-repair",
                 document_sha256=str(first["sha256_hash"]), exclusion_rules=rules,
             )
+            if provider == "jumbo" and (canonical.quality is None or canonical.quality.requires_review):
+                continue
             applicable = {rule.label for rule in ah_rules if rule.applies_on(canonical.receipt.transaction.purchase_date)}
             expected = Counter()
             conflicting = False
             for line in canonical.receipt.lines:
-                if normalize_exclusion_label(line.raw_text) not in applicable:
+                recognized = (normalize_exclusion_label(line.raw_text) in applicable
+                              if provider == "ah" else is_jumbo_digital_value_label(line.raw_text))
+                if not recognized:
                     continue
-                if (line.line_type != "footer" or line.line_total != 0
+                if (line.line_type != expected_type
+                        or (line.line_total != 0 if provider == "ah"
+                            else line.line_total is None or line.line_total <= 0)
                         or line.quantity is None or line.quantity <= 0
                         or line.identifiers is not None):
                     conflicting = True
                 else:
-                    expected[key(line.raw_text, line.quantity)] += 1
-            actual = Counter(key(row["raw_label"], row["quantity"]) for row in candidates)
+                    expected[key(line.raw_text, line.quantity, line.line_total,
+                                 line.unit_price if provider == "jumbo" else None)] += 1
+            actual = Counter(key(row["raw_label"], row["quantity"], row["line_total"],
+                                 row["unit_price"] if provider == "jumbo" else None)
+                             for row in candidates)
             if not expected or actual != expected or conflicting:
                 continue
         except (ValueError, TypeError, KeyError, OSError, ArithmeticError, AttributeError):
@@ -699,7 +725,7 @@ def _repair_verified_ah_free_campaign_lines(conn, owner, cutoff):
         for row in candidates:
             result = conn.execute(text("""
                 UPDATE receipt_table_lines
-                SET line_role='metadata', inventory_eligible=0,
+                SET line_role=:role, inventory_eligible=0,
                     matched_article_id=NULL, article_match_status='unmatched'
                 WHERE id=:id AND receipt_table_id=:receipt_id
                   AND line_role='product' AND inventory_eligible=1
@@ -709,11 +735,15 @@ def _repair_verified_ah_free_campaign_lines(conn, owner, cutoff):
                   AND corrected_raw_label IS NULL AND corrected_line_total IS NULL
                   AND corrected_quantity IS NULL AND corrected_unit IS NULL
                   AND COALESCE(is_deleted,FALSE)=FALSE
-            """), {"id": row["id"], "receipt_id": row["receipt_id"],
+            """), {"id": row["id"], "receipt_id": row["receipt_id"], "role": role,
                    "article_id": row["matched_article_id"]})
             if result.rowcount != 1:
-                raise ValueError("AH-campagnebron gewijzigd tijdens historisch herstel")
-            changed += 1
+                raise ValueError("Niet-fysieke bronregel gewijzigd tijdens historisch herstel")
+            changed[provider] += 1
+        if provider == "jumbo":
+            # Reuse the canonical financial projection. No new money or
+            # alternative stamp ledger is created by the historical writer.
+            sync_loyalty_stamp_transactions_for_receipt_table(conn, first["receipt_id"])
     return changed
 
 
@@ -765,14 +795,13 @@ def _prepare_historical_article_links(conn, owner, cutoff, *, progress_callback=
             progress_callback("receipt_lines", checked, len(rows))
         if not _is_digital_purchase(row):
             continue
-        if not row.get("sha256_hash") or not _stock_units(
-            row.get("quantity"), row.get("unit"), digital_receipt=True,
-        ):
+        if not row.get("sha256_hash"):
             continue
         semantics = derive_receipt_line_semantics(dict(row))
         if semantics.get("line_role") != "product" or not semantics.get("inventory_eligible"):
             continue
-        if row.get("matched_global_product_id") and (
+        has_catalog_reference = bool(str(row.get("matched_global_product_id") or "").strip())
+        if has_catalog_reference and (
             row.get("product_status") != "active"
             or row.get("article_match_status") not in {"matched", "product_matched"}
         ):
@@ -785,7 +814,7 @@ def _prepare_historical_article_links(conn, owner, cutoff, *, progress_callback=
         if row.get("matched_article_id"):
             # A household anchor is not itself proof of a central receipt
             # identity. The exact existing Catalogus reader must agree.
-            if (not row.get("matched_global_product_id")
+            if (not has_catalog_reference
                     and row.get("article_product_id")
                     and row.get("article_match_status") in {"matched", "product_matched"}):
                 product_id = exact_product(row, name)
@@ -794,6 +823,11 @@ def _prepare_historical_article_links(conn, owner, cutoff, *, progress_callback=
                         conn, owner=owner, row=row, article_id=row["matched_article_id"],
                         product_id=product_id, name=name,
                     )
+            continue
+        # A direct reference on an already-owned, proven Catalogus anchor
+        # is identity evidence, independent of stock quantity. Only creation
+        # or selection of a NEW private anchor still requires stock units.
+        if not _stock_units(row.get("quantity"), row.get("unit"), digital_receipt=True):
             continue
         # Do not let a retailer SKU masquerade as a GTIN. No new central
         # product is created for a private, unidentified household article.
@@ -851,7 +885,7 @@ def _prepare_historical_article_links(conn, owner, cutoff, *, progress_callback=
         if changed.rowcount != 1:
             # Roll back creation with the stale source link, not an orphan.
             raise ValueError("Historische bronregel gewijzigd tijdens huishoudartikelkoppeling")
-        if not row.get("matched_global_product_id"):
+        if not has_catalog_reference:
             product_id = exact_product(row, name)
             if product_id:
                 _persist_confirmed_historical_catalog_line(
@@ -1053,7 +1087,7 @@ def refresh_automatic_historical_stock(conn, *, household_id: str, attempt_evide
     )
     ensure_store_onboarding_prediction_defaults_if_missing(conn, owner)
     progress_options = ({"progress_callback": progress_callback} if progress_callback is not None else {})
-    repaired_campaign_lines = _repair_verified_ah_free_campaign_lines(conn, owner, cutoff)
+    repaired_nonproduct_lines = _repair_verified_historical_nonproduct_lines(conn, owner, cutoff)
     # Existing historical receipt, not a new import or a second stock writer.
     # Limit candidates to the existing nonphysical AH return-payment row.
     from pathlib import Path
@@ -1211,7 +1245,8 @@ def refresh_automatic_historical_stock(conn, *, household_id: str, attempt_evide
         "unchanged": unchanged, "expired": expired, "skipped": skipped,
         "excluded_rows": calculated.get("excluded_untrusted_rows", 0),
         "canonical_repair": recovered,
-        "repaired_ah_campaign_lines": repaired_campaign_lines,
+        "repaired_ah_campaign_lines": repaired_nonproduct_lines["ah"],
+        "repaired_jumbo_digital_stamp_lines": repaired_nonproduct_lines["jumbo"],
         "repaired_ah_stamp_settlements": repaired_settlements,
         "repaired_ah_item_discounts": repaired_item_discounts,
         "repair_evidence": calculated.get("repair_evidence", {}),

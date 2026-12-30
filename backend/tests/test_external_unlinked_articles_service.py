@@ -642,3 +642,21 @@ def test_prefilter_resolves_exact_confirmed_evidence_without_legacy_link(monkeyp
     for ref in ("variant", "other-code", "other-shop", "saved-only", "review"):
         assert by_id[ref]["link_status"] == "unlinked"
         assert not by_id[ref]["catalog_product_id"]
+
+
+
+def test_legacy_jumbo_digital_stamp_is_not_a_catalog_source(monkeypatch):
+    article_sources(monkeypatch, [], [
+        dict(receipt_line_id="stamp", retailer_code="Jumbo",
+             receipt_line_text="KOOPZEGEL DIGITAAL", retailer_article_number=None, quantity_label="2 stuk"),
+        dict(receipt_line_id="goods", retailer_code="Jumbo",
+             receipt_line_text="Koopzegel digitaal map", retailer_article_number=None, quantity_label="1 stuk"),
+        dict(receipt_line_id="coded", retailer_code="Jumbo",
+             receipt_line_text="KOOPZEGEL DIGITAAL", retailer_article_number="123",
+             quantity_label="1 stuk", source_gtin="8712345678906"),
+    ])
+    monkeypatch.setattr(service, "project_central_link_truth", lambda conn, row: row)
+    with service.engine.connect() as conn:
+        assert {row["receipt_line_id"] for row in service._source_articles(conn)} == {"goods", "coded"}
+    result = service.list_articles_without_catalog_barcode()
+    assert result["total"] == 2

@@ -39,6 +39,7 @@ def load_spaarzegels_terms() -> dict[str, tuple[str, ...]]:
         "metadata_tokens": _as_tuple(payload.get("metadata_tokens")),
         "priced_tokens": _as_tuple(payload.get("priced_tokens")),
         "value_label_patterns": _as_tuple(payload.get("value_label_patterns")),
+        "jumbo_digital_value_labels": _as_tuple(payload.get("jumbo_digital_value_labels")),
         "non_product_label_tokens": _as_tuple(payload.get("non_product_label_tokens")),
         "ah_zero_value_campaign_labels": _as_tuple(payload.get("ah_zero_value_campaign_labels")),
     }
@@ -54,6 +55,15 @@ def spaarzegels_priced_tokens() -> tuple[str, ...]:
 
 def spaarzegels_value_label_patterns() -> tuple[str, ...]:
     return load_spaarzegels_terms()["value_label_patterns"]
+
+
+def jumbo_digital_value_labels() -> tuple[str, ...]:
+    """Exact source vocabulary, not a generic substring/product rule."""
+    return load_spaarzegels_terms()["jumbo_digital_value_labels"]
+
+
+def is_jumbo_digital_value_label(value: str | None) -> bool:
+    return _normalize_text(value) in jumbo_digital_value_labels()
 
 
 def spaarzegels_non_product_label_tokens() -> tuple[str, ...]:
@@ -129,6 +139,14 @@ def is_spaarzegels_flow_excluded(value: Any) -> bool:
     if value.get("line_type") == "spaarzegels" or value.get("is_spaarzegels") is True:
         return True
     if value.get("exclude_from_inventory") is True or value.get("external_matching_allowed") is False:
+        return True
+    # An old numberless Jumbo receipt projection can lack amount and role.
+    # Its exact digital-stamp label is not a physical Catalogus candidate.
+    # Never infer this from a substring or override a real product identifier.
+    if (_normalize_text(value.get("retailer_code")) == "jumbo"
+            and not str(value.get("gtin") or value.get("barcode") or "").strip()
+            and not str(value.get("external_article_code") or value.get("retailer_article_number") or "").strip()
+            and is_jumbo_digital_value_label(value.get("receipt_line_text") or value.get("raw_label") or value.get("normalized_label"))):
         return True
     trace = value.get("producer_trace")
     if isinstance(trace, dict):
