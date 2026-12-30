@@ -136,3 +136,22 @@ afzonderlijke, menselijke bevestigingsvorm binnen dezelfde batch toegestaan.
   productmatcher, directe huishoud-/voorraadmutatie of automatische
   goedkeuring. Alle bestaande conflicten en herstel-/replayblokkades blijven
   van kracht.
+
+
+## Vervolg: actuele controle tussen opeenvolgende batches
+
+- Na iedere externe batchpoging leest de bestaande previewroute hetzelfde
+  ongewijzigde CSV-bestand opnieuw tegen de actuele artikelidentiteiten.
+  De bronmomentopname wordt niet aangepast of opnieuw geëxporteerd.
+- Alleen expliciet bevestigde batchresultaten worden als goedgekeurd in de
+  importsessie bijgehouden, uitgesloten van selectie en niet opnieuw aangeboden.
+  Bij herladen van het oorspronkelijke CSV blijven eerder opgeslagen identiteiten
+  door de ongewijzigde bron- en bestaande-identiteitscontrole beschermd.
+- Een gewijzigde selectie wordt binnen de bestaande atomaire backendtransactie
+  vóór de eerste write afgewezen met HTTP 409, inclusief regelnummers,
+  artikelnamen en actuele redenen uit dezelfde previewbeslissing.
+- Na een afwijzing wordt niets automatisch opnieuw verwerkt. De Superuser
+  selecteert opnieuw uit de actuele lijst. Bij een mislukte hercontrole blijft
+  goedkeuren geblokkeerd; Opnieuw controleren voert alleen de leesslag uit.
+- Geen tweede writer, previewroute, matchingregel of opslagmodel. De
+  bestaande audit, toestemming, bewijscontrole en limiet van 100 blijven gelden.

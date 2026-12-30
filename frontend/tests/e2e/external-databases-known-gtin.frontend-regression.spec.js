@@ -850,6 +850,100 @@ test.describe('Superuser barcode-import: zelfstandige tabel met bulkacties', () 
     await expect(table).toContainText('Goedgekeurd')
   })
 
+  test('verrijkingsbatches herlezen live voorstellen zonder eerdere goedkeuringen te herhalen', async ({ page }) => {
+    const csv = 'Exportformaat;Artikelreferentie\n'
+    const writes = []
+    const committed = new Set()
+    const blocked = new Set()
+    const reason = 'Bronartikel of bestaande identiteit is gewijzigd; exporteer opnieuw.'
+    let previewReads = 0
+    await page.route('**/api/**', async (route) => {
+      const path = new URL(route.request().url()).pathname
+      if (path === '/api/session') return route.fulfill({ json: {
+        user_id: 'test-superuser', email: 'superuser@example.test', active_household_id: '0',
+        context_type: 'system', role: 'owner', is_platform_superuser: true,
+        permissions: { 'platform.system_household.access': true, 'platform.external_products.link_existing': true },
+      } })
+      if (path === '/api/onboarding') return route.fulfill({ json: { onboarding_status: 'completed' } })
+      if (path === '/api/features') return route.fulfill({ json: { features: {} } })
+      if (path === '/api/action-buttons') return route.fulfill({ json: { items: [] } })
+      if (path === '/api/catalog/ed2/barcode-import/preview') {
+        expect(route.request().postDataJSON()).toEqual({ csv_text: csv })
+        previewReads += 1
+        if (previewReads === 2) return route.fulfill({ status: 503, json: { detail: 'Tijdelijk niet bereikbaar' } })
+        const items = Array.from({ length: 205 }, (_, i) => {
+          const line = i + 2
+          const changed = committed.has(line) || blocked.has(line)
+          return { line, article: `BONARTIKEL ${line}`, retailer: 'ah', article_number: String(10000 + line),
+            gtin: '04006381333931', product_name: 'Bewezen product',
+            status: changed ? 'geblokkeerd' : 'klaar', reason: changed ? reason : 'Broncontrole vereist.',
+            external_proposal: { 'Gevonden productnaam': 'Bewezen product', Bewijsstatus: 'bewezen' } }
+        })
+        return route.fulfill({ json: { format: 'inhuis-artikelverrijking-v1', total: items.length,
+          skipped: 0, items, ready: items.filter((item) => item.status === 'klaar').length,
+          blocked: items.filter((item) => item.status === 'geblokkeerd').length, review_only: 0 } })
+      }
+      if (path === '/api/catalog/ed2/barcode-import/approve') {
+        const payload = route.request().postDataJSON()
+        expect(payload.csv_text).toBe(csv)
+        expect(payload.lines).toHaveLength(100)
+        expect(payload.lines.every((line) => !committed.has(line) && !blocked.has(line))).toBe(true)
+        writes.push(payload.lines)
+        if (writes.length === 2) {
+          blocked.add(103)
+          return route.fulfill({ status: 409, json: { detail: {
+            code: 'enrichment_selection_changed',
+            message: 'Geen enkel voorstel uit deze batch verwerkt.',
+            rows: [{ line: 103, article: 'BONARTIKEL 103', reason }],
+          } } })
+        }
+        payload.lines.forEach((line) => committed.add(line))
+        if (writes.length === 1) blocked.add(102)
+        return route.fulfill({ json: { saved: true, processed: 100, catalog_products_created: 0,
+          items: payload.lines.map((line) => ({ line, global_product_id: `p-${line}` })) } })
+      }
+      return route.fulfill({ json: {} })
+    })
+    await page.goto('/externe-databases-2/importeren')
+    await page.getByLabel('CSV-bestand').setInputFiles({ name: 'enrichment.csv', mimeType: 'text/csv', buffer: Buffer.from(csv) })
+    await page.getByTestId('app-feedback-success-overlay').getByRole('button', { name: 'OK' }).click()
+    const selectBatch = page.getByRole('button', { name: 'Selecteer 100 goedkeurbare voorstellen' })
+    const approveButton = page.getByRole('button', { name: 'Goedkeuren', exact: true })
+    const nextBatch = async () => {
+      await selectBatch.click()
+      await approveButton.click()
+      await page.getByTestId('barcode-import-enrichment-confirmation').getByRole('button', { name: 'Goedkeuren en verwerken' }).click()
+    }
+    const summary = page.getByText('Ingelezen: 205', { exact: false })
+    await nextBatch()
+    await expect(page.getByText('Actuele controle niet beschikbaar', { exact: true })).toBeVisible()
+    await page.getByRole('button', { name: 'OK', exact: true }).click()
+    await expect(summary).toContainText('Goedgekeurd: 100')
+    await expect(summary).toContainText('Actuele controle vereist')
+    await expect(approveButton).toBeDisabled()
+    await expect(selectBatch).toHaveCount(0)
+    await page.getByRole('button', { name: 'Opnieuw controleren' }).click()
+    await page.getByTestId('app-feedback-success-overlay').getByRole('button', { name: 'OK' }).click()
+    await expect(summary).toContainText('Goedkeurbaar na broncontrole: 104')
+    await expect(summary).toContainText('Geblokkeerd: 1')
+    expect(writes).toHaveLength(1)
+    await nextBatch()
+    const error = page.getByTestId('app-feedback-error-overlay')
+    await expect(error).toContainText('BONARTIKEL 103 (regel 103)')
+    await error.getByRole('button', { name: 'OK' }).click()
+    await expect(summary).toContainText('Goedgekeurd: 100')
+    await expect(summary).toContainText('Geblokkeerd: 2')
+    await expect(summary).toContainText('Goedkeurbaar na broncontrole: 103')
+    await nextBatch()
+    await page.getByTestId('app-feedback-success-overlay').getByRole('button', { name: 'OK' }).click()
+    await expect(summary).toContainText('Goedgekeurd: 200')
+    await expect(summary).toContainText('Goedkeurbaar na broncontrole: 3')
+    await expect(summary).toContainText('Geblokkeerd: 2')
+    expect(writes.map((lines) => [lines[0], lines.at(-1)])).toEqual([[2, 101], [103, 202], [104, 203]])
+    expect(committed.size).toBe(200)
+    expect(previewReads).toBe(5)
+  })
+
   test('extern verrijkingsbestand vereist broncontrole en verwerkt alleen goedkeurbare regels', async ({ page }) => {
     const writes = []
     let lookups = 0

@@ -25,9 +25,19 @@ async function readResponse(response) {
     const error = new Error(typeof detail === 'string' ? detail
       : detail?.message || 'De import kon niet worden verwerkt.')
     if (detail?.code === 'off_identity_mismatch') error.offMismatch = detail
+    if (detail?.code === 'enrichment_selection_changed') error.enrichmentChanges = detail.rows
     throw error
   }
   return result
+}
+
+async function requestImportPreview(csvText) {
+  const response = await fetchJsonWithAuth('/api/catalog/ed2/barcode-import/preview', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ csv_text: csvText }),
+  })
+  return readResponse(response)
 }
 
 async function submitApproval(payload) {
@@ -49,6 +59,7 @@ function barcodeApprovalPayload(row) {
 export default function BarcodeImportReview() {
   const { showFeedback } = useAppFeedback()
   const [preview, setPreview] = useState(null)
+  const [previewStale, setPreviewStale] = useState(false)
   const originalCsv = useRef("")
   const [removed, setRemoved] = useState([])
   const [approved, setApproved] = useState([])
@@ -144,7 +155,8 @@ export default function BarcodeImportReview() {
     .map((row) => ({
       ...row,
       product_name: offNameFor(row),
-      preview_status: row.status,
+      preview_status: approved.includes(row.line) ? 'approved' : row.status,
+      reason: approved.includes(row.line) ? 'In deze importsessie bevestigd; wordt niet opnieuw verwerkt.' : row.reason,
       status: approved.includes(row.line) ? 'Goedgekeurd'
         : failures[row.line] ? `Niet opgeslagen: ${failures[row.line]}`
           : row.status === 'klaar' ? (row.requires_numberless_confirmation ? 'Handmatig te bevestigen' : 'Te beoordelen')
@@ -163,7 +175,7 @@ export default function BarcodeImportReview() {
   const selectedElsewhereCount = selectedCount - selectedOnPageCount
   const externalImport = preview?.format === ARTICLE_ENRICHMENT_FORMAT
   const approvableIds = items.filter((row) => row.preview_status === 'klaar' && row.status !== 'Goedgekeurd').map((row) => row.line)
-  const canApproveSelection = selectedCount > 0 && (!externalImport || selectedCount <= 100) &&
+  const canApproveSelection = selectedCount > 0 && (!externalImport || (!previewStale && selectedCount <= 100)) &&
     selectedRows.every((row) => row.preview_status === 'klaar')
   const selectablePageIds = pageIds.filter((id) => selectableIds.has(id))
   const allPageSelected = selectablePageIds.length > 0 && selectablePageIds.every((id) => selectedIds.includes(id))
@@ -182,6 +194,7 @@ export default function BarcodeImportReview() {
   async function loadFile(event) {
     const file = event.target.files?.[0]
     setPreview(null)
+    setPreviewStale(false)
     originalCsv.current = ""
     setRemoved([])
     setApproved([])
@@ -206,12 +219,7 @@ export default function BarcodeImportReview() {
       key: 'barcode-import-loading', dedupeMs: 0 })
     try {
       const csvText = await file.text()
-      const response = await fetchJsonWithAuth('/api/catalog/ed2/barcode-import/preview', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ csv_text: csvText }),
-      })
-      const result = await readResponse(response)
+      const result = await requestImportPreview(csvText)
       originalCsv.current = csvText
       setPreview(result)
       showFeedback({ variant: 'success', title: 'Importbestand ingelezen',
@@ -362,27 +370,86 @@ export default function BarcodeImportReview() {
     })
   }
 
+  // A file's source snapshot is immutable. Re-read the same CSV through the
+  // existing read-only preview authority; never re-export or replay writes.
+  async function refreshEnrichmentPreview(csvText) {
+    setPreviewStale(true)
+    setSelectedIds([])
+    const result = await requestImportPreview(csvText)
+    const previousLines = new Set(preview.items.map((row) => row.line))
+    if (result.format !== ARTICLE_ENRICHMENT_FORMAT || !Array.isArray(result.items) ||
+        result.total !== preview.total || result.items.length !== previousLines.size ||
+        new Set(result.items.map((row) => row.line)).size !== previousLines.size ||
+        !result.items.every((row) => previousLines.has(row.line))) {
+      throw new Error('De actuele controle komt niet overeen met het importbestand.')
+    }
+    setPreview(result)
+    setPreviewStale(false)
+    return result
+  }
+
+  async function retryEnrichmentPreview() {
+    if (busy) return
+    setBusy(true)
+    showFeedback({ variant: 'progress', title: 'Importvoorstellen controleren',
+      message: 'De resterende voorstellen worden opnieuw gelezen.', dismissMode: 'blocked',
+      key: 'barcode-import-loading', dedupeMs: 0 })
+    try {
+      await refreshEnrichmentPreview(originalCsv.current)
+      showFeedback({ variant: 'success', title: 'Importvoorstellen bijgewerkt',
+        message: 'Selecteer de actuele goedkeurbare voorstellen. Eerdere goedkeuringen zijn behouden.', dedupeMs: 0 })
+    } catch (err) {
+      showFeedback({ variant: 'error', title: 'Actuele controle niet beschikbaar',
+        message: err.message, detail: 'Goedkeuren blijft geblokkeerd totdat de controle slaagt.', dedupeMs: 0 })
+    } finally {
+      setBusy(false)
+    }
+  }
+
   async function approveEnrichment(ids, csvText, confirmNumberlessIdentity = false) {
     setBusy(true)
+    setPreviewStale(true)
     showFeedback({ variant: 'progress', title: 'Artikelverrijking verwerken',
       message: `${ids.length} gecontroleerde voorstellen worden gezamenlijk verwerkt.`,
       dismissMode: 'blocked', key: 'barcode-import-processing', dedupeMs: 0 })
+    let result
+    let approvalError
     try {
-      const result = await submitApproval({
+      const response = await submitApproval({
         export_format: ARTICLE_ENRICHMENT_FORMAT, csv_text: csvText, lines: ids, confirm_evidence: true,
         ...(confirmNumberlessIdentity ? { confirm_numberless_identity: true } : {}),
       })
-      if (!result.saved || result.processed !== ids.length || result.items?.length !== ids.length ||
-          !ids.every((id) => result.items.some((item) => item.line === id))) {
-        throw new Error('De verwerking kon niet worden bevestigd. Exporteer opnieuw voordat je het nogmaals probeert.')
+      if (!response.saved || response.processed !== ids.length || response.items?.length !== ids.length ||
+          !ids.every((id) => response.items.some((item) => item.line === id))) {
+        throw new Error('De verwerking kon niet worden bevestigd.')
       }
+      result = response
       markApproved(ids)
-      showFeedback({ variant: 'success', title: 'Artikelverrijking verwerkt',
-        message: `${result.processed} artikelidentiteiten bevestigd · ${result.catalog_products_created} nieuwe Catalogusproducten.`,
-        detail: 'Bestaande productgegevens zijn niet overschreven. De normale matching kan nu de bevestigde identiteiten gebruiken.', dedupeMs: 0 })
     } catch (err) {
-      showFeedback({ variant: 'error', title: 'Verwerking niet bevestigd',
-        message: err.message, dedupeMs: 0 })
+      approvalError = err
+    }
+    try {
+      await refreshEnrichmentPreview(csvText)
+      if (approvalError) {
+        const changes = Array.isArray(approvalError.enrichmentChanges) ? approvalError.enrichmentChanges : []
+        const detail = changes.slice(0, 5).map((row) =>
+          `${row.article || 'Artikel'} (regel ${row.line}): ${row.reason}`)
+        if (changes.length > 5) detail.push(`Nog ${changes.length - 5} gewijzigde voorstellen; zie de statuskolom.`)
+        detail.push('De lijst is opnieuw gecontroleerd. Selecteer de actuele goedkeurbare voorstellen; er is niets automatisch opnieuw verwerkt.')
+        showFeedback({ variant: 'error', title: 'Verwerking niet bevestigd',
+          message: approvalError.message, detail: detail.join(' · '), dedupeMs: 0 })
+      } else {
+        showFeedback({ variant: 'success', title: 'Artikelverrijking verwerkt',
+          message: `${result.processed} artikelidentiteiten bevestigd · ${result.catalog_products_created} nieuwe Catalogusproducten.`,
+          detail: 'Bestaande productgegevens zijn niet overschreven. De resterende voorstellen zijn opnieuw gecontroleerd.', dedupeMs: 0 })
+      }
+    } catch (err) {
+      // Keep confirmed approvals even when the subsequent read fails. Never
+      // enable approval again using an old preview or automatically replay a write.
+      showFeedback({ variant: result ? 'warning' : 'error', title: 'Actuele controle niet beschikbaar',
+        message: result ? `${result.processed} artikelidentiteiten bevestigd; de resterende voorstellen konden niet opnieuw worden gecontroleerd.`
+          : approvalError?.message || 'De verwerking kon niet worden bevestigd.',
+        detail: `${err.message} · Eerdere bevestigde goedkeuringen zijn behouden. Kies Opnieuw controleren voordat je verdergaat.`, dedupeMs: 0 })
     } finally {
       setBusy(false)
     }
@@ -430,13 +497,17 @@ export default function BarcodeImportReview() {
         {preview ? <>
           {preview.format === ARTICLE_ENRICHMENT_FORMAT ? <p role="status">
             Ingelezen: {preview.total} · Overgeslagen: {preview.skipped} · In importlijst: {items.length} ·
-            Goedkeurbaar na broncontrole: {approvableIds.length} · Alleen beoordelen: {items.filter((row) => row.preview_status === 'review_only').length} ·
-            Geblokkeerd: {items.filter((row) => row.preview_status === 'geblokkeerd').length} · Goedgekeurd: {approved.length}</p> : <p role="status">Ingelezen: {preview.total} · Overgeslagen: {preview.skipped} ·
+            {previewStale ? 'Actuele controle vereist · ' : <>
+              Goedkeurbaar na broncontrole: {approvableIds.length} · Alleen beoordelen: {items.filter((row) => row.preview_status === 'review_only').length} ·
+              Geblokkeerd: {items.filter((row) => row.preview_status === 'geblokkeerd').length} · </>}
+            Goedgekeurd: {approved.length}</p> : <p role="status">Ingelezen: {preview.total} · Overgeslagen: {preview.skipped} ·
             In importlijst: {items.length} · Geblokkeerd: {items.filter((row) => row.status !== 'Te beoordelen'
               && row.status !== 'Goedgekeurd' && !row.status.startsWith('Niet opgeslagen:')).length} ·
             Goedgekeurd: {approved.length}</p>}
           <div className="rz-mobile-table-select-row">
-            {externalImport && approvableIds.length > 0 ? <Button type="button" variant="secondary"
+            {externalImport && previewStale ? <Button type="button" variant="secondary"
+              disabled={busy} onClick={retryEnrichmentPreview}>Opnieuw controleren</Button> : null}
+            {externalImport && !previewStale && approvableIds.length > 0 ? <Button type="button" variant="secondary"
               disabled={busy} onClick={() => setSelectedIds(approvableIds.slice(0, 100))}>
               Selecteer {approvableIds.length > 100 ? '100' : 'alle'} goedkeurbare voorstellen
             </Button> : null}

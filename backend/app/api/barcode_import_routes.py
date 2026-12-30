@@ -517,8 +517,23 @@ def _approve_enrichment_batch(payload: ApproveEnrichmentRequest):
                          {"key": "ed2-external-enrichment-approval"})
             preview = _preview_enrichment_rows(source_rows, _live_index(conn))
             by_line = {item["line"]: item for item in preview["items"]}
-            if any(line not in by_line or by_line[line]["status"] != "klaar" for line in payload.lines):
-                raise ValueError("Een gekozen regel is niet (meer) goedkeurbaar. Niets opnieuw verwerkt; exporteer opnieuw.")
+            changed = []
+            for line in payload.lines:
+                item = by_line.get(line)
+                if item is None or item["status"] != "klaar":
+                    changed.append({
+                        "line": line,
+                        "article": item["article"] if item else "",
+                        "reason": item["reason"] if item else "Voorstel ontbreekt in het actuele importoverzicht.",
+                    })
+            if changed:
+                # The existing preview is the sole decision authority. Return
+                # its exact row reasons without persisting any selected claim.
+                raise HTTPException(status_code=409, detail={
+                    "code": "enrichment_selection_changed",
+                    "message": "Een of meer gekozen voorstellen zijn niet meer goedkeurbaar. Geen enkel voorstel uit deze batch verwerkt.",
+                    "rows": changed,
+                })
             selected = sorted((by_line[line] for line in payload.lines),
                               key=lambda row: _key(row["retailer"], row["article"], row["article_number"]))
             if any(row["requires_numberless_confirmation"] for row in selected) and not payload.confirm_numberless_identity:
@@ -527,7 +542,7 @@ def _approve_enrichment_batch(payload: ApproveEnrichmentRequest):
                 source = resolve_external_article_identity(conn, row["receipt_item_id"])
                 identity = _key(source["retailer_code"], source["receipt_text"], source["external_article_code"])
                 if identity != _key(row["retailer"], row["article"], row["article_number"]):
-                    raise ValueError("Bonartikelidentiteit is intussen gewijzigd.")
+                    raise ValueError(f"{row['article']} (regel {row['line']}): bonartikelidentiteit is intussen gewijzigd. Geen enkel voorstel uit deze batch verwerkt.")
                 proposal = row["external_proposal"]
                 result = materialize_saved_ed2_barcode(
                     conn, retailer_code=source["retailer_code"], receipt_text=source["receipt_text"],
@@ -536,7 +551,7 @@ def _approve_enrichment_batch(payload: ApproveEnrichmentRequest):
                     confirmed_product_name=proposal["Gevonden productnaam"],
                 )
                 if result["status"] != "confirmed":
-                    raise ValueError("Bonartikel is intussen bevestigd; niets opnieuw verwerkt.")
+                    raise ValueError(f"{row['article']} (regel {row['line']}): bonartikel is intussen bevestigd. Geen enkel voorstel uit deze batch verwerkt.")
                 write_authorization_audit(
                     conn, actor_user_id=actor.user_id, actor_type="platform_user",
                     action="catalog.ed2.external_enrichment.approved", object_type="ed2_manual_barcode",
