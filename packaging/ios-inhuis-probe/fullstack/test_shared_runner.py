@@ -50,9 +50,86 @@ run_group() (
         self.assertIn('! -e "$IOS_CI_TMP/failed"', block)
         self.assertIn('! -e "$IOS_CI_TMP/done"', block)
         self.assertIn('cold_launch_retried=1', block)
-        self.assertIn('simctl launch --terminate-running-process', block)
+        self.assertIn('(( i >= 20 ))', block)
+        self.assertNotIn('--terminate-running-process', block)
+        self.assertNotIn('simctl terminate', block)
+        launch = 'xcrun simctl launch "$IOS_CI_DEVICE" nl.inhuis.iosprobe'
+        self.assertEqual(block.count(launch), 1)
+        screenshot = block.index('xcrun simctl io "$IOS_CI_DEVICE" screenshot')
+        self.assertLess(block.index('cold_launch_retried=1'), screenshot)
+        self.assertLess(screenshot, block.index(launch))
+        # Progress can arrive while screenshot capture blocks. Every original
+        # stop condition must be checked again before the non-destructive launch.
+        for guard in ("! grep -q '^INHUIS_IOS_BOOT_PHASE='",
+                      '! -e "$IOS_CI_EVIDENCE/native-stage-trace.txt"',
+                      '! -e "$IOS_CI_TMP/failed"', '! -e "$IOS_CI_TMP/done"'):
+            self.assertEqual(block.count(guard), 2)
+            self.assertLess(block.index(guard), screenshot)
+            self.assertLess(screenshot, block.rindex(guard))
+            self.assertLess(block.rindex(guard), block.index(launch))
         self.assertIn('for i in $(seq 1 240)', block)
         self.assertNotIn('unchanged_polls=0', block)
+
+        # Execute the actual recovery block on Linux with a fake simctl;
+        # no application, simulator, network or production data is involved.
+        retry = block[block.index('    if [['):block.rindex('    fi') + len('    fi')]
+        harness = r'''set -euo pipefail
+cold_launch_retried="$ALREADY"
+IOS_CI_GROUP=account
+IOS_CI_DEVICE=unit-device
+: > "$IOS_CI_TMP/proxy.log"
+mark_progress() {
+    case "$1" in
+      none) ;;
+      boot) printf 'INHUIS_IOS_BOOT_PHASE=ready\n' >> "$IOS_CI_TMP/proxy.log" ;;
+      trace) touch "$IOS_CI_EVIDENCE/native-stage-trace.txt" ;;
+      failed|done) touch "$IOS_CI_TMP/$1" ;;
+      *) exit 98 ;;
+    esac
+}
+xcrun() {
+    case "$*" in
+      "simctl io unit-device screenshot "*)
+        echo "mock=screenshot"
+        mark_progress "$DURING"
+        return "$SCREENSHOT_STATUS"
+        ;;
+      "simctl launch unit-device nl.inhuis.iosprobe")
+        echo "mock=launch"
+        ;;
+      *)
+        echo "Unexpected simulator command: $*" >&2
+        exit 99
+        ;;
+    esac
+}
+mark_progress "$BEFORE"
+for i in "$START" "$(( START + 1 ))"; do
+''' + retry + '''
+done
+'''
+        scenarios = [
+            ("none", "none", 20, 0, 0, ["mock=screenshot", "mock=launch"]),
+            ("none", "none", 20, 0, 1, ["mock=screenshot", "mock=launch"]),
+            ("none", "none", 18, 0, 0, []),
+            ("none", "none", 20, 1, 0, []),
+        ]
+        for marker in ("boot", "trace", "failed", "done"):
+            scenarios.extend([
+                (marker, "none", 20, 0, 0, []),
+                ("none", marker, 20, 0, 0, ["mock=screenshot"]),
+            ])
+        for before, during, start, already, screenshot_status, expected in scenarios:
+            with self.subTest(before=before, during=during, start=start,
+                              already=already, screenshot_status=screenshot_status):
+                with tempfile.TemporaryDirectory() as work:
+                    env = dict(os.environ, IOS_CI_TMP=work, IOS_CI_EVIDENCE=work,
+                               BEFORE=before, DURING=during, START=str(start),
+                               ALREADY=str(already), SCREENSHOT_STATUS=str(screenshot_status))
+                    result = subprocess.run(["bash", "-c", harness], env=env,
+                                            capture_output=True, text=True, check=True)
+                    self.assertEqual([line for line in result.stdout.splitlines()
+                                      if line.startswith("mock=")], expected)
 
     def test_shared_macos_startup_probe_precedes_simulator(self):
         source = RUNNER.read_text()
