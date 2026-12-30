@@ -11,7 +11,7 @@ POLICY = Path("quality/ci/long_running_test_contracts.json")
 def audit_exact_candidate_reuse(root=ROOT):
     """The decision contract is mandatory, including during the rollout."""
     errors = []
-    for name in ("test_exact_candidate_reuse.py", "test_native_exact_gate.py"):
+    for name in ("test_exact_candidate_reuse.py", "test_native_exact_gate.py", "test_ios_validation_policy.py"):
         test = root / "quality/ci" / name
         if not test.is_file():
             errors.append("Exact-candidate reuse contract test missing: " + name)

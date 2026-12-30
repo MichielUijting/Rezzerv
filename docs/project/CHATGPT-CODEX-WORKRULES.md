@@ -33,6 +33,50 @@ Deze regels vullen `AGENTS.md` en `docs/project/DEVELOPMENT-TEST-RELEASE.md` aan
 16c. De router verandert geen testinhoud of definitieve dekking. Bij **Ready for review** draaien de gerouteerde workflows weer rechtstreeks volgens hun volledige bestaande PR-pathcontracten; Voor Android/iOS is volledig geauthenticeerd exact PR/base/head-bewijs verplicht herbruikbaar zonder zware heruitvoering. F7 Full exact-candidate blijft voor niveau L altijd exact-SHA-gebonden en wordt nooit door Draft-routerbewijs vervangen.
 16d. Alleen workflows met een aantoonbaar veilige `workflow_dispatch`-route mogen door de Draft-router worden beheerd. Niet-gerouteerde security-, governance-, release- en andere fail-closed checks blijven rechtstreeks actief totdat zij expliciet en veilig zijn gemigreerd.
 
+### Tijdelijk PO-besluit 30 december 2026 — uitsluitend zware iOS-validatie uitgesteld
+
+De PO heeft expliciet bepaald dat de zware iOS-tests tot nader order worden
+uitgesteld en in één toekomstige, afzonderlijk goedgekeurde herkwalificatie-PR
+worden hervat. Dit is een tijdelijke uitzondering op alléén de zware native
+iOS-verplichting hierboven; geen wijziging van het S/M/L-risiconiveau, Android,
+F7-02, de 21 F7 Full Regression authorities, releasepackage/versiechecks,
+security-, data- of autorisatiegates.
+
+De machineleesbare schakelaar is `ios_native_validation.mode` in
+`quality/ci/long_running_test_contracts.json`. In modus `deferred` blijven de
+bestaande goedkope bron-, syntax-, contract- en dependency-audits verplicht
+bij een toepasselijke iOS-authority. De iOS-planner voor zware uitvoering,
+Linux native backend-startup, ARM/Intel macOS-builds, simulator, unsigned
+device-compile, zes functionele groepen en native-aggregatie starten niet.
+Ready en handmatige dispatch respecteren dezelfde schakelaar; Draft blijft
+schedule-first. De onafhankelijke finalejob verifieert de exacte checkout,
+groene preflight en het daadwerkelijk overslaan van alle zware jobs. Hij
+registreert uitsluitend `IOS_NATIVE_DEFERRED_UNPROVEN`, produceert geen
+native-context, group-aggregate of herbruikbare native-proof receipt.
+Een groene workflowconclusie betekent hier uitsluitend beleidsconforme,
+geslaagde goedkope controle; het iOS-runtimebewijs is expliciet openstaand,
+niet groen, niet "niet van toepassing" en niet herbruikbaar. Bestaande
+oorspronkelijke bewijsartefacten worden niet gewijzigd.
+
+De overige gates blijven volledig volgens repositorybeleid; Ready/merge mag
+onder deze uitzondering pas wanneer alle overigens vereiste controles en
+PO-besluiten geldig zijn. Geen release/signing/TestFlight/App Store-actie voor
+iOS zolang de uitzondering geldt. Er is geen Apple-publicatieworkflow op de
+huidige main; iedere toekomstige iOS-releaseprocedure moet minimaal
+`python quality/ci/ios_validation_policy.py require-ios-release` én volledige
+onafhankelijke exacte iOS-proof eisen, naast afzonderlijke PO-GO.
+
+De PO bepaalt later de specifieke herkwalificatie-PR. Alleen die afzonderlijk
+goedgekeurde PR brengt de machineleesbare modus terug naar `required` met
+een nieuw besluitrecord, herstelt de volledige iOS-gates, en bewijst de
+definitieve kandidaat inclusief alle zes groepen en technische
+authorities via de bestaande fail-closed proof-gates. Alleen daadwerkelijk
+geldig origineel bewijs mag worden hergebruikt; een deferral telt nooit mee.
+Geen automatische reactivatie, poolwisseling, merge of publicatie. Zolang een
+bestaande branch het beleidscommit niet bevat, blijven zijn oude workflow-
+definities gelden; eerst gecontroleerd integreren, nooit checks op een oude
+SHA als bewijs van een nieuwe kandidaat gebruiken.
+
 ## 4. Testen, Docker en PO-gebruik
 
 17. Vóór merge moet het toepasselijke integrale testplatform aantonen dat de definitieve kandidaat geen relevante regressie veroorzaakt. De zwaarte van de testset volgt de bestaande repositorycontracten en risicoclassificatie.

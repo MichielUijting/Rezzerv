@@ -792,8 +792,11 @@ class WiringTest(unittest.TestCase):
                 self.assertIn("cancel-in-progress: false",s)
                 self.assertIn("github.event.pull_request.head.ref || github.ref_name",s)
                 self.assertIn("github.event.pull_request.head.sha || github.sha",s)
+                predicate = "needs.reuse-plan.outputs.action == 'execute'"
+                if workflow == gate.IOS:
+                    predicate = "(" + predicate + " || needs.reuse-plan.outputs.action == 'deferred')"
                 self.assertIn(f"  {entry}:\n    needs: [impact, reuse-plan]\n"
-                              "    if: needs.impact.outputs.required == 'true' && needs.reuse-plan.outputs.action == 'execute'",s)
+                              f"    if: needs.impact.outputs.required == 'true' && {predicate}\n",s)
                 self.assertIn("  native-proof:\n    name: Independently verify exact native authority\n"
                               f"    needs: [impact, reuse-plan, {', '.join(heavy)}]\n    if: always()",s)
                 self.assertIn(f"native_exact_gate.py plan --workflow {workflow}",s)
