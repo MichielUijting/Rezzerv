@@ -29,6 +29,7 @@ export default function CatalogSalePackageEditor({ product, canEdit, onSaved }) 
   return <section aria-label="Verkoopverpakking" data-testid="catalog-sale-package">
     <h3>Verkoopverpakking</h3>
     <p>{salePackageLabel(info)}{info?.state === 'confirmed' ? ' · Bevestigd' : ''}</p>
+    {info?.kind === 'component_pack' && <p>Barcode van één los artikel: {info.component_gtin}. De verkoopverpakking heeft geen bevestigde eigen barcode.</p>}
     {canEdit && product.primary_gtin && info?.state !== 'confirmed' && info?.state !== 'conflict' && !value &&
       <Button type="button" variant="secondary" onClick={() => setValue(emptySalePackage())}>Verpakking bevestigen</Button>}
     {value && <>

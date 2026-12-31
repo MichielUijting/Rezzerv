@@ -25,6 +25,7 @@ function readableSource(value) {
 
 export function importRowStatus(row) {
   if (row.status === 'al_gekoppeld') return 'Al gekoppeld'
+  if (row.status === 'review_only' && row.component_package_review) return 'Verpakkingsverschil'
   if (row.issue?.label && ['geblokkeerd', 'conflict', 'review_only'].includes(row.status)) return row.issue.label
   if (row.status === 'geblokkeerd') return row.reason || 'Geblokkeerd'
   if (row.status === 'conflict') return 'Barcodeconflict'
@@ -63,6 +64,7 @@ export default function BarcodeImportDetail({ row, offProduct, onClose, onSelect
   const issue = !stale && !alreadyLinked ? row.issue : null
   const isConflict = row.preview_status === 'review_only' && proposal?.Bewijsstatus === 'conflict'
   const review = isConflict && !stale ? row.conflict_review : null
+  const component = isConflict && !stale ? row.component_package_review : null
   const targets = review?.targets || []
   const hints = row.conflict_barcode_hints || (review?.barcode ? [review.barcode] : [])
   const canStart = !busy && !stale
@@ -76,7 +78,14 @@ export default function BarcodeImportDetail({ row, offProduct, onClose, onSelect
   const startDecision = (action) => {
     setDecision(action)
     setTargetIds([])
-    setPackageChoice(null)
+    const hint = component?.package
+    setPackageChoice(action === 'package' ? {
+      units_per_pack: String(hint?.units_per_pack || ''),
+      amount_per_unit: String(hint?.amount_per_unit || ''),
+      unit: hint?.unit || '',
+      component_gtin: component.barcode,
+      component_name: component.component_name || '',
+    } : null)
   }
   const canConfirmDecision = Boolean(review && decision && review[`can_${decision}`] && (decision === 'link' || targetIds.length) && (!packageChoice || completeSalePackage(packageChoice)))
   const toggleTarget = (id) => setTargetIds((current) => decision === 'match' ? [id]
@@ -115,11 +124,11 @@ export default function BarcodeImportDetail({ row, offProduct, onClose, onSelect
         <dt>Gevonden product</dt><dd>{row.product_name || 'Niet gevonden'}</dd>
         {proposal && <>
           <dt>Gekocht aantal</dt><dd>{row.purchase_quantity || 'Onbekend'}</dd>
-          <dt>Verkoopverpakking</dt><dd>{salePackageLabel(row.sale_package)}{row.sale_package?.state === 'candidate' || row.sale_package?.state === 'explicit' ? ' (bronvoorstel)' : ''}</dd>
-          {proposal.Verpakking && <><dt>Verpakking volgens bron</dt><dd>{proposal.Verpakking}</dd></>}
+          <dt>Verkoopverpakking</dt><dd>{salePackageLabel(component?.package || row.sale_package)}{component || row.sale_package?.state === 'candidate' || row.sale_package?.state === 'explicit' ? ' (bronvoorstel)' : ''}</dd>
+          {!component && proposal.Verpakking && <><dt>Verpakking volgens bron</dt><dd>{proposal.Verpakking}</dd></>}
         </>}
         {!proposal && offProduct?.status === 'found' && <><dt>Merk / verpakking (OFF)</dt><dd>{[offProduct.brand, offProduct.quantity].filter(Boolean).join(' · ') || 'Onbekend'}</dd></>}
-        <dt>{isConflict ? 'Barcode in bron' : 'Voorgestelde barcode'}</dt><dd>{isConflict
+        <dt>{component?.component_claim ? 'Barcode per stuk (bron)' : isConflict ? 'Barcode in bron' : 'Voorgestelde barcode'}</dt><dd>{isConflict
           ? (hints.length ? hints.join(' · ') + ' (niet bevestigd)' : 'Geen eenduidige code')
           : row.gtin || 'Geen barcode voorgesteld'}</dd>
         {(row.existing_catalog_product || row.existing_catalog_gtin || row.existing_manual_gtin) && <>
@@ -130,16 +139,19 @@ export default function BarcodeImportDetail({ row, offProduct, onClose, onSelect
       </dl>
       <section>
         <h3>Wat is er aan de hand?</h3>
-        <p>{isConflict && (row.sale_package?.state === 'conflict' || (row.sale_package?.units_per_pack && !row.sale_package.total))
+        <p>{component ? (component.component_claim
+          ? 'De bron noemt een barcode van één stuk. De winkel verkoopt een multipack. Koppel met een verpakkingsfactor; de losse barcode blijft bij het losse artikel.'
+          : 'De verkoopverpakking is groter dan één stuk. Controleer of de bronbarcode van één stuk of van de hele verpakking is.')
+          : isConflict && (row.sale_package?.state === 'conflict' || (row.sale_package?.units_per_pack && !row.sale_package.total))
           ? 'Aantal of inhoud van de verkoopverpakking is niet bevestigd. Controleer of de barcode bij een losse eenheid of multipack hoort.'
           : guidance}</p>
-        {review && <>
+        {review && !component && <>
           {review.product_name && <p>Catalogusartikel: <strong>{review.product_name}</strong></p>}
           <ul aria-label="Bestaande gekoppelde bonartikelen">{targets.map((target) => <li key={target.id}>
             {target.article} · {target.retailer} · {target.article_number || 'zonder nummer'}{target.pending ? ' · Classificatie ontbreekt' : ''}
           </li>)}</ul>
         </>}
-        {isConflict && !review && <p>Inhuis kan geen rechtstreekse koppeling bevestigen. Kies zelf hoe je verder wilt; er is niets opgeslagen.</p>}
+        {isConflict && !review && !component && <p>Inhuis kan geen rechtstreekse koppeling bevestigen. Kies zelf hoe je verder wilt; er is niets opgeslagen.</p>}
       </section>
       {issue && <section aria-label="Vervolgacties" data-testid="barcode-import-issue">
         <h3>Wat kun je doen?</h3>
@@ -152,12 +164,28 @@ export default function BarcodeImportDetail({ row, offProduct, onClose, onSelect
       {isConflict && <section aria-label="Bronconflict oplossen">
         <h3>Wat wil je doen?</h3>
         <div className="rz-external-databases-actions">
-          <Button type="button" variant="secondary" disabled={!canStart} aria-pressed={decision === 'link'} onClick={() => startDecision('link')}>Alsnog koppelen</Button>
+          <Button type="button" variant="secondary" disabled={!canStart} aria-pressed={decision === (component ? 'package' : 'link')} onClick={() => startDecision(component ? 'package' : 'link')}>{component ? 'Koppelen met verpakkingsfactor' : 'Alsnog koppelen'}</Button>
           <Button type="button" variant="secondary" disabled={!canStart} aria-pressed={decision === 'match'} onClick={() => startDecision('match')}>Matchen</Button>
           <Button type="button" variant="secondary" disabled={!canStart} aria-pressed={decision === 'unlink'} onClick={() => startDecision('unlink')}>Ontkoppelen</Button>
           <Button type="button" variant="secondary" disabled={busy || !canRemove} onClick={onRemove}>Niet koppelen</Button>
         </div>
-        {decision && canStart && !review?.[`can_${decision}`] && <div data-testid="barcode-import-conflict-workspace">
+        {decision === 'package' && component && packageChoice && <div>
+          <p>Bevestig alleen als de barcode werkelijk bij één stuk hoort. Er wordt geen barcode aan de buitenverpakking toegekend.</p>
+          <div className="rz-external-off-manual-form">
+            <label className="rz-input-field"><span className="rz-label">Naam los Catalogusartikel</span>
+              <input className="rz-input" maxLength={200} disabled={busy || Boolean(component.product_id)}
+                value={packageChoice.component_name} onChange={(event) => setPackageChoice({ ...packageChoice, component_name: event.target.value })} />
+            </label>
+            <label className="rz-input-field"><span className="rz-label">Barcode van één stuk</span>
+              <input className="rz-input" readOnly value={component.barcode} />
+            </label>
+          </div>
+          <SalePackageFields value={packageChoice} onChange={setPackageChoice} disabled={busy} componentMode />
+          <Button type="button" disabled={busy || !completeSalePackage(packageChoice) || Number(packageChoice.units_per_pack) < 2 || !packageChoice.component_name.trim()}
+            onClick={() => onResolve('package', [], component.fingerprint, packageChoice)}>Bevestigen</Button>
+          {' '}{workspaceLink('identify', 'Andere barcode van de verpakking controleren')}
+        </div>}
+        {decision && decision !== 'package' && canStart && !review?.[`can_${decision}`] && <div data-testid="barcode-import-conflict-workspace">
           {decision === 'link' && <>
             <p>Controleer de barcode op de juiste verkoopverpakking. In Identificeren kun je zelf een gecontroleerde barcode invoeren of op mobiel scannen. Er wordt geen broncode overgenomen.</p>
             {workspaceLink('identify', 'Dit artikel identificeren')}

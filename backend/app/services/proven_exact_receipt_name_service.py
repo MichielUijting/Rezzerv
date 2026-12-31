@@ -568,6 +568,10 @@ def _persist_exact_name_match(conn, *, source_key, product_id, witness, actor_id
     retailer, name, code = source_key
     if not _ensure_active_product(conn, product_id):
         raise ValueError("Het bewezen Catalogusproduct is niet meer actief.")
+    if audit_reason == "automatic_confirmed_receipt_name_v2" and conn.execute(text(
+        "SELECT 1 FROM global_products gp WHERE id=:id AND to_jsonb(gp)->>'source'='ed2_component_sale_package'"
+    ), {"id": product_id}).first():
+        raise ValueError("Verkoopverpakking vereist een eigen bevestiging per winkelartikel.")
     if confirmed_variant_target is not None:
         if (actor_type != "platform_user"
                 or audit_action != "catalog.ed2.manual_receipt_match.confirmed"
@@ -672,6 +676,18 @@ def _persist_exact_name_match(conn, *, source_key, product_id, witness, actor_id
         reason=audit_reason,
     )
     return True
+
+
+def confirm_component_package_receipt(conn, *, source, product_id, actor_id):
+    """Persist only the exact confirmed sales-unit tuple, not the component GTIN."""
+    key = _key(source["retailer_code"], source["receipt_text"], source["external_article_code"])
+    if not key or not all(key):
+        raise ValueError("Een uniek winkelartikelnummer is vereist voor deze verkoopverpakking.")
+    if not _persist_exact_name_match(conn, source_key=key, product_id=product_id,
+            witness={"retailer": key[0], "receipt_article_number": key[2]},
+            actor_id=actor_id, audit_action="catalog.ed2.component_package.confirmed",
+            audit_reason="explicit_component_sale_package_confirmation"):
+        raise ValueError("Het bonartikel is intussen gekoppeld. Controleer opnieuw.")
 
 
 def confirmed_receipt_match_witness(target: dict) -> tuple[str, str]:

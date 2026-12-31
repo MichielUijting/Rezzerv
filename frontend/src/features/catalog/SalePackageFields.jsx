@@ -14,12 +14,12 @@ export function salePackageLabel(packageInfo) {
 }
 
 // Shared presentation, no unit conversion or product matching in the browser.
-export default function SalePackageFields({ value, onChange, disabled = false, hint = null }) {
+export default function SalePackageFields({ value, onChange, disabled = false, hint = null, componentMode = false }) {
   const change = (key, next) => onChange({ ...value, [key]: next })
   return <fieldset disabled={disabled}>
     <legend>Verkoopverpakking bevestigen</legend>
     {hint && hint.state !== 'unknown' ? <p>Bronvoorstel: {salePackageLabel(hint)}</p> : null}
-    <p>Controleer de barcode op deze verpakking, niet die van een losse fles of een doos.</p>
+    <p>{componentMode ? 'Controleer hoeveel losse artikelen in één verkoopverpakking zitten.' : 'Controleer de barcode op deze verpakking, niet die van een losse fles of een doos.'}</p>
     <div className="rz-external-off-manual-form">
       <label className="rz-input-field"><span className="rz-label">Aantal per verpakking (bijv. 1, 6, 12)</span>
         <input className="rz-input" inputMode="numeric" maxLength={9} value={value.units_per_pack}
@@ -36,7 +36,7 @@ export default function SalePackageFields({ value, onChange, disabled = false, h
         </select>
       </label>
     </div>
-    <Button type="button" variant="secondary" onClick={() => onChange(null)}>Samenstelling onbekend</Button>
+    {!componentMode && <Button type="button" variant="secondary" onClick={() => onChange(null)}>Samenstelling onbekend</Button>}
   </fieldset>
 }
 

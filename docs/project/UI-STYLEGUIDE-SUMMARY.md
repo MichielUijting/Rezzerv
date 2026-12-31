@@ -2317,3 +2317,10 @@ Identificeren en het bestaande bronconflictvenster gebruikt. Onbekend is geen
 standaardwaarde 1. De bestaande invoer-, Button-, focus-, Melding- en
 desktop/mobiele layoutpatronen blijven leidend. Geen nieuwe tabelstructuur,
 nieuwe kleur of aparte platformvariant.
+
+- Bij een verpakkingsconflict in Artikelbeheer: toon gekocht aantal, kandidaat-
+  samenstelling en barcode per stuk apart. Geef één korte oorzaak en een
+  concrete actie **Koppelen met verpakkingsfactor** als de bron daarvoor een
+  controleerbare aanwijzing geeft. Gebruik de gedeelde verpakkingsvelden en
+  bestaande bevestiging; behoud Matchen, Ontkoppelen, Niet koppelen en OK.
+  Toon volledig bronbewijs standaard ingeklapt; geen X.

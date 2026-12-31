@@ -128,3 +128,24 @@ of wijzigingen in geldige bewijscontracten, geen productieactie.
   PostgreSQL-contract gebruikt uitsluitend de bestaande geïsoleerde
   identity-testdatabase met rollback; de kandidaat moet nog de toepasselijke
   CI-, functionele PO-, platform- en F7-gates doorlopen.
+
+## Verpakkingsfactor zonder bevestigde buitenbarcode (1.12.587)
+
+Een winkelartikel met meerdere gelijke losse artikelen kan expliciet worden
+gekoppeld aan een afzonderlijke barcodevrije verkoopverpakking. De bestaande
+Catalogus bewaart de echte GTIN uitsluitend bij de losse eenheid. De optionele
+componentreferentie en de bestaande bevestigde samenstelling leggen de factor
+vast; eenzelfde component en factor worden transactioneel hergebruikt. Een
+andere factor is een andere verkoopidentiteit. De centrale bevestiging van
+exacte bonartikelidentiteiten blijft de enige route voor de winkelkoppeling.
+Geen aankoopregel, voorraadmutatie of eerder goedgekeurde koppeling wordt
+overschreven. Bestaande maten zijn alleen aan te vullen indien zij ontbreken.
+
+Het conflictvenster onderscheidt bronvermoeden, barcode per stuk en
+verkoopverpakking. Bij een vermoed multipack is een individuele bevestiging
+nodig; een onzekere eigen buitenbarcode kan via Identificeren worden onderzocht.
+Een losse barcode wordt niet automatisch aan het multipack gekoppeld.
+Bijna op gebruikt de bestaande read-only inhoudprojectie voor exact bevestigde
+componentverpakkingen; bestaande automatische en synoniemgroepen blijven
+intact. Onbekend, tegenstrijdig en niet-bevestigd bewijs leidt niet tot
+een nieuwe automatische koppeling. Oude CSV-bestanden blijven compatibel.

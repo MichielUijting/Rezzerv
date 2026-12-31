@@ -22,7 +22,8 @@ from sqlalchemy import text
 from app.api.catalog_routes import save_ed2_manual_barcode, Ed2ManualBarcodeRequest
 from app.db import engine
 from app.services.ed2_confirmed_barcode_service import materialize_saved_ed2_barcode
-from app.services.catalog_sale_package_service import SalePackageConfirmation, confirm_catalog_sale_package, require_matching_sale_package
+from app.services.catalog_sale_package_service import (SalePackageConfirmation, ComponentSalePackageConfirmation, confirm_catalog_sale_package,
+    confirm_component_sale_package, require_matching_sale_package)
 from app.services.package_content_service import confirmed_composition, package_summary, parse_sale_package, normalized_total
 from app.services.external_article_confirmation_service import resolve_external_article_identity
 from app.services.authorization_foundation_service import write_authorization_audit
@@ -153,12 +154,7 @@ def _conflict_barcode_hints(note, article_number):
     return codes
 
 
-def _conflict_review(row, identity, key, index, sku_gtins, proposal_gtins, relation_index, owner_lookup):
-    """An external note is a search hint, never a new barcode or approval.
-
-    Find the live barcode owner and each related receipt independently.
-    No conflict can join the standard/bulk approval set.
-    """
+def _reviewable_conflict_barcode(row, identity, key, index, sku_gtins, proposal_gtins):
     proposal = row["external_proposal"]
     note = proposal["Onderbouwing"]
     if (not key[2] or len(index.get(key, [])) != 1
@@ -170,7 +166,7 @@ def _conflict_review(row, identity, key, index, sku_gtins, proposal_gtins, relat
             or not 0 < len(proposal["Gevonden productnaam"]) <= 200
             or not re.search(r"(?<![\w])" + re.escape(key[2]) + r"(?![\w])", note)):
         return None
-    # A direct write still needs exactly one clue and a current owner.
+    # Only one unambiguous globally scoped clue is eligible for explicit review.
     codes = _conflict_barcode_hints(note, key[2])
     if len(codes) != 1:
         return None
@@ -178,6 +174,66 @@ def _conflict_review(row, identity, key, index, sku_gtins, proposal_gtins, relat
     if (row["gtin"] and strict_receipt_gtin_key(row["gtin"]) != gtin_key
             or (sku_gtins.get((key[0], key[2]), set()) | proposal_gtins.get((key[0], key[2]), set())) - {gtin_key}):
         return None
+    return (barcode, gtin_key)
+
+
+def _component_package_review(row, identity, key, index, sku_gtins, proposal_gtins, owner_lookup):
+    """Offer explicit constituent confirmation, never infer a verified barcode role."""
+    clue = _reviewable_conflict_barcode(row, identity, key, index, sku_gtins, proposal_gtins)
+    if not clue:
+        return None
+    barcode, gtin_key = clue
+    proposal = row["external_proposal"]
+    hint = row["sale_package"]
+    # A source can describe a single-unit EAN alongside a multipack. Do not
+    # infer this from a product name, GTIN prefix, or the purchased quantity.
+    note = re.sub(r"https?://[^\s]+", " . ", proposal["Onderbouwing"])
+    claim = re.search(r"barcode\s+per\s+stuk|ean\s+per\s+stuk|"
+                      r"(?:van|voor|bij)\s+(?:een|één|1)\s+(?:losse?\s+)?(?:fles(?:je)?|blik(?:je)?|stuk|eenheid|zak(?:je)?)\b",
+                      note, re.I)
+    count = hint.get("units_per_pack")
+    if not (count and count > 1):
+        # If explicit count conflicts, the product's sale-unit label is only
+        # a hint; the superuser decides the true count from the original source.
+        label = parse_sale_package(proposal["Verpakking"])
+        count = label.units_per_pack if label else None
+    if not (count and count > 1) and not claim:
+        return None
+    owner, ambiguous = owner_lookup(barcode)
+    if ambiguous or (proposal["Voorgestelde Catalogusreferentie"] and
+            (not owner or proposal["Voorgestelde Catalogusreferentie"] != owner["product_id"])):
+        return None
+    suggestion = hint
+    if claim and count and not hint.get("amount_per_unit"):
+        # Extract one measure from the single-unit statement, not from other
+        # alternative multipack totals. Multiple measures remain unconfirmed.
+        segment = re.split(r"[;\n]|\.\s", note[claim.start():], maxsplit=1)[0]
+        measure = parse_sale_package(segment, embedded=True)
+        if measure and measure.units_per_pack is None and measure.total:
+            normalized = normalized_total(measure.total, measure.unit)
+            base_unit = {"volume": "ml", "mass": "g", "count": "stuk"}[normalized[0]]
+            composition = confirmed_composition(count, format(normalized[1], "f"), base_unit)
+            if composition:
+                suggestion = package_summary(composition, "candidate")
+    review = {"barcode": barcode, "component_claim": bool(claim), "can_package": True,
+              "product_id": owner["product_id"] if owner else "",
+              "component_name": owner["product_name"] if owner else re.sub(r"\s+\d+\s*-?\s*pack\s*$", "", proposal["Gevonden productnaam"], flags=re.I),
+              "package": suggestion}
+    snapshot = {"source": _enrichment_snapshot(identity), "proof": proposal, "review": review}
+    return {**review, "fingerprint": hashlib.sha256(json.dumps(snapshot, sort_keys=True, ensure_ascii=False).encode()).hexdigest()}
+
+
+def _conflict_review(row, identity, key, index, sku_gtins, proposal_gtins, relation_index, owner_lookup):
+    """An external note is a search hint, never a new barcode or approval.
+
+    Find the live barcode owner and each related receipt independently.
+    No conflict can join the standard/bulk approval set.
+    """
+    clue = _reviewable_conflict_barcode(row, identity, key, index, sku_gtins, proposal_gtins)
+    if not clue:
+        return None
+    barcode, gtin_key = clue
+    proposal = row["external_proposal"]
     by_gtin, by_product = relation_index
     owner, owner_error = owner_lookup(barcode)
     products = set(by_gtin.get(gtin_key, set()))
@@ -469,6 +525,13 @@ def _preview_enrichment_rows(source_rows: list[dict], index: dict, conn=None) ->
             results[-1]["conflict_barcode_hints"] = list(
                 _conflict_barcode_hints(proposal["Onderbouwing"], key[2]).values())
             review = _conflict_review(results[-1], identity, key, index, sku_gtins, proposal_gtins, relation_index, owner_lookup)
+            component = _component_package_review(results[-1], identity, key, index, sku_gtins, proposal_gtins, owner_lookup)
+            if component:
+                results[-1]["component_package_review"] = component
+                # A potentially single-unit barcode must not become the direct
+                # identity of the multipack through the conflict override.
+                if review:
+                    review = {**review, "can_link": False, "can_match": False}
             if review:
                 results[-1]["conflict_review"] = review
     return {"format": ENRICHMENT_FORMAT, "items": results, "skipped": skipped,
@@ -724,7 +787,8 @@ class ApproveEnrichmentRequest(BaseModel):
     confirm_candidate_identity: bool = False
     confirm_sale_packages: bool = False
     sale_package: SalePackageConfirmation | None = None
-    conflict_action: Literal["link", "match", "unlink"] | None = None
+    component_package: ComponentSalePackageConfirmation | None = None
+    conflict_action: Literal["link", "match", "unlink", "package"] | None = None
     conflict_fingerprint: str = ""
     conflict_target_ids: list[str] = []
 
@@ -765,6 +829,28 @@ def approve_barcode_import(payload: ApproveRequest | ApproveEnrichmentRequest):
 
 def _resolve_enrichment_conflict(conn, *, payload, row, actor):
     """Single explicit Superuser decision, using the existing central writers."""
+    if payload.conflict_action == "package":
+        review = row.get("component_package_review") if row else None
+        if (not review or row["status"] != "review_only" or not payload.component_package
+                or review["fingerprint"] != payload.conflict_fingerprint or payload.conflict_target_ids
+                or strict_receipt_gtin_key(payload.component_package.component_gtin) != strict_receipt_gtin_key(review["barcode"])):
+            raise ValueError("Controleer de actuele verkoopverpakking en barcode opnieuw. Niets opgeslagen.")
+        source = resolve_external_article_identity(conn, row["receipt_item_id"])
+        identity = _key(source["retailer_code"], source["receipt_text"], source["external_article_code"])
+        if identity != _key(row["retailer"], row["article"], row["article_number"]):
+            raise ValueError("Het bonartikel is gewijzigd. Controleer opnieuw.")
+        result = confirm_component_sale_package(conn, composition=payload.component_package,
+            actor_id=actor.user_id, source="external_conflict")
+        if review["product_id"] and result["component_product_id"] != review["product_id"]:
+            raise ValueError("De actuele eigenaar van de barcode is gewijzigd. Niets opgeslagen.")
+        from app.services.proven_exact_receipt_name_service import confirm_component_package_receipt
+        confirm_component_package_receipt(conn, source=source, product_id=result["global_product_id"], actor_id=actor.user_id)
+        write_authorization_audit(conn, actor_user_id=actor.user_id, actor_type="platform_user",
+            action="catalog.ed2.external_enrichment.conflict_resolved", object_type="ed2_import_conflict",
+            object_id="|".join(identity), old_value={"proof": row["external_proposal"]},
+            new_value={**result, "decision": "package", "composition": payload.component_package.model_dump()},
+            reason="explicit_superuser_component_package_decision")
+        return {"line": row["line"], **result, "decision": "package", "unlinked_articles": 0}
     review = row.get("conflict_review") if row else None
     if (not review or row["status"] != "review_only"
             or review["fingerprint"] != payload.conflict_fingerprint):
@@ -827,6 +913,9 @@ def _approve_enrichment_batch(payload: ApproveEnrichmentRequest):
     if (payload.conflict_action and (len(payload.lines) != 1 or payload.confirm_numberless_identity or payload.confirm_candidate_identity)
             or not payload.conflict_action and (payload.conflict_fingerprint or payload.conflict_target_ids)):
         raise HTTPException(status_code=422, detail="Een bronconflict vereist één afzonderlijke bevestigde beslissing.")
+    if bool(payload.component_package) != (payload.conflict_action == "package") or (
+            payload.component_package is not None and not payload.confirm_sale_packages):
+        raise HTTPException(status_code=422, detail="Bevestig de barcode van één stuk en de verkoopverpakking.")
     if payload.sale_package is not None and (payload.conflict_action != "link" or not payload.confirm_sale_packages):
         raise HTTPException(status_code=422, detail="Bevestig de verkoopverpakking alleen bij Alsnog koppelen.")
     if not payload.confirm_evidence:
@@ -926,5 +1015,5 @@ def _approve_enrichment_batch(payload: ApproveEnrichmentRequest):
     if payload.conflict_action != "unlink":
         signal_receipt_committed()
     return {"saved": True, "processed": len(results), "items": results,
-            "catalog_products_created": sum(item["catalog_product_created"] for item in results),
+            "catalog_products_created": sum(int(item["catalog_product_created"]) + int(item.get("component_product_created", False)) for item in results),
             "household_changes": 0, "stock_changes": 0}

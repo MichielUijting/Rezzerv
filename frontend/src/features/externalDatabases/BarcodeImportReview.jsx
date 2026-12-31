@@ -494,20 +494,21 @@ export default function BarcodeImportReview() {
   }
 
   function confirmConflictAction(row, action, targetIds, fingerprint, packageChoice) {
-    if (busy || previewStale || !row.conflict_review?.[`can_${action}`] || (action !== 'link' && !targetIds.length)) return
-    const labels = { link: 'Alsnog koppelen', match: 'Matchen', unlink: 'Ontkoppelen' }
-    const targets = row.conflict_review.targets.filter((target) => targetIds.includes(target.id))
+    const review = action === 'package' ? row.component_package_review : row.conflict_review
+    if (busy || previewStale || !review?.[`can_${action}`] || (!['link', 'package'].includes(action) && !targetIds.length)) return
+    const labels = { package: 'Koppelen met verpakkingsfactor', link: 'Alsnog koppelen', match: 'Matchen', unlink: 'Ontkoppelen' }
+    const targets = (review.targets || []).filter((target) => targetIds.includes(target.id))
     const targetText = targets.map((target) => `${target.article} (${target.article_number || 'zonder nummer'})`).join(' · ')
     closeDetail()
     showFeedback({ variant: 'warning', title: `${labels[action]}?`,
-      message: action === 'unlink' ? `Ontkoppel alleen: ${targetText}.` : `${row.article} koppelen aan ${row.conflict_review.product_name || targets[0]?.product_name || targetText}?`,
-      detail: action === 'link' ? `Je accepteert bewust het bronconflict bij barcode ${row.conflict_review.barcode}. De bestaande koppelingen blijven behouden.`
+      message: action === 'package' ? `${row.article}: ${packageChoice.units_per_pack} × ${packageChoice.amount_per_unit} ${packageChoice.unit}?` : action === 'unlink' ? `Ontkoppel alleen: ${targetText}.` : `${row.article} koppelen aan ${row.conflict_review.product_name || targets[0]?.product_name || targetText}?`,
+      detail: action === 'package' ? `Ik bevestig dat ${packageChoice.component_gtin} bij één los artikel hoort. Bestaande koppelingen en aankopen blijven behouden.` : action === 'link' ? `Je accepteert bewust het bronconflict bij barcode ${row.conflict_review.barcode}. De bestaande koppelingen blijven behouden.`
         : action === 'match' ? `Je bevestigt dat ${row.article} en ${targetText} hetzelfde fysieke product zijn.`
           : 'Het Catalogusproduct en de bronbonnen blijven behouden. De gekozen bevestiging wordt verwijderd en vastgelegd in de audit.',
       primaryActionLabel: labels[action], secondaryActionLabel: 'Annuleren', testId: 'barcode-import-conflict-confirmation',
       onPrimaryAction: () => approveEnrichment([row.line], originalCsv.current, false, false, {
         conflict_action: action, conflict_fingerprint: fingerprint, conflict_target_ids: targetIds,
-        ...(packageChoice ? { sale_package: packageChoice, confirm_sale_packages: true } : {}),
+        ...(packageChoice ? { [action === 'package' ? 'component_package' : 'sale_package']: packageChoice, confirm_sale_packages: true } : {}),
       }),
     })
   }

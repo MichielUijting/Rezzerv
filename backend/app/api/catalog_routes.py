@@ -1492,8 +1492,9 @@ def update_catalog_product_name(global_product_id: str, payload: CatalogNameUpda
         current = conn.execute(
             text(
                 "SELECT id, name, status, primary_gtin, brand, variant, "
-                "size_value, size_unit, product_fingerprint "
-                "FROM global_products WHERE id = :product_id" + lock
+                "size_value, size_unit, product_fingerprint"
+                + (", sale_package_component_id" if "sale_package_component_id" in product_columns else "")
+                + " FROM global_products WHERE id = :product_id" + lock
             ),
             {"product_id": global_product_id},
         ).mappings().first()
@@ -1509,7 +1510,7 @@ def update_catalog_product_name(global_product_id: str, payload: CatalogNameUpda
         if existing_name == payload.name:
             return {"global_product_id": global_product_id, "name": existing_name, "changed": False}
 
-        fingerprint = build_global_product_fingerprint(
+        fingerprint = None if current.get("sale_package_component_id") else build_global_product_fingerprint(
             payload.name,
             current.get("brand"),
             current.get("variant"),
@@ -1584,13 +1585,16 @@ def set_catalog_primary_gtin(
 
         lock = " FOR UPDATE" if conn.dialect.name == "postgresql" else ""
         existing = conn.execute(
-            text("SELECT id, status, primary_gtin FROM global_products "
-                 "WHERE id = :product_id" + lock),
+            text("SELECT id, status, primary_gtin"
+                 + (", sale_package_component_id" if "sale_package_component_id" in product_columns else "")
+                 + " FROM global_products WHERE id = :product_id" + lock),
             {"product_id": global_product_id},
         ).mappings().first()
         if not existing or str(existing.get("status") or "").lower() == "deleted":
             raise HTTPException(status_code=404, detail="Catalogusartikel niet gevonden")
 
+        if existing.get("sale_package_component_id"):
+            raise HTTPException(status_code=409, detail="Deze verkoopverpakking is gekoppeld aan een los artikel. Bevestig een eventuele eigen verpakkingsbarcode via een afzonderlijke correctie.")
         previous_gtin = str(existing.get("primary_gtin") or "").strip()
         if previous_gtin and previous_gtin != gtin:
             raise HTTPException(
@@ -1881,6 +1885,15 @@ def bulk_delete_catalog_products(payload: CatalogBulkDeleteRequest):
             if str(row.get("status") or "").strip().lower() == "deleted":
                 already_deleted_ids.append(product_id)
                 continue
+            if "sale_package_component_id" in product_columns:
+                # The component writer locks this same row. Never retire a
+                # live constituent or its confirmed sale-unit relation.
+                conn.execute(text("SELECT id FROM global_products WHERE id=:id FOR UPDATE"), {"id": product_id})
+                if conn.execute(text(
+                    "SELECT 1 FROM global_products WHERE (sale_package_component_id=:id AND status='active') "
+                    "OR (id=:id AND sale_package_component_id IS NOT NULL) LIMIT 1"
+                ), {"id": product_id}).first():
+                    raise HTTPException(status_code=409, detail="Dit artikel heeft een bevestigde verpakkingsrelatie. Er zijn geen artikelen verwijderd.")
             if has_synonym_links:
                 # The existing ED2 deletion rule also protects confirmed
                 # synonyms: explicitly unlink live relationships first.
@@ -2047,7 +2060,7 @@ def get_catalog_product(global_product_id: str):
     # or widen the list endpoint and its compatible column contract.
     columns = _columns("global_products")
     if {"size_value", "size_unit"}.issubset(columns):
-        extra = ", sale_package_json" if "sale_package_json" in columns else ""
+        extra = "".join(", " + field for field in ("sale_package_json", "sale_package_component_id") if field in columns)
         with engine.connect() as conn:
             package_row = conn.execute(text(
                 "SELECT primary_gtin, size_value, size_unit" + extra + " FROM global_products WHERE id = :id"
