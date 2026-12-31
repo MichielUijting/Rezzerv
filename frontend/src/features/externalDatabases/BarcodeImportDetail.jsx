@@ -46,7 +46,7 @@ function resolutionFor(row, canSelect, stale) {
   }
   if (stale) return {
     message: 'De importlijst moet opnieuw worden gecontroleerd.',
-    steps: ['Ga terug naar de lijst en kies Opnieuw controleren. Bevestig niets zolang de actuele controle ontbreekt.'],
+    steps: ['Sluit het detail en kies Opnieuw controleren. Bevestig niets zolang de actuele controle ontbreekt.'],
   }
   if (canSelect) return {
     message: row.preview_status === 'manual_candidate' || row.requires_numberless_confirmation
@@ -127,7 +127,7 @@ export default function BarcodeImportDetail({ row, offProduct, onClose, onSelect
       onKeyDown={handleKeyDown}>
       <div className="rz-barcode-import-heading">
         <h2 className="rz-modal-title" id="barcode-import-detail-title">{row.article}</h2>
-        <button ref={closeRef} type="button" className="rz-modal-close" aria-label="Sluiten" onClick={onClose}>×</button>
+        <button ref={closeRef} type="button" className="rz-modal-close" aria-label="Detail sluiten" onClick={onClose}>×</button>
       </div>
       <dl className="rz-barcode-import-detail-facts">
         <dt>Winkelketen</dt><dd>{row.retailer || 'Onbekend'}</dd>
@@ -184,7 +184,7 @@ export default function BarcodeImportDetail({ row, offProduct, onClose, onSelect
       </section>
       <div className="rz-modal-actions">
         {canRemove && <Button type="button" variant="secondary" disabled={busy} onClick={onRemove}>Verwijderen uit importlijst</Button>}
-        <Button type="button" variant="secondary" onClick={onClose}>Terug naar lijst</Button>
+        <Button type="button" variant="secondary" onClick={onClose}>Sluiten</Button>
         {canSelect && <Button type="button" disabled={busy} onClick={onSelect}>Alleen dit voorstel selecteren</Button>}
       </div>
     </section>
