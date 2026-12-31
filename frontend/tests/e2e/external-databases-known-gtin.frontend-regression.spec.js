@@ -1435,6 +1435,74 @@ test.describe('Superuser barcode-import: zelfstandige tabel met bulkacties', () 
     expect(lookups).toBe(0)
   })
 
+  for (const mobile of [false, true]) {
+    test(`concrete importstatus en veilige vervolgacties (${mobile ? 'mobiel' : 'desktop'})`, async ({ page }) => {
+      await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1280, height: 900 })
+      const writes = []
+      const reason = 'De voorgestelde barcode wijkt af van de bestaande registratie.'
+      const next = 'Vergelijk de voorgestelde en bestaande barcode.'
+      const csv = 'Exportformaat;Artikelreferentie\n'
+      const base = { retailer: 'ah', article_number: '12345', gtin: '04006381333931',
+        existing_catalog_gtin: '8712345678906', receipt_item_id: 'receipt:example',
+        external_proposal: { Bewijsstatus: 'bewezen', 'Gevonden productnaam': 'Testproduct' } }
+      await page.route('**/api/**', async (route) => {
+        const path = new URL(route.request().url()).pathname
+        if (path === '/api/session') return route.fulfill({ json: {
+          user_id: 'test-superuser', active_household_id: '0', context_type: 'system', role: 'owner',
+          is_platform_superuser: true, permissions: { 'platform.system_household.access': true, 'platform.external_products.link_existing': true },
+        } })
+        if (path === '/api/onboarding') return route.fulfill({ json: { onboarding_status: 'completed' } })
+        if (path === '/api/features') return route.fulfill({ json: { features: {} } })
+        if (path === '/api/catalog/ed2/barcode-import/preview') return route.fulfill({ json: {
+          format: 'inhuis-artikelverrijking-v1', total: 2, skipped: 0, ready: 0, manual_candidate: 0,
+          blocked: 1, review_only: 0, items: [
+            { ...base, line: 2, article: 'TEST AFWIJKING', status: 'geblokkeerd', reason,
+              issue: { code: 'barcode_diff', label: 'Bestaande barcode wijkt af', next_step: next, workspaces: ['identify', 'catalog'] } },
+            { ...base, line: 3, article: 'TEST GEKOPPELD', existing_catalog_gtin: base.gtin,
+              status: 'al_gekoppeld', reason: 'Inmiddels gekoppeld in Artikelbeheer; dit importvoorstel wordt niet opnieuw verwerkt.' },
+          ],
+        } })
+        if (path === '/api/catalog/ed2/barcode-import/approve') writes.push(route.request().postDataJSON())
+        return route.fulfill({ json: {} })
+      })
+      await page.goto('/externe-databases-2/importeren')
+      await page.getByLabel('CSV-bestand').setInputFiles({ name: 'enrichment.csv', mimeType: 'text/csv', buffer: Buffer.from(csv) })
+      const feedback = page.getByTestId('app-feedback-success-overlay')
+      if (mobile) await expect(feedback).toHaveCount(0, { timeout: 10000 })
+      else await feedback.getByRole('button', { name: 'OK' }).click()
+      const table = page.getByTestId('barcode-import-review-table')
+      const blocked = table.locator('tbody tr').filter({ hasText: 'TEST AFWIJKING' })
+      const linked = table.locator('tbody tr').filter({ hasText: 'TEST GEKOPPELD' })
+      const detail = page.getByTestId('barcode-import-detail')
+      await expect(blocked).toContainText('Bestaande barcode wijkt af')
+      await expect(blocked).not.toContainText(reason)
+      await expect(linked).toContainText('Al gekoppeld')
+      await expect(linked.getByRole('checkbox')).toBeDisabled()
+      await blocked.getByRole('checkbox').check()
+      await expect(page.getByRole('button', { name: 'Goedkeuren', exact: true })).toBeDisabled()
+      const openRow = async (row, name) => {
+        const cell = row.getByText(name, { exact: true })
+        if (mobile) await cell.click()
+        else await cell.dblclick()
+      }
+      await openRow(blocked, 'TEST AFWIJKING')
+      await expect(detail.getByText(reason, { exact: true })).toBeVisible()
+      await expect(detail.getByTestId('barcode-import-issue')).toContainText(next)
+      await expect(detail.getByRole('link', { name: /Identificeren openen/ })).toHaveAttribute('href',
+        '/externe-databases-2?conflict_action=identify&receipt=receipt%3Aexample')
+      await expect(detail.getByRole('link', { name: /Catalogus openen/ })).toHaveAttribute('href', '/catalogus')
+      await expect(detail.getByRole('button', { name: 'Alleen dit voorstel selecteren' })).toHaveCount(0)
+      await detail.getByRole('button', { name: 'OK', exact: true }).click()
+      await expect(blocked.getByRole('checkbox')).toBeChecked()
+      await openRow(linked, 'TEST GEKOPPELD')
+      await expect(detail).toContainText('dit importvoorstel wordt niet opnieuw verwerkt')
+      await expect(detail.getByTestId('barcode-import-issue')).toHaveCount(0)
+      await expect(detail.getByRole('button', { name: 'Alleen dit voorstel selecteren' })).toHaveCount(0)
+      await detail.getByRole('button', { name: 'OK', exact: true }).click()
+      expect(writes).toEqual([])
+    })
+  }
+
   test('geblokkeerde voorstellen kunnen alleen uit de importlijst verwijderd worden', async ({ page }) => {
     let saves = 0
     await page.route('**/api/**', async (route) => {

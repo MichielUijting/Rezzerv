@@ -24,7 +24,8 @@ function readableSource(value) {
 
 export function importRowStatus(row) {
   if (row.status === 'al_gekoppeld') return 'Al gekoppeld'
-  if (row.status === 'geblokkeerd') return 'Geblokkeerd'
+  if (row.issue?.label && ['geblokkeerd', 'conflict', 'review_only'].includes(row.status)) return row.issue.label
+  if (row.status === 'geblokkeerd') return row.reason || 'Geblokkeerd'
   if (row.status === 'conflict') return 'Barcodeconflict'
   if (!row.external_proposal) return row.reason || 'Geblokkeerd'
   if (row.status === 'review_only') {
@@ -36,8 +37,9 @@ export function importRowStatus(row) {
 }
 
 function resolutionFor(row, canSelect, stale) {
-  if (row.preview_status === 'approved' || row.preview_status === 'al_gekoppeld') return 'Dit artikel is al gekoppeld.'
+  if (row.preview_status === 'approved' || row.preview_status === 'al_gekoppeld') return row.reason || 'Dit artikel is al gekoppeld. Geen actie nodig.'
   if (stale) return 'Kies Opnieuw controleren voordat je verdergaat.'
+  if (row.issue || row.preview_status === 'geblokkeerd' || row.preview_status === 'conflict' || row.status === 'Niet opgeslagen') return row.reason
   if (canSelect && row.external_proposal?.Bewijsstatus === 'kandidaat') return 'Kandidaat (nog niet bevestigd). Controleer product, verpakking en barcode.'
   if (canSelect) return 'Controleer product, verpakking en barcode voordat je dit voorstel goedkeurt.'
   if (row.external_proposal?.Bewijsstatus === 'conflict') return 'De bron geeft geen eenduidig bewijs over het product of de verkoopverpakking.'
@@ -56,14 +58,17 @@ export default function BarcodeImportDetail({ row, offProduct, onClose, onSelect
   const source = proposal?.['Bron-URL'] || row.source || ''
   const url = readableSource(source)
   const guidance = resolutionFor(row, canSelect, stale)
+  const alreadyLinked = ['approved', 'al_gekoppeld'].includes(row.preview_status)
+  const issue = !stale && !alreadyLinked ? row.issue : null
   const isConflict = row.preview_status === 'review_only' && proposal?.Bewijsstatus === 'conflict'
   const review = isConflict && !stale ? row.conflict_review : null
   const targets = review?.targets || []
   const hints = row.conflict_barcode_hints || (review?.barcode ? [review.barcode] : [])
   const canStart = !busy && !stale
   const workspaceLink = (action, label, barcode = '') => <a
-    href={conflictWorkspaceHref(action, { receiptItemId: row.receipt_item_id, barcode })}
-    target="_blank" rel="noopener noreferrer" onClick={onOpenWorkspace}>{label} (nieuw tabblad)</a>
+    href={action === 'catalog' ? '/catalogus' : action === 'identify' && !row.receipt_item_id
+      ? '/externe-databases-2' : conflictWorkspaceHref(action, { receiptItemId: row.receipt_item_id, barcode })}
+    target="_blank" rel="noopener noreferrer" onClick={proposal ? onOpenWorkspace : undefined}>{label} (nieuw tabblad)</a>
   const [decision, setDecision] = useState('')
   const [targetIds, setTargetIds] = useState([])
   const startDecision = (action) => {
@@ -127,6 +132,14 @@ export default function BarcodeImportDetail({ row, offProduct, onClose, onSelect
         </>}
         {isConflict && !review && <p>Inhuis kan geen rechtstreekse koppeling bevestigen. Kies zelf hoe je verder wilt; er is niets opgeslagen.</p>}
       </section>
+      {issue && <section aria-label="Vervolgacties" data-testid="barcode-import-issue">
+        <h3>Wat kun je doen?</h3>
+        <p>{issue.next_step}</p>
+        <div className="rz-external-databases-actions">
+          {issue.workspaces?.includes('identify') && workspaceLink('identify', 'Identificeren openen')}
+          {issue.workspaces?.includes('catalog') && workspaceLink('catalog', 'Catalogus openen')}
+        </div>
+      </section>}
       {isConflict && <section aria-label="Bronconflict oplossen">
         <h3>Wat wil je doen?</h3>
         <div className="rz-external-databases-actions">
@@ -175,12 +188,11 @@ export default function BarcodeImportDetail({ row, offProduct, onClose, onSelect
           {source && <p>Bron-URL: {source}</p>}
           {note && <p className="rz-barcode-import-evidence-text">{note}</p>}
           {proposal && <p>Externe bewijsstatus: {evidenceLabels[proposal.Bewijsstatus] || 'Onbekend'}</p>}
-          {row.reason && <p>{row.reason}</p>}
+          {row.reason && row.reason !== guidance && <p>{row.reason}</p>}
         </details> : <p>Geen bron vermeld.</p>}
-        {!canSelect && row.preview_status !== 'approved' && <div className="rz-external-databases-actions">
-          <a href="/catalogus" target="_blank" rel="noopener noreferrer">Catalogus openen (nieuw tabblad)</a>
-          <a href={row.receipt_item_id ? conflictWorkspaceHref('identify', { receiptItemId: row.receipt_item_id }) : '/externe-databases-2'}
-            target="_blank" rel="noopener noreferrer" onClick={isConflict ? onOpenWorkspace : undefined}>Identificeren openen (nieuw tabblad)</a>
+        {!canSelect && !alreadyLinked && !issue && <div className="rz-external-databases-actions">
+          {workspaceLink('catalog', 'Catalogus openen')}
+          {workspaceLink('identify', 'Identificeren openen')}
         </div>}
       </section>
       <div className="rz-modal-actions">

@@ -450,6 +450,89 @@ def _exact_proposal(**overrides):
     return proposal
 
 
+@pytest.mark.parametrize("evidence_status,existing_code", [
+    ("bewezen", "4006381333931"), ("kandidaat", "04006381333931"),
+])
+def test_enrichment_reimport_preserves_confirmed_exact_link(monkeypatch, evidence_status, existing_code):
+    from contextlib import contextmanager
+    _superuser(monkeypatch)
+    item = _item(identity_status="not_identified")
+    data = _enrichment_csv(item, **_exact_proposal(Bewijsstatus=evidence_status))
+    current = dict(item, identity_status="catalog_linked", link_status="linked",
+                   catalog_product_id="product", identity_catalog_product_id="product",
+                   article_code=existing_code, manual_barcode="04006381333931")
+    snapshot = dict(current)
+    monkeypatch.setattr(imports, "list_all_external_articles", lambda *, conn=None: {"items": [current]})
+    monkeypatch.setattr(imports, "materialize_saved_ed2_barcode", lambda *a, **k: pytest.fail("replay wrote"))
+    monkeypatch.setattr(imports, "write_authorization_audit", lambda *a, **k: pytest.fail("replay audited as new write"))
+    monkeypatch.setattr(imports, "require_platform_permission_from_session", lambda _: SimpleNamespace(user_id="actor"))
+    @contextmanager
+    def begin():
+        yield SimpleNamespace(execute=lambda *a, **k: None)
+    monkeypatch.setattr(imports, "engine", SimpleNamespace(begin=begin))
+    result = imports.preview_barcode_import(imports.PreviewRequest(csv_text=data))
+    row = result["items"][0]
+    assert row["status"] == "al_gekoppeld" and row["issue"] is None
+    assert row["existing_catalog_gtin"] == existing_code
+    assert result["ready"] == result["manual_candidate"] == result["blocked"] == 0
+    with pytest.raises(HTTPException) as error:
+        imports.approve_barcode_import(imports.ApproveEnrichmentRequest(
+            export_format=imports.ENRICHMENT_FORMAT, csv_text=data, lines=[2], confirm_evidence=True))
+    assert error.value.status_code == 409
+    assert current == snapshot
+
+
+@pytest.mark.parametrize("current_delta,proposal_delta,issue_code", [
+    ({"receipt_article_number": "98765"}, {}, "source_changed"),
+    ({"manual_barcode": "04006381333931"}, {}, "barcode_present"),
+    ({"article_code": "8712345678906", "identity_status": "catalog_linked",
+      "link_status": "linked", "catalog_product_id": "different"}, {}, "barcode_diff"),
+    ({"article_code": "04006381333931", "manual_barcode": "8712345678906",
+      "identity_status": "catalog_linked", "link_status": "linked",
+      "catalog_product_id": "product"}, {}, "barcode_diff"),
+    ({"article_code": "04006381333931", "manual_barcode": "04006381333931",
+      "identity_status": "review", "link_status": "classification_pending",
+      "pending_global_product_id": "product"}, {}, "classification_pending"),
+    ({"article_code": "04006381333931", "identity_status": "catalog_linked",
+      "link_status": "linked", "catalog_product_id": "product"},
+     {"Voorgestelde Catalogusreferentie": "different"}, "catalog_diff"),
+    ({"article_code": "04006381333931", "identity_status": "catalog_linked",
+      "link_status": "linked", "catalog_product_id": "product",
+      "identity_catalog_product_id": "other"}, {}, "barcode_present"),
+    ({}, {"Artikelreferentie": "missing"}, "reference_invalid"),
+    ({}, {"Bewijsstatus": "onbekend"}, "proof_invalid"),
+    ({}, {"Voorgestelde barcode": "1234567890123"}, "barcode_invalid"),
+    ({}, {"Bron-URL": "javascript:alert(1)"}, "proof_incomplete"),
+])
+def test_enrichment_block_reasons_are_specific_and_never_approve(monkeypatch, current_delta, proposal_delta, issue_code):
+    _superuser(monkeypatch)
+    exported = _item(identity_status="not_identified")
+    current = dict(exported, **current_delta)
+    original = dict(current)
+    monkeypatch.setattr(imports, "list_all_external_articles", lambda: {"items": [current]})
+    monkeypatch.setattr(imports, "materialize_saved_ed2_barcode", lambda *a, **k: pytest.fail("preview wrote"))
+    result = imports.preview_barcode_import(imports.PreviewRequest(
+        csv_text=_enrichment_csv(exported, **_exact_proposal(**proposal_delta))))
+    row = result["items"][0]
+    assert row["status"] == "geblokkeerd"
+    assert row["issue"]["code"] == issue_code
+    assert row["issue"]["label"] != "Geblokkeerd" and row["issue"]["next_step"]
+    assert row["reason"] and result["ready"] == result["manual_candidate"] == 0
+    assert current == original
+
+
+def test_unchanged_pending_conflict_keeps_manual_review_without_a_direct_write(monkeypatch):
+    _superuser(monkeypatch)
+    item = _item(identity_status="review", link_status="classification_pending", pending_global_product_id="product")
+    monkeypatch.setattr(imports, "list_all_external_articles", lambda: {"items": [item]})
+    data = _enrichment_csv(item, **_exact_proposal(Bewijsstatus="conflict", **{"Voorgestelde barcode": ""}))
+    result = imports.preview_barcode_import(imports.PreviewRequest(csv_text=data))
+    row = result["items"][0]
+    assert row["status"] == "review_only" and "conflict_review" not in row
+    assert row["issue"] is None
+    assert result["ready"] == result["manual_candidate"] == 0
+
+
 def test_exact_external_evidence_is_approvable_but_preview_never_writes(monkeypatch):
     _superuser(monkeypatch)
     item = _item(identity_status="not_identified")
@@ -469,6 +552,7 @@ def test_external_evidence_without_exact_proof_is_not_approvable(monkeypatch, ov
     monkeypatch.setattr(imports, "list_all_external_articles", lambda: {"items": [item]})
     result = imports.preview_barcode_import(imports.PreviewRequest(csv_text=_enrichment_csv(item, **_exact_proposal(**override))))
     assert result["ready"] == 0
+    assert result["items"][0]["issue"]["code"] == "proof_incomplete"
 
 
 def test_numbered_candidate_is_individually_confirmable_not_bulk_ready(monkeypatch):
@@ -513,6 +597,7 @@ def test_numbered_candidate_conflicting_same_sku_proposals_are_blocked(monkeypat
     result = imports.preview_barcode_import(imports.PreviewRequest(csv_text=data))
     assert result["ready"] == result["manual_candidate"] == 0
     assert result["blocked"] == 2
+    assert {row["issue"]["code"] for row in result["items"]} == {"sku_conflict"}
 
 
 def test_numbered_candidate_requires_one_explicit_confirmation_and_preserves_existing_approvals(monkeypatch):
@@ -706,7 +791,7 @@ def test_external_approval_uses_canonical_writer_and_audit_atomically(monkeypatc
     assert err.value.detail["code"] == "enrichment_selection_changed"
     assert err.value.detail["rows"] == [{
         "line": 3, "article": "Bon 2",
-        "reason": "Bronartikel of bestaande identiteit is gewijzigd; exporteer opnieuw.",
+        "reason": "Er is intussen een barcode opgeslagen; geen vervanging via deze import.",
     }]
 
 

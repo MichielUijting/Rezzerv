@@ -2291,3 +2291,17 @@ het gevolg. Volledige bronverantwoording blijft uitklapbaar. OK sluit de
 dialoog zonder mutatie. Gebruik de bestaande Button en Melding-overlay, geen
 nieuwe tabellen of afzonderlijke navigatieroute. Hergebruik het bestaande werkgebied
 met exacte bronfocus; bewaar het importbestand en hercontroleer de preview.
+
+**PO-aanvulling 31 december 2026 — concrete importstatus:** de tabel toont de
+korte, serverbepaalde blokkade- of beoordelingsreden (bijvoorbeeld Artikelgegevens
+gewijzigd, Bestaande barcode wijkt af, Classificatie ontbreekt, Artikelidentiteit
+onduidelijk, Tegenstrijdige barcodes of Onvoldoende bewijs). De bestaande
+goedkeuringsstatus en tellers blijven afzonderlijk leidend; een begrijpelijker
+label verleent nooit goedkeuring. De detaildialoog toont meteen de concrete reden
+en onder Wat kun je doen? de passende korte instructie en bestaande werkgebiedlinks.
+Een exact reeds bevestigde koppeling verschijnt als Al gekoppeld, ook bij
+herlezing van een oudere export; geen tweede selectie of opslag. Een bewaarde
+barcode zonder bewezen koppeling, wachtende classificatie of afwijkende barcode
+blijft apart zichtbaar en niet goedkeurbaar. Hergebruik het ene importpreviewcontract
+en de bestaande Identificeren-/Catalogusroute; geen automatische gegevensmutatie.
+Volledige bronverantwoording blijft uitklapbaar; OK sluit zonder mutaties.
