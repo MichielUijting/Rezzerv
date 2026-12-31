@@ -502,9 +502,9 @@ export default function BarcodeImportReview() {
     closeDetail()
     showFeedback({ variant: 'warning', title: `${labels[action]}?`,
       message: action === 'package' ? `${row.article}: ${packageChoice.units_per_pack} × ${packageChoice.amount_per_unit} ${packageChoice.unit}?` : action === 'unlink' ? `Ontkoppel alleen: ${targetText}.` : `${row.article} koppelen aan ${row.conflict_review.product_name || targets[0]?.product_name || targetText}?`,
-      detail: action === 'package' ? `Ik bevestig dat ${packageChoice.component_gtin} bij één los artikel hoort. Bestaande koppelingen en aankopen blijven behouden.` : action === 'link' ? `Je accepteert bewust het bronconflict bij barcode ${row.conflict_review.barcode}. De bestaande koppelingen blijven behouden.`
-        : action === 'match' ? `Je bevestigt dat ${row.article} en ${targetText} hetzelfde fysieke product zijn.`
-          : 'Het Catalogusproduct en de bronbonnen blijven behouden. De gekozen bevestiging wordt verwijderd en vastgelegd in de audit.',
+      detail: action === 'package' ? `Bevestig dat ${packageChoice.component_gtin} bij één stuk hoort. Geen wijziging van bestaande aankopen of koppelingen.` : action === 'link' ? `Accepteer het conflict bij ${row.conflict_review.barcode}. Bestaande koppelingen blijven.`
+        : action === 'match' ? `Bevestig hetzelfde product én dezelfde verpakking.`
+          : 'Alleen de gekozen koppelingen worden verwijderd.',
       primaryActionLabel: labels[action], secondaryActionLabel: 'Annuleren', testId: 'barcode-import-conflict-confirmation',
       onPrimaryAction: () => approveEnrichment([row.line], originalCsv.current, false, false, {
         conflict_action: action, conflict_fingerprint: fingerprint, conflict_target_ids: targetIds,

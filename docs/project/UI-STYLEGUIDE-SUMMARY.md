@@ -2318,9 +2318,10 @@ standaardwaarde 1. De bestaande invoer-, Button-, focus-, Melding- en
 desktop/mobiele layoutpatronen blijven leidend. Geen nieuwe tabelstructuur,
 nieuwe kleur of aparte platformvariant.
 
-- Bij een verpakkingsconflict in Artikelbeheer: toon gekocht aantal, kandidaat-
-  samenstelling en barcode per stuk apart. Geef één korte oorzaak en een
-  concrete actie **Koppelen met verpakkingsfactor** als de bron daarvoor een
-  controleerbare aanwijzing geeft. Gebruik de gedeelde verpakkingsvelden en
-  bestaande bevestiging; behoud Matchen, Ontkoppelen, Niet koppelen en OK.
-  Toon volledig bronbewijs standaard ingeklapt; geen X.
+- Artikelbeheer, importoverlay: toon alleen relevante bekende gegevens, één
+  korte reden en de acties. Toon gekocht aantal, kandidaat-samenstelling en
+  barcode per stuk apart; herhaal geen bronverpakking of lege metadata.
+  Volledige bronverantwoording en bestaande gekoppelde bonartikelen staan
+  standaard ingeklapt. Toon keuzes en eventuele invoervelden pas na de actie.
+  Behoud bronlink, Koppelen met verpakkingsfactor / Alsnog koppelen, Matchen,
+  Ontkoppelen, Niet koppelen en OK volgens de bestaande bevoegdheden; geen X.

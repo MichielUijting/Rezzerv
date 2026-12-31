@@ -19,9 +19,9 @@ export default function SalePackageFields({ value, onChange, disabled = false, h
   return <fieldset disabled={disabled}>
     <legend>Verkoopverpakking bevestigen</legend>
     {hint && hint.state !== 'unknown' ? <p>Bronvoorstel: {salePackageLabel(hint)}</p> : null}
-    <p>{componentMode ? 'Controleer hoeveel losse artikelen in één verkoopverpakking zitten.' : 'Controleer de barcode op deze verpakking, niet die van een losse fles of een doos.'}</p>
+    <p>{componentMode ? 'Barcode moet bij één stuk horen.' : 'Controleer de barcode op deze verpakking, niet die van een losse fles of een doos.'}</p>
     <div className="rz-external-off-manual-form">
-      <label className="rz-input-field"><span className="rz-label">Aantal per verpakking (bijv. 1, 6, 12)</span>
+      <label className="rz-input-field"><span className="rz-label">{componentMode ? "Aantal per verpakking" : "Aantal per verpakking (bijv. 1, 6, 12)"}</span>
         <input className="rz-input" inputMode="numeric" maxLength={9} value={value.units_per_pack}
           onChange={(event) => change('units_per_pack', event.target.value)} />
       </label>

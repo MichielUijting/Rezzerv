@@ -10,10 +10,13 @@ CI_IMPACT_DOMAINS = ["shared", "receipt"]
 
 
 def upgrade():
-    op.add_column("global_products", sa.Column("sale_package_component_id", sa.Text(), nullable=True))
-    op.create_foreign_key("fk_global_products_sale_package_component", "global_products", "global_products",
-                          ["sale_package_component_id"], ["id"])
-    op.create_index("ix_global_products_sale_package_component", "global_products", ["sale_package_component_id"])
+    # Alembic emits normal ALTER statements on PostgreSQL. Only the isolated
+    # SQLite legacy-contract tests need batch recreation to add a constraint.
+    with op.batch_alter_table("global_products") as batch:
+        batch.add_column(sa.Column("sale_package_component_id", sa.Text(), nullable=True))
+        batch.create_foreign_key("fk_global_products_sale_package_component", "global_products",
+                                 ["sale_package_component_id"], ["id"])
+        batch.create_index("ix_global_products_sale_package_component", ["sale_package_component_id"])
 
 
 def downgrade():
@@ -21,6 +24,7 @@ def downgrade():
         "SELECT COUNT(*) FROM global_products WHERE sale_package_component_id IS NOT NULL"
     )).scalar_one():
         raise RuntimeError("Bevestigde verpakkingsrelaties aanwezig; downgrade veilig gestopt.")
-    op.drop_index("ix_global_products_sale_package_component", table_name="global_products")
-    op.drop_constraint("fk_global_products_sale_package_component", "global_products", type_="foreignkey")
-    op.drop_column("global_products", "sale_package_component_id")
+    with op.batch_alter_table("global_products") as batch:
+        batch.drop_index("ix_global_products_sale_package_component")
+        batch.drop_constraint("fk_global_products_sale_package_component", type_="foreignkey")
+        batch.drop_column("sale_package_component_id")
