@@ -86,6 +86,11 @@ def test_unambiguous_commodity_can_get_its_official_brick_without_user_selection
     ({'size_value': float('inf'), 'size_unit': 'l'}, None),
     ({'name': 'voeding 500 mg 90 stuks'}, None),
     ({'quantity': 'een verpakking'}, None),
+    ({'quantity': '6 x 330 ml'}, (1.98, 'l')),
+    ({'quantity': '12 x 330 ml'}, (3.96, 'l')),
+    ({'quantity': '6-pack', 'name': 'Voorbeeld 330 ml'}, None),
+    ({'quantity': '1 fles / 6 flessen / 12 flessen'}, None),
+    ({'name': 'Voorbeeld 330 ml 6-pack'}, None),
 ])
 def test_package_conversion_is_explicit_and_does_not_infer_unknown_quantities(product, expected):
     assert package_content(product) == expected

@@ -3,20 +3,18 @@
 No synonym link, global identity, household article or stock may be written here.
 """
 from __future__ import annotations
-from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 import re
 import unicodedata
+
+from app.services.package_content_service import UNIT_MEASURES, normalized_total
 
 # Only the fresh courgette variants explicitly illustrated in the PO design.
 _BASE = {"courgette", "courgettes"}
 _ALLOWED = _BASE | {"biologisch", "biologische", "bio", "groen", "groene", "geel", "gele"}
 _RETAILER = {"ah", "jumbo", "lidl", "albert", "heijn"}
-UNITS = {
-    "g": ("mass", Decimal("1")), "kg": ("mass", Decimal("1000")),
-    "ml": ("volume", Decimal("1")), "l": ("volume", Decimal("1000")),
-    "stuk": ("count", Decimal("1")), "stuks": ("count", Decimal("1")),
-}
+# Existing explicitly approved synonym-unit allowlist is unchanged.
+UNITS = {unit: UNIT_MEASURES[unit] for unit in ("g", "kg", "ml", "l", "stuk", "stuks")}
 
 
 def approved_family(product):
@@ -40,21 +38,9 @@ def shared_approved_family(left, right):
 def normalized_package_quantity(product):
     """Use explicit finite positive amount and only exact known SI/count units."""
     unit = str(product.get("size_unit") or "").strip().lower()
-    if unit not in UNITS or isinstance(product.get("size_value"), bool):
+    if unit not in UNITS:
         return None
-    value = product.get("size_value")
-    if value is None:
-        return None
-    try:
-        amount = Decimal(str(value).strip())
-        if not amount.is_finite() or amount <= 0:
-            return None
-        normalized = amount * UNITS[unit][1]
-        if not normalized.is_finite():
-            return None
-    except (InvalidOperation, OverflowError, ValueError):
-        return None
-    return UNITS[unit][0], normalized
+    return normalized_total(product.get("size_value"), unit)
 
 
 def verified_package_ratio(left, right):

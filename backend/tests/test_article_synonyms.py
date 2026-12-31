@@ -21,6 +21,13 @@ from app.services.synonym_equivalence_review import review_pair
 from app.services import synonym_classification_inheritance_service as inheritance
 from app.services import synonym_classification_review_service as classification_review
 
+from decimal import Decimal
+from app.services.package_content_service import (
+    explicit_catalog_total, normalized_total, parse_sale_package,
+)
+from app.services.synonym_product_family_rules import normalized_package_quantity, verified_package_ratio
+from app.services.automatic_product_type_service import package_content
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -2158,6 +2165,60 @@ class SynonymAnalysisContractTest(unittest.TestCase):
         self.assertTrue(all((pair['left']['id'], pair['right']['id']) != ('0', 'a')
                             for pair in service.candidate_pairs_for_product(products, {('0', 'a')}, 'a')))
         self.assertLessEqual(len(service.candidate_pairs_for_product(products, {('0', 'a')}, 'a')), 5)
+
+class PackageContentContract(unittest.TestCase):
+    def test_explicit_multipack(self):
+        for count in (1, 6, 12):
+            with self.subTest(count=count):
+                pack = parse_sale_package(f"{count} x 330 ml")
+                self.assertEqual(pack.units_per_pack, count)
+                self.assertEqual(pack.amount_per_unit, Decimal("330"))
+                self.assertEqual(pack.normalized(), ("volume", Decimal(330 * count)))
+
+    def test_preserve_unknown_legacy_composition(self):
+        pack = explicit_catalog_total(1980, "ml")
+        self.assertIsNone(pack.units_per_pack)
+        self.assertIsNone(pack.amount_per_unit)
+        self.assertEqual(pack.normalized(), ("volume", Decimal("1980")))
+        pieces = parse_sale_package("6 stuks")
+        self.assertEqual(pieces.units_per_pack, 6)
+        self.assertEqual(pieces.normalized(), ("count", Decimal(6)))
+
+    def test_counts_are_not_net_content_or_purchase_counts(self):
+        for text, count in (("6-pack", 6), ("1 fles", 1), ("12 flessen", 12)):
+            pack = parse_sale_package(text)
+            self.assertEqual(pack.units_per_pack, count)
+            self.assertIsNone(pack.total)
+            self.assertIsNone(pack.normalized())
+
+    def test_ambiguity_fails_closed(self):
+        for text in ("1 fles / 6 flessen / 12 flessen", "6 x 330 ml / 12 x 330 ml",
+                     "330 ml 6-pack", "0 x 330 ml", "-1 l", "500 mg 90 stuks"):
+            self.assertIsNone(parse_sale_package(text))
+            self.assertIsNone(parse_sale_package(text, embedded=True))
+
+    def test_unit_conversion_exact_and_dimension_specific(self):
+        self.assertEqual(normalized_total("1.5", "l"), normalized_total("1500", "ml"))
+        self.assertEqual(normalized_total("1.5", "kg"), normalized_total("1500", "g"))
+        self.assertNotEqual(normalized_total("1", "kg"), normalized_total("1", "l"))
+        self.assertEqual(normalized_total("0.001", "mg"), ("mass", Decimal("0.000001")))
+        for value in (True, "NaN", "Infinity", None, "0", "-1"):
+            self.assertIsNone(normalized_total(value, "g"))
+
+    def test_synonym_gate_remains_distinct(self):
+        left = {"name": "Courgette", "size_value": 1, "size_unit": "kg"}
+        right = {"name": "Biologische courgette", "size_value": 500, "size_unit": "g"}
+        self.assertEqual(verified_package_ratio(left, right)["left_to_right"], "2")
+        self.assertIsNone(normalized_package_quantity({"size_value": 1, "size_unit": "gr"}))
+        self.assertIsNone(verified_package_ratio(left, {**right, "name": "Courgettesoep"}))
+
+    def test_consumption_profile_uses_same_content_without_inventing_a_count(self):
+        for count, value in ((1, .33), (6, 1.98), (12, 3.96)):
+            self.assertEqual(package_content({"quantity": f"{count} x 330 ml"}), (value, "l"))
+        self.assertIsNone(package_content({"quantity": "6-pack", "name": "Voorbeeld 330 ml"}))
+        self.assertIsNone(package_content({"quantity": "1 fles / 6 flessen / 12 flessen"}))
+        self.assertEqual(package_content({"size_value": 1980, "size_unit": "ml"}), (1.98, "l"))
+
 
 if __name__ == '__main__':
     unittest.main()
