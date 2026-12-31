@@ -161,3 +161,44 @@ def test_conflict_unlink_exact_manual_confirmation_only_and_preserves_catalogus(
     with pytest.raises(ValueError):
         service.unlink_conflicting_article_links(Connection(), [target], actor_id='superuser')
     assert len([query for query in sql if 'DELETE FROM ed2_manual_barcodes' in query]) == 1
+
+
+def test_conflict_unlink_pending_off_relation_without_matching_or_touching_other_links(monkeypatch):
+    barcode = '04006381333931'
+    pending = row('receipt:1', 'off-pending', status='classification_pending')
+    pending.update(retailer_code='ah', receipt_line_text='TEST PENDING', receipt_article_number='11111',
+                   identity_status='review', catalog_product_id='product', pending_global_product_id='product',
+                   article_code='4006381333931')
+    retained = row('receipt:2', 'off-retained')
+    retained.update(retailer_code='ah', receipt_line_text='TEST RETAINED', receipt_article_number='22222',
+                    identity_status='catalog_linked', catalog_product_id='product')
+    target = {'id': pending['id'], 'product_id': 'product', 'gtin': barcode,
+              **service.conflict_unlink_snapshot(pending, 'product', barcode)}
+    assert target['pending'] and target['off_link_id'] == 'off-pending'
+    assert service.conflict_unlink_snapshot(dict(pending, manual_barcode=barcode), 'product', barcode) is None
+    assert service.conflict_unlink_snapshot(dict(pending, pending_global_product_id='other'), 'product', barcode) is None
+    stored, writes = {'off-pending': 'classification_pending', 'off-retained': 'confirmed'}, []
+    def overview(*, conn=None):
+        current = pending if stored['off-pending'] == 'classification_pending' else {
+            **pending, 'off_link_id': '', 'link_status': 'unlinked', 'identity_status': 'not_identified',
+            'article_code': '', 'catalog_product_id': '', 'pending_global_product_id': '',
+        }
+        return {'items': [current, retained]}
+    class Connection:
+        def execute(self, statement, params):
+            query = str(statement)
+            if 'pg_advisory_xact_lock' in query:
+                return None
+            assert query.lstrip().upper().startswith('UPDATE EXTERNAL_ARTICLE_PRODUCT_LINKS')
+            assert "status IN ('confirmed', 'classification_pending')" in query
+            assert params['link_id'] == 'off-pending'
+            writes.append(query)
+            stored[params['link_id']] = 'inactive'
+            return SimpleNamespace(rowcount=1)
+    monkeypatch.setattr(service, 'list_all_external_articles', overview)
+    assert service.unlink_conflicting_article_links(Connection(), [target], actor_id='superuser')['unlinked_articles'] == 1
+    assert stored == {'off-pending': 'inactive', 'off-retained': 'confirmed'}
+    assert len(writes) == 1
+    with pytest.raises(ValueError):
+        service.unlink_conflicting_article_links(Connection(), [target], actor_id='superuser')
+    assert len(writes) == 1

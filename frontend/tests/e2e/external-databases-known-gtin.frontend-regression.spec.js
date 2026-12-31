@@ -1102,7 +1102,10 @@ test.describe('Superuser barcode-import: zelfstandige tabel met bulkacties', () 
       const writes = []
       const targets = [2, 3].map((id) => ({ id: `receipt:${id}`, article: `TEST GEKOPPELD ${id}`,
         retailer: 'ah', article_number: `1234${id}`, product_id: 'p', product_name: 'TEST CATALOGUS',
-        gtin: '04006381333931', can_match: true, can_unlink: true }))
+        gtin: '04006381333931', pending: id === 2, can_match: id === 3 && action !== 'unlink' && action !== 'decline',
+        can_unlink: action !== 'decline' }))
+      const available = { can_link: action === 'link' || action === 'unlink',
+        can_match: action === 'link' || action === 'match', can_unlink: action !== 'decline' }
       const csv = 'Exportformaat;Artikelreferentie\n'
       await page.route('**/api/**', async (route) => {
         const path = new URL(route.request().url()).pathname
@@ -1117,7 +1120,7 @@ test.describe('Superuser barcode-import: zelfstandige tabel met bulkacties', () 
           format: 'inhuis-artikelverrijking-v1', total: 1, skipped: 0, ready: 0, blocked: 0, review_only: 1,
           items: [{ line: 2, article: 'TEST BRON', retailer: 'ah', article_number: '12345', gtin: '',
             status: 'review_only', reason: 'Bronconflict', external_proposal: { Bewijsstatus: 'conflict' },
-            conflict_review: { barcode: '04006381333931', product_id: 'p', fingerprint: 'review', targets } }],
+            conflict_review: { barcode: '04006381333931', product_id: 'p', product_name: 'TEST CATALOGUS', fingerprint: 'review', ...available, targets } }],
         } })
         if (path === '/api/catalog/ed2/barcode-import/approve') {
           writes.push(route.request().postDataJSON())
@@ -1134,6 +1137,12 @@ test.describe('Superuser barcode-import: zelfstandige tabel met bulkacties', () 
       const detail = page.getByTestId('barcode-import-detail')
       await expect(detail).toContainText('TEST GEKOPPELD 2')
       await expect(detail).toContainText('TEST GEKOPPELD 3')
+      for (const [key, name] of [['can_link', 'Alsnog koppelen'], ['can_match', 'Matchen'], ['can_unlink', 'Ontkoppelen']]) {
+        const button = detail.getByRole('button', { name, exact: true })
+        if (available[key]) await expect(button).toBeEnabled()
+        else await expect(button).toBeDisabled()
+      }
+      await expect(detail.getByRole('button', { name: 'Niet koppelen' })).toBeEnabled()
       const label = { link: 'Alsnog koppelen', match: 'Matchen', unlink: 'Ontkoppelen', decline: 'Niet koppelen' }[action]
       await detail.getByRole('button', { name: label, exact: true }).click()
       if (action === 'decline') {
@@ -1142,8 +1151,11 @@ test.describe('Superuser barcode-import: zelfstandige tabel met bulkacties', () 
         expect(writes).toEqual([])
         return
       }
-      if (action === 'match') await detail.getByRole('radio', { name: /TEST GEKOPPELD 3/ }).check()
-      if (action === 'unlink') await detail.getByRole('checkbox', { name: /TEST GEKOPPELD 3/ }).check()
+      if (action === 'match') {
+        await expect(detail.getByRole('radio', { name: /TEST GEKOPPELD 2/ })).toBeDisabled()
+        await detail.getByRole('radio', { name: /TEST GEKOPPELD 3/ }).check()
+      }
+      if (action === 'unlink') await detail.getByRole('checkbox', { name: /TEST GEKOPPELD 2/ }).check()
       await detail.getByRole('button', { name: 'Bevestigen', exact: true }).click()
       const confirm = page.getByTestId('barcode-import-conflict-confirmation')
       expect(writes).toEqual([])
@@ -1151,7 +1163,7 @@ test.describe('Superuser barcode-import: zelfstandige tabel met bulkacties', () 
       await expect(page.getByTestId('app-feedback-success-overlay')).toBeVisible()
       expect(writes).toEqual([{ export_format: 'inhuis-artikelverrijking-v1', csv_text: csv, lines: [2],
         confirm_evidence: true, conflict_action: action, conflict_fingerprint: 'review',
-        conflict_target_ids: [`receipt:${action === 'link' ? 2 : 3}`] }])
+        conflict_target_ids: action === 'link' ? [] : [`receipt:${action === 'unlink' ? 2 : 3}`] }])
     })
   }
 

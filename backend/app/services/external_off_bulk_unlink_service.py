@@ -106,10 +106,30 @@ def _receipt_key(row):
             normalize_external_link_article_code(row.get("receipt_article_number")))
 
 
+def conflict_unlink_snapshot(row, product_id, barcode):
+    """Read-only selection eligibility shared with the transactional unlinker.
+
+    A pending classification is safe to unlink through the existing explicit
+    OFF relationship (not a GTIN fallback). Confirmed manual and same-product
+    matches keep their existing exact-identity checks.
+    """
+    refs = {str(row.get(k)) for k in ("identity_catalog_product_id", "catalog_product_id", "pending_global_product_id") if row.get(k)}
+    pending = row.get("link_status") == "classification_pending"
+    manual = str(row.get("manual_barcode") or "")
+    off = str(row.get("off_link_id") or "")
+    family = bool(row.get("barcode_free_catalog_link"))
+    if (refs != {product_id} or (not pending and (row.get("identity_status") != "catalog_linked" or row.get("pending_global_product_id")))
+            or (pending and (not off or manual or family))
+            or (not manual and not off and not family)
+            or any(strict_receipt_gtin_key(row[k]) != strict_receipt_gtin_key(barcode) for k in ("manual_barcode", "article_code") if row.get(k))):
+        return None
+    return {"manual_gtin": manual, "off_link_id": off, "barcode_free": family, "pending": pending}
+
+
 def unlink_conflicting_article_links(conn, selections, *, actor_id):
     """Explicit Superuser conflict repair within its caller's audited transaction.
 
-    Extend the central unlink service only to directly stored exact manual
+    Reuse the central OFF unlink service and directly stored exact manual
     confirmations. Never hide/delete a product, raw receipt or household item.
     Any other surviving claim causes rollback, never an apparent success.
     """
@@ -142,15 +162,10 @@ def unlink_conflicting_article_links(conn, selections, *, actor_id):
     family_records = []
     for target in selections:
         row = by_id.get(target["id"])
+        expected = {"manual_gtin": target["manual_gtin"], "off_link_id": target["off_link_id"],
+                    "barcode_free": bool(target.get("barcode_free")), "pending": bool(target.get("pending"))}
         if (not row or _receipt_key(row) != _receipt_key(initial_rows[target["id"]])
-                or row.get("identity_status") != "catalog_linked"
-                or row.get("pending_global_product_id") or row.get("link_status") == "classification_pending"
-                or str(row.get("identity_catalog_product_id") or row.get("catalog_product_id") or "") != target["product_id"]
-                or any(str(row.get(k) or "") not in ("", target["product_id"]) for k in ("identity_catalog_product_id", "catalog_product_id"))
-                or str(row.get("manual_barcode") or "") != target["manual_gtin"]
-                or str(row.get("off_link_id") or "") != target["off_link_id"]
-                or bool(row.get("barcode_free_catalog_link")) != bool(target.get("barcode_free"))
-                or any(strict_receipt_gtin_key(row[k]) != strict_receipt_gtin_key(target["gtin"]) for k in ("manual_barcode", "article_code") if row.get(k))):
+                or conflict_unlink_snapshot(row, target["product_id"], target["gtin"]) != expected):
             raise ValueError("Een gekozen koppeling is gewijzigd. Niets ontkoppeld.")
         if target["off_link_id"]:
             expected_off[target["id"]] = target["off_link_id"]
@@ -224,6 +239,6 @@ def unlink_conflicting_article_links(conn, selections, *, actor_id):
     refreshed = {row["id"]: row for row in list_all_external_articles(conn=conn)["items"]}
     if any(item_id not in refreshed or refreshed[item_id].get("link_status") != "unlinked"
            or refreshed[item_id].get("identity_status") != "not_identified"
-           or any(refreshed[item_id].get(field) for field in ("manual_barcode", "article_code", "catalog_product_id", "identity_catalog_product_id")) for item_id in ids):
+           or any(refreshed[item_id].get(field) for field in ("manual_barcode", "article_code", "catalog_product_id", "identity_catalog_product_id", "pending_global_product_id")) for item_id in ids):
         raise ValueError("Een andere identiteitsclaim blijft bestaan. Alle wijzigingen zijn teruggedraaid.")
     return {"ok": True, "unlinked_articles": len(ids)}

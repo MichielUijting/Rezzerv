@@ -96,6 +96,23 @@ def _owner(conn, *, barcode: str, retailer: str, label: str, code: str, scope: s
     return product_id, True
 
 
+def resolve_existing_global_barcode_owner(conn, barcode: str) -> dict | None:
+    """Read-only view of the same unique active owner used by the writer.
+
+    Classification is independent of product identity. A waiting OFF link
+    does not itself become a confirmed receipt witness.
+    """
+    if not strict_receipt_gtin_key(barcode) or classify_barcode_scope(barcode)["scope"] != "global_candidate":
+        raise ValueError("Geen geldige wereldwijde barcode.")
+    product_id, known = _owner(conn, barcode=barcode, retailer="", label="", code="", scope="global_candidate")
+    if not known:
+        return None
+    rows = _rows(conn, "SELECT id, name FROM global_products WHERE id = :id AND status = 'active'", {"id": product_id})
+    if len(rows) != 1:
+        raise ValueError("De bestaande Catalogusidentiteit is gewijzigd.")
+    return {"product_id": str(product_id), "product_name": str(rows[0].get("name") or "")}
+
+
 def materialize_saved_ed2_barcode(
     conn, *, retailer_code: Any, receipt_text: Any,
     external_article_code: Any, barcode: Any, confirmed_by: Any,

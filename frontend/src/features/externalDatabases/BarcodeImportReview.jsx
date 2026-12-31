@@ -493,13 +493,13 @@ export default function BarcodeImportReview() {
   }
 
   function confirmConflictAction(row, action, targetIds, fingerprint) {
-    if (busy || previewStale || !row.conflict_review || !targetIds.length) return
+    if (busy || previewStale || !row.conflict_review?.[`can_${action}`] || (action !== 'link' && !targetIds.length)) return
     const labels = { link: 'Alsnog koppelen', match: 'Matchen', unlink: 'Ontkoppelen' }
     const targets = row.conflict_review.targets.filter((target) => targetIds.includes(target.id))
     const targetText = targets.map((target) => `${target.article} (${target.article_number || 'zonder nummer'})`).join(' · ')
     closeDetail()
     showFeedback({ variant: 'warning', title: `${labels[action]}?`,
-      message: action === 'unlink' ? `Ontkoppel alleen: ${targetText}.` : `${row.article} koppelen aan ${targets[0]?.product_name || targetText}?`,
+      message: action === 'unlink' ? `Ontkoppel alleen: ${targetText}.` : `${row.article} koppelen aan ${row.conflict_review.product_name || targets[0]?.product_name || targetText}?`,
       detail: action === 'link' ? `Je accepteert bewust het bronconflict bij barcode ${row.conflict_review.barcode}. De bestaande koppelingen blijven behouden.`
         : action === 'match' ? `Je bevestigt dat ${row.article} en ${targetText} hetzelfde fysieke product zijn.`
           : 'Het Catalogusproduct en de bronbonnen blijven behouden. De gekozen bevestiging wordt verwijderd en vastgelegd in de audit.',

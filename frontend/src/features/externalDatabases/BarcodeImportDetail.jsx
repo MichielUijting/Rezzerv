@@ -63,8 +63,9 @@ export default function BarcodeImportDetail({ row, offProduct, onClose, onSelect
   const [targetIds, setTargetIds] = useState([])
   const startDecision = (action) => {
     setDecision(action)
-    setTargetIds(action === 'link' && targets.some((target) => target.can_match) ? [targets.find((target) => target.can_match).id] : [])
+    setTargetIds([])
   }
+  const canConfirmDecision = Boolean(review && decision && review[`can_${decision}`] && (decision === 'link' || targetIds.length))
   const toggleTarget = (id) => setTargetIds((current) => decision === 'match' ? [id]
     : current.includes(id) ? current.filter((value) => value !== id) : [...current, id])
 
@@ -115,9 +116,9 @@ export default function BarcodeImportDetail({ row, offProduct, onClose, onSelect
         <h3>Wat is er aan de hand?</h3>
         <p>{guidance}</p>
         {review && <>
-          {targets[0]?.product_name && <p>Catalogusartikel: <strong>{targets[0].product_name}</strong></p>}
+          {review.product_name && <p>Catalogusartikel: <strong>{review.product_name}</strong></p>}
           <ul aria-label="Bestaande gekoppelde bonartikelen">{targets.map((target) => <li key={target.id}>
-            {target.article} · {target.retailer} · {target.article_number || 'zonder nummer'}
+            {target.article} · {target.retailer} · {target.article_number || 'zonder nummer'}{target.pending ? ' · Classificatie ontbreekt' : ''}
           </li>)}</ul>
         </>}
         {isConflict && !review && <p>Geen unieke actuele barcode en Cataloguskoppeling vastgesteld. Controleer de bron; er wordt niets opgeslagen.</p>}
@@ -125,12 +126,17 @@ export default function BarcodeImportDetail({ row, offProduct, onClose, onSelect
       {isConflict && <section aria-label="Bronconflict oplossen">
         <h3>Wat wil je doen?</h3>
         <div className="rz-external-databases-actions">
-          <Button type="button" variant="secondary" disabled={busy || !review} onClick={() => startDecision('link')}>Alsnog koppelen</Button>
-          <Button type="button" variant="secondary" disabled={busy || !review} onClick={() => startDecision('match')}>Matchen</Button>
-          <Button type="button" variant="secondary" disabled={busy || !targets.some((target) => target.can_unlink)} onClick={() => startDecision('unlink')}>Ontkoppelen</Button>
+          <Button type="button" variant="secondary" disabled={busy || !review?.can_link} onClick={() => startDecision('link')}>Alsnog koppelen</Button>
+          <Button type="button" variant="secondary" disabled={busy || !review?.can_match} onClick={() => startDecision('match')}>Matchen</Button>
+          <Button type="button" variant="secondary" disabled={busy || !review?.can_unlink} onClick={() => startDecision('unlink')}>Ontkoppelen</Button>
           <Button type="button" variant="secondary" disabled={busy || !canRemove} onClick={onRemove}>Niet koppelen</Button>
         </div>
-        {decision && review && <div>
+        {review && (!review.can_link || !review.can_match || !review.can_unlink) && <p className="rz-barcode-import-evidence-text">
+          {[!review.can_link && 'Koppelen: geen unieke actieve barcode-eigenaar.',
+            !review.can_match && 'Matchen: geen zelfstandig bevestigd bonartikel.',
+            !review.can_unlink && 'Ontkoppelen: geen veilig verwijderbare relatie.'].filter(Boolean).join(' ')}
+        </p>}
+        {decision && review && review[`can_${decision}`] && <div>
           <p>{decision === 'link' ? 'Bevestig de bronbarcode bij dit bestaande Catalogusartikel, ondanks het verschil. Andere koppelingen blijven bestaan.'
             : decision === 'match' ? 'Kies het bonartikel dat volgens jou hetzelfde fysieke product is.'
               : 'Kies de onjuiste koppelingen. Alleen de gekozen bevestigingen worden verwijderd; het Catalogusartikel blijft bestaan.'}</p>
@@ -138,10 +144,10 @@ export default function BarcodeImportDetail({ row, offProduct, onClose, onSelect
             {targets.map((target) => <div key={target.id}><label>
               <input type={decision === 'match' ? 'radio' : 'checkbox'} name="conflict-target" checked={targetIds.includes(target.id)}
                 disabled={decision === 'unlink' ? !target.can_unlink : !target.can_match} onChange={() => toggleTarget(target.id)} /> {target.article} · {target.article_number || 'zonder nummer'}
-              {decision === 'unlink' && !target.can_unlink ? ' (niet veilig ontkoppelbaar)' : decision === 'match' && !target.can_match ? ' (geen zelfstandig barcodebewijs)' : ''}
+              {decision === 'unlink' && !target.can_unlink ? ' (niet veilig ontkoppelbaar)' : decision === 'match' && !target.can_match ? ' (geen zelfstandig bevestigd bonartikel)' : ''}
             </label></div>)}
           </fieldset>}
-          <Button type="button" disabled={busy || !targetIds.length} onClick={() => onResolve(decision, targetIds, review.fingerprint)}>Bevestigen</Button>
+          <Button type="button" disabled={busy || !canConfirmDecision} onClick={() => onResolve(decision, targetIds, review.fingerprint)}>Bevestigen</Button>
         </div>}
       </section>}
       <section>

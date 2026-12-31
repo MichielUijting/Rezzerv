@@ -494,6 +494,7 @@ def test_numbered_candidate_is_individually_confirmable_not_bulk_ready(monkeypat
 ])
 def test_numbered_candidate_needs_safe_evidence_and_current_identity(monkeypatch, overrides):
     _superuser(monkeypatch)
+    monkeypatch.setattr(imports, "_lookup_conflict_owner", lambda barcode, conn=None: (None, False))
     item = _item(identity_status="not_identified")
     monkeypatch.setattr(imports, "list_all_external_articles", lambda: {"items": [item]})
     result = imports.preview_barcode_import(imports.PreviewRequest(csv_text=_enrichment_csv(
@@ -938,6 +939,7 @@ def _conflict_fixture():
 
 def test_conflict_review_uses_literal_code_only_as_search_hint_and_live_targets(monkeypatch):
     source, targets, data = _conflict_fixture()
+    monkeypatch.setattr(imports, "_lookup_conflict_owner", _conflict_owner)
     _superuser(monkeypatch)
     monkeypatch.setattr(imports, "list_all_external_articles", lambda: {"items": [source, *targets]})
     monkeypatch.setattr(imports, "materialize_saved_ed2_barcode", lambda *a, **k: pytest.fail("preview wrote"))
@@ -958,12 +960,88 @@ def test_conflict_review_uses_literal_code_only_as_search_hint_and_live_targets(
     assert "conflict_review" not in imports.preview_barcode_import(imports.PreviewRequest(csv_text=data))["items"][0]
 
 
+def _conflict_owner(barcode, conn=None):
+    assert barcode == "04006381333931"
+    return {"product_id": "product", "product_name": "TEST CATALOGUS"}, False
+
+
+def _independent_conflict_fixture():
+    source, targets, data = _conflict_fixture()
+    targets[0].update(identity_status="review", link_status="classification_pending",
+                      identity_catalog_product_id="", pending_global_product_id="product",
+                      article_code="4006381333931", manual_barcode="", off_link_id="off-pending")
+    targets[1].update(article_code="", manual_barcode="", barcode_free_catalog_link=True)
+    targets.append(dict(targets[1], id="receipt-table-line:4", receipt_article_number="",
+                        receipt_line_text="TEST BON NUMMERLOOS"))
+    return source, targets, data
+
+
+def test_conflict_owner_uses_existing_global_identity_without_classification_or_witness(monkeypatch):
+    from app.services import ed2_confirmed_barcode_service as saved
+    calls = []
+    owners = ["product"]
+    def rows(conn, sql, params):
+        calls.append(sql)
+        assert sql.strip().startswith("SELECT")
+        if "primary_gtin IN" in sql:
+            assert params == {"barcode": "04006381333931", "equivalent": "4006381333931"}
+            return [{"product_id": "product", "status": "active", "primary_gtin": "4006381333931"}]
+        if "FROM product_identities" in sql:
+            return [{"product_id": owner} for owner in owners]
+        assert params == {"id": "product"}
+        return [{"id": "product", "status": "active", "primary_gtin": "4006381333931", "name": "TEST CATALOGUS"}]
+    monkeypatch.setattr(saved, "_rows", rows)
+    assert saved.resolve_existing_global_barcode_owner(object(), "04006381333931") == {
+        "product_id": "product", "product_name": "TEST CATALOGUS"}
+    assert calls and all("classification" not in sql for sql in calls)
+    owners.append("different-product")
+    with pytest.raises(ValueError):
+        saved.resolve_existing_global_barcode_owner(object(), "04006381333931")
+
+
+def test_conflict_actions_have_independent_live_eligibility(monkeypatch):
+    source, targets, data = _independent_conflict_fixture()
+    _superuser(monkeypatch)
+    current = list(targets)
+    monkeypatch.setattr(imports, "list_all_external_articles", lambda: {"items": [source, *current]})
+    monkeypatch.setattr(imports, "_lookup_conflict_owner", _conflict_owner)
+
+    def review():
+        preview = imports.preview_barcode_import(imports.PreviewRequest(csv_text=data))
+        assert preview["ready"] == preview["manual_candidate"] == 0
+        assert preview["items"][0]["status"] == "review_only" and not preview["items"][0]["gtin"]
+        return preview["items"][0]["conflict_review"]
+
+    result = review()
+    assert result["can_link"] and result["can_match"] and result["can_unlink"]
+    pending, confirmed, numberless = result["targets"]
+    assert pending["pending"] and pending["can_unlink"] and not pending["can_match"]
+    assert confirmed["can_match"] and confirmed["can_unlink"] and not confirmed["confirmed_gtin"]
+    assert numberless["can_unlink"] and not numberless["can_match"]
+    # A unique barcode owner is enough for the explicit link, even when no
+    # selectable receipt is left. Pending classification never proves a match.
+    current[:] = []
+    result = review()
+    assert result["can_link"] and not result["can_match"] and not result["can_unlink"]
+    current[:] = targets[:1]
+    result = review()
+    assert result["can_link"] and not result["can_match"] and result["can_unlink"]
+    current[:] = targets
+    monkeypatch.setattr(imports, "_lookup_conflict_owner", lambda barcode, conn=None: (None, False))
+    result = review()
+    assert not result["can_link"] and result["can_match"] and result["can_unlink"]
+    monkeypatch.setattr(imports, "_lookup_conflict_owner", lambda barcode, conn=None: (None, True))
+    result = review()
+    assert not result["can_link"] and not result["can_match"] and result["can_unlink"]
+
+
 def test_conflict_action_revalidates_exact_single_source_and_delegates_to_central_writers(monkeypatch):
     from contextlib import contextmanager
     from app.services import article_recognition_background_worker as worker
     from app.services import proven_exact_receipt_name_service as matcher
     from app.services import external_off_bulk_unlink_service as unlinker
-    source, targets, data = _conflict_fixture()
+    source, targets, data = _independent_conflict_fixture()
+    monkeypatch.setattr(imports, "_lookup_conflict_owner", _conflict_owner)
     _superuser(monkeypatch)
     calls, audits, signals = [], [], []
     class Transaction:
@@ -989,7 +1067,7 @@ def test_conflict_action_revalidates_exact_single_source_and_delegates_to_centra
     base = dict(export_format=imports.ENRICHMENT_FORMAT, csv_text=data, lines=[2], confirm_evidence=True)
     def apply(**options):
         return imports.approve_barcode_import(imports.ApproveEnrichmentRequest(**{**base, **options}))
-    options = dict(conflict_action="link", conflict_fingerprint=review["fingerprint"], conflict_target_ids=[targets[0]["id"]])
+    options = dict(conflict_action="link", conflict_fingerprint=review["fingerprint"], conflict_target_ids=[])
     for changes in ({"lines": [2, 3]}, {"confirm_evidence": False}, {"conflict_fingerprint": "stale"},
                     {"conflict_target_ids": ["not-in-preview"]}, {"confirm_candidate_identity": True}):
         with pytest.raises(HTTPException):
@@ -1001,12 +1079,16 @@ def test_conflict_action_revalidates_exact_single_source_and_delegates_to_centra
         apply(**options)
     assert error.value.status_code == 403 and not calls and not audits and not signals
     _superuser(monkeypatch)
-    for action in ("link", "match", "unlink"):
-        result = apply(**{**options, "conflict_action": action})
+    for target in (targets[0], targets[2]):
+        with pytest.raises(HTTPException):
+            apply(**{**options, "conflict_action": "match", "conflict_target_ids": [target["id"]]})
+    for action, target_ids in (("link", []), ("match", [targets[1]["id"]]), ("unlink", [targets[0]["id"]])):
+        result = apply(**{**options, "conflict_action": action, "conflict_target_ids": target_ids})
         assert result["items"][0]["decision"] == action and result["catalog_products_created"] == 0
     assert [kind for kind, _ in calls] == ["link", "match", "unlink"]
     assert calls[0][1]["expected_existing_product_id"] == "product" and calls[0][1]["require_unlinked"]
     assert calls[1][1]["expected_target_product_id"] == "product"
+    assert calls[1][1]["expected_target_gtin"] is None
     assert [target["id"] for target in calls[2][1]] == [targets[0]["id"]]
     assert all(audit["old_value"]["proof"]["Bewijsstatus"] == "conflict" for audit in audits)
     assert len(signals) == 2  # deliberate unlink never triggers automatic recognition

@@ -94,10 +94,10 @@ def _valid_evidence_url(value: str) -> bool:
         return False
 
 
-def _conflict_review(row, identity, key, index, sku_gtins, proposal_gtins, linked_by_gtin):
+def _conflict_review(row, identity, key, index, sku_gtins, proposal_gtins, relation_index, owner_lookup):
     """An external note is a search hint, never a new barcode or approval.
 
-    Return only live, independently confirmed existing Catalogus identities.
+    Find the live barcode owner and each related receipt independently.
     No conflict can join the standard/bulk approval set.
     """
     proposal = row["external_proposal"]
@@ -125,67 +125,91 @@ def _conflict_review(row, identity, key, index, sku_gtins, proposal_gtins, linke
     if (row["gtin"] and strict_receipt_gtin_key(row["gtin"]) != gtin_key
             or (sku_gtins.get((key[0], key[2]), set()) | proposal_gtins.get((key[0], key[2]), set())) - {gtin_key}):
         return None
-    targets = linked_by_gtin.get(gtin_key, [])
-    products = {target["product_id"] for target in targets}
-    if not targets or len(products) != 1 or len(targets) > 100 or len({target["id"] for target in targets}) != len(targets):
+    by_gtin, by_product = relation_index
+    owner, owner_error = owner_lookup(barcode)
+    products = set(by_gtin.get(gtin_key, set()))
+    if owner:
+        products.add(owner["product_id"])
+    if len(products) != 1:
+        return None  # genuine identity ambiguity is still fail-closed
+    product_id = next(iter(products))
+    if proposal["Voorgestelde Catalogusreferentie"] and proposal["Voorgestelde Catalogusreferentie"] != product_id:
         return None
-    if proposal["Voorgestelde Catalogusreferentie"] and proposal["Voorgestelde Catalogusreferentie"] not in products:
+    from app.services.proven_exact_receipt_name_service import confirmed_receipt_match_witness
+    from app.services.external_off_bulk_unlink_service import conflict_unlink_snapshot
+    targets = []
+    for item in by_product.get(product_id, []):
+        target = {"id": str(item["id"]), "article": item["receipt_line_text"],
+                  "retailer": item["retailer_code"], "article_number": item.get("receipt_article_number") or "",
+                  "product_id": product_id, "product_name": item.get("catalog_product_name") or "",
+                  "gtin": barcode, "manual_gtin": item.get("manual_barcode") or "",
+                  "off_link_id": item.get("off_link_id") or "", "barcode_free": bool(item.get("barcode_free_catalog_link")),
+                  "pending": item.get("link_status") == "classification_pending", "can_match": False,
+                  "confirmed_gtin": "", "can_unlink": False}
+        try:
+            witness_product, witness_gtin = confirmed_receipt_match_witness(item)
+            # The existing match service accepts a confirmed SKU even when
+            # that exact receipt has no separately stored barcode.
+            target["can_match"] = (not owner_error and witness_product == product_id
+                and (not witness_gtin or strict_receipt_gtin_key(witness_gtin) == gtin_key)
+                and (key[0], key[2]) != (_overview_retailer_code(item.get("retailer_code")),
+                    normalize_external_link_article_code(item.get("receipt_article_number"))))
+            target["confirmed_gtin"] = witness_gtin
+        except ValueError:
+            pass
+        target["can_unlink"] = conflict_unlink_snapshot(item, product_id, barcode) is not None
+        targets.append(target)
+    targets.sort(key=lambda target: target["id"])
+    if len(targets) > 100 or len({target["id"] for target in targets}) != len(targets):
         return None
-    snapshot = {"source": _enrichment_snapshot(identity), "proof": proposal,
-                "barcode": barcode, "targets": targets}
-    return {"barcode": barcode, "product_id": next(iter(products)), "targets": targets,
-            "fingerprint": hashlib.sha256(json.dumps(snapshot, sort_keys=True, ensure_ascii=False).encode()).hexdigest()}
+    name = owner["product_name"] if owner else next((target["product_name"] for target in targets if target["product_name"]), "")
+    # Linking needs an active exact GTIN owner, not a match witness or a
+    # removable receipt relation. Matchen and unlink have their own rules.
+    review = {"barcode": barcode, "product_id": product_id, "product_name": name, "targets": targets,
+              "can_link": bool(owner and owner["product_id"] == product_id and not owner_error),
+              "can_match": any(target["can_match"] for target in targets),
+              "can_unlink": any(target["can_unlink"] for target in targets)}
+    snapshot = {"source": _enrichment_snapshot(identity), "proof": proposal, "review": review}
+    return {**review, "fingerprint": hashlib.sha256(json.dumps(snapshot, sort_keys=True, ensure_ascii=False).encode()).hexdigest()}
 
 
-def _confirmed_conflict_targets(index):
-    """Build the read-only GTIN index once, from the existing ED2 projection."""
-    result = {}
-    family_by_product = {}
+def _conflict_relation_index(index):
+    """Index current related receipts, independently of target eligibility.
+
+    A staged relation with an actual Catalogusbarcode identifies a product for
+    review but cannot itself serve as a confirmed Matchen witness. Other
+    numbered or numberless relations to that product remain visible.
+    """
+    by_gtin, by_product = {}, {}
     for items in index.values():
         for item in items:
-            if (item.get("identity_status") != "catalog_linked"
-                    or item.get("link_status") == "classification_pending" or item.get("pending_global_product_id")):
+            if item.get("identity_status") != "catalog_linked" and item.get("link_status") != "classification_pending":
                 continue
-            explicit = str(item.get("identity_catalog_product_id") or "")
-            central = str(item.get("catalog_product_id") or "")
-            product_id = explicit or central
-            if not product_id or (explicit and central and explicit != central):
+            refs = {str(item.get(k)) for k in ("identity_catalog_product_id", "catalog_product_id", "pending_global_product_id") if item.get(k)}
+            if len(refs) != 1:
                 continue
+            product_id = next(iter(refs))
+            by_product.setdefault(product_id, []).append(item)
             barcodes = [value for value in (item.get("article_code"), item.get("manual_barcode")) if value]
-            if item.get("barcode_free_catalog_link") and not barcodes:
-                family_by_product.setdefault(product_id, []).append(item)
-                continue
-            if item.get("barcode_free_catalog_link"):
-                continue  # mixed authorities require separate review
-
             keys = {strict_receipt_gtin_key(value) for value in barcodes}
-            if (len(keys) != 1 or None in keys or any(classify_barcode_scope(value)["scope"] != "global_candidate" for value in barcodes)):
-                continue
-            target = {"id": str(item["id"]), "article": item["receipt_line_text"],
-                      "retailer": item["retailer_code"], "article_number": item.get("receipt_article_number") or "",
-                      "product_id": product_id, "product_name": item.get("catalog_product_name") or "",
-                      "gtin": barcodes[0], "manual_gtin": item.get("manual_barcode") or "",
-                      "off_link_id": item.get("off_link_id") or "", "barcode_free": False, "can_match": True}
-            target["can_unlink"] = bool(target["manual_gtin"] or target["off_link_id"])
-            result.setdefault(next(iter(keys)), []).append(target)
-    for targets in result.values():
-        # Also show the exact barcode-free bonarticle links to the same
-        # product. They are NOT barcode witnesses for the acceptance action.
-        products = {target["product_id"] for target in targets}
-        if len(products) == 1:
-            product_id = next(iter(products))
-            barcode = targets[0]["gtin"]
-            for item in family_by_product.get(product_id, []):
-                targets.append({"id": str(item["id"]), "article": item["receipt_line_text"],
-                    "retailer": item["retailer_code"], "article_number": item.get("receipt_article_number") or "",
-                    "product_id": product_id, "product_name": item.get("catalog_product_name") or "",
-                    "gtin": barcode, "manual_gtin": "", "off_link_id": "", "barcode_free": True,
-                    "can_match": False, "can_unlink": True})
-        targets.sort(key=lambda target: target["id"])
-    return result
+            if len(keys) == 1 and None not in keys and all(classify_barcode_scope(value)["scope"] == "global_candidate" for value in barcodes):
+                by_gtin.setdefault(next(iter(keys)), set()).add(product_id)
+    return by_gtin, by_product
 
 
-def _preview_enrichment_rows(source_rows: list[dict], index: dict) -> dict:
+def _lookup_conflict_owner(barcode, conn=None):
+    """Same unique owner as the barcode writer; read-only during preview."""
+    from app.services.ed2_confirmed_barcode_service import resolve_existing_global_barcode_owner
+    if conn is None:
+        with engine.connect() as read_conn:
+            return _lookup_conflict_owner(barcode, read_conn)
+    try:
+        return resolve_existing_global_barcode_owner(conn, barcode), False
+    except ValueError:
+        return None, True
+
+
+def _preview_enrichment_rows(source_rows: list[dict], index: dict, conn=None) -> dict:
     by_id: dict[str, list[dict]] = {}
     for items in index.values():
         for item in items:
@@ -207,7 +231,13 @@ def _preview_enrichment_rows(source_rows: list[dict], index: dict) -> dict:
         value = strict_receipt_gtin_key(row.get("Voorgestelde barcode"))
         if key[2] and value and str(row.get("Bewijsstatus") or "").strip().lower() in {"bewezen", "kandidaat"}:
             proposal_gtins.setdefault((key[0], key[2]), set()).add(value)
-    linked_by_gtin = _confirmed_conflict_targets(index) if any(str(row.get("Bewijsstatus") or "").strip().lower() == "conflict" for row in source_rows) else {}
+    relation_index = _conflict_relation_index(index) if any(str(row.get("Bewijsstatus") or "").strip().lower() == "conflict" for row in source_rows) else ({}, {})
+    owner_cache = {}
+    def owner_lookup(barcode):
+        key = strict_receipt_gtin_key(barcode)
+        if key not in owner_cache:
+            owner_cache[key] = _lookup_conflict_owner(barcode, conn)
+        return owner_cache[key]
     results = []
     skipped = 0
     for line, row in enumerate(source_rows, start=2):
@@ -316,7 +346,7 @@ def _preview_enrichment_rows(source_rows: list[dict], index: dict) -> dict:
             "has_barcode_conflict": False,
         })
         if status == "review_only" and evidence_status == "conflict":
-            review = _conflict_review(results[-1], identity, key, index, sku_gtins, proposal_gtins, linked_by_gtin)
+            review = _conflict_review(results[-1], identity, key, index, sku_gtins, proposal_gtins, relation_index, owner_lookup)
             if review:
                 results[-1]["conflict_review"] = review
     return {"format": ENRICHMENT_FORMAT, "items": results, "skipped": skipped,
@@ -619,16 +649,18 @@ def _resolve_enrichment_conflict(conn, *, payload, row, actor):
         raise ValueError("Het bronconflict of de betrokken koppelingen zijn gewijzigd. Controleer opnieuw.")
     ids = payload.conflict_target_ids
     targets = {target["id"]: target for target in review["targets"]}
-    if (not ids or len(ids) != len(set(ids)) or any(item_id not in targets for item_id in ids)
-            or (payload.conflict_action != "unlink" and len(ids) != 1)):
-        raise ValueError("Kies de actuele betrokken bonartikelen expliciet.")
+    action = payload.conflict_action
+    if (not review.get("can_" + action) or len(ids) != len(set(ids))
+            or any(item_id not in targets for item_id in ids)
+            or (action == "link" and ids)
+            or (action == "match" and (len(ids) != 1 or not targets[ids[0]]["can_match"]))
+            or (action == "unlink" and (not ids or not all(targets[item_id]["can_unlink"] for item_id in ids)))):
+        raise ValueError("Deze actie of de gekozen bonartikelen zijn niet meer beschikbaar. Controleer opnieuw.")
     source = resolve_external_article_identity(conn, row["receipt_item_id"])
     identity = _key(source["retailer_code"], source["receipt_text"], source["external_article_code"])
     if identity != _key(row["retailer"], row["article"], row["article_number"]):
         raise ValueError("Het bonartikel is gewijzigd. Controleer opnieuw.")
     product_id = review["product_id"]
-    if payload.conflict_action != "unlink" and not targets[ids[0]]["can_match"]:
-        raise ValueError("Kies een bonartikel met een onafhankelijk bevestigde barcode.")
     if payload.conflict_action == "link":
         # The existing barcode writer resolves the owner again under its locks.
         # An override can NEVER create a product or replace an existing source.
@@ -643,13 +675,11 @@ def _resolve_enrichment_conflict(conn, *, payload, row, actor):
         from app.services.proven_exact_receipt_name_service import manually_match_confirmed_receipt
         result = manually_match_confirmed_receipt(conn, source_receipt_item_id=row["receipt_item_id"],
             target_receipt_item_id=ids[0], actor_id=actor.user_id,
-            expected_target_product_id=product_id, expected_target_gtin=review["barcode"])
+            expected_target_product_id=product_id, expected_target_gtin=targets[ids[0]]["confirmed_gtin"] or None)
         if result.get("linked") != 1 or result.get("catalog_product_id") != product_id:
             raise ValueError("De gekozen match is niet bevestigd. Niets opgeslagen.")
     elif payload.conflict_action == "unlink":
         from app.services.external_off_bulk_unlink_service import unlink_conflicting_article_links
-        if not all(targets[item_id]["can_unlink"] for item_id in ids):
-            raise ValueError("Een gekozen koppeling kan niet veilig worden ontkoppeld.")
         unlink_conflicting_article_links(conn, [targets[item_id] for item_id in ids], actor_id=actor.user_id)
     write_authorization_audit(
         conn, actor_user_id=actor.user_id, actor_type="platform_user",
@@ -684,7 +714,7 @@ def _approve_enrichment_batch(payload: ApproveEnrichmentRequest):
             # imports cannot concurrently approve conflicting claims for a SKU.
             conn.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 677))"),
                          {"key": "ed2-external-enrichment-approval"})
-            preview = _preview_enrichment_rows(source_rows, _live_index(conn))
+            preview = _preview_enrichment_rows(source_rows, _live_index(conn), conn)
             by_line = {item["line"]: item for item in preview["items"]}
             if payload.conflict_action:
                 results.append(_resolve_enrichment_conflict(conn, payload=payload, row=by_line.get(payload.lines[0]), actor=actor))
