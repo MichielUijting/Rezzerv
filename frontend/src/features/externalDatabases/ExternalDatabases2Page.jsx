@@ -79,7 +79,7 @@ const columns = [
       return exactName ? target === normalized : target.includes(normalized)
     },
     renderCell: (row) => STATUSES[row.link_status] || STATUSES.unlinked },
-  { key: 'quantity_label', label: 'Omvang / gewicht', width: 170, sortable: true, filterable: true },
+  { key: 'quantity_label', label: 'Gekocht aantal', width: 170, sortable: true, filterable: true },
 ]
 
 export default function ExternalDatabases2Page() {

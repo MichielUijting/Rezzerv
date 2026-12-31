@@ -14,12 +14,7 @@ from typing import Any
 from sqlalchemy import bindparam, text
 
 
-UNITS = {
-    'l': ('l', 1), 'liter': ('l', 1), 'ml': ('l', .001),
-    'cl': ('l', .01), 'dl': ('l', .1),
-    'kg': ('kg', 1), 'g': ('kg', .001), 'mg': ('kg', .000001),
-    'stuk': ('stuk', 1), 'stuks': ('stuk', 1), 'st': ('stuk', 1),
-}
+from app.services.package_content_service import normalized_total, profile_total
 
 
 def positive_number(value):
@@ -31,11 +26,7 @@ def positive_number(value):
 
 
 def content(value, unit):
-    quantity = positive_number(value)
-    normalized_unit = UNITS.get(str(unit or '').strip().lower())
-    if quantity is None or normalized_unit is None:
-        return None
-    return quantity * normalized_unit[1], normalized_unit[0]
+    return profile_total(normalized_total(value, unit))
 
 
 def grouping_key(row, settings=None):

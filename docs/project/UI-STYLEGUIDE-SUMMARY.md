@@ -2305,3 +2305,15 @@ barcode zonder bewezen koppeling, wachtende classificatie of afwijkende barcode
 blijft apart zichtbaar en niet goedkeurbaar. Hergebruik het ene importpreviewcontract
 en de bestaande Identificeren-/Catalogusroute; geen automatische gegevensmutatie.
 Volledige bronverantwoording blijft uitklapbaar; OK sluit zonder mutaties.
+
+### Artikelbeheer — verkoopverpakking en aankoophoeveelheid (PR 770)
+
+In Identificeren staat **Gekocht aantal** voor de oorspronkelijke bonhoeveelheid;
+in het bestaande importdetail en Catalogusdetail staat **Verkoopverpakking**
+afzonderlijk. Bij een bronconflict blijft de uitleg kort, met de vier bestaande
+acties en de knop **OK**, zonder X. Dezelfde optionele invoergroep voor aantal
+per verpakking, inhoud per stuk en inhoudseenheid wordt in Catalogusdetail,
+Identificeren en het bestaande bronconflictvenster gebruikt. Onbekend is geen
+standaardwaarde 1. De bestaande invoer-, Button-, focus-, Melding- en
+desktop/mobiele layoutpatronen blijven leidend. Geen nieuwe tabelstructuur,
+nieuwe kleur of aparte platformvariant.

@@ -15,7 +15,7 @@ import unicodedata
 from sqlalchemy import text
 
 from app.services.package_content_service import (
-    UNIT_MEASURES, explicit_catalog_total, parse_sale_package,
+    UNIT_MEASURES, explicit_catalog_total, parse_sale_package, profile_total,
 )
 
 DATA = Path(__file__).resolve().parents[1] / 'data'
@@ -174,9 +174,6 @@ def classify_product_type(product, brick_code=''):
 
 def package_content(product):
     """Return total content per package, including explicit multipacks."""
-    import math
-    from decimal import Decimal
-
     value, unit = product.get('size_value'), str(product.get('size_unit') or '').strip().lower()
     if value is not None and unit in UNIT_MEASURES:
         package = explicit_catalog_total(value, unit)
@@ -185,14 +182,7 @@ def package_content(product):
         package = parse_sale_package(label)
         if package is None and not str(label).strip():
             package = parse_sale_package(product.get('product_name') or product.get('name') or '', embedded=True)
-    total = package.normalized() if package else None
-    if total is None:
-        return None
-    dimension, amount = total
-    # Keep the established profile API units; only the internal arithmetic is shared.
-    result_unit, scale = {'mass': ('kg', Decimal(1000)), 'volume': ('l', Decimal(1000)), 'count': ('stuk', Decimal(1))}[dimension]
-    result = float(amount / scale)
-    return (result, result_unit) if math.isfinite(result) and result > 0 else None
+    return profile_total(package.normalized() if package else None)
 
 
 def persist_product_type(conn, global_product_id, product, brick_code):

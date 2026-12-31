@@ -99,6 +99,32 @@ browsertests toe bij de bestaande schermen; native routes en F7 volgen de
 geldende exacte-kandidaat- en carry-forwardregels. Geen brede handmatige reruns
 of wijzigingen in geldige bewijscontracten, geen productieactie.
 
-**Fase op de eerste kandidaat:** inventarisatie/contract en eerste gedeelde
-rekenkern. De opslag, import-/UI-integratie, volledige voorraadketen en integrale
-validatie zijn vervolgstappen in dezelfde Draft-PR.
+## Implementatie vervolgkandidaat 1.12.586
+
+- De additieve Alembic-migratie voegt uitsluitend nullable
+  `global_products.sale_package_json` toe. Geen backfill, geen wijziging van
+  bron- of aankooprecords. De bestaande totale inhoud blijft de projectiebron.
+  Eén centraal bevestigingsproces verifieert de exacte verkoop-GTIN, vergrendelt
+  het Catalogusartikel, bewaart de bron/actor en weigert een afwijkende bestaande
+  totale inhoud of reeds bevestigde samenstelling. Een identieke bevestiging
+  is idempotent. Verpakkingsbewijs mag bij downgrade niet verloren gaan.
+- Optionele CSV-voorstelvelden: Aantal per verpakking, Inhoud per stuk,
+  Inhoudseenheid. Bestaande v1-bestanden blijven geldig. Vrije bronlabels zijn
+  voorstellen, geen bevestigde samenstelling. Expliciete velden vragen
+  aanvullende bevestiging, en opslag gebeurt in dezelfde transactie als de
+  bestaande barcodebevestiging. Een conflict blijft afzonderlijk beoordeelbaar.
+- Dezelfde invoercomponent wordt gebruikt in Catalogusdetail, Identificeren en
+  het bestaande bronconflictvenster. Onbekend blijft onbekend; de gebruiker
+  controleert de barcode van de verkoopverpakking. Het veld Gekocht aantal
+  is onafhankelijk; de bestaande CSV-kolomkop blijft compatibel.
+- Matchen blijft exact; bij een expliciet gespecificeerde verkoopverpakking
+  vergelijkt de bronconflictactie ook de bekende doelverpakking. Synoniemen
+  blijven afzonderlijke bevestigde equivalenties met bestaande factorgrenzen.
+  OFF, bonextractie, producttype en Bijna op gebruiken de gedeelde rekenkern.
+  Voorraad- en Winkelenprojecties blijven op de bestaande routes; geen nieuwe
+  voorraadschrijver of eventreconstructie. Historische fysieke voorraadaantallen
+  blijven ongewijzigd.
+- Gerichte bron-, CSV- en PostgreSQL-contracttests zijn toegevoegd. Het
+  PostgreSQL-contract gebruikt uitsluitend de bestaande geïsoleerde
+  identity-testdatabase met rollback; de kandidaat moet nog de toepasselijke
+  CI-, functionele PO-, platform- en F7-gates doorlopen.

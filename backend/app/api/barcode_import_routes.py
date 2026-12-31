@@ -22,6 +22,8 @@ from sqlalchemy import text
 from app.api.catalog_routes import save_ed2_manual_barcode, Ed2ManualBarcodeRequest
 from app.db import engine
 from app.services.ed2_confirmed_barcode_service import materialize_saved_ed2_barcode
+from app.services.catalog_sale_package_service import SalePackageConfirmation, confirm_catalog_sale_package, require_matching_sale_package
+from app.services.package_content_service import confirmed_composition, package_summary, parse_sale_package, normalized_total
 from app.services.external_article_confirmation_service import resolve_external_article_identity
 from app.services.authorization_foundation_service import write_authorization_audit
 from app.services.barcode_scope_service import classify_barcode_scope
@@ -58,6 +60,24 @@ ENRICHMENT_PROPOSAL_FIELDS = (
     "Voorgestelde Catalogusreferentie", "Bron-URL", "Onderbouwing", "Bewijsstatus",
 )
 ENRICHMENT_HEADERS = (*HEADERS, *ENRICHMENT_SOURCE_FIELDS, *ENRICHMENT_PROPOSAL_FIELDS)
+PACKAGE_PROPOSAL_FIELDS = ("Aantal per verpakking", "Inhoud per stuk", "Inhoudseenheid")
+
+
+def _package_proposal(proposal):
+    values = [proposal.get(field, "") for field in PACKAGE_PROPOSAL_FIELDS]
+    hint = parse_sale_package(proposal.get("Verpakking"))
+    if not any(values):
+        return package_summary(hint, "candidate" if hint else "unknown")
+    package = confirmed_composition(*values)
+    if (package is None or (hint and (
+            (hint.units_per_pack is not None and hint.units_per_pack != package.units_per_pack)
+            or (hint.total is not None and hint.normalized() != package.normalized())
+            or (hint.amount_per_unit is not None and normalized_total(hint.amount_per_unit, hint.unit)
+                != normalized_total(package.amount_per_unit, package.unit))))):
+        return package_summary(None, "conflict")
+    return package_summary(package, "explicit")
+
+
 ENRICHMENT_STATUSES = {"bewezen", "kandidaat", "conflict", "niet_gevonden"}
 
 # Read-only presentation contract. The status/approval authority stays the
@@ -65,6 +85,7 @@ ENRICHMENT_STATUSES = {"bewezen", "kandidaat", "conflict", "niet_gevonden"}
 IMPORT_ISSUES = {
     "reference_invalid": ("Artikelreferentie onduidelijk", "Exporteer de bedoelde artikelen opnieuw vanuit Identificeren.", ("identify",)),
     "source_changed": ("Artikelgegevens gewijzigd", "Controleer het actuele bonartikel en exporteer het opnieuw.", ("identify",)),
+    "package_conflict": ("Verpakking onduidelijk", "Controleer het aantal stuks, de inhoud per stuk en de barcode van de verkoopverpakking.", ("identify", "catalog")),
     "proof_invalid": ("Bewijsstatus onjuist", "Corrigeer de bewijsstatus in het bestand en importeer opnieuw.", ()),
     "barcode_invalid": ("Barcode ongeldig", "Controleer de barcode op de verpakking of bij de bron. Corrigeer het bestand en importeer opnieuw.", ("identify",)),
     "proof_conflict": ("Bewijs tegenstrijdig", "Controleer welk product en welke barcode werkelijk bedoeld zijn. Corrigeer het importbestand.", ("identify",)),
@@ -308,6 +329,8 @@ def _preview_enrichment_rows(source_rows: list[dict], index: dict, conn=None) ->
         if row.get("Exportformaat") != ENRICHMENT_FORMAT:
             raise HTTPException(status_code=422, detail=f"Onbekend exportformaat op regel {line}.")
         proposal = {name: str(row[name]).strip() for name in ENRICHMENT_PROPOSAL_FIELDS}
+        proposal.update({name: str(row.get(name) or "").strip() for name in PACKAGE_PROPOSAL_FIELDS if str(row.get(name) or "").strip()})
+        package = _package_proposal(proposal)
         if not any(proposal.values()):
             skipped += 1
             continue
@@ -424,7 +447,10 @@ def _preview_enrichment_rows(source_rows: list[dict], index: dict, conn=None) ->
             reason = "Geen bewezen productidentiteit gevonden; geen opslag."
         elif evidence_status in {"bewezen", "kandidaat"}:
             reason, issue_code = "De voorgestelde Catalogusidentiteit of barcode is onvoldoende bewezen.", "proof_incomplete"
+        if package["state"] == "conflict" and status in {"klaar", "manual_candidate"}:
+            status, reason, issue_code = "geblokkeerd", "Aantal of inhoud van de verkoopverpakking is tegenstrijdig.", "package_conflict"
         results.append({
+            "purchase_quantity": row["Omvang / gewicht"], "sale_package": package,
             "line": line, "article": row["Artikel"], "retailer": row["Winkelcode"],
             "article_number": row["Bonartikelnummer"], "gtin": gtin,
             "source": proposal["Bron-URL"], "product_name": proposal["Gevonden productnaam"],
@@ -696,6 +722,8 @@ class ApproveEnrichmentRequest(BaseModel):
     confirm_evidence: bool = False
     confirm_numberless_identity: bool = False
     confirm_candidate_identity: bool = False
+    confirm_sale_packages: bool = False
+    sale_package: SalePackageConfirmation | None = None
     conflict_action: Literal["link", "match", "unlink"] | None = None
     conflict_fingerprint: str = ""
     conflict_target_ids: list[str] = []
@@ -765,7 +793,12 @@ def _resolve_enrichment_conflict(conn, *, payload, row, actor):
         )
         if result["status"] != "confirmed" or str(result["global_product_id"]) != product_id or result["catalog_product_created"]:
             raise ValueError("De bestaande Catalogusidentiteit is niet bevestigd. Niets opgeslagen.")
+        if payload.sale_package is not None:
+            confirm_catalog_sale_package(conn, product_id=product_id, gtin=review["barcode"],
+                composition=payload.sale_package, actor_id=actor.user_id, source="external_conflict")
     elif payload.conflict_action == "match":
+        if row.get("sale_package", {}).get("state") == "explicit":
+            require_matching_sale_package(conn, product_id=product_id, proposal=row["sale_package"])
         from app.services.proven_exact_receipt_name_service import manually_match_confirmed_receipt
         result = manually_match_confirmed_receipt(conn, source_receipt_item_id=row["receipt_item_id"],
             target_receipt_item_id=ids[0], actor_id=actor.user_id,
@@ -794,6 +827,8 @@ def _approve_enrichment_batch(payload: ApproveEnrichmentRequest):
     if (payload.conflict_action and (len(payload.lines) != 1 or payload.confirm_numberless_identity or payload.confirm_candidate_identity)
             or not payload.conflict_action and (payload.conflict_fingerprint or payload.conflict_target_ids)):
         raise HTTPException(status_code=422, detail="Een bronconflict vereist één afzonderlijke bevestigde beslissing.")
+    if payload.sale_package is not None and (payload.conflict_action != "link" or not payload.confirm_sale_packages):
+        raise HTTPException(status_code=422, detail="Bevestig de verkoopverpakking alleen bij Alsnog koppelen.")
     if not payload.confirm_evidence:
         raise HTTPException(status_code=422, detail="Bevestig eerst de gecontroleerde bronbewijzen.")
     if not payload.lines or len(payload.lines) > MAX_ENRICHMENT_APPROVAL or len(set(payload.lines)) != len(payload.lines):
@@ -841,6 +876,9 @@ def _approve_enrichment_batch(payload: ApproveEnrichmentRequest):
                         raise ValueError("Selecteer één genummerde kandidaat en bevestig de gecontroleerde bron, productvariant en barcode expliciet. Niets opgeslagen.")
                 if any(row["requires_numberless_confirmation"] for row in selected) and not payload.confirm_numberless_identity:
                     raise ValueError("Bevestig voor elk artikel zonder bonartikelnummer de exacte bonomschrijving, productvariant en barcode. Niets opgeslagen.")
+                package_rows = [row for row in selected if row["sale_package"]["state"] == "explicit"]
+                if package_rows and not payload.confirm_sale_packages:
+                    raise ValueError("Bevestig ook de expliciet vermelde verkoopverpakkingen. Niets opgeslagen.")
                 for row in selected:
                     source = resolve_external_article_identity(conn, row["receipt_item_id"])
                     identity = _key(source["retailer_code"], source["receipt_text"], source["external_article_code"])
@@ -855,6 +893,12 @@ def _approve_enrichment_batch(payload: ApproveEnrichmentRequest):
                     )
                     if result["status"] != "confirmed":
                         raise ValueError(f"{row['article']} (regel {row['line']}): bonartikel is intussen bevestigd. Geen enkel voorstel uit deze batch verwerkt.")
+                    if row["sale_package"]["state"] == "explicit":
+                        confirm_catalog_sale_package(conn, product_id=result["global_product_id"], gtin=result["barcode"],
+                            composition=SalePackageConfirmation(
+                                units_per_pack=str(row["sale_package"]["units_per_pack"]),
+                                amount_per_unit=row["sale_package"]["amount_per_unit"], unit=row["sale_package"]["unit"]),
+                            actor_id=actor.user_id, source=proposal["Bron-URL"])
                     if row["status"] == "manual_candidate":
                         method = "manual_numbered_candidate_identity"
                         audit_reason = "Superuser heeft de externe kandidaat individueel bevestigd na handmatige controle van de bron, winkelartikelnummer, productvariant, verpakking en GTIN."

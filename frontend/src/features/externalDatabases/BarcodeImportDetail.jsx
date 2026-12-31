@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import Button from '../../ui/Button'
+import SalePackageFields, { completeSalePackage, emptySalePackage, salePackageLabel } from '../catalog/SalePackageFields.jsx'
 import { conflictWorkspaceHref } from './ed2ConflictWorkspace.js'
 
 const evidenceLabels = {
@@ -71,11 +72,13 @@ export default function BarcodeImportDetail({ row, offProduct, onClose, onSelect
     target="_blank" rel="noopener noreferrer" onClick={proposal ? onOpenWorkspace : undefined}>{label} (nieuw tabblad)</a>
   const [decision, setDecision] = useState('')
   const [targetIds, setTargetIds] = useState([])
+  const [packageChoice, setPackageChoice] = useState(null)
   const startDecision = (action) => {
     setDecision(action)
     setTargetIds([])
+    setPackageChoice(null)
   }
-  const canConfirmDecision = Boolean(review && decision && review[`can_${decision}`] && (decision === 'link' || targetIds.length))
+  const canConfirmDecision = Boolean(review && decision && review[`can_${decision}`] && (decision === 'link' || targetIds.length) && (!packageChoice || completeSalePackage(packageChoice)))
   const toggleTarget = (id) => setTargetIds((current) => decision === 'match' ? [id]
     : current.includes(id) ? current.filter((value) => value !== id) : [...current, id])
 
@@ -86,7 +89,7 @@ export default function BarcodeImportDetail({ row, offProduct, onClose, onSelect
       onClose()
     }
     if (event.key !== 'Tab') return
-    const focusable = [...(dialogRef.current?.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), summary') || [])]
+    const focusable = [...(dialogRef.current?.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), summary') || [])]
       .filter((element) => element.getClientRects().length > 0)
     if (!focusable.length) return
     if (event.shiftKey && (document.activeElement === dialogRef.current || document.activeElement === focusable[0])) {
@@ -110,7 +113,11 @@ export default function BarcodeImportDetail({ row, offProduct, onClose, onSelect
         <dt>Bonartikelnummer</dt><dd>{row.article_number || 'Ontbreekt'}</dd>
         <dt>Status in Inhuis</dt><dd>{row.status}</dd>
         <dt>Gevonden product</dt><dd>{row.product_name || 'Niet gevonden'}</dd>
-        {proposal && <><dt>Verpakking / variant</dt><dd>{[proposal.Merk, proposal.Variant, proposal.Verpakking].filter(Boolean).join(' · ') || 'Onbekend'}</dd></>}
+        {proposal && <>
+          <dt>Gekocht aantal</dt><dd>{row.purchase_quantity || 'Onbekend'}</dd>
+          <dt>Verkoopverpakking</dt><dd>{salePackageLabel(row.sale_package)}{row.sale_package?.state === 'candidate' || row.sale_package?.state === 'explicit' ? ' (bronvoorstel)' : ''}</dd>
+          {proposal.Verpakking && <><dt>Verpakking volgens bron</dt><dd>{proposal.Verpakking}</dd></>}
+        </>}
         {!proposal && offProduct?.status === 'found' && <><dt>Merk / verpakking (OFF)</dt><dd>{[offProduct.brand, offProduct.quantity].filter(Boolean).join(' · ') || 'Onbekend'}</dd></>}
         <dt>{isConflict ? 'Barcode in bron' : 'Voorgestelde barcode'}</dt><dd>{isConflict
           ? (hints.length ? hints.join(' · ') + ' (niet bevestigd)' : 'Geen eenduidige code')
@@ -123,7 +130,9 @@ export default function BarcodeImportDetail({ row, offProduct, onClose, onSelect
       </dl>
       <section>
         <h3>Wat is er aan de hand?</h3>
-        <p>{guidance}</p>
+        <p>{isConflict && (row.sale_package?.state === 'conflict' || (row.sale_package?.units_per_pack && !row.sale_package.total))
+          ? 'Aantal of inhoud van de verkoopverpakking is niet bevestigd. Controleer of de barcode bij een losse eenheid of multipack hoort.'
+          : guidance}</p>
         {review && <>
           {review.product_name && <p>Catalogusartikel: <strong>{review.product_name}</strong></p>}
           <ul aria-label="Bestaande gekoppelde bonartikelen">{targets.map((target) => <li key={target.id}>
@@ -167,6 +176,9 @@ export default function BarcodeImportDetail({ row, offProduct, onClose, onSelect
           <p>{decision === 'link' ? 'Bevestig de bronbarcode bij dit bestaande Catalogusartikel, ondanks het verschil. Andere koppelingen blijven bestaan.'
             : decision === 'match' ? 'Kies het bonartikel dat volgens jou hetzelfde fysieke product is.'
               : 'Kies de onjuiste koppelingen. Alleen de gekozen bevestigingen worden verwijderd; het Catalogusartikel blijft bestaan.'}</p>
+          {decision === 'link' && (packageChoice ?
+            <SalePackageFields value={packageChoice} onChange={setPackageChoice} hint={row.sale_package} disabled={busy} />
+            : <Button type="button" variant="secondary" onClick={() => setPackageChoice(emptySalePackage())}>Verpakking bevestigen (optioneel)</Button>)}
           {decision !== 'link' && <fieldset><legend>{decision === 'match' ? 'Kies één bonartikel' : 'Kies te ontkoppelen bonartikelen'}</legend>
             {targets.map((target) => <div key={target.id}><label>
               <input type={decision === 'match' ? 'radio' : 'checkbox'} name="conflict-target" checked={targetIds.includes(target.id)}
@@ -174,7 +186,7 @@ export default function BarcodeImportDetail({ row, offProduct, onClose, onSelect
               {decision === 'unlink' && !target.can_unlink ? ' (niet veilig ontkoppelbaar)' : decision === 'match' && !target.can_match ? ' (geen zelfstandig bevestigd bonartikel)' : ''}
             </label></div>)}
           </fieldset>}
-          <Button type="button" disabled={busy || !canConfirmDecision} onClick={() => onResolve(decision, targetIds, review.fingerprint)}>Bevestigen</Button>
+          <Button type="button" disabled={busy || !canConfirmDecision} onClick={() => onResolve(decision, targetIds, review.fingerprint, packageChoice)}>Bevestigen</Button>
           {' '}{decision === 'link' ? workspaceLink('identify', 'Andere barcode controleren')
             : decision === 'match' ? workspaceLink('match', 'Ander bonartikel zoeken')
               : workspaceLink('unlink', 'Andere koppelingen zoeken', review.barcode)}

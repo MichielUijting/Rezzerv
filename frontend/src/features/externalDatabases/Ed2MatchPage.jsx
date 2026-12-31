@@ -266,7 +266,7 @@ export default function Ed2MatchPage({ initialReceiptItemId = '', forceNewCheckO
       variant: 'warning', title: 'Bonartikelen matchen?',
       message: left.receipt_line_text + ' (' + left.retailer + ') koppelen aan hetzelfde Catalogusproduct als '
         + right.receipt_line_text + ' (' + right.retailer + ')?',
-      detail: 'Inhuis controleert beide bonartikelidentiteiten opnieuw en bewaart de specifieke koppeling. De automatische controle en het historische voorraadherstel worden na het verlaten van Matchen gestart.',
+      detail: 'Bevestig uitsluitend hetzelfde product én dezelfde verkoopverpakking. Inhuis controleert beide bonartikelidentiteiten opnieuw en bewaart de specifieke koppeling. De automatische controle en het historische voorraadherstel worden na het verlaten van Matchen gestart.',
       primaryActionLabel: 'Match bevestigen', secondaryActionLabel: 'Annuleren',
       testId: 'ed2-manual-match-confirm',
       onPrimaryAction: async () => {

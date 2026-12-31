@@ -231,3 +231,59 @@ def test_other_household_same_code_different_receipt_name_blocks_reassignment(is
     assert _rows(conn, "external_article_product_links", "id") == before_link
     assert _rows(conn, "ed2_manual_barcodes", "retailer_code") == before_manual
     assert conn.execute(text("SELECT COUNT(*) FROM auth_audit_log")).scalar_one() == 0
+
+
+@pytest.mark.parametrize("count,total", [("1", 330), ("6", 1980), ("12", 3960)])
+def test_sale_package_confirmation_preserves_all_existing_receipt_identity_and_inventory(isolated_pg, count, total):
+    from app.services.catalog_sale_package_service import (
+        SalePackageConfirmation, catalog_package_summary, confirm_catalog_sale_package,
+    )
+    from app.services.package_content_service import normalized_total
+    from app.services.almost_out_group_service import content
+    conn = isolated_pg
+    conn.execute(text("ALTER TABLE global_products ADD COLUMN sale_package_json TEXT"))
+    conn.execute(text("ALTER TABLE receipt_table_lines ADD COLUMN quantity NUMERIC"))
+    conn.execute(text("UPDATE receipt_table_lines SET quantity = 2"))
+    protected_tables = [("product_identities", "id"), ("receipt_tables", "id"),
+                        ("receipt_table_lines", "id"), ("household_articles", "id"),
+                        ("inventory", "id"), ("ed2_manual_barcodes", "retailer_code"),
+                        ("external_article_product_links", "id")]
+    before = {table: _rows(conn, table, order) for table, order in protected_tables}
+    before_products = conn.execute(text(
+        "SELECT id, primary_gtin, name FROM global_products ORDER BY id"
+    )).all()
+    def confirm(n, amount="330", unit="ml", code=CATALOG):
+        return confirm_catalog_sale_package(conn, product_id="catalog", gtin=code,
+            composition=SalePackageConfirmation(units_per_pack=n, amount_per_unit=amount, unit=unit),
+            actor_id="platform-superuser", source="verified_test")
+    info = confirm(count)
+    assert info["state"] == "confirmed" and int(info["total"]) == total
+    row = conn.execute(text("SELECT * FROM global_products WHERE id='catalog'")).mappings().one()
+    assert catalog_package_summary(row) == info
+    assert normalized_total(row["size_value"], row["size_unit"]) == ("volume", total)
+    assert content(row["size_value"], row["size_unit"]) == (total / 1000, "l")
+    assert 2 * total == 2 * normalized_total(row["size_value"], row["size_unit"])[1]
+    assert confirm(count, "0.330", "l") == info  # equivalent, no new audit
+    with pytest.raises(ValueError):
+        confirm("12" if count != "12" else "1")
+    with pytest.raises(ValueError):
+        confirm(count, code=MANUAL)
+    assert _rows(conn, "auth_audit_log", "id")[0].action == "catalog.sale_package.confirmed"
+    assert len(_rows(conn, "auth_audit_log", "id")) == 1
+    for table, order in protected_tables:
+        assert _rows(conn, table, order) == before[table]
+    assert conn.execute(text("SELECT id, primary_gtin, name FROM global_products ORDER BY id")).all() == before_products
+
+
+def test_sale_package_cannot_replace_different_legacy_total(isolated_pg):
+    from app.services.catalog_sale_package_service import SalePackageConfirmation, confirm_catalog_sale_package
+    conn = isolated_pg
+    conn.execute(text("ALTER TABLE global_products ADD COLUMN sale_package_json TEXT"))
+    conn.execute(text("UPDATE global_products SET size_value=500, size_unit='ml' WHERE id='catalog'"))
+    before = _rows(conn, "global_products", "id")
+    with pytest.raises(ValueError, match="totale inhoud"):
+        confirm_catalog_sale_package(conn, product_id="catalog", gtin=CATALOG,
+            composition=SalePackageConfirmation(units_per_pack="6", amount_per_unit="330", unit="ml"),
+            actor_id="platform-superuser", source="verified_test")
+    assert _rows(conn, "global_products", "id") == before
+    assert not _rows(conn, "auth_audit_log", "id")

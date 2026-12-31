@@ -114,3 +114,23 @@ def test_gateway_supplies_transaction_and_financial_context_to_product_name_norm
     assert 'transaction_text=normalized_line or raw_line' in source
     assert 'unit_price=unit_price' in source
     assert 'line_total=line_total' in source
+
+
+def test_sales_package_amount_is_separate_from_purchased_count_and_unknown():
+    from app.services.package_content_service import confirmed_composition, normalized_total, parse_sale_package
+    for count, total in [(1, 330), (6, 1980), (12, 3960)]:
+        composition = confirmed_composition(str(count), "330", "ml")
+        assert composition.normalized() == ("volume", total)
+        label, quantity, unit, package = apply_package_extraction_to_candidate(
+            f"opaque-product {count} x 330 ml", quantity=2, unit="stuk")
+        assert (label, quantity, unit) == ("opaque-product", 2, "stuk")
+        assert package["package_count"] == count
+        assert package["package_quantity"] == 330
+        assert 2 * composition.total == 2 * total
+    assert parse_sale_package("6-pack").total is None
+    assert parse_sale_package("330 ml").units_per_pack is None
+    assert parse_sale_package("1 fles 330 ml of 6 flessen 330 ml", embedded=True) is None
+    assert normalized_total(1, "kg") != normalized_total(1, "l")
+    for count, amount, unit in [("1.5", "330", "ml"), ("0", "330", "ml"),
+                                ("6", "NaN", "ml"), ("6", "330", "onbekend")]:
+        assert confirmed_composition(count, amount, unit) is None

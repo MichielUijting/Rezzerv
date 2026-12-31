@@ -1216,3 +1216,24 @@ def test_conflict_action_revalidates_exact_single_source_and_delegates_to_centra
     assert [target["id"] for target in calls[2][1]] == [targets[0]["id"]]
     assert all(audit["old_value"]["proof"]["Bewijsstatus"] == "conflict" for audit in audits)
     assert len(signals) == 2  # deliberate unlink never triggers automatic recognition
+
+
+def test_sale_package_csv_proposal_is_explicit_not_purchase_quantity():
+    item = _item(identity_status="not_identified", quantity_label="2 stuk")
+    row = {key: "" for key in imports.ENRICHMENT_HEADERS}
+    row.update({"Exportformaat": imports.ENRICHMENT_FORMAT, **imports._enrichment_snapshot(item)})
+    row.update(_exact_proposal(Verpakking="6-pack"))
+    index = {imports._key("ah", item["receipt_line_text"], item["receipt_article_number"]): [item]}
+    legacy = imports._preview_enrichment_rows([row], index)["items"][0]
+    assert legacy["purchase_quantity"] == "2 stuk"
+    assert legacy["sale_package"]["state"] == "candidate"
+    assert legacy["sale_package"]["total"] is None
+    row.update({"Aantal per verpakking": "6", "Inhoud per stuk": "330", "Inhoudseenheid": "ml"})
+    preview = imports._preview_enrichment_rows([row], index)["items"][0]
+    assert preview["status"] == "klaar"
+    assert preview["sale_package"]["state"] == "explicit"
+    assert preview["sale_package"]["total"] == "1980"
+    row["Aantal per verpakking"] = "12"
+    wrong = imports._preview_enrichment_rows([row], index)["items"][0]
+    assert wrong["issue"]["code"] == "package_conflict"
+    assert wrong["status"] == "geblokkeerd"

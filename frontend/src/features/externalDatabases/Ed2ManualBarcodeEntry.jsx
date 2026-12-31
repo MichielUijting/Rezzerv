@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import Button from '../../ui/Button'
+import SalePackageFields, { completeSalePackage, emptySalePackage } from '../catalog/SalePackageFields.jsx'
 import { fetchJsonWithAuth, readStoredAuthContext } from '../../lib/authSession'
 import { useAppFeedback } from '../../ui/AppFeedbackProvider.jsx'
 import { ed2BarcodeIdentityState } from './ed2BarcodeIdentity.js'
@@ -16,6 +17,7 @@ export default function Ed2ManualBarcodeEntry({ item, onSaved, scannedBarcode = 
     ? String(scannedBarcode.value || '').trim() : ''
   const [barcode, setBarcode] = useState('')
   const [confirm, setConfirm] = useState(false)
+  const [packageChoice, setPackageChoice] = useState(null)
   const [saving, setSaving] = useState(false)
   const [checkingCatalog, setCheckingCatalog] = useState(false)
   const [correctionBarcode, setCorrectionBarcode] = useState('')
@@ -33,6 +35,7 @@ export default function Ed2ManualBarcodeEntry({ item, onSaved, scannedBarcode = 
     setBarcode('')
     setCorrectionBarcode('')
     setConfirm(false)
+    setPackageChoice(null)
   }, [item.id, item.manual_barcode])
 
   useEffect(() => {
@@ -212,7 +215,7 @@ export default function Ed2ManualBarcodeEntry({ item, onSaved, scannedBarcode = 
   }
 
   async function save() {
-    if (!validLength || !canSave || saving) return
+    if (!validLength || !canSave || saving || (packageChoice && !completeSalePackage(packageChoice))) return
     setConfirm(false)
     setSaving(true)
     const controller = new AbortController()
@@ -222,7 +225,7 @@ export default function Ed2ManualBarcodeEntry({ item, onSaved, scannedBarcode = 
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
-        body: JSON.stringify({ receipt_item_id: item.id, gtin: barcode.trim() }),
+        body: JSON.stringify({ receipt_item_id: item.id, gtin: barcode.trim(), ...(packageChoice ? { sale_package: packageChoice } : {}) }),
       })
       const payload = await response.json().catch(() => ({}))
       if (!response.ok || payload.saved !== true || payload.catalog_linked !== true) {
@@ -440,9 +443,12 @@ export default function Ed2ManualBarcodeEntry({ item, onSaved, scannedBarcode = 
               ? <> Winkelkandidaat: {suggestedBarcode.productName}{suggestedBarcode.brand ? ' — ' + suggestedBarcode.brand : ''}. Controleer of deze barcode bij het bonartikel hoort.</> : null}
             Deze opslag bevestigt de productidentiteit en koppelt deze direct aan de Catalogus. Kassabonnen en voorraad blijven intact.
           </p>
+          {readStoredAuthContext()?.is_platform_superuser && (packageChoice ?
+            <SalePackageFields value={packageChoice} onChange={setPackageChoice} disabled={saving} />
+            : <Button type="button" variant="secondary" onClick={() => setPackageChoice(emptySalePackage())}>Verpakking bevestigen (optioneel)</Button>)}
           <div className="rz-modal-actions">
-            <Button type="button" variant="secondary" onClick={() => setConfirm(false)}>Annuleren</Button>
-            <Button type="button" onClick={save}>OK</Button>
+            <Button type="button" variant="secondary" onClick={() => { setConfirm(false); setPackageChoice(null) }}>Annuleren</Button>
+            <Button type="button" disabled={Boolean(packageChoice && !completeSalePackage(packageChoice))} onClick={save}>OK</Button>
           </div>
         </div>
       </div> : null}

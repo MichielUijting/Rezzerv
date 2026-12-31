@@ -9,12 +9,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import Decimal, DecimalException, localcontext
 import re
+import math
 from typing import Any
 
 # One dimension and base-unit scale; consumers retain their own evidence gates.
 UNIT_MEASURES = {
     "g": ("mass", Decimal("1")), "kg": ("mass", Decimal("1000")),
-    "mg": ("mass", Decimal("0.001")), "ml": ("volume", Decimal("1")),
+    "mg": ("mass", Decimal("0.001")), "gr": ("mass", Decimal("1")), "gram": ("mass", Decimal("1")), "ml": ("volume", Decimal("1")),
     "cl": ("volume", Decimal("10")), "dl": ("volume", Decimal("100")),
     "l": ("volume", Decimal("1000")), "liter": ("volume", Decimal("1000")),
     "stuk": ("count", Decimal("1")), "stuks": ("count", Decimal("1")),
@@ -22,7 +23,7 @@ UNIT_MEASURES = {
 }
 CONTENT_LABEL = re.compile(
     r"(?<![\w.+-])(?:(?P<count>\d+)\s*[x×]\s*)?"
-    r"(?P<amount>\d+(?:[.,]\d+)?)\s*(?P<unit>ml|cl|dl|l|kg|g|mg|stuks?|st)\b",
+    r"(?P<amount>\d+(?:[.,]\d+)?)\s*(?P<unit>liter|gram|ml|cl|dl|l|kg|mg|gr|g|stuks?|st)\b",
     re.I,
 )
 COUNT_LABEL = re.compile(
@@ -81,6 +82,64 @@ def explicit_catalog_total(value: Any, unit: Any) -> PackageComposition | None:
     return PackageComposition(None, None, unit, amount)
 
 
+def canonical_unit(value: Any) -> str:
+    unit = str(value or "").strip().lower()
+    return {"gr": "g", "gram": "g", "liter": "l", "st": "stuk", "stuks": "stuk"}.get(unit, unit)
+
+
+def find_sale_package_measure(raw: str, *, embedded: bool = False) -> re.Match | None:
+    if not embedded:
+        return CONTENT_LABEL.fullmatch(raw)
+    matches = list(CONTENT_LABEL.finditer(raw))
+    if len(matches) != 1:
+        return None
+    match = matches[0]
+    remainder = raw[:match.start()] + " " + raw[match.end():]
+    if COUNT_LABEL.search(remainder) or re.search(r"\d+\s*[x×]", remainder, re.I):
+        return None
+    return match
+
+
+def profile_total(total: tuple[str, Decimal] | None) -> tuple[float, str] | None:
+    if total is None:
+        return None
+    dimension, amount = total
+    unit, scale = {"mass": ("kg", Decimal(1000)), "volume": ("l", Decimal(1000)), "count": ("stuk", Decimal(1))}[dimension]
+    try:
+        quantity = float(amount / scale)
+    except (DecimalException, OverflowError):
+        return None
+    return (quantity, unit) if math.isfinite(quantity) and quantity > 0 else None
+
+
+def confirmed_composition(count: Any, per_unit: Any, unit: Any) -> PackageComposition | None:
+    """Explicit, finite complete sales-unit composition; never infer or round."""
+    count = positive_decimal(count)
+    amount = positive_decimal(str(per_unit or "").replace(",", "."))
+    unit = canonical_unit(unit)
+    if (count is None or count != count.to_integral_value() or count > 999999999
+            or amount is None or unit not in UNIT_MEASURES):
+        return None
+    total = _multiply(amount, count)
+    if total is None or normalized_total(total, unit) is None:
+        return None
+    # Bound to a practical exact decimal range before persisting Catalogus size.
+    if total > Decimal("999999999") or total < Decimal("0.000001") or total.normalize().as_tuple().exponent < -6:
+        return None
+    if UNIT_MEASURES[unit][0] == "count" and amount != amount.to_integral_value():
+        return None
+    return PackageComposition(int(count), amount, unit, total)
+
+
+def package_summary(package: PackageComposition | None, state: str) -> dict:
+    def decimal_text(value):
+        return format(value, "f") if value is not None else None
+    return {"state": state, "units_per_pack": package.units_per_pack if package else None,
+            "amount_per_unit": decimal_text(package.amount_per_unit) if package else None,
+            "unit": package.unit if package else None,
+            "total": decimal_text(package.total) if package else None}
+
+
 def parse_sale_package(label: Any, *, embedded: bool = False) -> PackageComposition | None:
     """Interpret one unambiguous explicit label; never infer a purchase amount.
 
@@ -91,23 +150,13 @@ def parse_sale_package(label: Any, *, embedded: bool = False) -> PackageComposit
     raw = str(label or "").strip()
     if not raw:
         return None
-    match = CONTENT_LABEL.fullmatch(raw) if not embedded else None
-    if embedded:
-        matches = list(CONTENT_LABEL.finditer(raw))
-        if len(matches) != 1:
-            return None
-        match = matches[0]
+    match = find_sale_package_measure(raw, embedded=embedded)
     if match:
-        # Avoid treating a trailing loose package count as a second equivalent
-        # measurement. A title like 330 ml 6-pack needs source review.
-        remainder = (raw[:match.start()] + " " + raw[match.end():]).strip()
-        if embedded and (COUNT_LABEL.search(remainder) or re.search(r"\d+\s*[x×]", remainder, re.I)):
-            return None
         amount = positive_decimal(match["amount"].replace(",", "."))
         count = positive_decimal(match["count"]) if match["count"] else None
         if amount is None or (match["count"] and (count is None or len(match["count"]) > 9)):
             return None
-        unit = match["unit"].lower()
+        unit = canonical_unit(match["unit"])
         if count is None:
             # An explicitly stated whole number of pieces is composition evidence;
             # a mass/volume total alone never tells us the constituent count.

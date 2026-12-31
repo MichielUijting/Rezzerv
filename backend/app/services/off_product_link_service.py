@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import re
 import uuid
-from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from sqlalchemy import inspect, text
@@ -34,12 +33,7 @@ from app.services.product_inventory_group_store import (
 )
 
 
-_QUANTITY_PATTERN = re.compile(
-    r"(?:(?P<count>[0-9]+)\s*[x×]\s*)?"
-    r"(?P<value>[0-9]+(?:[\.,][0-9]+)?)\s*"
-    r"(?P<unit>ml|cl|dl|l|mg|g|kg|st(?:uk)?s?)\b",
-    re.IGNORECASE,
-)
+from app.services.package_content_service import parse_sale_package
 
 
 def _clean_text(value: Any) -> str:
@@ -56,20 +50,10 @@ def _normalize_gtin(value: Any) -> str:
 
 
 def _parse_quantity_label(value: Any) -> tuple[float | None, str | None]:
-    label = _clean_text(value).lower()
-    if not label:
+    package = parse_sale_package(value, embedded=True)
+    if not package or package.total is None:
         return None, None
-    match = _QUANTITY_PATTERN.search(label)
-    if not match:
-        return None, None
-    try:
-        count = Decimal(match.group("count") or "1")
-        amount = Decimal(match.group("value").replace(",", ".")) * count
-    except InvalidOperation:
-        return None, None
-    unit = match.group("unit").lower()
-    aliases = {"st": "stuk", "stuk": "stuk", "stuks": "stuk"}
-    return float(amount), aliases.get(unit, unit)
+    return float(package.total), package.unit
 
 
 def _table_columns(conn, table_name: str) -> set[str]:

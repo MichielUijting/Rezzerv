@@ -439,7 +439,7 @@ export default function BarcodeImportReview() {
     }
   }
 
-  async function approveEnrichment(ids, csvText, confirmNumberlessIdentity = false, confirmCandidateIdentity = false, conflict = null) {
+  async function approveEnrichment(ids, csvText, confirmNumberlessIdentity = false, confirmCandidateIdentity = false, conflict = null, confirmSalePackages = false) {
     setBusy(true)
     setPreviewStale(true)
     showFeedback({ variant: 'progress', title: 'Artikelverrijking verwerken',
@@ -452,6 +452,7 @@ export default function BarcodeImportReview() {
         export_format: ARTICLE_ENRICHMENT_FORMAT, csv_text: csvText, lines: ids, confirm_evidence: true,
         ...(confirmNumberlessIdentity ? { confirm_numberless_identity: true } : {}),
         ...(confirmCandidateIdentity ? { confirm_candidate_identity: true } : {}),
+        ...(confirmSalePackages ? { confirm_sale_packages: true } : {}),
         ...(conflict || {}),
       })
       if (!response.saved || response.processed !== ids.length || response.items?.length !== ids.length ||
@@ -492,7 +493,7 @@ export default function BarcodeImportReview() {
     }
   }
 
-  function confirmConflictAction(row, action, targetIds, fingerprint) {
+  function confirmConflictAction(row, action, targetIds, fingerprint, packageChoice) {
     if (busy || previewStale || !row.conflict_review?.[`can_${action}`] || (action !== 'link' && !targetIds.length)) return
     const labels = { link: 'Alsnog koppelen', match: 'Matchen', unlink: 'Ontkoppelen' }
     const targets = row.conflict_review.targets.filter((target) => targetIds.includes(target.id))
@@ -506,6 +507,7 @@ export default function BarcodeImportReview() {
       primaryActionLabel: labels[action], secondaryActionLabel: 'Annuleren', testId: 'barcode-import-conflict-confirmation',
       onPrimaryAction: () => approveEnrichment([row.line], originalCsv.current, false, false, {
         conflict_action: action, conflict_fingerprint: fingerprint, conflict_target_ids: targetIds,
+        ...(packageChoice ? { sale_package: packageChoice, confirm_sale_packages: true } : {}),
       }),
     })
   }
@@ -521,6 +523,7 @@ export default function BarcodeImportReview() {
     const numberlessCount = selectedRows.filter((row) => row.requires_numberless_confirmation).length
     const numberedCount = ids.length - numberlessCount - Number(Boolean(selectedCandidate))
     const candidateProposal = selectedCandidate?.external_proposal
+    const packageCount = selectedRows.filter((row) => row.sale_package?.state === 'explicit').length
     showFeedback({
       variant: 'warning', title: selectedCandidate ? 'Kandidaat individueel bevestigen' : 'Externe bronbewijzen goedkeuren',
       message: selectedCandidate ? `Bevestig je ${selectedCandidate.article} als ${selectedCandidate.product_name}?`
@@ -534,12 +537,13 @@ export default function BarcodeImportReview() {
         ].filter(Boolean).join(' · ') : '',
         numberedCount ? 'Ik heb de bron, het exacte winkelartikelnummer en de barcode van elk geselecteerd artikel met bonartikelnummer gecontroleerd.' : '',
         numberlessCount ? `Voor ${numberlessCount} artikel(en) zonder bonartikelnummer bevestig ik handmatig dat de winkel, exacte bonomschrijving, productvariant, verpakking en barcode bij de oorspronkelijke aankoop horen. De externe kandidaat is op zichzelf geen bewezen koppeling.` : '',
+        packageCount ? `Ik bevestig ook voor ${packageCount} artikel(en) het aantal per verkoopverpakking, de inhoud per stuk en bijbehorende barcode.` : '',
         'De bevestiging en bronverantwoording worden centraal opgeslagen; bestaande gegevens worden niet overschreven.',
       ].filter(Boolean).join(' '),
       primaryActionLabel: selectedCandidate ? 'Kandidaat bevestigen en verwerken' : 'Goedkeuren en verwerken',
       secondaryActionLabel: 'Annuleren',
       testId: 'barcode-import-enrichment-confirmation',
-      onPrimaryAction: () => approveEnrichment(ids, csvText, numberlessCount > 0, Boolean(selectedCandidate)),
+      onPrimaryAction: () => approveEnrichment(ids, csvText, numberlessCount > 0, Boolean(selectedCandidate), null, packageCount > 0),
     })
   }
 
@@ -646,7 +650,7 @@ export default function BarcodeImportReview() {
             setSelectedIds([])
             closeDetail()
           }}
-          onResolve={(action, targetIds, fingerprint) => confirmConflictAction(detailRow, action, targetIds, fingerprint)} /> : null}
+          onResolve={(action, targetIds, fingerprint, packageChoice) => confirmConflictAction(detailRow, action, targetIds, fingerprint, packageChoice)} /> : null}
       </div>
     </ScreenCard>
   </AppShell>
