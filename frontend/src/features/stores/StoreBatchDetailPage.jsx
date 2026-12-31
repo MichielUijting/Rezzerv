@@ -2323,7 +2323,6 @@ export function StoreBatchDetailContent({ batchIdOverride = '', embedded = false
                   <section className="rz-receipt-line-detail" data-testid="receipt-line-detail-panel">
                     <div className="rz-receipt-line-detail__header">
                       <h3 id="receipt-line-detail-title">Bonartikel details</h3>
-                      <button type="button" className="rz-modal-close" aria-label="Sluit bonartikeldetails" onClick={closeReceiptLineDetail}>×</button>
                     </div>
                 <dl className="rz-receipt-line-detail__grid">
                   <div><dt>Bonartikel</dt><dd>{formatReceiptLineLabel(line.article_name_raw)}</dd></div>
@@ -2423,6 +2422,9 @@ export function StoreBatchDetailContent({ batchIdOverride = '', embedded = false
                     </dd>
                   </div>
                     </dl>
+                    <div className="rz-modal-actions">
+                      <Button type="button" variant="secondary" onClick={closeReceiptLineDetail}>OK</Button>
+                    </div>
                   </section>
                 </div>
               </div>

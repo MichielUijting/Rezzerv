@@ -249,6 +249,7 @@ test.describe('Uitpakken frontend-regressie', () => {
     await page.getByTestId(`receipt-line-${lineId}`).locator('td').nth(1).dblclick();
     await expect(page).toHaveURL(new RegExp(`/kassabonnen\\?batch=${batchId}$`));
     await expect(page.getByTestId('receipt-line-detail-overlay')).toBeVisible();
+    await expect(page.getByTestId('receipt-line-detail-overlay').locator('button').filter({ hasText: /^\s*[x×]\s*$/i })).toHaveCount(0);
 
     const universalProductField = page.getByTestId(`receipt-line-standard-product-${lineId}`);
     await expect(universalProductField).toBeVisible();
@@ -260,7 +261,7 @@ test.describe('Uitpakken frontend-regressie', () => {
     await expect(page.getByTestId(`receipt-line-barcode-scan-${lineId}`)).toHaveCount(0);
     await expect(page.getByTestId(`unpack-line-barcode-scan-${lineId}`)).toHaveCount(0);
 
-    await page.getByRole('button', { name: 'Sluit bonartikeldetails' }).click();
+    await page.getByTestId('receipt-line-detail-overlay').getByRole('button', { name: 'OK', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/kassabonnen\\?batch=${batchId}$`));
     await expect(page.getByTestId('receipt-line-detail-overlay')).toHaveCount(0);
     await expect(page.getByTestId('receipts-table')).toBeVisible();
@@ -497,10 +498,7 @@ test.describe('Uitpakken frontend-regressie', () => {
       await expect(successOverlay).toHaveCount(0);
     }
 
-    await page.getByRole(
-      'button',
-      { name: 'Sluit bonartikeldetails' }
-    ).click();
+    await page.getByTestId('receipt-line-detail-overlay').getByRole('button', { name: 'OK', exact: true }).click();
 
     await expect(
       page.getByTestId('receipt-line-detail-overlay')
@@ -711,7 +709,7 @@ test.describe('Uitpakken frontend-regressie', () => {
     await expect(page.getByTestId('receipt-line-detail-overlay')).toBeVisible();
     await expect(page.getByTestId(`unpack-line-barcode-scan-${lineId}`)).toBeVisible();
     await expect(page.getByTestId(`receipt-line-barcode-input-${lineId}`)).toBeVisible();
-    await page.getByRole('button', { name: 'Sluit bonartikeldetails' }).click();
+    await page.getByTestId('receipt-line-detail-overlay').getByRole('button', { name: 'OK', exact: true }).click();
     await expect(page.getByTestId('receipt-line-detail-overlay')).toHaveCount(0);
 
     // Zowel de zichtbare Details-knop als toetsenbordnavigatie blijven werken.

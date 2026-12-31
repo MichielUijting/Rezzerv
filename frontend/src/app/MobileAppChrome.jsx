@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import MobileRecentActionsBar from '../ui/MobileRecentActionsBar.jsx'
 import MobileModuleHeader from '../ui/MobileModuleHeader.jsx'
+import Button from '../ui/Button.jsx'
 import {
   AUTH_CONTEXT_CHANGED_EVENT,
   canCurrentUserPerform,
@@ -205,7 +206,6 @@ function MobileBottomNavigationRuntime({ context, pathname }) {
         <section className="rz-mobile-more-dialog" role="dialog" aria-modal="true" aria-labelledby="mobile-more-dialog-title" data-testid="mobile-more-dialog" onClick={(event) => event.stopPropagation()}>
           <div className="rz-mobile-more-dialog-header">
             <strong id="mobile-more-dialog-title">Meer</strong>
-            <button type="button" aria-label="Sluit Meer" onClick={() => setShowMore(false)}>×</button>
           </div>
           <div className="rz-mobile-more-dialog-list">
             {moreTiles.map((tile) => (
@@ -213,6 +213,9 @@ function MobileBottomNavigationRuntime({ context, pathname }) {
                 {tile.label}
               </button>
             ))}
+          </div>
+          <div className="rz-modal-actions rz-mobile-more-dialog-actions">
+            <Button type="button" variant="secondary" onClick={() => setShowMore(false)}>OK</Button>
           </div>
         </section>
       </div>

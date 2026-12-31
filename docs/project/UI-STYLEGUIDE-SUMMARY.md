@@ -507,6 +507,8 @@ De centrale authority voor feedback is `AppFeedbackProvider/useAppFeedback`. Sch
 
 **Bindend PO-besluit 5 december 2026 — applicatiebreed:** ook passieve waarschuwingen blijven net als fouten zichtbaar tot expliciet OK, op desktop en mobiel. Geen timer, buitenklik, navigatiecleanup of automatische voortgang-/succesmelding mag een onbevestigde waarschuwing of fout verwijderen. Afzonderlijke vervolgwaarschuwingen en fouten worden in volgorde aangeboden. Interactieve bevestigingen behouden hun bestaande expliciete acties; tijdelijke succes- en informatiemeldingen behouden het bestaande patroon.
 
+**Bindend PO-besluit 31 december 2026 — applicatiebreed:** Inhuis-overlays, dialogen en het mobiele Meer-menu hebben geen afsluitkruisje (X/× of sluiticoon), ook niet rechtsboven. Gebruik de bestaande standaardknop met een begrijpelijke tekst in de actieregel onderaan: **OK** voor het sluiten van een detail of menu, **Annuleren** bij het afbreken van een invoer of bevestiging. Een reeds aanwezige afsluitactie blijft de enige zichtbare afsluitknop. Behoud bestaande toetsenbord-/focusafhandeling en de geldende bevestigingsregels; sluiten mag geen nieuwe gegevensmutatie veroorzaken. Het verbod geldt voor de eigen Inhuis-interface, niet voor browser- of besturingssysteemknoppen. De centrale styleguide-validator controleert op terugkeer van de oude sluitklasse en gebruikelijke iconische sluitknoppen.
+
 ### Desktop: ondoorzichtige resultaatmeldingen bij Uitpakken (8 november 2026)
 
 - Een bulkactie **Naar voorraad** toont slechts **één** centrale melding via `AppFeedbackProvider/useAppFeedback`. Dezelfde actie mag niet daarnaast een eigen `rz-modal-backdrop` of tweede passieve melding openen.

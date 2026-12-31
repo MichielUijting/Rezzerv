@@ -48,9 +48,8 @@ function resolutionFor(row, canSelect, stale) {
 /** Detailpresentation with existing modal/card, button and feedback patterns. */
 export default function BarcodeImportDetail({ row, offProduct, onClose, onSelect, onRemove, canSelect, canRemove, stale, busy, onResolve, onOpenWorkspace }) {
   const dialogRef = useRef(null)
-  const closeRef = useRef(null)
   useEffect(() => {
-    closeRef.current?.focus()
+    dialogRef.current?.focus()
   }, [])
   const proposal = row.external_proposal
   const note = proposal?.Onderbouwing || ''
@@ -85,7 +84,7 @@ export default function BarcodeImportDetail({ row, offProduct, onClose, onSelect
     const focusable = [...(dialogRef.current?.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), summary') || [])]
       .filter((element) => element.getClientRects().length > 0)
     if (!focusable.length) return
-    if (event.shiftKey && document.activeElement === focusable[0]) {
+    if (event.shiftKey && (document.activeElement === dialogRef.current || document.activeElement === focusable[0])) {
       event.preventDefault()
       focusable.at(-1).focus()
     } else if (!event.shiftKey && document.activeElement === focusable.at(-1)) {
@@ -97,13 +96,10 @@ export default function BarcodeImportDetail({ row, offProduct, onClose, onSelect
   return <div className="rz-modal-backdrop" onMouseDown={(event) => {
     if (event.target === event.currentTarget) onClose()
   }}>
-    <section ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="barcode-import-detail-title"
+    <section ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="barcode-import-detail-title"
       data-testid="barcode-import-detail" className="rz-modal-card rz-barcode-import-detail"
       onKeyDown={handleKeyDown}>
-      <div className="rz-barcode-import-heading">
-        <h2 className="rz-modal-title" id="barcode-import-detail-title">{row.article}</h2>
-        <button ref={closeRef} type="button" className="rz-modal-close" aria-label="Detail sluiten" onClick={onClose}>×</button>
-      </div>
+      <h2 className="rz-modal-title" id="barcode-import-detail-title">{row.article}</h2>
       <dl className="rz-barcode-import-detail-facts">
         <dt>Winkelketen</dt><dd>{row.retailer || 'Onbekend'}</dd>
         <dt>Bonartikelnummer</dt><dd>{row.article_number || 'Ontbreekt'}</dd>
