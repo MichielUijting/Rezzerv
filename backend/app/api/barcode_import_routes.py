@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import csv
 import io
+import hashlib
+import json
 import re
 from urllib.parse import urlsplit
 from collections import Counter
-from typing import Any
+from typing import Any, Literal
 from concurrent.futures import ThreadPoolExecutor
 
 from fastapi import APIRouter, HTTPException
@@ -43,7 +45,7 @@ MAX_ENRICHMENT_APPROVAL = 100
 
 
 # Preview never writes. Exact SKU evidence and explicitly human-confirmed
-# numberless identities use the same existing central barcode writer.
+# candidates/numberless identities use the same existing central barcode writer.
 ENRICHMENT_FORMAT = "inhuis-artikelverrijking-v1"
 ENRICHMENT_SOURCE_FIELDS = (
     "Exportformaat", "Artikelreferentie", "Winkelcode", "Bestaande Catalogusbarcode",
@@ -57,6 +59,33 @@ ENRICHMENT_PROPOSAL_FIELDS = (
 )
 ENRICHMENT_HEADERS = (*HEADERS, *ENRICHMENT_SOURCE_FIELDS, *ENRICHMENT_PROPOSAL_FIELDS)
 ENRICHMENT_STATUSES = {"bewezen", "kandidaat", "conflict", "niet_gevonden"}
+
+# Read-only presentation contract. The status/approval authority stays the
+# existing preview; the issue is never supplied by the CSV or the client.
+IMPORT_ISSUES = {
+    "reference_invalid": ("Artikelreferentie onduidelijk", "Exporteer de bedoelde artikelen opnieuw vanuit Identificeren.", ("identify",)),
+    "source_changed": ("Artikelgegevens gewijzigd", "Controleer het actuele bonartikel en exporteer het opnieuw.", ("identify",)),
+    "proof_invalid": ("Bewijsstatus onjuist", "Corrigeer de bewijsstatus in het bestand en importeer opnieuw.", ()),
+    "barcode_invalid": ("Barcode ongeldig", "Controleer de barcode op de verpakking of bij de bron. Corrigeer het bestand en importeer opnieuw.", ("identify",)),
+    "proof_conflict": ("Bewijs tegenstrijdig", "Controleer welk product en welke barcode werkelijk bedoeld zijn. Corrigeer het importbestand.", ("identify",)),
+    "proof_incomplete": ("Onvoldoende bewijs", "Controleer de bron, exacte productvariant, verpakking en barcode. Vul het bewijs aan of identificeer het artikel zelf.", ("identify",)),
+    "barcode_present": ("Barcode al aanwezig", "Controleer de bewaarde barcode en eventuele Cataloguskoppeling in Identificeren. Vervang niets via dit importbestand.", ("identify",)),
+    "barcode_diff": ("Bestaande barcode wijkt af", "Vergelijk de voorgestelde en bestaande barcode. Beoordeel de juiste verpakking en corrigeer uitsluitend een aantoonbaar onjuiste registratie.", ("identify", "catalog")),
+    "catalog_diff": ("Catalogusidentiteit wijkt af", "Controleer welk Catalogusproduct werkelijk hoort bij het bonartikel. Behoud de bevestigde koppeling totdat een correctie bewezen is.", ("identify", "catalog")),
+    "classification_pending": ("Classificatie ontbreekt", "Beoordeel de bestaande wachtende Cataloguskoppeling en rond de classificatie af in Artikelbeheer. Niet opnieuw koppelen.", ("identify", "catalog")),
+    "identity_ambiguous": ("Artikelidentiteit onduidelijk", "Zoek het juiste bonartikel in Identificeren. Controleer winkel, artikelnummer en omschrijving voordat je opnieuw exporteert.", ("identify",)),
+    "sku_conflict": ("Tegenstrijdige barcodes", "Vergelijk de barcodes bij hetzelfde winkelartikelnummer en de werkelijke verpakkingen. Corrigeer het bewijs of de onjuiste registratie.", ("identify", "catalog")),
+    "linked_without_barcode": ("Cataloguskoppeling controleren", "Controleer het bestaande Catalogusproduct in Artikelbeheer. Leg geen tweede koppeling aan.", ("identify", "catalog")),
+    "duplicate_row": ("Dubbele importregel", "Verwijder de dubbele voorstellen uit het importbestand en lees het opnieuw in.", ()),
+}
+
+
+def _import_issue(code: str | None) -> dict | None:
+    if code is None:
+        return None
+    label, next_step, workspaces = IMPORT_ISSUES[code]
+    return {"code": code, "label": label, "next_step": next_step, "workspaces": list(workspaces)}
+
 
 
 def _export_cell(value: Any) -> str:
@@ -92,7 +121,157 @@ def _valid_evidence_url(value: str) -> bool:
         return False
 
 
-def _preview_enrichment_rows(source_rows: list[dict], index: dict) -> dict:
+def _conflict_barcode_hints(note, article_number):
+    """Literal, globally scoped GTIN hints only; no attribution or approval."""
+    codes = {}
+    for value in re.findall(r"(?<![0-9])[0-9]{8,14}(?![0-9])", note):
+        gtin_key = strict_receipt_gtin_key(value)
+        if (value != article_number and gtin_key and not _is_derived_receipt_barcode(article_number, value)
+                and classify_barcode_scope(value)["scope"] == "global_candidate"):
+            codes[gtin_key] = value
+    return codes
+
+
+def _conflict_review(row, identity, key, index, sku_gtins, proposal_gtins, relation_index, owner_lookup):
+    """An external note is a search hint, never a new barcode or approval.
+
+    Find the live barcode owner and each related receipt independently.
+    No conflict can join the standard/bulk approval set.
+    """
+    proposal = row["external_proposal"]
+    note = proposal["Onderbouwing"]
+    if (not key[2] or len(index.get(key, [])) != 1
+            or identity.get("identity_status") != "not_identified"
+            or identity.get("link_status") != "unlinked" or identity.get("same_sku_unconfirmed_tuple")
+            or any(identity.get(field) for field in ("manual_barcode", "article_code",
+                "catalog_product_id", "identity_catalog_product_id", "pending_global_product_id"))
+            or not _valid_evidence_url(proposal["Bron-URL"])
+            or not 0 < len(proposal["Gevonden productnaam"]) <= 200
+            or not re.search(r"(?<![\w])" + re.escape(key[2]) + r"(?![\w])", note)):
+        return None
+    # A direct write still needs exactly one clue and a current owner.
+    codes = _conflict_barcode_hints(note, key[2])
+    if len(codes) != 1:
+        return None
+    gtin_key, barcode = next(iter(codes.items()))
+    if (row["gtin"] and strict_receipt_gtin_key(row["gtin"]) != gtin_key
+            or (sku_gtins.get((key[0], key[2]), set()) | proposal_gtins.get((key[0], key[2]), set())) - {gtin_key}):
+        return None
+    by_gtin, by_product = relation_index
+    owner, owner_error = owner_lookup(barcode)
+    products = set(by_gtin.get(gtin_key, set()))
+    if owner:
+        products.add(owner["product_id"])
+    if len(products) != 1:
+        return None  # genuine identity ambiguity is still fail-closed
+    product_id = next(iter(products))
+    if proposal["Voorgestelde Catalogusreferentie"] and proposal["Voorgestelde Catalogusreferentie"] != product_id:
+        return None
+    from app.services.proven_exact_receipt_name_service import confirmed_receipt_match_witness
+    from app.services.external_off_bulk_unlink_service import conflict_unlink_snapshot
+    targets = []
+    for item in by_product.get(product_id, []):
+        target = {"id": str(item["id"]), "article": item["receipt_line_text"],
+                  "retailer": item["retailer_code"], "article_number": item.get("receipt_article_number") or "",
+                  "product_id": product_id, "product_name": item.get("catalog_product_name") or "",
+                  "gtin": barcode, "manual_gtin": item.get("manual_barcode") or "",
+                  "off_link_id": item.get("off_link_id") or "", "barcode_free": bool(item.get("barcode_free_catalog_link")),
+                  "pending": item.get("link_status") == "classification_pending", "can_match": False,
+                  "confirmed_gtin": "", "can_unlink": False}
+        try:
+            witness_product, witness_gtin = confirmed_receipt_match_witness(item)
+            # The existing match service accepts a confirmed SKU even when
+            # that exact receipt has no separately stored barcode.
+            target["can_match"] = (not owner_error and witness_product == product_id
+                and (not witness_gtin or strict_receipt_gtin_key(witness_gtin) == gtin_key)
+                and (key[0], key[2]) != (_overview_retailer_code(item.get("retailer_code")),
+                    normalize_external_link_article_code(item.get("receipt_article_number"))))
+            target["confirmed_gtin"] = witness_gtin
+        except ValueError:
+            pass
+        target["can_unlink"] = conflict_unlink_snapshot(item, product_id, barcode) is not None
+        targets.append(target)
+    targets.sort(key=lambda target: target["id"])
+    if len(targets) > 100 or len({target["id"] for target in targets}) != len(targets):
+        return None
+    name = owner["product_name"] if owner else next((target["product_name"] for target in targets if target["product_name"]), "")
+    # Linking needs an active exact GTIN owner, not a match witness or a
+    # removable receipt relation. Matchen and unlink have their own rules.
+    review = {"barcode": barcode, "product_id": product_id, "product_name": name, "targets": targets,
+              "can_link": bool(owner and owner["product_id"] == product_id and not owner_error),
+              "can_match": any(target["can_match"] for target in targets),
+              "can_unlink": any(target["can_unlink"] for target in targets)}
+    snapshot = {"source": _enrichment_snapshot(identity), "proof": proposal, "review": review}
+    return {**review, "fingerprint": hashlib.sha256(json.dumps(snapshot, sort_keys=True, ensure_ascii=False).encode()).hexdigest()}
+
+
+def _conflict_relation_index(index):
+    """Index current related receipts, independently of target eligibility.
+
+    A staged relation with an actual Catalogusbarcode identifies a product for
+    review but cannot itself serve as a confirmed Matchen witness. Other
+    numbered or numberless relations to that product remain visible.
+    """
+    by_gtin, by_product = {}, {}
+    for items in index.values():
+        for item in items:
+            if item.get("identity_status") != "catalog_linked" and item.get("link_status") != "classification_pending":
+                continue
+            refs = {str(item.get(k)) for k in ("identity_catalog_product_id", "catalog_product_id", "pending_global_product_id") if item.get(k)}
+            if len(refs) != 1:
+                continue
+            product_id = next(iter(refs))
+            by_product.setdefault(product_id, []).append(item)
+            barcodes = [value for value in (item.get("article_code"), item.get("manual_barcode")) if value]
+            keys = {strict_receipt_gtin_key(value) for value in barcodes}
+            if len(keys) == 1 and None not in keys and all(classify_barcode_scope(value)["scope"] == "global_candidate" for value in barcodes):
+                by_gtin.setdefault(next(iter(keys)), set()).add(product_id)
+    return by_gtin, by_product
+
+
+def _lookup_conflict_owner(barcode, conn=None):
+    """Same unique owner as the barcode writer; read-only during preview."""
+    from app.services.ed2_confirmed_barcode_service import resolve_existing_global_barcode_owner
+    if conn is None:
+        with engine.connect() as read_conn:
+            return _lookup_conflict_owner(barcode, read_conn)
+    try:
+        return resolve_existing_global_barcode_owner(conn, barcode), False
+    except ValueError:
+        return None, True
+
+
+def _confirmed_enrichment_replay(row, identity, proposal, raw_gtin, evidence_status):
+    """Recognize the same already-confirmed live receipt without a new write.
+
+    Use the existing confirmed-receipt witness, not a second Catalogus resolver.
+    A saved-only barcode, pending classification or conflicting product ID is
+    never evidence of a finished link. The exact source is checked by the caller.
+    """
+    if identity.get("identity_status") != "catalog_linked" or identity.get("same_sku_unconfirmed_tuple"):
+        return False
+    from app.services.proven_exact_receipt_name_service import confirmed_receipt_match_witness
+    try:
+        product_id, confirmed_gtin = confirmed_receipt_match_witness(identity)
+    except ValueError:
+        return False
+    if evidence_status == "conflict":
+        # An independently resolved old conflict becomes read-only, not an
+        # approval of the disputed external claim (existing contract).
+        return (row["Identificatiestatus"] == "not_identified"
+                and row["Koppelingstatus"] == "unlinked"
+                and not any(row[name] for name in ("Catalogusreferentie", "Bestaande Catalogusbarcode", "Bestaande handmatige barcode")))
+    proposed_key = strict_receipt_gtin_key(raw_gtin)
+    return (evidence_status in {"bewezen", "kandidaat"}
+            and bool(proposed_key and confirmed_gtin)
+            and not _is_derived_receipt_barcode(row["Bonartikelnummer"], raw_gtin)
+            and classify_barcode_scope(raw_gtin)["scope"] == "global_candidate"
+            and classify_barcode_scope(confirmed_gtin)["scope"] == "global_candidate"
+            and proposed_key == strict_receipt_gtin_key(confirmed_gtin)
+            and proposal["Voorgestelde Catalogusreferentie"] in {"", product_id})
+
+
+def _preview_enrichment_rows(source_rows: list[dict], index: dict, conn=None) -> dict:
     by_id: dict[str, list[dict]] = {}
     for items in index.values():
         for item in items:
@@ -112,8 +291,15 @@ def _preview_enrichment_rows(source_rows: list[dict], index: dict) -> dict:
     for row in source_rows:
         key = _key(row.get("Winkelcode"), row.get("Artikel"), row.get("Bonartikelnummer"))
         value = strict_receipt_gtin_key(row.get("Voorgestelde barcode"))
-        if key[2] and value and str(row.get("Bewijsstatus") or "").strip().lower() == "bewezen":
+        if key[2] and value and str(row.get("Bewijsstatus") or "").strip().lower() in {"bewezen", "kandidaat"}:
             proposal_gtins.setdefault((key[0], key[2]), set()).add(value)
+    relation_index = _conflict_relation_index(index) if any(str(row.get("Bewijsstatus") or "").strip().lower() == "conflict" for row in source_rows) else ({}, {})
+    owner_cache = {}
+    def owner_lookup(barcode):
+        key = strict_receipt_gtin_key(barcode)
+        if key not in owner_cache:
+            owner_cache[key] = _lookup_conflict_owner(barcode, conn)
+        return owner_cache[key]
     results = []
     skipped = 0
     for line, row in enumerate(source_rows, start=2):
@@ -134,26 +320,54 @@ def _preview_enrichment_rows(source_rows: list[dict], index: dict) -> dict:
         evidence_status = proposal["Bewijsstatus"].lower()
         status = "review_only"
         reason = "Extern voorstel; alleen beoordeling, geen opslag."
+        issue_code = None
         requires_numberless_confirmation = False
         key = _key(identity.get("retailer_code"), identity.get("receipt_line_text"), identity.get("receipt_article_number"))
+        snapshot = _enrichment_snapshot(identity)
+        same_source = all(row[name] == snapshot[name] for name in
+                          ("Artikelreferentie", "Artikel", "Winkelcode", "Bonartikelnummer", "Omvang / gewicht"))
+        changed = any(row.get(name) != value for name, value in snapshot.items())
+        proposed_key = strict_receipt_gtin_key(raw_gtin)
+        existing_codes = [identity[field] for field in ("article_code", "manual_barcode") if identity.get(field)]
         if not ref or len(matches) != 1 or duplicate_refs[ref] != 1:
-            status, reason = "geblokkeerd", "Artikelreferentie ontbreekt, is dubbel of bestaat niet meer."
-        elif any(row.get(name) != value for name, value in _enrichment_snapshot(identity).items()):
-            status, reason = "geblokkeerd", "Bronartikel of bestaande identiteit is gewijzigd; exporteer opnieuw."
+            status, reason, issue_code = "geblokkeerd", "Artikelreferentie ontbreekt, is dubbel of bestaat niet meer.", "reference_invalid"
+        elif not same_source:
+            status, reason, issue_code = "geblokkeerd", "Bronartikel of bestaande identiteit is gewijzigd; exporteer opnieuw.", "source_changed"
+        elif _confirmed_enrichment_replay(row, identity, proposal, raw_gtin, evidence_status):
+            status, reason = "al_gekoppeld", "Inmiddels gekoppeld in Artikelbeheer; dit importvoorstel wordt niet opnieuw verwerkt."
         elif evidence_status not in ENRICHMENT_STATUSES:
-            status, reason = "geblokkeerd", "Ongeldige of ontbrekende bewijsstatus."
+            status, reason, issue_code = "geblokkeerd", "Ongeldige of ontbrekende bewijsstatus.", "proof_invalid"
         elif barcode_validation and (not barcode_validation["valid"] or
                        _is_derived_receipt_barcode(row["Bonartikelnummer"], gtin)):
-            status, reason = "geblokkeerd", "Ongeldige of afgeleide voorgestelde barcode."
+            status, reason, issue_code = "geblokkeerd", "Ongeldige of afgeleide voorgestelde barcode.", "barcode_invalid"
         elif evidence_status == "niet_gevonden" and (gtin or proposal["Voorgestelde Catalogusreferentie"]):
-            status, reason = "geblokkeerd", "Niet gevonden is niet verenigbaar met een voorgestelde identiteit."
+            status, reason, issue_code = "geblokkeerd", "Niet gevonden is niet verenigbaar met een voorgestelde identiteit.", "proof_conflict"
+        elif proposed_key and existing_codes and any(strict_receipt_gtin_key(code) != proposed_key for code in existing_codes):
+            status, reason, issue_code = "geblokkeerd", "De voorgestelde barcode wijkt af van de bestaande registratie.", "barcode_diff"
+        elif ((changed or evidence_status in {"bewezen", "kandidaat"})
+                and proposal["Voorgestelde Catalogusreferentie"] and snapshot["Catalogusreferentie"]
+                and proposal["Voorgestelde Catalogusreferentie"] != snapshot["Catalogusreferentie"]):
+            status, reason, issue_code = "geblokkeerd", "Het voorgestelde Catalogusproduct verschilt van de bestaande koppeling.", "catalog_diff"
+        elif ((changed or evidence_status in {"bewezen", "kandidaat"})
+                and (identity.get("link_status") == "classification_pending" or identity.get("pending_global_product_id"))):
+            status, reason, issue_code = "geblokkeerd", "De bestaande Cataloguskoppeling wacht op classificatie.", "classification_pending"
+        elif changed:
+            # A changed snapshot always remains non-approvable. Describe the
+            # current recorded state rather than asking to re-import blindly.
+            status = "geblokkeerd"
+            if existing_codes:
+                reason, issue_code = "Er is intussen een barcode opgeslagen; geen vervanging via deze import.", "barcode_present"
+            elif snapshot["Catalogusreferentie"]:
+                reason, issue_code = "Er bestaat intussen een Cataloguskoppeling zonder zichtbare barcode.", "linked_without_barcode"
+            else:
+                reason, issue_code = "Bronartikel of bestaande identiteit is gewijzigd; exporteer opnieuw.", "source_changed"
         elif evidence_status == "bewezen" and (not _valid_evidence_url(proposal["Bron-URL"])
                 or not proposal["Onderbouwing"] or not proposal["Gevonden productnaam"]
                 or not (gtin or proposal["Voorgestelde Catalogusreferentie"])):
-            status, reason = "geblokkeerd", "Voor bewijs ontbreken product, identiteit, bron-URL of onderbouwing."
-        elif gtin and (identity.get("article_code") or identity.get("manual_barcode")):
+            status, reason, issue_code = "geblokkeerd", "Voor bewijs ontbreken product, identiteit, bron-URL of onderbouwing.", "proof_incomplete"
+        elif gtin and existing_codes:
             # Never offer an external proposal as a replacement of existing evidence.
-            status, reason = "geblokkeerd", "Er is al een barcode; geen vervanging via deze import."
+            status, reason, issue_code = "geblokkeerd", "Er is al een barcode; geen vervanging via deze import.", "barcode_present"
         elif (not key[2] and evidence_status in {"kandidaat", "bewezen"}
                 and gtin and not proposal["Voorgestelde Catalogusreferentie"]):
             # A candidate without SKU must not be promoted to external proof.
@@ -168,7 +382,7 @@ def _preview_enrichment_rows(source_rows: list[dict], index: dict) -> dict:
                     or identity.get("identity_status") != "not_identified"
                     or identity.get("catalog_product_id") or identity.get("identity_catalog_product_id")
                     or identity.get("pending_global_product_id")):
-                status, reason = "geblokkeerd", "Geen unieke, nog ongeïdentificeerde bonomschrijving zonder winkelartikelnummer."
+                status, reason, issue_code = "geblokkeerd", "Geen unieke, nog ongeïdentificeerde bonomschrijving zonder winkelartikelnummer.", "identity_ambiguous"
             elif (strict_receipt_gtin_key(raw_gtin)
                     and classify_barcode_scope(gtin)["scope"] == "global_candidate"
                     and _valid_evidence_url(proposal["Bron-URL"])
@@ -177,10 +391,11 @@ def _preview_enrichment_rows(source_rows: list[dict], index: dict) -> dict:
                 status, reason = "klaar", "Zonder bonartikelnummer: expliciete handmatige product- en variantbevestiging door Superuser vereist."
                 requires_numberless_confirmation = True
             else:
-                reason = "Alleen beoordelen: product, bron, onderbouwing of geldige wereldwijde GTIN ontbreekt."
-        elif evidence_status == "bewezen" and gtin and not proposal["Voorgestelde Catalogusreferentie"]:
-            # External assertions are not independent verification. Require
-            # literal SKU + GTIN evidence and let the Superuser check the source.
+                reason, issue_code = "Product, bron, onderbouwing of geldige wereldwijde GTIN ontbreekt.", "proof_incomplete"
+        elif evidence_status in {"bewezen", "kandidaat"} and gtin and not proposal["Voorgestelde Catalogusreferentie"]:
+            # Use exactly the same identity and proof checks for a numbered
+            # candidate. Its external claim stays unchanged; only an explicit
+            # individual human confirmation can authorize its write.
             gtin_key = strict_receipt_gtin_key(raw_gtin)
             sku = (key[0], key[2])
             note = proposal["Onderbouwing"]
@@ -189,22 +404,32 @@ def _preview_enrichment_rows(source_rows: list[dict], index: dict) -> dict:
                     or identity.get("catalog_product_id") or identity.get("identity_catalog_product_id")
                     or identity.get("pending_global_product_id")
                     or len(index.get(key, [])) != 1):
-                status, reason = "geblokkeerd", "Geen unieke, nog ongeïdentificeerde artikelidentiteit."
+                status, reason, issue_code = "geblokkeerd", "Geen unieke, nog ongeïdentificeerde artikelidentiteit.", "identity_ambiguous"
             elif (gtin_key and (sku_gtins.get(sku, set()) | proposal_gtins.get(sku, set())) - {gtin_key}):
-                status, reason = "geblokkeerd", "Tegenstrijdige barcodes voor hetzelfde winkelartikelnummer."
+                status, reason, issue_code = "geblokkeerd", "Tegenstrijdige barcodes voor hetzelfde winkelartikelnummer.", "sku_conflict"
             elif (key[2] and gtin_key and classify_barcode_scope(gtin)["scope"] == "global_candidate"
-                    and len(proposal["Gevonden productnaam"]) <= 200
+                    and _valid_evidence_url(proposal["Bron-URL"])
+                    and 0 < len(proposal["Gevonden productnaam"]) <= 200
                     and re.search(r"(?<![\w])" + re.escape(key[2]) + r"(?![\w])", note)
                     and re.search(r"(?<![0-9])" + re.escape(raw_gtin) + r"(?![0-9])", note)):
-                status, reason = "klaar", "Exacte winkelcode en GTIN in bronverantwoording; controle door Superuser vereist."
+                if evidence_status == "kandidaat":
+                    status, reason = "manual_candidate", "Kandidaat: selecteer alleen dit artikel en bevestig zelf de bron, het winkelartikelnummer, de productvariant en barcode."
+                else:
+                    status, reason = "klaar", "Exacte winkelcode en GTIN in bronverantwoording; controle door Superuser vereist."
             else:
-                reason = "Alleen beoordelen: exact bewijs van winkelartikelnummer en wereldwijde GTIN ontbreekt."
+                reason, issue_code = "Exact bewijs van winkelartikelnummer en wereldwijde GTIN, productnaam of bron-URL ontbreekt.", "proof_incomplete"
+        elif evidence_status == "conflict":
+            reason = "Tegenstrijdig extern bewijs; los het conflict eerst op. Geen opslag."
+        elif evidence_status == "niet_gevonden":
+            reason = "Geen bewezen productidentiteit gevonden; geen opslag."
+        elif evidence_status in {"bewezen", "kandidaat"}:
+            reason, issue_code = "De voorgestelde Catalogusidentiteit of barcode is onvoldoende bewezen.", "proof_incomplete"
         results.append({
             "line": line, "article": row["Artikel"], "retailer": row["Winkelcode"],
             "article_number": row["Bonartikelnummer"], "gtin": gtin,
             "source": proposal["Bron-URL"], "product_name": proposal["Gevonden productnaam"],
             "external_proposal": proposal, "receipt_item_id": str(identity.get("id") or ""),
-            "status": status, "reason": reason,
+            "status": status, "reason": reason, "issue": _import_issue(issue_code),
             "requires_numberless_confirmation": requires_numberless_confirmation,
             "existing_catalog_gtin": str(identity.get("article_code") or ""),
             "existing_manual_gtin": str(identity.get("manual_barcode") or ""),
@@ -212,8 +437,18 @@ def _preview_enrichment_rows(source_rows: list[dict], index: dict) -> dict:
             "existing_link_status": str(identity.get("link_status") or ""),
             "has_barcode_conflict": False,
         })
+        if status == "review_only" and evidence_status == "conflict":
+            # Keep even zero or ambiguous clues visible for the operator's
+            # read-only search. They never enter gtin/ready or a writer.
+            results[-1]["conflict_barcode_hints"] = list(
+                _conflict_barcode_hints(proposal["Onderbouwing"], key[2]).values())
+            review = _conflict_review(results[-1], identity, key, index, sku_gtins, proposal_gtins, relation_index, owner_lookup)
+            if review:
+                results[-1]["conflict_review"] = review
     return {"format": ENRICHMENT_FORMAT, "items": results, "skipped": skipped,
-            "ready": sum(item["status"] == "klaar" for item in results), "review_only": sum(item["status"] == "review_only" for item in results),
+            "ready": sum(item["status"] == "klaar" for item in results),
+            "manual_candidate": sum(item["status"] == "manual_candidate" for item in results),
+            "review_only": sum(item["status"] == "review_only" for item in results),
             "blocked": sum(item["status"] == "geblokkeerd" for item in results), "total": len(source_rows)}
 
 
@@ -348,29 +583,27 @@ def preview_barcode_import(payload: PreviewRequest):
         current = _matches_for_import(index, key)
         status = "klaar"
         reason = ""
+        issue_code = None
         if not key[0] or not key[1]:
-            status, reason = "geblokkeerd", "Winkelketen of artikelnaam ontbreekt."
+            status, reason, issue_code = "geblokkeerd", "Winkelketen of artikelnaam ontbreekt.", "reference_invalid"
         elif key in seen:
-            status, reason = "geblokkeerd", "Dubbele artikelregel in het importbestand."
+            status, reason, issue_code = "geblokkeerd", "Dubbele artikelregel in het importbestand.", "duplicate_row"
         elif not validation["valid"]:
-            status, reason = "geblokkeerd", "Barcode heeft geen geldige GTIN-controle."
+            status, reason, issue_code = "geblokkeerd", "Barcode heeft geen geldige GTIN-controle.", "barcode_invalid"
         elif _is_derived_receipt_barcode(row.get("Bonartikelnummer"), barcode):
-            status, reason = (
-                "geblokkeerd",
-                "Afgeleide code uit het bonartikelnummer; geen aangetoonde productbarcode.",
-            )
+            status, reason, issue_code = "geblokkeerd", "Afgeleide code uit het bonartikelnummer; geen aangetoonde productbarcode.", "barcode_invalid"
         elif len(current) != 1:
-            status, reason = "geblokkeerd", (
+            status, reason, issue_code = "geblokkeerd", (
                 "Bonartikel zonder nummer is niet uniek op winkelketen en bonomschrijving."
                 if not key[2] else "Geen unieke overeenkomst in Artikelbeheer."
-            )
+            ), "identity_ambiguous"
         elif current[0].get("link_status") != "unlinked" or current[0].get("article_code") or current[0].get("manual_barcode"):
             existing = current[0]
             catalog_gtin = str(existing.get("article_code") or "").strip()
             manual_gtin = str(existing.get("manual_barcode") or "").strip()
             proposed = validation["normalized_value"]
             if (catalog_gtin and manual_gtin and catalog_gtin != manual_gtin):
-                status, reason = "conflict", "Barcodeconflict: Catalogus en handmatige barcode verschillen"
+                status, reason, issue_code = "conflict", "Barcodeconflict: Catalogus en handmatige barcode verschillen", "barcode_diff"
             elif (catalog_gtin and catalog_gtin == proposed) or (
                 not catalog_gtin and manual_gtin == proposed
             ):
@@ -378,9 +611,9 @@ def preview_barcode_import(payload: PreviewRequest):
                 if existing.get("link_status") == "classification_pending":
                     reason += " (classificatie ontbreekt)"
             elif (catalog_gtin and catalog_gtin != proposed) or (manual_gtin and manual_gtin != proposed):
-                status, reason = "conflict", "Barcodeconflict: bestaande barcode wijkt af"
+                status, reason, issue_code = "conflict", "Barcodeconflict: bestaande barcode wijkt af", "barcode_diff"
             else:
-                status, reason = "geblokkeerd", "Cataloguskoppeling bestaat zonder zichtbare barcode"
+                status, reason, issue_code = "geblokkeerd", "Cataloguskoppeling bestaat zonder zichtbare barcode", "linked_without_barcode"
         seen.add(key)
         existing = current[0] if len(current) == 1 else {}
         results.append({
@@ -391,7 +624,7 @@ def preview_barcode_import(payload: PreviewRequest):
             "source": row.get("Bron/onderbouwing") or "",
             "product_name": row.get("Gevonden productnaam") or "",
             "receipt_item_id": str(current[0].get("id")) if len(current) == 1 else "",
-            "status": status, "reason": reason,
+            "status": status, "reason": reason, "issue": _import_issue(issue_code),
             "existing_catalog_gtin": str(existing.get("article_code") or ""),
             "existing_manual_gtin": str(existing.get("manual_barcode") or ""),
             "existing_catalog_product": str(existing.get("catalog_product_name") or ""),
@@ -462,6 +695,10 @@ class ApproveEnrichmentRequest(BaseModel):
     lines: list[int]
     confirm_evidence: bool = False
     confirm_numberless_identity: bool = False
+    confirm_candidate_identity: bool = False
+    conflict_action: Literal["link", "match", "unlink"] | None = None
+    conflict_fingerprint: str = ""
+    conflict_target_ids: list[str] = []
 
 
 @router.post("/approve")
@@ -498,9 +735,65 @@ def approve_barcode_import(payload: ApproveRequest | ApproveEnrichmentRequest):
     )
 
 
+def _resolve_enrichment_conflict(conn, *, payload, row, actor):
+    """Single explicit Superuser decision, using the existing central writers."""
+    review = row.get("conflict_review") if row else None
+    if (not review or row["status"] != "review_only"
+            or review["fingerprint"] != payload.conflict_fingerprint):
+        raise ValueError("Het bronconflict of de betrokken koppelingen zijn gewijzigd. Controleer opnieuw.")
+    ids = payload.conflict_target_ids
+    targets = {target["id"]: target for target in review["targets"]}
+    action = payload.conflict_action
+    if (not review.get("can_" + action) or len(ids) != len(set(ids))
+            or any(item_id not in targets for item_id in ids)
+            or (action == "link" and ids)
+            or (action == "match" and (len(ids) != 1 or not targets[ids[0]]["can_match"]))
+            or (action == "unlink" and (not ids or not all(targets[item_id]["can_unlink"] for item_id in ids)))):
+        raise ValueError("Deze actie of de gekozen bonartikelen zijn niet meer beschikbaar. Controleer opnieuw.")
+    source = resolve_external_article_identity(conn, row["receipt_item_id"])
+    identity = _key(source["retailer_code"], source["receipt_text"], source["external_article_code"])
+    if identity != _key(row["retailer"], row["article"], row["article_number"]):
+        raise ValueError("Het bonartikel is gewijzigd. Controleer opnieuw.")
+    product_id = review["product_id"]
+    if payload.conflict_action == "link":
+        # The existing barcode writer resolves the owner again under its locks.
+        # An override can NEVER create a product or replace an existing source.
+        result = materialize_saved_ed2_barcode(
+            conn, retailer_code=source["retailer_code"], receipt_text=source["receipt_text"],
+            external_article_code=source["external_article_code"], barcode=review["barcode"],
+            confirmed_by=actor.user_id, require_unlinked=True, expected_existing_product_id=product_id,
+        )
+        if result["status"] != "confirmed" or str(result["global_product_id"]) != product_id or result["catalog_product_created"]:
+            raise ValueError("De bestaande Catalogusidentiteit is niet bevestigd. Niets opgeslagen.")
+    elif payload.conflict_action == "match":
+        from app.services.proven_exact_receipt_name_service import manually_match_confirmed_receipt
+        result = manually_match_confirmed_receipt(conn, source_receipt_item_id=row["receipt_item_id"],
+            target_receipt_item_id=ids[0], actor_id=actor.user_id,
+            expected_target_product_id=product_id, expected_target_gtin=targets[ids[0]]["confirmed_gtin"] or None)
+        if result.get("linked") != 1 or result.get("catalog_product_id") != product_id:
+            raise ValueError("De gekozen match is niet bevestigd. Niets opgeslagen.")
+    elif payload.conflict_action == "unlink":
+        from app.services.external_off_bulk_unlink_service import unlink_conflicting_article_links
+        unlink_conflicting_article_links(conn, [targets[item_id] for item_id in ids], actor_id=actor.user_id)
+    write_authorization_audit(
+        conn, actor_user_id=actor.user_id, actor_type="platform_user",
+        action="catalog.ed2.external_enrichment.conflict_resolved", object_type="ed2_import_conflict",
+        object_id="|".join(identity), old_value={"proof": row["external_proposal"], "targets": [targets[i] for i in ids]},
+        new_value={"decision": payload.conflict_action, "global_product_id": product_id,
+                   "barcode": review["barcode"], "source_linked": payload.conflict_action != "unlink"},
+        reason="explicit_superuser_external_conflict_decision",
+    )
+    return {"line": row["line"], "global_product_id": product_id,
+            "catalog_product_created": False, "decision": payload.conflict_action,
+            "unlinked_articles": len(ids) if payload.conflict_action == "unlink" else 0}
+
+
 def _approve_enrichment_batch(payload: ApproveEnrichmentRequest):
     """Revalidate the original evidence and apply one atomic, audited batch."""
     actor = require_platform_permission_from_session("platform.external_products.link_existing")
+    if (payload.conflict_action and (len(payload.lines) != 1 or payload.confirm_numberless_identity or payload.confirm_candidate_identity)
+            or not payload.conflict_action and (payload.conflict_fingerprint or payload.conflict_target_ids)):
+        raise HTTPException(status_code=422, detail="Een bronconflict vereist één afzonderlijke bevestigde beslissing.")
     if not payload.confirm_evidence:
         raise HTTPException(status_code=422, detail="Bevestig eerst de gecontroleerde bronbewijzen.")
     if not payload.lines or len(payload.lines) > MAX_ENRICHMENT_APPROVAL or len(set(payload.lines)) != len(payload.lines):
@@ -515,62 +808,79 @@ def _approve_enrichment_batch(payload: ApproveEnrichmentRequest):
             # imports cannot concurrently approve conflicting claims for a SKU.
             conn.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 677))"),
                          {"key": "ed2-external-enrichment-approval"})
-            preview = _preview_enrichment_rows(source_rows, _live_index(conn))
+            preview = _preview_enrichment_rows(source_rows, _live_index(conn), conn)
             by_line = {item["line"]: item for item in preview["items"]}
-            changed = []
-            for line in payload.lines:
-                item = by_line.get(line)
-                if item is None or item["status"] != "klaar":
-                    changed.append({
-                        "line": line,
-                        "article": item["article"] if item else "",
-                        "reason": item["reason"] if item else "Voorstel ontbreekt in het actuele importoverzicht.",
+            if payload.conflict_action:
+                results.append(_resolve_enrichment_conflict(conn, payload=payload, row=by_line.get(payload.lines[0]), actor=actor))
+            else:
+                changed = []
+                for line in payload.lines:
+                    item = by_line.get(line)
+                    if item is None or item["status"] not in {"klaar", "manual_candidate"}:
+                        changed.append({
+                            "line": line,
+                            "article": item["article"] if item else "",
+                            "reason": item["reason"] if item else "Voorstel ontbreekt in het actuele importoverzicht.",
+                        })
+                if changed:
+                    # The existing preview is the sole decision authority. Return
+                    # its exact row reasons without persisting any selected claim.
+                    raise HTTPException(status_code=409, detail={
+                        "code": "enrichment_selection_changed",
+                        "message": "Een of meer gekozen voorstellen zijn niet meer goedkeurbaar. Geen enkel voorstel uit deze batch verwerkt.",
+                        "rows": changed,
                     })
-            if changed:
-                # The existing preview is the sole decision authority. Return
-                # its exact row reasons without persisting any selected claim.
-                raise HTTPException(status_code=409, detail={
-                    "code": "enrichment_selection_changed",
-                    "message": "Een of meer gekozen voorstellen zijn niet meer goedkeurbaar. Geen enkel voorstel uit deze batch verwerkt.",
-                    "rows": changed,
-                })
-            selected = sorted((by_line[line] for line in payload.lines),
-                              key=lambda row: _key(row["retailer"], row["article"], row["article_number"]))
-            if any(row["requires_numberless_confirmation"] for row in selected) and not payload.confirm_numberless_identity:
-                raise ValueError("Bevestig voor elk artikel zonder bonartikelnummer de exacte bonomschrijving, productvariant en barcode. Niets opgeslagen.")
-            for row in selected:
-                source = resolve_external_article_identity(conn, row["receipt_item_id"])
-                identity = _key(source["retailer_code"], source["receipt_text"], source["external_article_code"])
-                if identity != _key(row["retailer"], row["article"], row["article_number"]):
-                    raise ValueError(f"{row['article']} (regel {row['line']}): bonartikelidentiteit is intussen gewijzigd. Geen enkel voorstel uit deze batch verwerkt.")
-                proposal = row["external_proposal"]
-                result = materialize_saved_ed2_barcode(
-                    conn, retailer_code=source["retailer_code"], receipt_text=source["receipt_text"],
-                    external_article_code=source["external_article_code"], barcode=row["gtin"],
-                    confirmed_by=actor.user_id, require_unlinked=True,
-                    confirmed_product_name=proposal["Gevonden productnaam"],
-                )
-                if result["status"] != "confirmed":
-                    raise ValueError(f"{row['article']} (regel {row['line']}): bonartikel is intussen bevestigd. Geen enkel voorstel uit deze batch verwerkt.")
-                write_authorization_audit(
-                    conn, actor_user_id=actor.user_id, actor_type="platform_user",
-                    action="catalog.ed2.external_enrichment.approved", object_type="ed2_manual_barcode",
-                    object_id="|".join(identity),
-                    old_value={"gtin": "", "global_product_id": ""},
-                    new_value={"format": ENRICHMENT_FORMAT, "proof": proposal,
-                               "confirmation_method": ("manual_numberless_identity" if row["requires_numberless_confirmation"]
-                                                       else "exact_sku_evidence"),
-                               "barcode": result["barcode"], "global_product_id": str(result["global_product_id"])},
-                    reason=("Superuser heeft voor het nummerloze bonartikel de winkel, exacte bonomschrijving, productvariant, externe bron en GTIN handmatig bevestigd."
-                            if row["requires_numberless_confirmation"] else
-                            "Superuser heeft de externe bron, winkelartikelnummer en GTIN gecontroleerd."),
-                )
-                results.append({"line": row["line"], "global_product_id": str(result["global_product_id"]),
-                                "catalog_product_created": result["catalog_product_created"]})
+                selected = sorted((by_line[line] for line in payload.lines),
+                                  key=lambda row: _key(row["retailer"], row["article"], row["article_number"]))
+                # Candidate confirmation is deliberately not a bulk override:
+                # the live preview must authorize precisely one numbered candidate.
+                candidate_rows = [row for row in selected if row["status"] == "manual_candidate"]
+                if candidate_rows or payload.confirm_candidate_identity:
+                    if (len(selected) != 1 or len(candidate_rows) != 1
+                            or not payload.confirm_candidate_identity or payload.confirm_numberless_identity):
+                        raise ValueError("Selecteer één genummerde kandidaat en bevestig de gecontroleerde bron, productvariant en barcode expliciet. Niets opgeslagen.")
+                if any(row["requires_numberless_confirmation"] for row in selected) and not payload.confirm_numberless_identity:
+                    raise ValueError("Bevestig voor elk artikel zonder bonartikelnummer de exacte bonomschrijving, productvariant en barcode. Niets opgeslagen.")
+                for row in selected:
+                    source = resolve_external_article_identity(conn, row["receipt_item_id"])
+                    identity = _key(source["retailer_code"], source["receipt_text"], source["external_article_code"])
+                    if identity != _key(row["retailer"], row["article"], row["article_number"]):
+                        raise ValueError(f"{row['article']} (regel {row['line']}): bonartikelidentiteit is intussen gewijzigd. Geen enkel voorstel uit deze batch verwerkt.")
+                    proposal = row["external_proposal"]
+                    result = materialize_saved_ed2_barcode(
+                        conn, retailer_code=source["retailer_code"], receipt_text=source["receipt_text"],
+                        external_article_code=source["external_article_code"], barcode=row["gtin"],
+                        confirmed_by=actor.user_id, require_unlinked=True,
+                        confirmed_product_name=proposal["Gevonden productnaam"],
+                    )
+                    if result["status"] != "confirmed":
+                        raise ValueError(f"{row['article']} (regel {row['line']}): bonartikel is intussen bevestigd. Geen enkel voorstel uit deze batch verwerkt.")
+                    if row["status"] == "manual_candidate":
+                        method = "manual_numbered_candidate_identity"
+                        audit_reason = "Superuser heeft de externe kandidaat individueel bevestigd na handmatige controle van de bron, winkelartikelnummer, productvariant, verpakking en GTIN."
+                    elif row["requires_numberless_confirmation"]:
+                        method = "manual_numberless_identity"
+                        audit_reason = "Superuser heeft voor het nummerloze bonartikel de winkel, exacte bonomschrijving, productvariant, externe bron en GTIN handmatig bevestigd."
+                    else:
+                        method = "exact_sku_evidence"
+                        audit_reason = "Superuser heeft de externe bron, winkelartikelnummer en GTIN gecontroleerd."
+                    write_authorization_audit(
+                        conn, actor_user_id=actor.user_id, actor_type="platform_user",
+                        action="catalog.ed2.external_enrichment.approved", object_type="ed2_manual_barcode",
+                        object_id="|".join(identity),
+                        old_value={"gtin": "", "global_product_id": ""},
+                        new_value={"format": ENRICHMENT_FORMAT, "proof": proposal,
+                                   "confirmation_method": method,
+                                   "barcode": result["barcode"], "global_product_id": str(result["global_product_id"])},
+                        reason=audit_reason,
+                    )
+                    results.append({"line": row["line"], "global_product_id": str(result["global_product_id"]),
+                                    "catalog_product_created": result["catalog_product_created"]})
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     from app.services.article_recognition_background_worker import signal_receipt_committed
-    signal_receipt_committed()
+    if payload.conflict_action != "unlink":
+        signal_receipt_committed()
     return {"saved": True, "processed": len(results), "items": results,
             "catalog_products_created": sum(item["catalog_product_created"] for item in results),
             "household_changes": 0, "stock_changes": 0}

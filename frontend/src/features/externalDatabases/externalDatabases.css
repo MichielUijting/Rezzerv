@@ -648,8 +648,6 @@
 
 /* Superuser barcode-import review uses the regular full-page Inhuis table layout. */
 .rz-barcode-import-page { display: flex; flex-direction: column; gap: 12px; }
-.rz-barcode-import-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-.rz-barcode-import-heading h2 { margin: 0; }
 .rz-barcode-import-page > .rz-input-field { max-width: min(560px, 100%); }
 .rz-barcode-import-page .rz-external-ed2-bulk-actions { justify-content: flex-end; }
 
@@ -680,3 +678,33 @@
 .rz-classification-import-proposal small { line-height: 1.4; }
 [data-testid="classification-import-table"] tr[aria-selected="true"] > td { background: #d7f2df; }
 [data-testid="classification-import-table"] td input[type="checkbox"] { cursor: pointer; }
+
+/* Import review: existing modal presentation, not a second table or approval flow. */
+.rz-barcode-import-detail-row { cursor: pointer; }
+.rz-barcode-import-detail-row:focus-visible { outline: 2px solid var(--color-ui-primary); outline-offset: -2px; }
+.rz-barcode-import-detail {
+  width: min(720px, 100%);
+  max-height: calc(100dvh - 40px);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.rz-barcode-import-detail h3 { margin: 0 0 6px; color: var(--color-brand-primary); }
+.rz-barcode-import-detail p { margin: 0 0 6px; }
+.rz-barcode-import-detail ul, .rz-barcode-import-detail ol { margin: 6px 0; padding-inline-start: 1.5em; }
+.rz-barcode-import-detail li + li { margin-top: 6px; }
+.rz-barcode-import-detail-facts {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  gap: 6px 12px;
+  margin: 0;
+}
+.rz-barcode-import-detail-facts dt { color: var(--color-text-secondary, var(--color-text-primary)); }
+.rz-barcode-import-detail-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.rz-barcode-import-evidence-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.rz-barcode-import-detail summary { cursor: pointer; }
+@media (max-width: 720px) {
+  .rz-barcode-import-detail { max-height: calc(100dvh - 40px); padding: 14px; }
+  .rz-barcode-import-detail .rz-modal-actions { flex-direction: column; }
+  .rz-barcode-import-detail .rz-modal-actions button { min-height: 44px; }
+}

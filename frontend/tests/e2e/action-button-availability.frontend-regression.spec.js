@@ -343,7 +343,11 @@ test.describe('mobiel Dashboard met gevulde grafieken en lange productfamilies',
       await dashboard.evaluate(element => { element.scrollTop = 0 })
       await expect.poll(async () => (await geometry()).scrollTop).toBe(0)
       await more.click()
-      await expect(page.getByTestId('mobile-more-dialog')).toBeVisible()
+      const menu = page.getByTestId('mobile-more-dialog')
+      await expect(menu).toBeVisible()
+      await expect(menu.locator('button').filter({ hasText: /^\s*[x×]\s*$/i })).toHaveCount(0)
+      await menu.getByRole('button', { name: 'OK', exact: true }).click()
+      await expect(menu).toHaveCount(0)
     })
   }
 })

@@ -155,3 +155,137 @@ afzonderlijke, menselijke bevestigingsvorm binnen dezelfde batch toegestaan.
   goedkeuren geblokkeerd; Opnieuw controleren voert alleen de leesslag uit.
 - Geen tweede writer, previewroute, matchingregel of opslagmodel. De
   bestaande audit, toestemming, bewijscontrole en limiet van 100 blijven gelden.
+
+## PO-uitbreiding — individuele bevestiging van genummerde kandidaten (30 december 2026)
+
+De PO heeft na het praktijkgebruik van PR 768 opdracht gegeven de Superuser
+ook een genummerd kandidaatvoorstel individueel te laten bevestigen wanneer
+de operator de bron, het precieze winkelartikelnummer, GTIN, productvariant
+en verpakking zelf heeft gecontroleerd. De eerdere uitsluiting van kandidaten
+met bonartikelnummer in dit document geldt daarom niet meer voor deze
+afgebakende expliciete route. Het bestaande proces voor nummerloze artikelen
+en het bulkproces voor bewezen artikelen blijven ongewijzigd.
+
+- Eén actuele unieke nog ongeïdentificeerde bronreferentie, onveranderde
+  exportmomentopname, geldige wereldwijde niet-afgeleide GTIN, productnaam,
+  bron-URL en letterlijk winkelartikelnummer plus GTIN in de onderbouwing
+  blijven vereist. Tegenstrijdige GTIN-claims voor dezelfde winkel/SKU
+  (inclusief relevante kandidaatclaims), bestaande of wachtende identiteiten,
+  conflicten, onvolledig bewijs, en onbewezen Catalogusreferenties kunnen
+  niet worden overruled.
+- De bestaande preview onderscheidt `manual_candidate` van `klaar`.
+  Kandidaten tellen afzonderlijk en zijn uitgesloten van de automatische
+  bulkselectie. Alleen één kandidaat, zonder andere geselecteerde regels,
+  kan via de bestaande Melding en Goedkeuren worden bevestigd. Toon de
+  bonidentiteit, productvariant, verpakking, bron en barcode; bij annuleren
+  volgt geen write. De tabelstatus en selectieteller verklaren waarom
+  goedkeuren niet beschikbaar is.
+- De backend herberekent de toelatingsstatus in dezelfde transactie en vereist
+  `confirm_evidence` plus `confirm_candidate_identity` voor precies één
+  `manual_candidate`. Geen toestemming via een bulk- of nummerloze marker,
+  geen wijziging van de originele externe bewijsstatus. Dezelfde actor,
+  authorisatie, lock, resolver, writer met `require_unlinked=True`, audit en
+  post-commit hercontrole blijven van toepassing. Auditmethode:
+  `manual_numbered_candidate_identity`.
+- De oorspronkelijke CSV, eerdere goedkeuringen en bestaande Catalogus-
+  en huishoudkoppelingen blijven beschermd. Na verwerking gelden de bestaande
+  PR 768-herlees- en fail-closed replayregels. Geen nieuwe route, opslag,
+  automatisering, matcher of directe huishoud-/voorraadmutatie.
+
+TEST_LEVEL_PROVISIONAL: L — gedeelde functionele importbeslisroute en UI.
+
+## Praktijkfeedback PR 769 — bronbewijs buiten de tabel (30 december 2026)
+
+De importtabel toont uitsluitend compacte artikel-, winkel-, artikelnummer-,
+barcode-, product- en statuswaarden. Dubbelklik op desktop, tik op mobiel
+of Enter/Spatie op een gefocuste rij opent een afzonderlijke detaildialoog
+volgens de bestaande Inhuis-modalstijl. De selectievakjes doen alleen selectie.
+De importlijst, filters, paginering, selecties en eerder bevestigde regels
+blijven bij sluiten intact.
+
+Het detail onderscheidt de originele bonidentiteit, extern gevonden product,
+voorgestelde en eventueel bestaande code, externe bewijsstatus en status van
+Inhuis. De originele bronverantwoording blijft volledig beschikbaar, met
+een korte weergave van de eerste bronzinnen; dit blijft onbetrouwbare externe
+tekst en is geen bewijsbeslissing of nieuwe barcodevoorstelgenerator.
+Een geldige HTTP(S)-bron kan uitsluitend op een bewuste gebruikersklik worden
+geopend; geen server-side aanvraag. De gebruikersopties volgen de bestaande
+previewstatus: afzonderlijk selecteren voor de bestaande goedkeuring (alleen
+waar reeds toegestaan), actuele controle, bron/variant/Catalogus onderzoeken,
+nieuwe export na herstel, voorstel behouden of alleen uit de importlijst
+verwijderen via de bestaande bevestiging. Een bronconflict krijgt nooit een
+override of goedkeuractie. Geen extra API, writer, bronresolver of matchingregel.
+
+
+## PO-besluit 31 december 2026 — individuele bronconflictbeslissing
+
+De PO heeft de hierboven beschreven uitsluiting van een bronconflict uitsluitend
+voor een expliciete individuele Superuser-beslissing uitgebreid. Gewone en
+bulkgoedkeuring blijven conflicten weigeren. De bestaande exportmomentopname,
+exacte nog ongeïdentificeerde bron, bron-URL, letterlijk winkelartikelnummer,
+de uniek gevonden geldige wereldwijde GTIN in de onbetrouwbare bronnotitie en
+een eenduidige, actuele Catalogusidentiteit zijn vereist voor de betreffende
+actie. De drie schrijfopties hebben onafhankelijke toelatingscontroles. De bronnotitie is alleen een zoekhint, geen
+nieuwe barcodevoorstelgenerator. Echte concurrerende SKU-/GTIN-claims,
+verouderde gegevens en meerdere producteigenaren blijven geblokkeerd.
+
+In dezelfde detaildialoog:
+- **Alsnog koppelen** bevestigt na expliciete waarschuwing de externe barcode
+  met de bestaande barcodewriter en diens vergrendelde eigenaarcontrole. Alleen
+  een unieke actieve barcode-eigenaar is nodig, geen ander bonartikel; geen
+  nieuw product, productnaamwijziging of overschrijving van bestaande koppelingen.
+- **Matchen** kiest een bonartikel met onafhankelijk bevestigde identiteit: een
+  bevestigd winkelartikelnummer óf een bevestigde barcode. Een ontbrekende
+  classificatie is geen matchbewijs; een genummerde bevestigde barcodevrije
+  match wel. Hergebruik de handmatige matchservice zonder barcode te kopiëren.
+- **Ontkoppelen** kiest expliciet één of meer betrokken bonartikelen. De centrale
+  unlink-service gebruikt de bestaande OFF-deactivatie (ook een expliciete
+  wachtende classificatierelatie) en exact opgeslagen
+  handmatige barcode-/same-productbevestigingen; gedeelde, afwijkende of
+  nog bestaande claims blokkeren de gehele transactie. Geen Catalogusproduct,
+  bronbon, huishoudartikel of voorraad wordt verwijderd. De geselecteerde
+  handmatige bevestiging wordt in de audit bewaard; het bronartikel blijft
+  open en een ontkoppeling start geen automatische herverwerking.
+- **Niet koppelen** verwijdert uitsluitend het voorstel uit deze importsessie;
+  geen persistente afwijzing of wijziging aan bestaande koppelingen.
+
+De bestaande `/approve`-route accepteert uitsluitend één conflictregel met
+expliciete bevestiging, beslissoort, actiegebonden selectie van actuele betrokken ID's (geen ID voor
+Alsnog koppelen) en fingerprint; de server herleest het volledige CSV en de actuele identiteiten
+in de transactie. Bij drift geen write. Leg actor, beslissing, oorspronkelijke
+bronclaim en betrokken relaties in de bestaande audit vast. Na een geslaagde
+actie wordt de import opnieuw read-only gecontroleerd, niet automatisch opnieuw
+verwerkt. De detaildialoog toont eerst korte uitleg, bronbarcode en betrokken
+bonartikelen; de volledige bronnotitie is alleen uitklapbaar. OK sluit zonder
+write. TEST_LEVEL: L.
+
+
+### Generieke afhandeling wanneer het bronconflict geen eenduidige relatie oplevert
+
+De vier knoppen starten altijd hun eigen keuze voor een actuele conflictregel;
+alleen de uiteindelijke schrijfbevestiging is voorwaardelijk. Een bronconflict
+kan ook over eenheden, verpakking, ontbrekend bewijs of meerdere codes gaan,
+zonder dat al een Catalogusproduct of bonartikelrelatie bestaat. Het ontbreken
+van de snelle directe actie mag de operator niet buitensluiten.
+
+- Koppelen: als geen eenduidige directe bevestiging mogelijk is, open het
+  exacte bonartikel in het bestaande Identificeren. De operator voert/scant
+  zelf de juiste barcode voor de verkoopverpakking; geen voorinvulling uit
+  de conflicttekst.
+- Matchen: open het bestaande Matchen met het exacte actuele ongeïdentificeerde
+  bonartikel links en de bestaande bevestigde kandidaten rechts. Deze expliciete
+  ingang start geen automatische brede matchcontrole en gebruikt dezelfde
+  handmatige bevestigingsroute; normale toegang blijft ongewijzigd.
+- Ontkoppelen: als geen direct veilig ontkoppelbare koppeling is gevonden,
+  zoek vanuit het detail in het bestaande Identificeren, optioneel gefilterd op
+  een letterlijk geldige broncode. Er wordt niets geselecteerd of verwijderd.
+  Alleen de bestaande bevoegdheden en centrale unlinkservice kunnen echt
+  aanwezige, expliciet gekozen relaties ontkoppelen.
+- Niet koppelen blijft een importlijstactie zonder persistente mutatie.
+
+Nieuwe tabbladen behouden het importbestand en eerdere bevestigingen. Na het
+openen van een werkgebied is de importpreview verouderd en is een read-only
+hercontrole verplicht. Een inmiddels exact geïdentificeerd conflictbronartikel
+wordt read-only als Al gekoppeld getoond, nooit als goedgekeurd bronbewijs
+of opnieuw verwerkbaar voorstel. De zoekhints zijn nooit bewijs of invoer voor een
+barcodewriter. Geen extra API, writer, product, schema of matchingregel.

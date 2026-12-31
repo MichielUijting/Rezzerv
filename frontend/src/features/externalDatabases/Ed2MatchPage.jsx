@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import DataTable from '../../ui/DataTable'
 import Button from '../../ui/Button'
+import { ed2BarcodeIdentityState, canonicalComparableGtin } from './ed2BarcodeIdentity.js'
 import { fetchJsonWithAuth, readStoredAuthContext, canCurrentUserPerform } from '../../lib/authSession'
 import { useAppFeedback } from '../../ui/AppFeedbackProvider.jsx'
 import Ed2CuratedMatchingBatch from './Ed2CuratedMatchingBatch'
@@ -41,29 +42,34 @@ function displayRow(item) {
 }
 
 function confirmedTarget(item) {
-  if (item.identity_status !== 'catalog_linked') return false
+  if (item.identity_status !== 'catalog_linked' || item.link_status === 'classification_pending' || item.pending_global_product_id) return false
   const explicit = String(item.identity_catalog_product_id || '')
   const central = String(item.catalog_product_id || '')
-  return Boolean(explicit || central) && !(explicit && central && explicit !== central)
-    && Boolean(String(item.receipt_article_number || '') || item.article_code)
-    && !(item.article_code && item.manual_barcode && item.article_code !== item.manual_barcode)
+  const { barcodeConflict } = ed2BarcodeIdentityState(item)
+  return Boolean(explicit || central) && !(explicit && central && explicit !== central) && !barcodeConflict
+    && Boolean(String(item.receipt_article_number || '').trim() || (!item.barcode_free_catalog_link
+      && (canonicalComparableGtin(item.article_code) || canonicalComparableGtin(item.manual_barcode))))
+}
+
+function isUnidentifiedSource(item) {
+  return item.identity_status === 'not_identified' && !item.article_code && !item.manual_barcode
+    && !item.identity_catalog_product_id && !item.catalog_product_id
+    && item.link_status !== 'classification_pending' && !item.pending_global_product_id
 }
 
 function needsManualMatching(item) {
   // The backend assigns a review reason only if multiple distinct confirmed
   // Catalogus identities exist for this retailer-neutral receipt name.
   // A generic unrecognized article is not a manual matching proposal.
-  return item.identity_status === 'not_identified'
-    && !item.article_code && !item.manual_barcode
-    && !item.identity_catalog_product_id && !item.catalog_product_id
-    && Boolean(String(item.automatic_match_review_reason || '').trim())
+  return isUnidentifiedSource(item) && Boolean(String(item.automatic_match_review_reason || '').trim())
 }
 
-export default function Ed2MatchPage({ initialReceiptItemId = '', forceNewCheckOnEntry = false }) {
+export default function Ed2MatchPage({ initialReceiptItemId = '', forceNewCheckOnEntry = false, focusedReceiptItemId = '' }) {
   const { showFeedback } = useAppFeedback()
   const actor = readStoredAuthContext()
   const canMatch = Boolean(actor?.is_platform_superuser || actor?.is_frontteam)
     && canCurrentUserPerform('platform.external_products.link_existing', actor)
+  const focusedId = actor?.is_platform_superuser ? focusedReceiptItemId : ''
   const mountedRef = useRef(false)
   const inFlightRef = useRef(false)
   const [items, setItems] = useState([])
@@ -89,11 +95,13 @@ export default function Ed2MatchPage({ initialReceiptItemId = '', forceNewCheckO
     if (mountedRef.current) {
       const loaded = payload.items.map(displayRow)
       setItems(loaded)
-      if (initialReceiptItemId && loaded.some((item) => item.id === initialReceiptItemId && needsManualMatching(item))) {
-        setLeftId(initialReceiptItemId)
-      }
+      const initialId = focusedId || initialReceiptItemId
+      if (initialId && loaded.some((item) => item.id === initialId
+        && (focusedId ? isUnidentifiedSource(item) : needsManualMatching(item)))) {
+        setLeftId(initialId)
+      } else if (focusedId) setLeftId('')
     }
-  }, [initialReceiptItemId])
+  }, [initialReceiptItemId, focusedId])
 
   const runAutomaticCheck = useCallback(async (forceNewCheck = false) => {
     if (!canMatch || !mountedRef.current || inFlightRef.current) return false
@@ -217,7 +225,7 @@ export default function Ed2MatchPage({ initialReceiptItemId = '', forceNewCheckO
     try {
       await reload()
       if (mountedRef.current) {
-        setLeftId('')
+        if (!focusedId) setLeftId('')
         setRightId('')
         setAutoPhase('ready')
       }
@@ -230,23 +238,24 @@ export default function Ed2MatchPage({ initialReceiptItemId = '', forceNewCheckO
     } finally {
       if (mountedRef.current) setLoading(false)
     }
-  }, [reload, showFeedback])
+  }, [reload, showFeedback, focusedId])
 
   useEffect(() => {
     if (!canMatch) return undefined
     mountedRef.current = true
     // Reattach after viewport changes without launching a new matching scan.
     const task = window.setTimeout(() => {
-      if (matchingWorkspaceHasChanges()) void refreshAfterConfirmation()
+      if (focusedId || matchingWorkspaceHasChanges()) void refreshAfterConfirmation()
       else void runAutomaticCheck(forceNewCheckOnEntry)
     }, 0)
     return () => {
       mountedRef.current = false
       window.clearTimeout(task)
      }
-  }, [canMatch, runAutomaticCheck, forceNewCheckOnEntry, refreshAfterConfirmation])
+  }, [canMatch, runAutomaticCheck, forceNewCheckOnEntry, refreshAfterConfirmation, focusedId])
 
-  const leftRows = useMemo(() => items.filter(needsManualMatching), [items])
+  const leftRows = useMemo(() => items.filter((item) => focusedId
+    ? item.id === focusedId && isUnidentifiedSource(item) : needsManualMatching(item)), [items, focusedId])
   const rightRows = useMemo(() => items.filter(confirmedTarget), [items])
   const left = leftRows.find((item) => item.id === leftId)
   const right = rightRows.find((item) => item.id === rightId)
@@ -336,7 +345,8 @@ export default function Ed2MatchPage({ initialReceiptItemId = '', forceNewCheckO
 
   return <section aria-label="Bonartikelen matchen" data-testid="ed2-match-workspace">
     <h2>Matchen</h2>
-    {autoPhase === 'checking' ? <div
+    {autoPhase === 'checking' && focusedId ? <p role="status">Actuele bonartikelen laden...</p> : null}
+    {autoPhase === 'checking' && !focusedId ? <div
       data-testid="ed2-auto-match-progress" role="group"
       aria-label="Voortgang automatisch matchen"
       className="rz-synonym-analysis-actions"
@@ -358,8 +368,8 @@ export default function Ed2MatchPage({ initialReceiptItemId = '', forceNewCheckO
         aria-label="Voorlopige totale voortgang van het matchen"
         style={{ width: '100%', accentColor: 'var(--color-ui-primary)' }} />
     </div> : null}
-    {autoPhase === 'error' ? <Button onClick={() => { void runAutomaticCheck(true) }}>
-      Automatische controle opnieuw uitvoeren
+    {autoPhase === 'error' ? <Button onClick={() => { if (focusedId) void refreshAfterConfirmation(); else void runAutomaticCheck(true) }}>
+      {focusedId ? 'Artikelen opnieuw laden' : 'Automatische controle opnieuw uitvoeren'}
     </Button> : null}
     {autoPhase === 'ready' ? <>
       <div className="rz-synonym-side-by-side">
@@ -380,22 +390,24 @@ export default function Ed2MatchPage({ initialReceiptItemId = '', forceNewCheckO
           </div>
         </section>
       </div>
-      <p data-testid="ed2-auto-match-summary">
-        Bij het openen automatisch gematcht: {autoResult.linked}.
-        Artikelen zonder geschikte bewezen match blijven onder Identificeren beschikbaar.
-      </p>
-      {left && !left.article_code && !left.manual_barcode && curatedCourgette(left.receipt_line_text)
+      {focusedId ? <p>Alleen het gekozen bonartikel wordt hier handmatig beoordeeld. Kies rechts uitsluitend hetzelfde product en dezelfde verkoopverpakking.
+        {!leftRows.length ? ' Het bronartikel is niet meer beschikbaar voor een nieuwe match.' : ''}</p>
+        : <p data-testid="ed2-auto-match-summary">
+          Bij het openen automatisch gematcht: {autoResult.linked}.
+          Artikelen zonder geschikte bewezen match blijven onder Identificeren beschikbaar.
+        </p>}
+      {!focusedId && left && !left.article_code && !left.manual_barcode && curatedCourgette(left.receipt_line_text)
         ? <Ed2CourgetteFamilyPanel item={left} onConfirmed={() => {
           noteMatchingWorkspaceChange()
           void refreshAfterConfirmation()
         }} /> : null}
-      <details className="rz-match-tools">
+      {!focusedId && <details className="rz-match-tools">
         <summary>Bonnaamregels en familie-uitzonderingen</summary>
         <Ed2CuratedMatchingBatch autoOnEntryMode onConfirmed={() => {
           noteMatchingWorkspaceChange()
           void refreshAfterConfirmation()
         }} />
-      </details>
+      </details>}
     </> : null}
   </section>
 }

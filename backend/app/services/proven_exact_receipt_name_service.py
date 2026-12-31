@@ -674,9 +674,30 @@ def _persist_exact_name_match(conn, *, source_key, product_id, witness, actor_id
     return True
 
 
+def confirmed_receipt_match_witness(target: dict) -> tuple[str, str]:
+    """Shared Matchen eligibility: a confirmed receipt SKU OR confirmed GTIN.
+
+    An unclassified/staged receipt is not a confirmed witness; a confirmed
+    barcode-free numbered receipt can be one. No barcode is inferred.
+    """
+    if target.get("identity_status") != "catalog_linked" or _has_pending_catalog_claim(target):
+        raise ValueError("Het rechter bonartikel heeft geen bevestigde Catalogusidentiteit.")
+    explicit = str(target.get("identity_catalog_product_id") or "").strip()
+    central = str(target.get("catalog_product_id") or "").strip()
+    if (not (explicit or central) or (explicit and central and explicit != central)
+            or _barcode_conflict(target)):
+        raise ValueError("De rechter Catalogusidentiteit is niet eenduidig.")
+    product_id = explicit or central
+    confirmed_barcode = _confirmed_catalog_barcode(target)
+    if not (str(target.get("receipt_article_number") or "").strip() or confirmed_barcode):
+        raise ValueError("Het rechter artikel mist onafhankelijk bevestigd codebewijs.")
+    return product_id, confirmed_barcode
+
+
 def manually_match_confirmed_receipt(
     conn, *, source_receipt_item_id: str, target_receipt_item_id: str,
-    actor_id: str,
+    actor_id: str, expected_target_product_id: str | None = None,
+    expected_target_gtin: str | None = None,
 ) -> dict:
     """Superuser chooses a receipt and an independently confirmed receipt.
 
@@ -691,6 +712,21 @@ def manually_match_confirmed_receipt(
             source_receipt_item_id == target_receipt_item_id):
         raise ValueError("Kies twee verschillende bonartikelen.")
 
+    if expected_target_product_id is not None:
+        # Conflict review also allows the operator to unlink a target. Lock
+        # both exact tuples before re-reading the independently proven witness.
+        keys = []
+        for ref in (source_receipt_item_id, target_receipt_item_id):
+            actual = resolve_external_article_identity(conn, ref)
+            key = _key(actual.get("retailer_code"), actual.get("receipt_text"), actual.get("external_article_code"))
+            if not key:
+                raise ValueError("De bonartikelidentiteit is gewijzigd.")
+            keys.append(key)
+        if keys[0][0] == keys[1][0] and keys[0][2] and keys[0][2] == keys[1][2]:
+            raise ValueError("Beoordeel een bonnaamvariant van hetzelfde winkelartikelnummer via het bestaande werkgebied Matchen.")
+        for key in sorted(keys):
+            conn.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 677))"), {"key": "ed2-receipt:" + "|".join(key)})
+
     rows = list_all_external_articles(conn=conn)["items"]
     sources = [row for row in rows if row.get("id") == source_receipt_item_id]
     targets = [row for row in rows if row.get("id") == target_receipt_item_id]
@@ -702,17 +738,11 @@ def manually_match_confirmed_receipt(
             or source.get("identity_catalog_product_id")
             or source.get("catalog_product_id") or _has_pending_catalog_claim(source)):
         raise ValueError("Het linker bonartikel is niet meer ongeïdentificeerd.")
-    if target.get("identity_status") != "catalog_linked" or _has_pending_catalog_claim(target):
-        raise ValueError("Het rechter bonartikel heeft geen bevestigde Catalogusidentiteit.")
-    explicit = str(target.get("identity_catalog_product_id") or "").strip()
-    central = str(target.get("catalog_product_id") or "").strip()
-    if (not (explicit or central) or (explicit and central and explicit != central)
-            or _barcode_conflict(target)):
-        raise ValueError("De rechter Catalogusidentiteit is niet eenduidig.")
-    product_id = explicit or central
-    confirmed_barcode = _confirmed_catalog_barcode(target)
-    if not (str(target.get("receipt_article_number") or "").strip() or confirmed_barcode):
-        raise ValueError("Het rechter artikel mist onafhankelijk bevestigd codebewijs.")
+    product_id, confirmed_barcode = confirmed_receipt_match_witness(target)
+    if (expected_target_product_id is not None and product_id != expected_target_product_id
+            or expected_target_gtin is not None and (not confirmed_barcode
+                or strict_receipt_gtin_key(confirmed_barcode) != strict_receipt_gtin_key(expected_target_gtin))):
+        raise ValueError("De gekozen Catalogusidentiteit of barcode is gewijzigd. Beoordeel opnieuw.")
     for row in (source, target):
         actual = resolve_external_article_identity(conn, str(row["id"]))
         from_overview = _key(row.get("retailer_code"), row.get("receipt_line_text"),

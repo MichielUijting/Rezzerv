@@ -507,6 +507,8 @@ De centrale authority voor feedback is `AppFeedbackProvider/useAppFeedback`. Sch
 
 **Bindend PO-besluit 5 december 2026 — applicatiebreed:** ook passieve waarschuwingen blijven net als fouten zichtbaar tot expliciet OK, op desktop en mobiel. Geen timer, buitenklik, navigatiecleanup of automatische voortgang-/succesmelding mag een onbevestigde waarschuwing of fout verwijderen. Afzonderlijke vervolgwaarschuwingen en fouten worden in volgorde aangeboden. Interactieve bevestigingen behouden hun bestaande expliciete acties; tijdelijke succes- en informatiemeldingen behouden het bestaande patroon.
 
+**Bindend PO-besluit 31 december 2026 — applicatiebreed:** Inhuis-overlays, dialogen en het mobiele Meer-menu hebben geen afsluitkruisje (X/× of sluiticoon), ook niet rechtsboven. Gebruik de bestaande standaardknop met een begrijpelijke tekst in de actieregel onderaan: **OK** voor het sluiten van een detail of menu, **Annuleren** bij het afbreken van een invoer of bevestiging. Een reeds aanwezige afsluitactie blijft de enige zichtbare afsluitknop. Behoud bestaande toetsenbord-/focusafhandeling en de geldende bevestigingsregels; sluiten mag geen nieuwe gegevensmutatie veroorzaken. Het verbod geldt voor de eigen Inhuis-interface, niet voor browser- of besturingssysteemknoppen. De centrale styleguide-validator controleert op terugkeer van de oude sluitklasse en gebruikelijke iconische sluitknoppen.
+
 ### Desktop: ondoorzichtige resultaatmeldingen bij Uitpakken (8 november 2026)
 
 - Een bulkactie **Naar voorraad** toont slechts **één** centrale melding via `AppFeedbackProvider/useAppFeedback`. Dezelfde actie mag niet daarnaast een eigen `rz-modal-backdrop` of tweede passieve melding openen.
@@ -2262,3 +2264,44 @@ geselecteerde winkels en de beginvoorraad volgens het bestaande contract
 zijn bevestigd verschijnt een afrondingsmelding bij het Dashboard.
 Gedeeltelijke resultaten, pauzes, fouten en onbevestigde verwerking blijven
 onderscheiden; geen succes op alleen een volledige teller.
+
+### Artikelbeheer — bronbewijs en concrete vervolgacties in importdetails (30 december 2026)
+
+De importlijst van Identificeren gebruikt de gedeelde DataTable met compacte
+product- en statuscellen; lange bronnotities en bestaande identificatiegegevens
+staan uitsluitend in een afzonderlijke detaildialoog. Open de detaildialoog
+met dubbelklik op desktop, tik op mobiel of Enter/Spatie op de gefocuste rij.
+Een klik op de selectiekolom opent geen details. De bestaande modal-/knopstijl,
+mobiele viewporthelper en feedbackbevestiging worden hergebruikt. In de
+dialoog staan bonidentiteit, gevonden product, status, bron en bewijs en
+statusafhankelijke vervolgacties. Volledige bronverantwoording is opvraagbaar,
+niet standaard als lange tabeltekst. OK behoudt de importlijst,
+selecties, filters en pagina. Verwijderen betreft uitsluitend het voorstel;
+goedkeuren blijft dezelfde bestaande expliciete backendbevestiging.
+
+**PO-aanvulling 31 december 2026:** houd bronconflicten kort: bronproduct, barcode,
+betrokken bestaande bonartikelen en de acties Alsnog koppelen, Matchen,
+Ontkoppelen en Niet koppelen. Elke actie is zelfstandig te starten. Een ontbrekende veilige directe bevestiging
+opent een korte concrete vervolgkeuze in het bestaande Identificeren of Matchen
+(of zoeken naar bestaande relaties), in een nieuw tabblad. Geen voorinvulling van
+onbewezen barcodes of automatische writes. Alleen de eindbevestiging is voorwaardelijk.
+Een wachtende classificatie verhindert alleen gebruik als matchbewijs, niet
+het afzonderlijk beoordelen van de overige acties. Een bevestiging verduidelijkt
+het gevolg. Volledige bronverantwoording blijft uitklapbaar. OK sluit de
+dialoog zonder mutatie. Gebruik de bestaande Button en Melding-overlay, geen
+nieuwe tabellen of afzonderlijke navigatieroute. Hergebruik het bestaande werkgebied
+met exacte bronfocus; bewaar het importbestand en hercontroleer de preview.
+
+**PO-aanvulling 31 december 2026 — concrete importstatus:** de tabel toont de
+korte, serverbepaalde blokkade- of beoordelingsreden (bijvoorbeeld Artikelgegevens
+gewijzigd, Bestaande barcode wijkt af, Classificatie ontbreekt, Artikelidentiteit
+onduidelijk, Tegenstrijdige barcodes of Onvoldoende bewijs). De bestaande
+goedkeuringsstatus en tellers blijven afzonderlijk leidend; een begrijpelijker
+label verleent nooit goedkeuring. De detaildialoog toont meteen de concrete reden
+en onder Wat kun je doen? de passende korte instructie en bestaande werkgebiedlinks.
+Een exact reeds bevestigde koppeling verschijnt als Al gekoppeld, ook bij
+herlezing van een oudere export; geen tweede selectie of opslag. Een bewaarde
+barcode zonder bewezen koppeling, wachtende classificatie of afwijkende barcode
+blijft apart zichtbaar en niet goedkeurbaar. Hergebruik het ene importpreviewcontract
+en de bestaande Identificeren-/Catalogusroute; geen automatische gegevensmutatie.
+Volledige bronverantwoording blijft uitklapbaar; OK sluit zonder mutaties.

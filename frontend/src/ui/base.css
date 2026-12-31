@@ -2003,31 +2003,3 @@ body,
   max-height: calc(100vh - 48px);
   overflow: auto;
 }
-
-.rz-receipt-line-detail__header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-}
-
-.rz-modal-close {
-  width: 36px;
-  height: 36px;
-  min-width: 36px;
-  min-height: 36px;
-  padding: 0;
-  border: 1px solid var(--rz-green-dark);
-  border-radius: 8px;
-  background: var(--rz-surface);
-  color: var(--rz-green-dark);
-  font: inherit;
-  font-size: 24px;
-  line-height: 1;
-  cursor: pointer;
-}
-
-.rz-modal-close:hover,
-.rz-modal-close:focus-visible {
-  background: var(--rz-green-light);
-}

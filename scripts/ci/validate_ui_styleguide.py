@@ -186,6 +186,30 @@ def parse_css_tokens(css: str) -> dict[str, str]:
     return tokens
 
 
+# The PO prohibits icon-only closing crosses in app-owned overlays and menus.
+# Ordinary quantity notation (e.g. 2×) is not a close control.
+CLOSE_CROSS_PATTERNS = (
+    re.compile(r"\brz-modal-close\b"),
+    re.compile(r"""(?i)>\s*(?:\{\s*['"`])?\s*(?:[x×✕✖✗❌⨉]|&(?:times|#215|#xD7);)\s*(?:['"`]\s*\})?\s*</(?:button|Button)\s*>"""),
+    re.compile(r"<(?:X|XIcon|CloseIcon)\b"),
+)
+
+
+def has_close_cross(source: str) -> bool:
+    return any(pattern.search(source) for pattern in CLOSE_CROSS_PATTERNS)
+
+
+def validate_no_close_crosses() -> None:
+    violations = []
+    for path in sorted((ROOT / "frontend/src").rglob("*")):
+        if path.is_file() and path.suffix in {".js", ".jsx", ".ts", ".tsx", ".css", ".scss"}:
+            if has_close_cross(path.read_text(encoding="utf-8")):
+                violations.append(str(path.relative_to(ROOT)))
+    if violations:
+        fail("Afsluitkruisje verboden; gebruik een normale tekstknop: " + ", ".join(violations))
+    print("UI_NO_CLOSE_CROSS_GREEN")
+
+
 def validate_canonical_styleguide() -> None:
     guide = read_text(STYLEGUIDE_PATH)
     tokens = parse_css_tokens(read_text(TOKENS_PATH))
@@ -309,6 +333,15 @@ def run_self_test() -> None:
                 f"Self-test {name} verwacht fail={should_fail}, kreeg fail={failed}"
             )
     test_pr_delta_is_not_synthetic_merge()
+    for example in ('<button>×</button>', '<Button aria-label="Sluiten">X</Button>',
+                    "<Button>{'×'}</Button>", '<button>&times;</button>',
+                    '<button><XIcon /></button>', '.rz-modal-close { color: red; }'):
+        if not has_close_cross(example):
+            raise AssertionError(f"Afsluitkruisje niet gedetecteerd: {example}")
+    for example in ('<Button>OK</Button>', '<Button>Annuleren</Button>',
+                    '<span>{line.quantity}×</span>', '<button>2×</button>'):
+        if has_close_cross(example):
+            raise AssertionError(f"Gewone actie of hoeveelheid onterecht geblokkeerd: {example}")
     print("[OK] UI-styleguide policy self-tests geslaagd.")
     print("UI_STYLEGUIDE_POLICY_SELFTEST_GREEN")
 
@@ -352,6 +385,7 @@ def main() -> None:
         return
 
     validate_canonical_styleguide()
+    validate_no_close_crosses()
 
     if args.event == "pull_request":
         if not args.base_sha or not args.head_sha:
