@@ -924,3 +924,89 @@ def test_legacy_and_evidence_http_approval_use_the_same_endpoint(monkeypatch):
         assert client.post(endpoint, json=evidence).status_code == 403
     assert observed == [("legacy", original["gtin"], False), ("legacy", original["gtin"], True),
                         ("evidence", [2], True)]
+
+
+def _conflict_fixture():
+    source = _item(identity_status="not_identified")
+    targets = [_item(id=f"receipt-table-line:{i}", receipt_line_text=f"TEST BON {i}",
+        receipt_article_number=str(12345+i), identity_status="catalog_linked", link_status="linked",
+        article_code="04006381333931", manual_barcode="04006381333931", identity_catalog_product_id="product",
+        catalog_product_id="product", catalog_product_name="TEST CATALOGUS") for i in (2, 3)]
+    data = _enrichment_csv(source, **_exact_proposal(Bewijsstatus="conflict", **{"Voorgestelde barcode": ""}))
+    return source, targets, data
+
+
+def test_conflict_review_uses_literal_code_only_as_search_hint_and_live_targets(monkeypatch):
+    source, targets, data = _conflict_fixture()
+    _superuser(monkeypatch)
+    monkeypatch.setattr(imports, "list_all_external_articles", lambda: {"items": [source, *targets]})
+    monkeypatch.setattr(imports, "materialize_saved_ed2_barcode", lambda *a, **k: pytest.fail("preview wrote"))
+    result = imports.preview_barcode_import(imports.PreviewRequest(csv_text=data))
+    row = result["items"][0]
+    assert row["status"] == "review_only" and result["ready"] == 0 and not row["gtin"]
+    review = row["conflict_review"]
+    assert review["barcode"] == "04006381333931" and review["product_id"] == "product"
+    assert [target["id"] for target in review["targets"]] == [target["id"] for target in targets]
+    assert all(target["can_unlink"] for target in review["targets"])
+    # Ambiguity, stale evidence and differing Catalogus owners cannot be overruled.
+    for overrides in ({"Onderbouwing": "12345; 04006381333931; 8712345678906"},
+                      {"Onderbouwing": "123456; 04006381333931"}, {"Bron-URL": "javascript:alert(1)"}):
+        proposal = _exact_proposal(Bewijsstatus="conflict", **{"Voorgestelde barcode": "", **overrides})
+        changed = imports.preview_barcode_import(imports.PreviewRequest(csv_text=_enrichment_csv(source, **proposal)))
+        assert "conflict_review" not in changed["items"][0]
+    targets[1]["identity_catalog_product_id"] = targets[1]["catalog_product_id"] = "other"
+    assert "conflict_review" not in imports.preview_barcode_import(imports.PreviewRequest(csv_text=data))["items"][0]
+
+
+def test_conflict_action_revalidates_exact_single_source_and_delegates_to_central_writers(monkeypatch):
+    from contextlib import contextmanager
+    from app.services import article_recognition_background_worker as worker
+    from app.services import proven_exact_receipt_name_service as matcher
+    from app.services import external_off_bulk_unlink_service as unlinker
+    source, targets, data = _conflict_fixture()
+    _superuser(monkeypatch)
+    calls, audits, signals = [], [], []
+    class Transaction:
+        def execute(self, statement, params):
+            assert "pg_advisory_xact_lock" in str(statement)
+    @contextmanager
+    def begin():
+        yield Transaction()
+    monkeypatch.setattr(imports, "engine", SimpleNamespace(begin=begin))
+    monkeypatch.setattr(imports, "require_platform_permission_from_session", lambda _: SimpleNamespace(user_id="actor"))
+    monkeypatch.setattr(imports, "list_all_external_articles", lambda *, conn=None: {"items": [source, *targets]})
+    monkeypatch.setattr(imports, "resolve_external_article_identity", lambda conn, ref: {
+        "retailer_code": source["retailer_code"], "receipt_text": source["receipt_line_text"],
+        "external_article_code": source["receipt_article_number"]})
+    monkeypatch.setattr(imports, "materialize_saved_ed2_barcode", lambda conn, **kw: calls.append(("link", kw)) or {
+        "status": "confirmed", "global_product_id": "product", "catalog_product_created": False})
+    monkeypatch.setattr(matcher, "manually_match_confirmed_receipt", lambda conn, **kw: calls.append(("match", kw)) or {
+        "linked": 1, "catalog_product_id": "product"})
+    monkeypatch.setattr(unlinker, "unlink_conflicting_article_links", lambda conn, selected, **kw: calls.append(("unlink", selected)))
+    monkeypatch.setattr(imports, "write_authorization_audit", lambda conn, **kw: audits.append(kw))
+    monkeypatch.setattr(worker, "signal_receipt_committed", lambda: signals.append(True))
+    review = imports.preview_barcode_import(imports.PreviewRequest(csv_text=data))["items"][0]["conflict_review"]
+    base = dict(export_format=imports.ENRICHMENT_FORMAT, csv_text=data, lines=[2], confirm_evidence=True)
+    def apply(**options):
+        return imports.approve_barcode_import(imports.ApproveEnrichmentRequest(**{**base, **options}))
+    options = dict(conflict_action="link", conflict_fingerprint=review["fingerprint"], conflict_target_ids=[targets[0]["id"]])
+    for changes in ({"lines": [2, 3]}, {"confirm_evidence": False}, {"conflict_fingerprint": "stale"},
+                    {"conflict_target_ids": ["not-in-preview"]}, {"confirm_candidate_identity": True}):
+        with pytest.raises(HTTPException):
+            apply(**{**options, **changes})
+    with pytest.raises(HTTPException):
+        apply()  # not admitted by ordinary bulk approval
+    _superuser(monkeypatch, False)
+    with pytest.raises(HTTPException) as error:
+        apply(**options)
+    assert error.value.status_code == 403 and not calls and not audits and not signals
+    _superuser(monkeypatch)
+    for action in ("link", "match", "unlink"):
+        result = apply(**{**options, "conflict_action": action})
+        assert result["items"][0]["decision"] == action and result["catalog_products_created"] == 0
+    assert [kind for kind, _ in calls] == ["link", "match", "unlink"]
+    assert calls[0][1]["expected_existing_product_id"] == "product" and calls[0][1]["require_unlinked"]
+    assert calls[1][1]["expected_target_product_id"] == "product"
+    assert [target["id"] for target in calls[2][1]] == [targets[0]["id"]]
+    assert all(audit["old_value"]["proof"]["Bewijsstatus"] == "conflict" for audit in audits)
+    assert len(signals) == 2  # deliberate unlink never triggers automatic recognition

@@ -101,6 +101,7 @@ def materialize_saved_ed2_barcode(
     external_article_code: Any, barcode: Any, confirmed_by: Any,
     require_existing: bool = False,
     require_unlinked: bool = False, confirmed_product_name: str | None = None,
+    expected_existing_product_id: str | None = None,
 ) -> dict[str, Any]:
     """One idempotent PostgreSQL transaction; the caller authenticates the actor."""
     retailer = canonical_catalog_retailer(retailer_code)
@@ -176,6 +177,26 @@ def materialize_saved_ed2_barcode(
 
     product_id, known = _owner(conn, barcode=value, retailer=retailer, label=label, code=code, scope=scope)
 
+    if expected_existing_product_id is not None and (not require_unlinked or scope != "global_candidate"
+            or not known or str(product_id) != expected_existing_product_id):
+        raise ValueError("De geselecteerde bestaande barcode-eigenaar is gewijzigd; geen nieuw Catalogusproduct aangemaakt.")
+
+    if expected_existing_product_id is not None:
+        # An explicit conflict decision is not permission to override an
+        # existing exact source, family match or competing retailer-SKU claim.
+        for table, status_filter in (("ed2_manual_barcodes", ""),
+                ("external_article_product_links", " AND status IN ('confirmed', 'classification_pending')"),
+                ("ed2_receipt_family_links", "")):
+            if conn.execute(text(f"""
+                SELECT 1 FROM {table} WHERE retailer_code IN :aliases
+                  AND ((receipt_text_normalized=:label AND external_article_code=:code)
+                       OR (:code <> '' AND external_article_code=:code)){status_filter}
+                LIMIT 1
+            """).bindparams(bindparam("aliases", expanding=True)), {
+                **params, "aliases": list(catalog_retailer_aliases(retailer)),
+            }).first():
+                raise ValueError("Het bonartikel of hetzelfde winkelartikelnummer heeft intussen een bevestiging.")
+
     # Legacy confirmed and waiting identities may be superseded only by an
     # explicitly authorised correction, never as a side effect of confirming.
     stmt = text("""
@@ -220,7 +241,7 @@ def materialize_saved_ed2_barcode(
             "name": title,
             "source": "ed2_manual_gtin" if scope == "global_candidate" else "ed2_retailer_barcode",
         })
-    elif scope == "global_candidate":
+    elif scope == "global_candidate" and expected_existing_product_id is None:
         conn.execute(text("""
             UPDATE global_products SET primary_gtin = :gtin, updated_at = CURRENT_TIMESTAMP
             WHERE id = :id AND (primary_gtin IS NULL OR TRIM(primary_gtin) = '')

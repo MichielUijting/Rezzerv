@@ -215,3 +215,42 @@ waar reeds toegestaan), actuele controle, bron/variant/Catalogus onderzoeken,
 nieuwe export na herstel, voorstel behouden of alleen uit de importlijst
 verwijderen via de bestaande bevestiging. Een bronconflict krijgt nooit een
 override of goedkeuractie. Geen extra API, writer, bronresolver of matchingregel.
+
+
+## PO-besluit 31 december 2026 — individuele bronconflictbeslissing
+
+De PO heeft de hierboven beschreven uitsluiting van een bronconflict uitsluitend
+voor een expliciete individuele Superuser-beslissing uitgebreid. Gewone en
+bulkgoedkeuring blijven conflicten weigeren. De bestaande exportmomentopname,
+exacte nog ongeïdentificeerde bron, bron-URL, letterlijk winkelartikelnummer,
+de uniek gevonden geldige wereldwijde GTIN in de onbetrouwbare bronnotitie en
+een eenduidige, actuele Catalogusidentiteit met onafhankelijk bevestigd
+barcodebewijs zijn verplicht. De bronnotitie is alleen een zoekhint, geen
+nieuwe barcodevoorstelgenerator. Echte concurrerende SKU-/GTIN-claims,
+verouderde gegevens en meerdere producteigenaren blijven geblokkeerd.
+
+In dezelfde detaildialoog:
+- **Alsnog koppelen** bevestigt na expliciete waarschuwing de externe barcode
+  met de bestaande barcodewriter en diens vergrendelde eigenaarcontrole; geen
+  nieuw product, productnaamwijziging of overschrijving van bestaande koppelingen.
+- **Matchen** kiest een bonartikel met onafhankelijk bevestigd barcodebewijs
+  en gebruikt dezelfde handmatige matchservice, zonder een barcode te kopiëren.
+- **Ontkoppelen** kiest expliciet één of meer betrokken bonartikelen. De centrale
+  unlink-service gebruikt de bestaande OFF-deactivatie en exact opgeslagen
+  handmatige barcode-/same-productbevestigingen; gedeelde, afwijkende of
+  nog bestaande claims blokkeren de gehele transactie. Geen Catalogusproduct,
+  bronbon, huishoudartikel of voorraad wordt verwijderd. De geselecteerde
+  handmatige bevestiging wordt in de audit bewaard; het bronartikel blijft
+  open en een ontkoppeling start geen automatische herverwerking.
+- **Niet koppelen** verwijdert uitsluitend het voorstel uit deze importsessie;
+  geen persistente afwijzing of wijziging aan bestaande koppelingen.
+
+De bestaande `/approve`-route accepteert uitsluitend één conflictregel met
+expliciete bevestiging, beslissoort, selectie van actuele betrokken ID's en
+fingerprint; de server herleest het volledige CSV en de actuele identiteiten
+in de transactie. Bij drift geen write. Leg actor, beslissing, oorspronkelijke
+bronclaim en betrokken relaties in de bestaande audit vast. Na een geslaagde
+actie wordt de import opnieuw read-only gecontroleerd, niet automatisch opnieuw
+verwerkt. De detaildialoog toont eerst korte uitleg, bronbarcode en betrokken
+bonartikelen; de volledige bronnotitie is alleen uitklapbaar. OK sluit zonder
+write. TEST_LEVEL: L.

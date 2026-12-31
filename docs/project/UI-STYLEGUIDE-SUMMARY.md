@@ -2273,6 +2273,14 @@ Een klik op de selectiekolom opent geen details. De bestaande modal-/knopstijl,
 mobiele viewporthelper en feedbackbevestiging worden hergebruikt. In de
 dialoog staan bonidentiteit, gevonden product, status, bron en bewijs en
 statusafhankelijke vervolgacties. Volledige bronverantwoording is opvraagbaar,
-niet standaard als lange tabeltekst. Sluiten behoudt de importlijst,
+niet standaard als lange tabeltekst. OK behoudt de importlijst,
 selecties, filters en pagina. Verwijderen betreft uitsluitend het voorstel;
 goedkeuren blijft dezelfde bestaande expliciete backendbevestiging.
+
+**PO-aanvulling 31 december 2026:** houd bronconflicten kort: bronproduct, barcode,
+betrokken bestaande bonartikelen en de acties Alsnog koppelen, Matchen,
+Ontkoppelen en Niet koppelen. Toon een keuze alleen als de bestaande
+backendcontrole die mogelijk maakt; een afzonderlijke bevestiging verduidelijkt
+het gevolg. Volledige bronverantwoording blijft uitklapbaar. OK sluit de
+dialoog zonder mutatie. Gebruik de bestaande Button en Melding-overlay, geen
+nieuwe tabellen of afzonderlijke navigatieroute.

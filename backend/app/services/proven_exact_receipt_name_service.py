@@ -676,7 +676,8 @@ def _persist_exact_name_match(conn, *, source_key, product_id, witness, actor_id
 
 def manually_match_confirmed_receipt(
     conn, *, source_receipt_item_id: str, target_receipt_item_id: str,
-    actor_id: str,
+    actor_id: str, expected_target_product_id: str | None = None,
+    expected_target_gtin: str | None = None,
 ) -> dict:
     """Superuser chooses a receipt and an independently confirmed receipt.
 
@@ -690,6 +691,21 @@ def manually_match_confirmed_receipt(
     if (not source_receipt_item_id or not target_receipt_item_id or
             source_receipt_item_id == target_receipt_item_id):
         raise ValueError("Kies twee verschillende bonartikelen.")
+
+    if expected_target_product_id is not None:
+        # Conflict review also allows the operator to unlink a target. Lock
+        # both exact tuples before re-reading the independently proven witness.
+        keys = []
+        for ref in (source_receipt_item_id, target_receipt_item_id):
+            actual = resolve_external_article_identity(conn, ref)
+            key = _key(actual.get("retailer_code"), actual.get("receipt_text"), actual.get("external_article_code"))
+            if not key:
+                raise ValueError("De bonartikelidentiteit is gewijzigd.")
+            keys.append(key)
+        if keys[0][0] == keys[1][0] and keys[0][2] and keys[0][2] == keys[1][2]:
+            raise ValueError("Beoordeel een bonnaamvariant van hetzelfde winkelartikelnummer via het bestaande werkgebied Matchen.")
+        for key in sorted(keys):
+            conn.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 677))"), {"key": "ed2-receipt:" + "|".join(key)})
 
     rows = list_all_external_articles(conn=conn)["items"]
     sources = [row for row in rows if row.get("id") == source_receipt_item_id]
@@ -711,6 +727,10 @@ def manually_match_confirmed_receipt(
         raise ValueError("De rechter Catalogusidentiteit is niet eenduidig.")
     product_id = explicit or central
     confirmed_barcode = _confirmed_catalog_barcode(target)
+    if (expected_target_product_id is not None and product_id != expected_target_product_id
+            or expected_target_gtin is not None and (not confirmed_barcode
+                or strict_receipt_gtin_key(confirmed_barcode) != strict_receipt_gtin_key(expected_target_gtin))):
+        raise ValueError("De gekozen Catalogusidentiteit of barcode is gewijzigd. Beoordeel opnieuw.")
     if not (str(target.get("receipt_article_number") or "").strip() or confirmed_barcode):
         raise ValueError("Het rechter artikel mist onafhankelijk bevestigd codebewijs.")
     for row in (source, target):

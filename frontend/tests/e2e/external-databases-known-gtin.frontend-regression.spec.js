@@ -991,8 +991,9 @@ test.describe('Superuser barcode-import: zelfstandige tabel met bulkacties', () 
     const detail = page.getByTestId('barcode-import-detail')
     await expect(detail).toBeVisible()
     await expect(detail.getByRole('link', { name: /Bron openen/ })).toHaveAttribute('href', 'https://example.test/product')
+    await detail.getByText('Volledige bronverantwoording', { exact: true }).click()
     await expect(detail).toContainText('Voorbeeldbewijs')
-    await detail.getByRole('button', { name: 'Sluiten', exact: true }).click()
+    await detail.getByRole('button', { name: 'OK', exact: true }).click()
     await table.getByRole('checkbox', { name: 'Selecteer TEST BONNAAM (regel 2)' }).check()
     await expect(page.getByRole('button', { name: 'Goedkeuren', exact: true })).toBeDisabled()
     expect(writes).toEqual([])
@@ -1068,10 +1069,9 @@ test.describe('Superuser barcode-import: zelfstandige tabel met bulkacties', () 
       await expect(detail).toBeVisible()
       await expect(detail).toContainText('12345')
       await expect(detail).toContainText('Geen barcode voorgesteld')
-      await expect(detail).toContainText('04006381333931')
-      await expect(detail).toContainText('eerdere export noemt dezelfde code')
-      await expect(detail).toContainText('Zelfde product?')
-      await expect(detail).toContainText('Verschillend product of verkeerde barcode?')
+      await expect(detail.getByRole('button', { name: 'Alsnog koppelen' })).toBeDisabled()
+      await expect(detail.getByRole('button', { name: 'Matchen', exact: true })).toBeDisabled()
+      await expect(detail.getByRole('button', { name: 'Ontkoppelen', exact: true })).toBeDisabled()
       await expect(detail.getByRole('button', { name: 'Alleen dit voorstel selecteren' })).toHaveCount(0)
       await expect(detail.getByRole('link', { name: /Catalogus openen/ })).toHaveAttribute('href', '/catalogus')
       await expect(detail.getByRole('link', { name: /Bron openen/ })).toHaveAttribute('href', 'https://example.test/product')
@@ -1083,7 +1083,7 @@ test.describe('Superuser barcode-import: zelfstandige tabel met bulkacties', () 
       await expect(row).toBeFocused()
       await page.keyboard.press('Enter')
       await expect(detail).toBeVisible()
-      await detail.getByRole('button', { name: 'Verwijderen uit importlijst' }).click()
+      await detail.getByRole('button', { name: 'Niet koppelen' }).click()
       await page.getByTestId('barcode-import-delete-confirmation').getByRole('button', { name: 'Annuleren' }).click()
       await expect(row).toBeVisible()
       await expect(checkbox).toBeChecked()
@@ -1092,8 +1092,66 @@ test.describe('Superuser barcode-import: zelfstandige tabel met bulkacties', () 
       await page.keyboard.press('Enter')
       await expect(detail).toContainText('geen betrouwbare productidentiteit')
       await expect(detail.getByRole('link', { name: /Bron openen/ })).toHaveCount(0)
-      await detail.getByRole('button', { name: 'Sluiten', exact: true }).click()
+      await detail.getByRole('button', { name: 'OK', exact: true }).click()
       expect(writes).toEqual([])
+    })
+  }
+
+  for (const action of ['link', 'match', 'unlink', 'decline']) {
+    test(`bronconflict: bewuste actie ${action} via detail`, async ({ page }) => {
+      const writes = []
+      const targets = [2, 3].map((id) => ({ id: `receipt:${id}`, article: `TEST GEKOPPELD ${id}`,
+        retailer: 'ah', article_number: `1234${id}`, product_id: 'p', product_name: 'TEST CATALOGUS',
+        gtin: '04006381333931', can_match: true, can_unlink: true }))
+      const csv = 'Exportformaat;Artikelreferentie\n'
+      await page.route('**/api/**', async (route) => {
+        const path = new URL(route.request().url()).pathname
+        if (path === '/api/session') return route.fulfill({ json: {
+          user_id: 'test-superuser', active_household_id: '0', context_type: 'system', role: 'owner',
+          is_platform_superuser: true, permissions: { 'platform.system_household.access': true, 'platform.external_products.link_existing': true },
+        } })
+        if (path === '/api/onboarding') return route.fulfill({ json: { onboarding_status: 'completed' } })
+        if (path === '/api/features') return route.fulfill({ json: { features: {} } })
+        if (path === '/api/action-buttons') return route.fulfill({ json: { items: [] } })
+        if (path === '/api/catalog/ed2/barcode-import/preview') return route.fulfill({ json: {
+          format: 'inhuis-artikelverrijking-v1', total: 1, skipped: 0, ready: 0, blocked: 0, review_only: 1,
+          items: [{ line: 2, article: 'TEST BRON', retailer: 'ah', article_number: '12345', gtin: '',
+            status: 'review_only', reason: 'Bronconflict', external_proposal: { Bewijsstatus: 'conflict' },
+            conflict_review: { barcode: '04006381333931', product_id: 'p', fingerprint: 'review', targets } }],
+        } })
+        if (path === '/api/catalog/ed2/barcode-import/approve') {
+          writes.push(route.request().postDataJSON())
+          return route.fulfill({ json: { saved: true, processed: 1, catalog_products_created: 0,
+            items: [{ line: 2, global_product_id: 'p', decision: action, unlinked_articles: 1 }] } })
+        }
+        return route.fulfill({ json: {} })
+      })
+      await page.goto('/externe-databases-2/importeren')
+      await page.getByLabel('CSV-bestand').setInputFiles({ name: 'enrichment.csv', mimeType: 'text/csv', buffer: Buffer.from(csv) })
+      await page.getByTestId('app-feedback-success-overlay').getByRole('button', { name: 'OK' }).click()
+      const row = page.getByTestId('barcode-import-review-table').locator('tbody tr').filter({ hasText: 'TEST BRON' })
+      await row.dblclick()
+      const detail = page.getByTestId('barcode-import-detail')
+      await expect(detail).toContainText('TEST GEKOPPELD 2')
+      await expect(detail).toContainText('TEST GEKOPPELD 3')
+      const label = { link: 'Alsnog koppelen', match: 'Matchen', unlink: 'Ontkoppelen', decline: 'Niet koppelen' }[action]
+      await detail.getByRole('button', { name: label, exact: true }).click()
+      if (action === 'decline') {
+        await page.getByTestId('barcode-import-delete-confirmation').getByRole('button', { name: 'Niet koppelen' }).click()
+        await expect(row).toHaveCount(0)
+        expect(writes).toEqual([])
+        return
+      }
+      if (action === 'match') await detail.getByRole('radio', { name: /TEST GEKOPPELD 3/ }).check()
+      if (action === 'unlink') await detail.getByRole('checkbox', { name: /TEST GEKOPPELD 3/ }).check()
+      await detail.getByRole('button', { name: 'Bevestigen', exact: true }).click()
+      const confirm = page.getByTestId('barcode-import-conflict-confirmation')
+      expect(writes).toEqual([])
+      await confirm.getByRole('button', { name: label, exact: true }).click()
+      await expect(page.getByTestId('app-feedback-success-overlay')).toBeVisible()
+      expect(writes).toEqual([{ export_format: 'inhuis-artikelverrijking-v1', csv_text: csv, lines: [2],
+        confirm_evidence: true, conflict_action: action, conflict_fingerprint: 'review',
+        conflict_target_ids: [`receipt:${action === 'link' ? 2 : 3}`] }])
     })
   }
 
@@ -1142,7 +1200,7 @@ test.describe('Superuser barcode-import: zelfstandige tabel met bulkacties', () 
     await expect(table.getByText('Bewijsstatus (extern): kandidaat', { exact: true })).toHaveCount(0)
     await table.locator('tbody tr').filter({ hasText: 'TEST JUMBO 2' }).dblclick()
     await expect(page.getByTestId('barcode-import-detail')).toContainText('Kandidaat (nog niet bevestigd)')
-    await page.getByTestId('barcode-import-detail').getByRole('button', { name: 'Sluiten', exact: true }).click()
+    await page.getByTestId('barcode-import-detail').getByRole('button', { name: 'OK', exact: true }).click()
     await page.getByRole('button', { name: 'Selecteer alle goedkeurbare voorstellen' }).click()
     await expect(table.getByRole('checkbox', { name: 'Selecteer ONZEKER (regel 4)' })).not.toBeChecked()
     await page.getByRole('button', { name: 'Goedkeuren', exact: true }).click()

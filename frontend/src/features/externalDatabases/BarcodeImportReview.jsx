@@ -265,15 +265,15 @@ export default function BarcodeImportReview() {
     }
   }
 
-  function deleteRows(rows) {
+  function deleteRows(rows, declineConflict = false) {
     if (!rows.length || busy) return
     const ids = rows.map((row) => row.line)
     showFeedback({
       variant: 'warning',
-      title: 'Importvoorstellen verwijderen',
-      message: `${ids.length} geselecteerde voorstellen uit deze importlijst verwijderen?`,
+      title: declineConflict ? 'Niet koppelen?' : 'Importvoorstellen verwijderen',
+      message: declineConflict ? 'Dit artikel blijft ongekoppeld; de andere koppelingen blijven bestaan.' : `${ids.length} geselecteerde voorstellen uit deze importlijst verwijderen?`,
       detail: 'Er worden geen artikelen, barcodes of andere gegevens uit de database verwijderd.',
-      primaryActionLabel: 'Verwijderen',
+      primaryActionLabel: declineConflict ? 'Niet koppelen' : 'Verwijderen',
       secondaryActionLabel: 'Annuleren',
       testId: 'barcode-import-delete-confirmation',
       onPrimaryAction: () => {
@@ -281,6 +281,10 @@ export default function BarcodeImportReview() {
         setSelectedIds((current) => current.filter((id) => !ids.includes(id)))
       },
     })
+  }
+
+  function deleteSelected() {
+    deleteRows(selectedRows)
   }
 
   function markApproved(ids) {
@@ -435,7 +439,7 @@ export default function BarcodeImportReview() {
     }
   }
 
-  async function approveEnrichment(ids, csvText, confirmNumberlessIdentity = false, confirmCandidateIdentity = false) {
+  async function approveEnrichment(ids, csvText, confirmNumberlessIdentity = false, confirmCandidateIdentity = false, conflict = null) {
     setBusy(true)
     setPreviewStale(true)
     showFeedback({ variant: 'progress', title: 'Artikelverrijking verwerken',
@@ -448,13 +452,15 @@ export default function BarcodeImportReview() {
         export_format: ARTICLE_ENRICHMENT_FORMAT, csv_text: csvText, lines: ids, confirm_evidence: true,
         ...(confirmNumberlessIdentity ? { confirm_numberless_identity: true } : {}),
         ...(confirmCandidateIdentity ? { confirm_candidate_identity: true } : {}),
+        ...(conflict || {}),
       })
       if (!response.saved || response.processed !== ids.length || response.items?.length !== ids.length ||
           !ids.every((id) => response.items.some((item) => item.line === id))) {
         throw new Error('De verwerking kon niet worden bevestigd.')
       }
+      if (conflict && response.items[0]?.decision !== conflict.conflict_action) throw new Error('De gekozen actie is niet bevestigd.')
       result = response
-      markApproved(ids)
+      if (conflict?.conflict_action !== 'unlink') markApproved(ids)
     } catch (err) {
       approvalError = err
     }
@@ -470,19 +476,38 @@ export default function BarcodeImportReview() {
           message: approvalError.message, detail: detail.join(' · '), dedupeMs: 0 })
       } else {
         showFeedback({ variant: 'success', title: 'Artikelverrijking verwerkt',
-          message: `${result.processed} artikelidentiteiten bevestigd · ${result.catalog_products_created} nieuwe Catalogusproducten.`,
+          message: conflict?.conflict_action === 'unlink' ? `${result.items[0].unlinked_articles} bonartikel(en) ontkoppeld. Het oorspronkelijke artikel blijft open.`
+            : `${result.processed} artikelidentiteiten bevestigd · ${result.catalog_products_created} nieuwe Catalogusproducten.`,
           detail: 'Bestaande productgegevens zijn niet overschreven. De resterende voorstellen zijn opnieuw gecontroleerd.', dedupeMs: 0 })
       }
     } catch (err) {
       // Keep confirmed approvals even when the subsequent read fails. Never
       // enable approval again using an old preview or automatically replay a write.
       showFeedback({ variant: result ? 'warning' : 'error', title: 'Actuele controle niet beschikbaar',
-        message: result ? `${result.processed} artikelidentiteiten bevestigd; de resterende voorstellen konden niet opnieuw worden gecontroleerd.`
+        message: result ? `De gekozen ${conflict?.conflict_action === 'unlink' ? 'ontkoppeling' : 'koppeling'} is bevestigd; de resterende voorstellen konden niet opnieuw worden gecontroleerd.`
           : approvalError?.message || 'De verwerking kon niet worden bevestigd.',
         detail: `${err.message} · Eerdere bevestigde goedkeuringen zijn behouden. Kies Opnieuw controleren voordat je verdergaat.`, dedupeMs: 0 })
     } finally {
       setBusy(false)
     }
+  }
+
+  function confirmConflictAction(row, action, targetIds, fingerprint) {
+    if (busy || previewStale || !row.conflict_review || !targetIds.length) return
+    const labels = { link: 'Alsnog koppelen', match: 'Matchen', unlink: 'Ontkoppelen' }
+    const targets = row.conflict_review.targets.filter((target) => targetIds.includes(target.id))
+    const targetText = targets.map((target) => `${target.article} (${target.article_number || 'zonder nummer'})`).join(' · ')
+    closeDetail()
+    showFeedback({ variant: 'warning', title: `${labels[action]}?`,
+      message: action === 'unlink' ? `Ontkoppel alleen: ${targetText}.` : `${row.article} koppelen aan ${targets[0]?.product_name || targetText}?`,
+      detail: action === 'link' ? `Je accepteert bewust het bronconflict bij barcode ${row.conflict_review.barcode}. De bestaande koppelingen blijven behouden.`
+        : action === 'match' ? `Je bevestigt dat ${row.article} en ${targetText} hetzelfde fysieke product zijn.`
+          : 'Het Catalogusproduct en de bronbonnen blijven behouden. De gekozen bevestiging wordt verwijderd en vastgelegd in de audit.',
+      primaryActionLabel: labels[action], secondaryActionLabel: 'Annuleren', testId: 'barcode-import-conflict-confirmation',
+      onPrimaryAction: () => approveEnrichment([row.line], originalCsv.current, false, false, {
+        conflict_action: action, conflict_fingerprint: fingerprint, conflict_target_ids: targetIds,
+      }),
+    })
   }
 
   function confirmApproval() {
@@ -602,7 +627,7 @@ export default function BarcodeImportReview() {
               Elders geselecteerd: {selectedElsewhereCount} · Totaal: {selectedCount}
               {selectionGuidance ? ` · ${selectionGuidance}` : ''}</span>
             <Button type="button" variant="secondary" disabled={!selectedCount || busy}
-              onClick={() => deleteRows(selectedRows)}>Verwijderen</Button>
+              onClick={deleteSelected}>Verwijderen</Button>
             <Button type="button" disabled={!canApproveSelection || busy}
               onClick={confirmApproval}>Goedkeuren</Button>
           </div>
@@ -611,7 +636,8 @@ export default function BarcodeImportReview() {
           canSelect={!busy && selectableIds.has(detailRow.line) && canApproveRows([detailRow])}
           canRemove={selectableIds.has(detailRow.line)} onClose={closeDetail}
           onSelect={() => { setSelectedIds([detailRow.line]); closeDetail() }}
-          onRemove={() => { closeDetail(); deleteRows([detailRow]) }} /> : null}
+          onRemove={() => { closeDetail(); deleteRows([detailRow], detailRow.external_proposal?.Bewijsstatus === 'conflict') }}
+          onResolve={(action, targetIds, fingerprint) => confirmConflictAction(detailRow, action, targetIds, fingerprint)} /> : null}
       </div>
     </ScreenCard>
   </AppShell>

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import Button from '../../ui/Button'
 
 const evidenceLabels = {
@@ -10,11 +10,6 @@ const evidenceLabels = {
 
 // Presentation only: a claim in a CSV is never a new barcode proposal.
 // The preview and central approval endpoint remain the only authorities.
-function evidenceExcerpt(note) {
-  const parts = String(note || '').trim().split(/(?<=[.!?])\s+(?=[A-ZÀ-ÖØ-Þ])/u)
-  return parts.filter(Boolean).slice(0, 3)
-}
-
 function readableSource(value) {
   try {
     const url = new URL(value)
@@ -40,55 +35,17 @@ export function importRowStatus(row) {
 }
 
 function resolutionFor(row, canSelect, stale) {
-  if (row.preview_status === 'approved' || row.preview_status === 'al_gekoppeld') return {
-    message: 'Dit artikel is al gekoppeld of bevestigd. Je hoeft het niet opnieuw te verwerken.',
-    steps: ['Laat de bestaande koppeling intact. Alleen bij een aantoonbare fout onderzoek je die via Artikelbeheer.'],
-  }
-  if (stale) return {
-    message: 'De importlijst moet opnieuw worden gecontroleerd.',
-    steps: ['Sluit het detail en kies Opnieuw controleren. Bevestig niets zolang de actuele controle ontbreekt.'],
-  }
-  if (canSelect) return {
-    message: row.preview_status === 'manual_candidate' || row.requires_numberless_confirmation
-      ? 'Bevestig dit voorstel alleen nadat je zelf hebt vastgesteld dat het de oorspronkelijke aankoop betreft.'
-      : 'Je kunt dit voorstel na controle van het bronbewijs goedkeuren.',
-    steps: [
-      'Vergelijk winkel, bonartikelnummer (indien aanwezig), product, variant, verpakking en barcode met de bron of de originele verpakking.',
-      'Klopt alles? Selecteer dit voorstel afzonderlijk en gebruik de bestaande actie Goedkeuren. Klopt iets niet, laat het voorstel staan of verwijder het uit deze importlijst.',
-    ],
-  }
-  if (row.preview_status === 'review_only' && row.external_proposal?.Bewijsstatus === 'conflict') return {
-    message: 'Er is tegenstrijdig bewijs. Goedkeuren is niet mogelijk; er is niets opgeslagen.',
-    steps: [
-      'Controleer de bron: komen bonartikelnummer, barcode, merk, variant en verkoopverpakking overeen?',
-      'Zelfde product? Controleer de genoemde bestaande artikelen in Catalogus en Identificeren. Behoud de juiste bestaande identiteit en laat een nieuwe export verrijken.',
-      'Verschillend product of verkeerde barcode? Onderzoek en corrigeer de identiteit via Artikelbeheer; voeg geen verschillende producten samen. Exporteer en importeer daarna opnieuw.',
-      'Nog onzeker? Laat het voorstel staan of verwijder alleen het importvoorstel, niet het Catalogusproduct.',
-    ],
-  }
-  if (row.preview_status === 'review_only' && row.external_proposal?.Bewijsstatus === 'niet_gevonden') return {
-    message: 'Er is nog geen betrouwbare productidentiteit gevonden. Goedkeuren is niet mogelijk.',
-    steps: [
-      'Zoek de exacte winkelartikelcode of controleer de originele verpakking op een productbarcode.',
-      'Is er nieuw bewijs? Exporteer het artikel opnieuw en laat de broninformatie aanvullen. Zonder bewijs laat je de koppeling open.',
-    ],
-  }
-  if (row.preview_status === 'geblokkeerd' || row.preview_status === 'conflict') return {
-    message: 'Inhuis blokkeert opslag om de bestaande of onzekere artikelidentiteit te beschermen.',
-    steps: [
-      'Controleer hieronder de reden van de blokkade en de eventueel bestaande productgegevens.',
-      'Controleer de actuele identiteit in Identificeren en Catalogus. Corrigeer aantoonbare fouten uitsluitend via de daarvoor bestemde bestaande functies.',
-      'Maak daarna een nieuwe export en importeer alleen het opnieuw gecontroleerde voorstel. Forceer geen vervanging van bestaande gegevens.',
-    ],
-  }
-  return {
-    message: 'Dit voorstel kan alleen worden beoordeeld; het voldoet nog niet aan de voorwaarden voor goedkeuren.',
-    steps: ['Controleer de exacte productidentiteit en bron. Laat het voorstel opnieuw verrijken als je voldoende bewijs hebt; zonder bewijs blijft de koppeling open.'],
-  }
+  if (row.preview_status === 'approved' || row.preview_status === 'al_gekoppeld') return 'Dit artikel is al gekoppeld.'
+  if (stale) return 'Kies Opnieuw controleren voordat je verdergaat.'
+  if (canSelect && row.external_proposal?.Bewijsstatus === 'kandidaat') return 'Kandidaat (nog niet bevestigd). Controleer product, verpakking en barcode.'
+  if (canSelect) return 'Controleer product, verpakking en barcode voordat je dit voorstel goedkeurt.'
+  if (row.external_proposal?.Bewijsstatus === 'conflict') return 'De bron noemt een barcode die ook bij andere artikelen bekend is.'
+  if (row.external_proposal?.Bewijsstatus === 'niet_gevonden') return 'Er is nog geen betrouwbare productidentiteit gevonden.'
+  return 'Dit artikel kan nog niet worden gekoppeld. Controleer de bestaande registratie.'
 }
 
 /** Detailpresentation with existing modal/card, button and feedback patterns. */
-export default function BarcodeImportDetail({ row, offProduct, onClose, onSelect, onRemove, canSelect, canRemove, stale, busy }) {
+export default function BarcodeImportDetail({ row, offProduct, onClose, onSelect, onRemove, canSelect, canRemove, stale, busy, onResolve }) {
   const dialogRef = useRef(null)
   const closeRef = useRef(null)
   useEffect(() => {
@@ -99,7 +56,18 @@ export default function BarcodeImportDetail({ row, offProduct, onClose, onSelect
   const source = proposal?.['Bron-URL'] || row.source || ''
   const url = readableSource(source)
   const guidance = resolutionFor(row, canSelect, stale)
-  const excerpts = evidenceExcerpt(note)
+  const isConflict = row.preview_status === 'review_only' && proposal?.Bewijsstatus === 'conflict'
+  const review = isConflict && !stale ? row.conflict_review : null
+  const targets = review?.targets || []
+  const [decision, setDecision] = useState('')
+  const [targetIds, setTargetIds] = useState([])
+  const startDecision = (action) => {
+    setDecision(action)
+    setTargetIds(action === 'link' && targets.some((target) => target.can_match) ? [targets.find((target) => target.can_match).id] : [])
+  }
+  const toggleTarget = (id) => setTargetIds((current) => decision === 'match' ? [id]
+    : current.includes(id) ? current.filter((value) => value !== id) : [...current, id])
+
 
   function handleKeyDown(event) {
     if (event.key === 'Escape') {
@@ -107,7 +75,7 @@ export default function BarcodeImportDetail({ row, offProduct, onClose, onSelect
       onClose()
     }
     if (event.key !== 'Tab') return
-    const focusable = [...(dialogRef.current?.querySelectorAll('a[href], button:not([disabled]), summary') || [])]
+    const focusable = [...(dialogRef.current?.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), summary') || [])]
       .filter((element) => element.getClientRects().length > 0)
     if (!focusable.length) return
     if (event.shiftKey && document.activeElement === focusable[0]) {
@@ -134,17 +102,9 @@ export default function BarcodeImportDetail({ row, offProduct, onClose, onSelect
         <dt>Bonartikelnummer</dt><dd>{row.article_number || 'Ontbreekt'}</dd>
         <dt>Status in Inhuis</dt><dd>{row.status}</dd>
         <dt>Gevonden product</dt><dd>{row.product_name || 'Niet gevonden'}</dd>
-        {proposal && <>
-          <dt>Merk / variant / verpakking</dt><dd>{[proposal.Merk, proposal.Variant, proposal.Verpakking].filter(Boolean).join(' · ') || 'Onbekend'}</dd>
-          <dt>Extern bewijs</dt><dd>{evidenceLabels[proposal.Bewijsstatus] || 'Onbekend'}</dd>
-          {proposal['Voorgestelde Catalogusreferentie'] && <>
-            <dt>Voorgestelde Catalogusreferentie</dt><dd>{proposal['Voorgestelde Catalogusreferentie']}</dd>
-          </>}
-        </>}
-        {!proposal && offProduct?.status === 'found' && <>
-          <dt>Merk / verpakking (OFF)</dt><dd>{[offProduct.brand, offProduct.quantity].filter(Boolean).join(' · ') || 'Onbekend'}</dd>
-        </>}
-        <dt>Voorgestelde barcode</dt><dd>{row.gtin || 'Geen barcode voorgesteld'}</dd>
+        {proposal && <><dt>Verpakking / variant</dt><dd>{[proposal.Merk, proposal.Variant, proposal.Verpakking].filter(Boolean).join(' · ') || 'Onbekend'}</dd></>}
+        {!proposal && offProduct?.status === 'found' && <><dt>Merk / verpakking (OFF)</dt><dd>{[offProduct.brand, offProduct.quantity].filter(Boolean).join(' · ') || 'Onbekend'}</dd></>}
+        <dt>{review ? 'Barcode volgens bron' : 'Voorgestelde barcode'}</dt><dd>{review?.barcode || row.gtin || 'Geen barcode voorgesteld'}</dd>
         {(row.existing_catalog_product || row.existing_catalog_gtin || row.existing_manual_gtin) && <>
           <dt>Bestaand Catalogusproduct</dt><dd>{row.existing_catalog_product || 'Onbekend'}</dd>
           <dt>Bestaande Catalogusbarcode</dt><dd>{row.existing_catalog_gtin || 'Geen'}</dd>
@@ -153,38 +113,55 @@ export default function BarcodeImportDetail({ row, offProduct, onClose, onSelect
       </dl>
       <section>
         <h3>Wat is er aan de hand?</h3>
-        <p>{guidance.message}</p>
-        {row.reason && row.reason !== guidance.message && <p className="rz-external-databases-muted">{row.reason}</p>}
+        <p>{guidance}</p>
+        {review && <>
+          {targets[0]?.product_name && <p>Catalogusartikel: <strong>{targets[0].product_name}</strong></p>}
+          <ul aria-label="Bestaande gekoppelde bonartikelen">{targets.map((target) => <li key={target.id}>
+            {target.article} · {target.retailer} · {target.article_number || 'zonder nummer'}
+          </li>)}</ul>
+        </>}
+        {isConflict && !review && <p>Geen unieke actuele barcode en Cataloguskoppeling vastgesteld. Controleer de bron; er wordt niets opgeslagen.</p>}
       </section>
+      {isConflict && <section aria-label="Bronconflict oplossen">
+        <h3>Wat wil je doen?</h3>
+        <div className="rz-external-databases-actions">
+          <Button type="button" variant="secondary" disabled={busy || !review} onClick={() => startDecision('link')}>Alsnog koppelen</Button>
+          <Button type="button" variant="secondary" disabled={busy || !review} onClick={() => startDecision('match')}>Matchen</Button>
+          <Button type="button" variant="secondary" disabled={busy || !targets.some((target) => target.can_unlink)} onClick={() => startDecision('unlink')}>Ontkoppelen</Button>
+          <Button type="button" variant="secondary" disabled={busy || !canRemove} onClick={onRemove}>Niet koppelen</Button>
+        </div>
+        {decision && review && <div>
+          <p>{decision === 'link' ? 'Bevestig de bronbarcode bij dit bestaande Catalogusartikel, ondanks het verschil. Andere koppelingen blijven bestaan.'
+            : decision === 'match' ? 'Kies het bonartikel dat volgens jou hetzelfde fysieke product is.'
+              : 'Kies de onjuiste koppelingen. Alleen de gekozen bevestigingen worden verwijderd; het Catalogusartikel blijft bestaan.'}</p>
+          {decision !== 'link' && <fieldset><legend>{decision === 'match' ? 'Kies één bonartikel' : 'Kies te ontkoppelen bonartikelen'}</legend>
+            {targets.map((target) => <div key={target.id}><label>
+              <input type={decision === 'match' ? 'radio' : 'checkbox'} name="conflict-target" checked={targetIds.includes(target.id)}
+                disabled={decision === 'unlink' ? !target.can_unlink : !target.can_match} onChange={() => toggleTarget(target.id)} /> {target.article} · {target.article_number || 'zonder nummer'}
+              {decision === 'unlink' && !target.can_unlink ? ' (niet veilig ontkoppelbaar)' : decision === 'match' && !target.can_match ? ' (geen zelfstandig barcodebewijs)' : ''}
+            </label></div>)}
+          </fieldset>}
+          <Button type="button" disabled={busy || !targetIds.length} onClick={() => onResolve(decision, targetIds, review.fingerprint)}>Bevestigen</Button>
+        </div>}
+      </section>}
       <section>
         <h3>Bron en bewijs</h3>
-        {source ? <p>{url
-          ? <a href={url.href} target="_blank" rel="noopener noreferrer">Bron openen ({url.hostname}, nieuw tabblad)</a>
-          : <span>Bronvermelding: {source}</span>}</p> : <p>Geen bron vermeld.</p>}
-        {excerpts.length > 0 && <>
-          <p>Wat de externe bronverantwoording vermeldt (nog geen nieuwe koppeling):</p>
-          <ul>{excerpts.map((part, index) => <li key={index}>{part}</li>)}</ul>
-          <details>
-            <summary>Volledige bronverantwoording</summary>
-            {source && <p>Bron-URL: {source}</p>}
-            <p className="rz-barcode-import-evidence-text">{note}</p>
-          </details>
-        </>}
-        {!note && proposal && <p>Geen onderbouwing bijgeleverd.</p>}
-      </section>
-      <section>
-        <h3>Wat kun je doen?</h3>
-        <ol>{guidance.steps.map((step) => <li key={step}>{step}</li>)}</ol>
-        {!canSelect && row.preview_status !== 'approved' && <>
-          <div className="rz-external-databases-actions">
-            <a href="/catalogus" target="_blank" rel="noopener noreferrer">Catalogus openen (nieuw tabblad)</a>
-            <a href="/externe-databases-2" target="_blank" rel="noopener noreferrer">Identificeren openen (nieuw tabblad)</a>
-          </div>
-        </>}
+        {url ? <p><a href={url.href} target="_blank" rel="noopener noreferrer">Bron openen ({url.hostname}, nieuw tabblad)</a></p> : null}
+        {note || source || row.reason ? <details>
+          <summary>Volledige bronverantwoording</summary>
+          {source && <p>Bron-URL: {source}</p>}
+          {note && <p className="rz-barcode-import-evidence-text">{note}</p>}
+          {proposal && <p>Externe bewijsstatus: {evidenceLabels[proposal.Bewijsstatus] || 'Onbekend'}</p>}
+          {row.reason && <p>{row.reason}</p>}
+        </details> : <p>Geen bron vermeld.</p>}
+        {!canSelect && row.preview_status !== 'approved' && <div className="rz-external-databases-actions">
+          <a href="/catalogus" target="_blank" rel="noopener noreferrer">Catalogus openen (nieuw tabblad)</a>
+          <a href="/externe-databases-2" target="_blank" rel="noopener noreferrer">Identificeren openen (nieuw tabblad)</a>
+        </div>}
       </section>
       <div className="rz-modal-actions">
-        {canRemove && <Button type="button" variant="secondary" disabled={busy} onClick={onRemove}>Verwijderen uit importlijst</Button>}
-        <Button type="button" variant="secondary" onClick={onClose}>Sluiten</Button>
+        {canRemove && !isConflict && <Button type="button" variant="secondary" disabled={busy} onClick={onRemove}>Verwijderen uit importlijst</Button>}
+        <Button type="button" variant="secondary" onClick={onClose}>OK</Button>
         {canSelect && <Button type="button" disabled={busy} onClick={onSelect}>Alleen dit voorstel selecteren</Button>}
       </div>
     </section>

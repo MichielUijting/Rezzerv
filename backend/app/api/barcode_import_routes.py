@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import csv
 import io
+import hashlib
+import json
 import re
 from urllib.parse import urlsplit
 from collections import Counter
-from typing import Any
+from typing import Any, Literal
 from concurrent.futures import ThreadPoolExecutor
 
 from fastapi import APIRouter, HTTPException
@@ -92,6 +94,97 @@ def _valid_evidence_url(value: str) -> bool:
         return False
 
 
+def _conflict_review(row, identity, key, index, sku_gtins, proposal_gtins, linked_by_gtin):
+    """An external note is a search hint, never a new barcode or approval.
+
+    Return only live, independently confirmed existing Catalogus identities.
+    No conflict can join the standard/bulk approval set.
+    """
+    proposal = row["external_proposal"]
+    note = proposal["Onderbouwing"]
+    if (not key[2] or len(index.get(key, [])) != 1
+            or identity.get("identity_status") != "not_identified"
+            or identity.get("link_status") != "unlinked" or identity.get("same_sku_unconfirmed_tuple")
+            or any(identity.get(field) for field in ("manual_barcode", "article_code",
+                "catalog_product_id", "identity_catalog_product_id", "pending_global_product_id"))
+            or not _valid_evidence_url(proposal["Bron-URL"])
+            or not 0 < len(proposal["Gevonden productnaam"]) <= 200
+            or not re.search(r"(?<![\w])" + re.escape(key[2]) + r"(?![\w])", note)):
+        return None
+    # Include only explicit valid worldwide codes in the actual evidence.
+    # Ambiguous notes are left for ordinary Identificeren, not parsed as proof.
+    codes = {}
+    for value in re.findall(r"(?<![0-9])[0-9]{8,14}(?![0-9])", note):
+        gtin_key = strict_receipt_gtin_key(value)
+        if (value != key[2] and gtin_key and not _is_derived_receipt_barcode(key[2], value)
+                and classify_barcode_scope(value)["scope"] == "global_candidate"):
+            codes[gtin_key] = value
+    if len(codes) != 1:
+        return None
+    gtin_key, barcode = next(iter(codes.items()))
+    if (row["gtin"] and strict_receipt_gtin_key(row["gtin"]) != gtin_key
+            or (sku_gtins.get((key[0], key[2]), set()) | proposal_gtins.get((key[0], key[2]), set())) - {gtin_key}):
+        return None
+    targets = linked_by_gtin.get(gtin_key, [])
+    products = {target["product_id"] for target in targets}
+    if not targets or len(products) != 1 or len(targets) > 100 or len({target["id"] for target in targets}) != len(targets):
+        return None
+    if proposal["Voorgestelde Catalogusreferentie"] and proposal["Voorgestelde Catalogusreferentie"] not in products:
+        return None
+    snapshot = {"source": _enrichment_snapshot(identity), "proof": proposal,
+                "barcode": barcode, "targets": targets}
+    return {"barcode": barcode, "product_id": next(iter(products)), "targets": targets,
+            "fingerprint": hashlib.sha256(json.dumps(snapshot, sort_keys=True, ensure_ascii=False).encode()).hexdigest()}
+
+
+def _confirmed_conflict_targets(index):
+    """Build the read-only GTIN index once, from the existing ED2 projection."""
+    result = {}
+    family_by_product = {}
+    for items in index.values():
+        for item in items:
+            if (item.get("identity_status") != "catalog_linked"
+                    or item.get("link_status") == "classification_pending" or item.get("pending_global_product_id")):
+                continue
+            explicit = str(item.get("identity_catalog_product_id") or "")
+            central = str(item.get("catalog_product_id") or "")
+            product_id = explicit or central
+            if not product_id or (explicit and central and explicit != central):
+                continue
+            barcodes = [value for value in (item.get("article_code"), item.get("manual_barcode")) if value]
+            if item.get("barcode_free_catalog_link") and not barcodes:
+                family_by_product.setdefault(product_id, []).append(item)
+                continue
+            if item.get("barcode_free_catalog_link"):
+                continue  # mixed authorities require separate review
+
+            keys = {strict_receipt_gtin_key(value) for value in barcodes}
+            if (len(keys) != 1 or None in keys or any(classify_barcode_scope(value)["scope"] != "global_candidate" for value in barcodes)):
+                continue
+            target = {"id": str(item["id"]), "article": item["receipt_line_text"],
+                      "retailer": item["retailer_code"], "article_number": item.get("receipt_article_number") or "",
+                      "product_id": product_id, "product_name": item.get("catalog_product_name") or "",
+                      "gtin": barcodes[0], "manual_gtin": item.get("manual_barcode") or "",
+                      "off_link_id": item.get("off_link_id") or "", "barcode_free": False, "can_match": True}
+            target["can_unlink"] = bool(target["manual_gtin"] or target["off_link_id"])
+            result.setdefault(next(iter(keys)), []).append(target)
+    for targets in result.values():
+        # Also show the exact barcode-free bonarticle links to the same
+        # product. They are NOT barcode witnesses for the acceptance action.
+        products = {target["product_id"] for target in targets}
+        if len(products) == 1:
+            product_id = next(iter(products))
+            barcode = targets[0]["gtin"]
+            for item in family_by_product.get(product_id, []):
+                targets.append({"id": str(item["id"]), "article": item["receipt_line_text"],
+                    "retailer": item["retailer_code"], "article_number": item.get("receipt_article_number") or "",
+                    "product_id": product_id, "product_name": item.get("catalog_product_name") or "",
+                    "gtin": barcode, "manual_gtin": "", "off_link_id": "", "barcode_free": True,
+                    "can_match": False, "can_unlink": True})
+        targets.sort(key=lambda target: target["id"])
+    return result
+
+
 def _preview_enrichment_rows(source_rows: list[dict], index: dict) -> dict:
     by_id: dict[str, list[dict]] = {}
     for items in index.values():
@@ -114,6 +207,7 @@ def _preview_enrichment_rows(source_rows: list[dict], index: dict) -> dict:
         value = strict_receipt_gtin_key(row.get("Voorgestelde barcode"))
         if key[2] and value and str(row.get("Bewijsstatus") or "").strip().lower() in {"bewezen", "kandidaat"}:
             proposal_gtins.setdefault((key[0], key[2]), set()).add(value)
+    linked_by_gtin = _confirmed_conflict_targets(index) if any(str(row.get("Bewijsstatus") or "").strip().lower() == "conflict" for row in source_rows) else {}
     results = []
     skipped = 0
     for line, row in enumerate(source_rows, start=2):
@@ -221,6 +315,10 @@ def _preview_enrichment_rows(source_rows: list[dict], index: dict) -> dict:
             "existing_link_status": str(identity.get("link_status") or ""),
             "has_barcode_conflict": False,
         })
+        if status == "review_only" and evidence_status == "conflict":
+            review = _conflict_review(results[-1], identity, key, index, sku_gtins, proposal_gtins, linked_by_gtin)
+            if review:
+                results[-1]["conflict_review"] = review
     return {"format": ENRICHMENT_FORMAT, "items": results, "skipped": skipped,
             "ready": sum(item["status"] == "klaar" for item in results),
             "manual_candidate": sum(item["status"] == "manual_candidate" for item in results),
@@ -474,6 +572,9 @@ class ApproveEnrichmentRequest(BaseModel):
     confirm_evidence: bool = False
     confirm_numberless_identity: bool = False
     confirm_candidate_identity: bool = False
+    conflict_action: Literal["link", "match", "unlink"] | None = None
+    conflict_fingerprint: str = ""
+    conflict_target_ids: list[str] = []
 
 
 @router.post("/approve")
@@ -510,9 +611,65 @@ def approve_barcode_import(payload: ApproveRequest | ApproveEnrichmentRequest):
     )
 
 
+def _resolve_enrichment_conflict(conn, *, payload, row, actor):
+    """Single explicit Superuser decision, using the existing central writers."""
+    review = row.get("conflict_review") if row else None
+    if (not review or row["status"] != "review_only"
+            or review["fingerprint"] != payload.conflict_fingerprint):
+        raise ValueError("Het bronconflict of de betrokken koppelingen zijn gewijzigd. Controleer opnieuw.")
+    ids = payload.conflict_target_ids
+    targets = {target["id"]: target for target in review["targets"]}
+    if (not ids or len(ids) != len(set(ids)) or any(item_id not in targets for item_id in ids)
+            or (payload.conflict_action != "unlink" and len(ids) != 1)):
+        raise ValueError("Kies de actuele betrokken bonartikelen expliciet.")
+    source = resolve_external_article_identity(conn, row["receipt_item_id"])
+    identity = _key(source["retailer_code"], source["receipt_text"], source["external_article_code"])
+    if identity != _key(row["retailer"], row["article"], row["article_number"]):
+        raise ValueError("Het bonartikel is gewijzigd. Controleer opnieuw.")
+    product_id = review["product_id"]
+    if payload.conflict_action != "unlink" and not targets[ids[0]]["can_match"]:
+        raise ValueError("Kies een bonartikel met een onafhankelijk bevestigde barcode.")
+    if payload.conflict_action == "link":
+        # The existing barcode writer resolves the owner again under its locks.
+        # An override can NEVER create a product or replace an existing source.
+        result = materialize_saved_ed2_barcode(
+            conn, retailer_code=source["retailer_code"], receipt_text=source["receipt_text"],
+            external_article_code=source["external_article_code"], barcode=review["barcode"],
+            confirmed_by=actor.user_id, require_unlinked=True, expected_existing_product_id=product_id,
+        )
+        if result["status"] != "confirmed" or str(result["global_product_id"]) != product_id or result["catalog_product_created"]:
+            raise ValueError("De bestaande Catalogusidentiteit is niet bevestigd. Niets opgeslagen.")
+    elif payload.conflict_action == "match":
+        from app.services.proven_exact_receipt_name_service import manually_match_confirmed_receipt
+        result = manually_match_confirmed_receipt(conn, source_receipt_item_id=row["receipt_item_id"],
+            target_receipt_item_id=ids[0], actor_id=actor.user_id,
+            expected_target_product_id=product_id, expected_target_gtin=review["barcode"])
+        if result.get("linked") != 1 or result.get("catalog_product_id") != product_id:
+            raise ValueError("De gekozen match is niet bevestigd. Niets opgeslagen.")
+    elif payload.conflict_action == "unlink":
+        from app.services.external_off_bulk_unlink_service import unlink_conflicting_article_links
+        if not all(targets[item_id]["can_unlink"] for item_id in ids):
+            raise ValueError("Een gekozen koppeling kan niet veilig worden ontkoppeld.")
+        unlink_conflicting_article_links(conn, [targets[item_id] for item_id in ids], actor_id=actor.user_id)
+    write_authorization_audit(
+        conn, actor_user_id=actor.user_id, actor_type="platform_user",
+        action="catalog.ed2.external_enrichment.conflict_resolved", object_type="ed2_import_conflict",
+        object_id="|".join(identity), old_value={"proof": row["external_proposal"], "targets": [targets[i] for i in ids]},
+        new_value={"decision": payload.conflict_action, "global_product_id": product_id,
+                   "barcode": review["barcode"], "source_linked": payload.conflict_action != "unlink"},
+        reason="explicit_superuser_external_conflict_decision",
+    )
+    return {"line": row["line"], "global_product_id": product_id,
+            "catalog_product_created": False, "decision": payload.conflict_action,
+            "unlinked_articles": len(ids) if payload.conflict_action == "unlink" else 0}
+
+
 def _approve_enrichment_batch(payload: ApproveEnrichmentRequest):
     """Revalidate the original evidence and apply one atomic, audited batch."""
     actor = require_platform_permission_from_session("platform.external_products.link_existing")
+    if (payload.conflict_action and (len(payload.lines) != 1 or payload.confirm_numberless_identity or payload.confirm_candidate_identity)
+            or not payload.conflict_action and (payload.conflict_fingerprint or payload.conflict_target_ids)):
+        raise HTTPException(status_code=422, detail="Een bronconflict vereist één afzonderlijke bevestigde beslissing.")
     if not payload.confirm_evidence:
         raise HTTPException(status_code=422, detail="Bevestig eerst de gecontroleerde bronbewijzen.")
     if not payload.lines or len(payload.lines) > MAX_ENRICHMENT_APPROVAL or len(set(payload.lines)) != len(payload.lines):
@@ -529,73 +686,77 @@ def _approve_enrichment_batch(payload: ApproveEnrichmentRequest):
                          {"key": "ed2-external-enrichment-approval"})
             preview = _preview_enrichment_rows(source_rows, _live_index(conn))
             by_line = {item["line"]: item for item in preview["items"]}
-            changed = []
-            for line in payload.lines:
-                item = by_line.get(line)
-                if item is None or item["status"] not in {"klaar", "manual_candidate"}:
-                    changed.append({
-                        "line": line,
-                        "article": item["article"] if item else "",
-                        "reason": item["reason"] if item else "Voorstel ontbreekt in het actuele importoverzicht.",
+            if payload.conflict_action:
+                results.append(_resolve_enrichment_conflict(conn, payload=payload, row=by_line.get(payload.lines[0]), actor=actor))
+            else:
+                changed = []
+                for line in payload.lines:
+                    item = by_line.get(line)
+                    if item is None or item["status"] not in {"klaar", "manual_candidate"}:
+                        changed.append({
+                            "line": line,
+                            "article": item["article"] if item else "",
+                            "reason": item["reason"] if item else "Voorstel ontbreekt in het actuele importoverzicht.",
+                        })
+                if changed:
+                    # The existing preview is the sole decision authority. Return
+                    # its exact row reasons without persisting any selected claim.
+                    raise HTTPException(status_code=409, detail={
+                        "code": "enrichment_selection_changed",
+                        "message": "Een of meer gekozen voorstellen zijn niet meer goedkeurbaar. Geen enkel voorstel uit deze batch verwerkt.",
+                        "rows": changed,
                     })
-            if changed:
-                # The existing preview is the sole decision authority. Return
-                # its exact row reasons without persisting any selected claim.
-                raise HTTPException(status_code=409, detail={
-                    "code": "enrichment_selection_changed",
-                    "message": "Een of meer gekozen voorstellen zijn niet meer goedkeurbaar. Geen enkel voorstel uit deze batch verwerkt.",
-                    "rows": changed,
-                })
-            selected = sorted((by_line[line] for line in payload.lines),
-                              key=lambda row: _key(row["retailer"], row["article"], row["article_number"]))
-            # Candidate confirmation is deliberately not a bulk override:
-            # the live preview must authorize precisely one numbered candidate.
-            candidate_rows = [row for row in selected if row["status"] == "manual_candidate"]
-            if candidate_rows or payload.confirm_candidate_identity:
-                if (len(selected) != 1 or len(candidate_rows) != 1
-                        or not payload.confirm_candidate_identity or payload.confirm_numberless_identity):
-                    raise ValueError("Selecteer één genummerde kandidaat en bevestig de gecontroleerde bron, productvariant en barcode expliciet. Niets opgeslagen.")
-            if any(row["requires_numberless_confirmation"] for row in selected) and not payload.confirm_numberless_identity:
-                raise ValueError("Bevestig voor elk artikel zonder bonartikelnummer de exacte bonomschrijving, productvariant en barcode. Niets opgeslagen.")
-            for row in selected:
-                source = resolve_external_article_identity(conn, row["receipt_item_id"])
-                identity = _key(source["retailer_code"], source["receipt_text"], source["external_article_code"])
-                if identity != _key(row["retailer"], row["article"], row["article_number"]):
-                    raise ValueError(f"{row['article']} (regel {row['line']}): bonartikelidentiteit is intussen gewijzigd. Geen enkel voorstel uit deze batch verwerkt.")
-                proposal = row["external_proposal"]
-                result = materialize_saved_ed2_barcode(
-                    conn, retailer_code=source["retailer_code"], receipt_text=source["receipt_text"],
-                    external_article_code=source["external_article_code"], barcode=row["gtin"],
-                    confirmed_by=actor.user_id, require_unlinked=True,
-                    confirmed_product_name=proposal["Gevonden productnaam"],
-                )
-                if result["status"] != "confirmed":
-                    raise ValueError(f"{row['article']} (regel {row['line']}): bonartikel is intussen bevestigd. Geen enkel voorstel uit deze batch verwerkt.")
-                if row["status"] == "manual_candidate":
-                    method = "manual_numbered_candidate_identity"
-                    audit_reason = "Superuser heeft de externe kandidaat individueel bevestigd na handmatige controle van de bron, winkelartikelnummer, productvariant, verpakking en GTIN."
-                elif row["requires_numberless_confirmation"]:
-                    method = "manual_numberless_identity"
-                    audit_reason = "Superuser heeft voor het nummerloze bonartikel de winkel, exacte bonomschrijving, productvariant, externe bron en GTIN handmatig bevestigd."
-                else:
-                    method = "exact_sku_evidence"
-                    audit_reason = "Superuser heeft de externe bron, winkelartikelnummer en GTIN gecontroleerd."
-                write_authorization_audit(
-                    conn, actor_user_id=actor.user_id, actor_type="platform_user",
-                    action="catalog.ed2.external_enrichment.approved", object_type="ed2_manual_barcode",
-                    object_id="|".join(identity),
-                    old_value={"gtin": "", "global_product_id": ""},
-                    new_value={"format": ENRICHMENT_FORMAT, "proof": proposal,
-                               "confirmation_method": method,
-                               "barcode": result["barcode"], "global_product_id": str(result["global_product_id"])},
-                    reason=audit_reason,
-                )
-                results.append({"line": row["line"], "global_product_id": str(result["global_product_id"]),
-                                "catalog_product_created": result["catalog_product_created"]})
+                selected = sorted((by_line[line] for line in payload.lines),
+                                  key=lambda row: _key(row["retailer"], row["article"], row["article_number"]))
+                # Candidate confirmation is deliberately not a bulk override:
+                # the live preview must authorize precisely one numbered candidate.
+                candidate_rows = [row for row in selected if row["status"] == "manual_candidate"]
+                if candidate_rows or payload.confirm_candidate_identity:
+                    if (len(selected) != 1 or len(candidate_rows) != 1
+                            or not payload.confirm_candidate_identity or payload.confirm_numberless_identity):
+                        raise ValueError("Selecteer één genummerde kandidaat en bevestig de gecontroleerde bron, productvariant en barcode expliciet. Niets opgeslagen.")
+                if any(row["requires_numberless_confirmation"] for row in selected) and not payload.confirm_numberless_identity:
+                    raise ValueError("Bevestig voor elk artikel zonder bonartikelnummer de exacte bonomschrijving, productvariant en barcode. Niets opgeslagen.")
+                for row in selected:
+                    source = resolve_external_article_identity(conn, row["receipt_item_id"])
+                    identity = _key(source["retailer_code"], source["receipt_text"], source["external_article_code"])
+                    if identity != _key(row["retailer"], row["article"], row["article_number"]):
+                        raise ValueError(f"{row['article']} (regel {row['line']}): bonartikelidentiteit is intussen gewijzigd. Geen enkel voorstel uit deze batch verwerkt.")
+                    proposal = row["external_proposal"]
+                    result = materialize_saved_ed2_barcode(
+                        conn, retailer_code=source["retailer_code"], receipt_text=source["receipt_text"],
+                        external_article_code=source["external_article_code"], barcode=row["gtin"],
+                        confirmed_by=actor.user_id, require_unlinked=True,
+                        confirmed_product_name=proposal["Gevonden productnaam"],
+                    )
+                    if result["status"] != "confirmed":
+                        raise ValueError(f"{row['article']} (regel {row['line']}): bonartikel is intussen bevestigd. Geen enkel voorstel uit deze batch verwerkt.")
+                    if row["status"] == "manual_candidate":
+                        method = "manual_numbered_candidate_identity"
+                        audit_reason = "Superuser heeft de externe kandidaat individueel bevestigd na handmatige controle van de bron, winkelartikelnummer, productvariant, verpakking en GTIN."
+                    elif row["requires_numberless_confirmation"]:
+                        method = "manual_numberless_identity"
+                        audit_reason = "Superuser heeft voor het nummerloze bonartikel de winkel, exacte bonomschrijving, productvariant, externe bron en GTIN handmatig bevestigd."
+                    else:
+                        method = "exact_sku_evidence"
+                        audit_reason = "Superuser heeft de externe bron, winkelartikelnummer en GTIN gecontroleerd."
+                    write_authorization_audit(
+                        conn, actor_user_id=actor.user_id, actor_type="platform_user",
+                        action="catalog.ed2.external_enrichment.approved", object_type="ed2_manual_barcode",
+                        object_id="|".join(identity),
+                        old_value={"gtin": "", "global_product_id": ""},
+                        new_value={"format": ENRICHMENT_FORMAT, "proof": proposal,
+                                   "confirmation_method": method,
+                                   "barcode": result["barcode"], "global_product_id": str(result["global_product_id"])},
+                        reason=audit_reason,
+                    )
+                    results.append({"line": row["line"], "global_product_id": str(result["global_product_id"]),
+                                    "catalog_product_created": result["catalog_product_created"]})
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     from app.services.article_recognition_background_worker import signal_receipt_committed
-    signal_receipt_committed()
+    if payload.conflict_action != "unlink":
+        signal_receipt_committed()
     return {"saved": True, "processed": len(results), "items": results,
             "catalog_products_created": sum(item["catalog_product_created"] for item in results),
             "household_changes": 0, "stock_changes": 0}
