@@ -2279,10 +2279,13 @@ goedkeuren blijft dezelfde bestaande expliciete backendbevestiging.
 
 **PO-aanvulling 31 december 2026:** houd bronconflicten kort: bronproduct, barcode,
 betrokken bestaande bonartikelen en de acties Alsnog koppelen, Matchen,
-Ontkoppelen en Niet koppelen. Elke actie heeft een eigen toelatingscontrole: maak de knop zelfstandig actief
-als die actie mogelijk is, vermeld kort waarom een andere niet mogelijk is.
+Ontkoppelen en Niet koppelen. Elke actie is zelfstandig te starten. Een ontbrekende veilige directe bevestiging
+opent een korte concrete vervolgkeuze in het bestaande Identificeren of Matchen
+(of zoeken naar bestaande relaties), in een nieuw tabblad. Geen voorinvulling van
+onbewezen barcodes of automatische writes. Alleen de eindbevestiging is voorwaardelijk.
 Een wachtende classificatie verhindert alleen gebruik als matchbewijs, niet
 het afzonderlijk beoordelen van de overige acties. Een bevestiging verduidelijkt
 het gevolg. Volledige bronverantwoording blijft uitklapbaar. OK sluit de
 dialoog zonder mutatie. Gebruik de bestaande Button en Melding-overlay, geen
-nieuwe tabellen of afzonderlijke navigatieroute.
+nieuwe tabellen of afzonderlijke navigatieroute. Hergebruik het bestaande werkgebied
+met exacte bronfocus; bewaar het importbestand en hercontroleer de preview.

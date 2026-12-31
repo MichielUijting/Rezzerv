@@ -258,3 +258,34 @@ actie wordt de import opnieuw read-only gecontroleerd, niet automatisch opnieuw
 verwerkt. De detaildialoog toont eerst korte uitleg, bronbarcode en betrokken
 bonartikelen; de volledige bronnotitie is alleen uitklapbaar. OK sluit zonder
 write. TEST_LEVEL: L.
+
+
+### Generieke afhandeling wanneer het bronconflict geen eenduidige relatie oplevert
+
+De vier knoppen starten altijd hun eigen keuze voor een actuele conflictregel;
+alleen de uiteindelijke schrijfbevestiging is voorwaardelijk. Een bronconflict
+kan ook over eenheden, verpakking, ontbrekend bewijs of meerdere codes gaan,
+zonder dat al een Catalogusproduct of bonartikelrelatie bestaat. Het ontbreken
+van de snelle directe actie mag de operator niet buitensluiten.
+
+- Koppelen: als geen eenduidige directe bevestiging mogelijk is, open het
+  exacte bonartikel in het bestaande Identificeren. De operator voert/scant
+  zelf de juiste barcode voor de verkoopverpakking; geen voorinvulling uit
+  de conflicttekst.
+- Matchen: open het bestaande Matchen met het exacte actuele ongeïdentificeerde
+  bonartikel links en de bestaande bevestigde kandidaten rechts. Deze expliciete
+  ingang start geen automatische brede matchcontrole en gebruikt dezelfde
+  handmatige bevestigingsroute; normale toegang blijft ongewijzigd.
+- Ontkoppelen: als geen direct veilig ontkoppelbare koppeling is gevonden,
+  zoek vanuit het detail in het bestaande Identificeren, optioneel gefilterd op
+  een letterlijk geldige broncode. Er wordt niets geselecteerd of verwijderd.
+  Alleen de bestaande bevoegdheden en centrale unlinkservice kunnen echt
+  aanwezige, expliciet gekozen relaties ontkoppelen.
+- Niet koppelen blijft een importlijstactie zonder persistente mutatie.
+
+Nieuwe tabbladen behouden het importbestand en eerdere bevestigingen. Na het
+openen van een werkgebied is de importpreview verouderd en is een read-only
+hercontrole verplicht. Een inmiddels exact geïdentificeerd conflictbronartikel
+wordt read-only als Al gekoppeld getoond, nooit als goedgekeurd bronbewijs
+of opnieuw verwerkbaar voorstel. De zoekhints zijn nooit bewijs of invoer voor een
+barcodewriter. Geen extra API, writer, product, schema of matchingregel.

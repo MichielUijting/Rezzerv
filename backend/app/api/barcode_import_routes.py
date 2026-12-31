@@ -94,6 +94,17 @@ def _valid_evidence_url(value: str) -> bool:
         return False
 
 
+def _conflict_barcode_hints(note, article_number):
+    """Literal, globally scoped GTIN hints only; no attribution or approval."""
+    codes = {}
+    for value in re.findall(r"(?<![0-9])[0-9]{8,14}(?![0-9])", note):
+        gtin_key = strict_receipt_gtin_key(value)
+        if (value != article_number and gtin_key and not _is_derived_receipt_barcode(article_number, value)
+                and classify_barcode_scope(value)["scope"] == "global_candidate"):
+            codes[gtin_key] = value
+    return codes
+
+
 def _conflict_review(row, identity, key, index, sku_gtins, proposal_gtins, relation_index, owner_lookup):
     """An external note is a search hint, never a new barcode or approval.
 
@@ -111,14 +122,8 @@ def _conflict_review(row, identity, key, index, sku_gtins, proposal_gtins, relat
             or not 0 < len(proposal["Gevonden productnaam"]) <= 200
             or not re.search(r"(?<![\w])" + re.escape(key[2]) + r"(?![\w])", note)):
         return None
-    # Include only explicit valid worldwide codes in the actual evidence.
-    # Ambiguous notes are left for ordinary Identificeren, not parsed as proof.
-    codes = {}
-    for value in re.findall(r"(?<![0-9])[0-9]{8,14}(?![0-9])", note):
-        gtin_key = strict_receipt_gtin_key(value)
-        if (value != key[2] and gtin_key and not _is_derived_receipt_barcode(key[2], value)
-                and classify_barcode_scope(value)["scope"] == "global_candidate"):
-            codes[gtin_key] = value
+    # A direct write still needs exactly one clue and a current owner.
+    codes = _conflict_barcode_hints(note, key[2])
     if len(codes) != 1:
         return None
     gtin_key, barcode = next(iter(codes.items()))
@@ -262,6 +267,18 @@ def _preview_enrichment_rows(source_rows: list[dict], index: dict, conn=None) ->
         key = _key(identity.get("retailer_code"), identity.get("receipt_line_text"), identity.get("receipt_article_number"))
         if not ref or len(matches) != 1 or duplicate_refs[ref] != 1:
             status, reason = "geblokkeerd", "Artikelreferentie ontbreekt, is dubbel of bestaat niet meer."
+        elif (evidence_status == "conflict" and row["Identificatiestatus"] == "not_identified"
+                and row["Koppelingstatus"] == "unlinked"
+                and not any(row[name] for name in ("Catalogusreferentie", "Bestaande Catalogusbarcode", "Bestaande handmatige barcode"))
+                and identity.get("identity_status") == "catalog_linked"
+                and identity.get("link_status") != "classification_pending" and not identity.get("pending_global_product_id")
+                and len({str(identity.get(field)) for field in ("catalog_product_id", "identity_catalog_product_id") if identity.get(field)}) == 1
+                and all(row[name] == value for name, value in _enrichment_snapshot(identity).items()
+                        if name in {"Artikelreferentie", "Artikel", "Winkelcode", "Bonartikelnummer"})):
+            # An independently resolved source is not an approval of the old
+            # external claim. Make the already linked row read-only, not an
+            # erroneous new conflict or a second write.
+            status, reason = "al_gekoppeld", "Inmiddels gekoppeld in Artikelbeheer; dit importvoorstel wordt niet opnieuw verwerkt."
         elif any(row.get(name) != value for name, value in _enrichment_snapshot(identity).items()):
             status, reason = "geblokkeerd", "Bronartikel of bestaande identiteit is gewijzigd; exporteer opnieuw."
         elif evidence_status not in ENRICHMENT_STATUSES:
@@ -346,6 +363,10 @@ def _preview_enrichment_rows(source_rows: list[dict], index: dict, conn=None) ->
             "has_barcode_conflict": False,
         })
         if status == "review_only" and evidence_status == "conflict":
+            # Keep even zero or ambiguous clues visible for the operator's
+            # read-only search. They never enter gtin/ready or a writer.
+            results[-1]["conflict_barcode_hints"] = list(
+                _conflict_barcode_hints(proposal["Onderbouwing"], key[2]).values())
             review = _conflict_review(results[-1], identity, key, index, sku_gtins, proposal_gtins, relation_index, owner_lookup)
             if review:
                 results[-1]["conflict_review"] = review

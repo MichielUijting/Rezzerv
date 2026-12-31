@@ -976,6 +976,45 @@ def _independent_conflict_fixture():
     return source, targets, data
 
 
+@pytest.mark.parametrize("note,expected", [
+    ("Winkelartikelnummer 12345; 04006381333931 en 4006381333931. Losse eenheid versus multipack.", ["4006381333931"]),
+    ("Winkelartikelnummer 12345: 04006381333931 of 8712345678906. Verschillende varianten.", ["04006381333931", "8712345678906"]),
+    ("Formaat en productvariant zijn niet bevestigd.", []),
+    ("GTIN 2000000000008; ongeldige code 1234567890123.", []),
+])
+def test_conflict_search_hints_remain_available_without_verified_owner(monkeypatch, note, expected):
+    _superuser(monkeypatch)
+    item = _item(identity_status="not_identified")
+    monkeypatch.setattr(imports, "list_all_external_articles", lambda: {"items": [item]})
+    monkeypatch.setattr(imports, "_lookup_conflict_owner", lambda barcode, conn=None: (None, False))
+    monkeypatch.setattr(imports, "materialize_saved_ed2_barcode", lambda *a, **k: pytest.fail("preview wrote"))
+    proposal = _exact_proposal(Bewijsstatus="conflict", Onderbouwing=note, **{"Voorgestelde barcode": ""})
+    preview = imports.preview_barcode_import(imports.PreviewRequest(csv_text=_enrichment_csv(item, **proposal)))
+    result = preview["items"][0]
+    assert preview["ready"] == preview["manual_candidate"] == 0
+    assert result["status"] == "review_only" and result["receipt_item_id"] == item["id"]
+    assert result["conflict_barcode_hints"] == expected
+    assert not result["gtin"] and "conflict_review" not in result
+
+
+def test_conflict_source_linked_in_existing_workspace_is_read_only_on_refresh(monkeypatch):
+    _superuser(monkeypatch)
+    item = _item(identity_status="not_identified")
+    proposal = _exact_proposal(Bewijsstatus="conflict", **{"Voorgestelde barcode": ""})
+    data = _enrichment_csv(item, **proposal)
+    current = dict(item, identity_status="catalog_linked", link_status="linked",
+                   catalog_product_id="product", identity_catalog_product_id="product")
+    monkeypatch.setattr(imports, "list_all_external_articles", lambda: {"items": [current]})
+    result = imports.preview_barcode_import(imports.PreviewRequest(csv_text=data))
+    row = result["items"][0]
+    assert row["status"] == "al_gekoppeld" and not row["gtin"]
+    assert result["ready"] == result["manual_candidate"] == 0
+    assert "conflict_review" not in row
+    current["receipt_article_number"] = "different"
+    result = imports.preview_barcode_import(imports.PreviewRequest(csv_text=data))
+    assert result["items"][0]["status"] == "geblokkeerd"
+
+
 def test_conflict_owner_uses_existing_global_identity_without_classification_or_witness(monkeypatch):
     from app.services import ed2_confirmed_barcode_service as saved
     calls = []

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import Button from '../../ui/Button'
+import { conflictWorkspaceHref } from './ed2ConflictWorkspace.js'
 
 const evidenceLabels = {
   bewezen: 'Bewezen volgens externe bron',
@@ -39,13 +40,13 @@ function resolutionFor(row, canSelect, stale) {
   if (stale) return 'Kies Opnieuw controleren voordat je verdergaat.'
   if (canSelect && row.external_proposal?.Bewijsstatus === 'kandidaat') return 'Kandidaat (nog niet bevestigd). Controleer product, verpakking en barcode.'
   if (canSelect) return 'Controleer product, verpakking en barcode voordat je dit voorstel goedkeurt.'
-  if (row.external_proposal?.Bewijsstatus === 'conflict') return 'De bron noemt een barcode die ook bij andere artikelen bekend is.'
+  if (row.external_proposal?.Bewijsstatus === 'conflict') return 'De bron geeft geen eenduidig bewijs over het product of de verkoopverpakking.'
   if (row.external_proposal?.Bewijsstatus === 'niet_gevonden') return 'Er is nog geen betrouwbare productidentiteit gevonden.'
   return 'Dit artikel kan nog niet worden gekoppeld. Controleer de bestaande registratie.'
 }
 
 /** Detailpresentation with existing modal/card, button and feedback patterns. */
-export default function BarcodeImportDetail({ row, offProduct, onClose, onSelect, onRemove, canSelect, canRemove, stale, busy, onResolve }) {
+export default function BarcodeImportDetail({ row, offProduct, onClose, onSelect, onRemove, canSelect, canRemove, stale, busy, onResolve, onOpenWorkspace }) {
   const dialogRef = useRef(null)
   const closeRef = useRef(null)
   useEffect(() => {
@@ -59,6 +60,11 @@ export default function BarcodeImportDetail({ row, offProduct, onClose, onSelect
   const isConflict = row.preview_status === 'review_only' && proposal?.Bewijsstatus === 'conflict'
   const review = isConflict && !stale ? row.conflict_review : null
   const targets = review?.targets || []
+  const hints = row.conflict_barcode_hints || (review?.barcode ? [review.barcode] : [])
+  const canStart = !busy && !stale
+  const workspaceLink = (action, label, barcode = '') => <a
+    href={conflictWorkspaceHref(action, { receiptItemId: row.receipt_item_id, barcode })}
+    target="_blank" rel="noopener noreferrer" onClick={onOpenWorkspace}>{label} (nieuw tabblad)</a>
   const [decision, setDecision] = useState('')
   const [targetIds, setTargetIds] = useState([])
   const startDecision = (action) => {
@@ -105,7 +111,9 @@ export default function BarcodeImportDetail({ row, offProduct, onClose, onSelect
         <dt>Gevonden product</dt><dd>{row.product_name || 'Niet gevonden'}</dd>
         {proposal && <><dt>Verpakking / variant</dt><dd>{[proposal.Merk, proposal.Variant, proposal.Verpakking].filter(Boolean).join(' · ') || 'Onbekend'}</dd></>}
         {!proposal && offProduct?.status === 'found' && <><dt>Merk / verpakking (OFF)</dt><dd>{[offProduct.brand, offProduct.quantity].filter(Boolean).join(' · ') || 'Onbekend'}</dd></>}
-        <dt>{review ? 'Barcode volgens bron' : 'Voorgestelde barcode'}</dt><dd>{review?.barcode || row.gtin || 'Geen barcode voorgesteld'}</dd>
+        <dt>{isConflict ? 'Barcode in bron' : 'Voorgestelde barcode'}</dt><dd>{isConflict
+          ? (hints.length ? hints.join(' · ') + ' (niet bevestigd)' : 'Geen eenduidige code')
+          : row.gtin || 'Geen barcode voorgesteld'}</dd>
         {(row.existing_catalog_product || row.existing_catalog_gtin || row.existing_manual_gtin) && <>
           <dt>Bestaand Catalogusproduct</dt><dd>{row.existing_catalog_product || 'Onbekend'}</dd>
           <dt>Bestaande Catalogusbarcode</dt><dd>{row.existing_catalog_gtin || 'Geen'}</dd>
@@ -121,21 +129,31 @@ export default function BarcodeImportDetail({ row, offProduct, onClose, onSelect
             {target.article} · {target.retailer} · {target.article_number || 'zonder nummer'}{target.pending ? ' · Classificatie ontbreekt' : ''}
           </li>)}</ul>
         </>}
-        {isConflict && !review && <p>Geen unieke actuele barcode en Cataloguskoppeling vastgesteld. Controleer de bron; er wordt niets opgeslagen.</p>}
+        {isConflict && !review && <p>Inhuis kan geen rechtstreekse koppeling bevestigen. Kies zelf hoe je verder wilt; er is niets opgeslagen.</p>}
       </section>
       {isConflict && <section aria-label="Bronconflict oplossen">
         <h3>Wat wil je doen?</h3>
         <div className="rz-external-databases-actions">
-          <Button type="button" variant="secondary" disabled={busy || !review?.can_link} onClick={() => startDecision('link')}>Alsnog koppelen</Button>
-          <Button type="button" variant="secondary" disabled={busy || !review?.can_match} onClick={() => startDecision('match')}>Matchen</Button>
-          <Button type="button" variant="secondary" disabled={busy || !review?.can_unlink} onClick={() => startDecision('unlink')}>Ontkoppelen</Button>
+          <Button type="button" variant="secondary" disabled={!canStart} aria-pressed={decision === 'link'} onClick={() => startDecision('link')}>Alsnog koppelen</Button>
+          <Button type="button" variant="secondary" disabled={!canStart} aria-pressed={decision === 'match'} onClick={() => startDecision('match')}>Matchen</Button>
+          <Button type="button" variant="secondary" disabled={!canStart} aria-pressed={decision === 'unlink'} onClick={() => startDecision('unlink')}>Ontkoppelen</Button>
           <Button type="button" variant="secondary" disabled={busy || !canRemove} onClick={onRemove}>Niet koppelen</Button>
         </div>
-        {review && (!review.can_link || !review.can_match || !review.can_unlink) && <p className="rz-barcode-import-evidence-text">
-          {[!review.can_link && 'Koppelen: geen unieke actieve barcode-eigenaar.',
-            !review.can_match && 'Matchen: geen zelfstandig bevestigd bonartikel.',
-            !review.can_unlink && 'Ontkoppelen: geen veilig verwijderbare relatie.'].filter(Boolean).join(' ')}
-        </p>}
+        {decision && canStart && !review?.[`can_${decision}`] && <div data-testid="barcode-import-conflict-workspace">
+          {decision === 'link' && <>
+            <p>Controleer de barcode op de juiste verkoopverpakking. In Identificeren kun je zelf een gecontroleerde barcode invoeren of op mobiel scannen. Er wordt geen broncode overgenomen.</p>
+            {workspaceLink('identify', 'Dit artikel identificeren')}
+          </>}
+          {decision === 'match' && <>
+            <p>Kies zelf een bestaand bonartikel van precies hetzelfde product en dezelfde verpakking. Matchen opent met dit artikel geselecteerd.</p>
+            {workspaceLink('match', 'Dit artikel handmatig matchen')}
+          </>}
+          {decision === 'unlink' && <>
+            <p>Geen veilig ontkoppelbare relatie vastgesteld. Zoek bestaande koppelingen en kies alleen een werkelijk onjuiste relatie. Als er geen koppeling bestaat, hoef je niets te ontkoppelen.</p>
+            <ul>{hints.map((barcode) => <li key={barcode}>{workspaceLink('unlink', 'Zoek koppelingen bij ' + barcode, barcode)}</li>)}
+              <li>{workspaceLink('unlink', 'Alle bestaande koppelingen zoeken')}</li></ul>
+          </>}
+        </div>}
         {decision && review && review[`can_${decision}`] && <div>
           <p>{decision === 'link' ? 'Bevestig de bronbarcode bij dit bestaande Catalogusartikel, ondanks het verschil. Andere koppelingen blijven bestaan.'
             : decision === 'match' ? 'Kies het bonartikel dat volgens jou hetzelfde fysieke product is.'
@@ -148,6 +166,9 @@ export default function BarcodeImportDetail({ row, offProduct, onClose, onSelect
             </label></div>)}
           </fieldset>}
           <Button type="button" disabled={busy || !canConfirmDecision} onClick={() => onResolve(decision, targetIds, review.fingerprint)}>Bevestigen</Button>
+          {' '}{decision === 'link' ? workspaceLink('identify', 'Andere barcode controleren')
+            : decision === 'match' ? workspaceLink('match', 'Ander bonartikel zoeken')
+              : workspaceLink('unlink', 'Andere koppelingen zoeken', review.barcode)}
         </div>}
       </section>}
       <section>
@@ -162,7 +183,8 @@ export default function BarcodeImportDetail({ row, offProduct, onClose, onSelect
         </details> : <p>Geen bron vermeld.</p>}
         {!canSelect && row.preview_status !== 'approved' && <div className="rz-external-databases-actions">
           <a href="/catalogus" target="_blank" rel="noopener noreferrer">Catalogus openen (nieuw tabblad)</a>
-          <a href="/externe-databases-2" target="_blank" rel="noopener noreferrer">Identificeren openen (nieuw tabblad)</a>
+          <a href={row.receipt_item_id ? conflictWorkspaceHref('identify', { receiptItemId: row.receipt_item_id }) : '/externe-databases-2'}
+            target="_blank" rel="noopener noreferrer" onClick={isConflict ? onOpenWorkspace : undefined}>Identificeren openen (nieuw tabblad)</a>
         </div>}
       </section>
       <div className="rz-modal-actions">

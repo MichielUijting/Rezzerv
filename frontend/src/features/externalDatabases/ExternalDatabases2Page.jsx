@@ -21,6 +21,7 @@ import ArticleSynonymsPage from '../articleSynonyms/ArticleSynonymsPage'
 import ArticleRelationshipOverview from './ArticleRelationshipOverview'
 import './externalDatabases.css'
 import { buildArticleEnrichmentCsv } from './articleEnrichmentCsv.js'
+import { readConflictWorkspace } from './ed2ConflictWorkspace.js'
 
 const RETAILERS = { ah: 'Albert Heijn', albert_heijn: 'Albert Heijn', lidl: 'Lidl', jumbo: 'Jumbo', aldi: 'Aldi', plus: 'PLUS', picnic: 'Picnic' }
 const STATUSES = { unlinked: 'Niet gekoppeld', classification_pending: 'Classificatie ontbreekt', linked: 'Gekoppeld' }
@@ -91,6 +92,10 @@ export default function ExternalDatabases2Page() {
     && canCurrentUserPerform('platform.external_products.link_existing', actor)
   const canManageExclusions = isPlatformSuperuser && actor?.context_type === 'system'
     && canCurrentUserPerform('platform.external_products.link_existing', actor)
+  const conflictWorkspace = readConflictWorkspace(location.search, isPlatformSuperuser && canMatch)
+  const focusedIdentityId = conflictWorkspace?.action === 'identify' ? conflictWorkspace.receiptItemId : ''
+  const focusedMatchId = conflictWorkspace?.action === 'match' ? conflictWorkspace.receiptItemId : ''
+  const selectedItemId = location.state?.selectedItemId || focusedIdentityId
   const restored = location.state?.ed2TableState
   const [items, setItems] = useState([])
   const [previewItems, setPreviewItems] = useState([])
@@ -103,10 +108,11 @@ export default function ExternalDatabases2Page() {
     if (['identity', 'matching', 'classify', 'synonyms', 'workqueue', 'overview', 'exclusions'].includes(savedArea)
         && (savedArea !== 'matching' || canMatch)
         && (savedArea !== 'exclusions' || canManageExclusions)) return savedArea
-    return location.state?.ed2TableState || location.state?.selectedItemId ? 'identity' : null
+    return conflictWorkspace?.area || (location.state?.ed2TableState || location.state?.selectedItemId ? 'identity' : null)
   })
   const [counts, setCounts] = useState({ unlinked: 0, classification_pending: 0, linked: 0 })
-  const [filters, setFilters] = useState(() => restored?.filters || {})
+  const [filters, setFilters] = useState(() => restored?.filters || (conflictWorkspace?.barcode ? { article_code: displayEd2Gtin(conflictWorkspace.barcode) } : {}))
+  const focusedIdentityOpened = useRef('')
   const [activeStatusCounter, setActiveStatusCounter] = useState(() => restored?.activeStatusCounter || '')
   const [tableSort, setTableSort] = useState(() => restored?.sort || { key: 'receipt_line_text', direction: 'asc' })
   const [tablePage, setTablePage] = useState(() => Math.max(1, Number(restored?.page) || 1))
@@ -142,7 +148,10 @@ export default function ExternalDatabases2Page() {
     setActiveArea(area)
     // Persist across the mobile/desktop subtree replacement without a new URL
     // and without storing product data or credentials in browser storage.
-    navigate(location.pathname + location.search, {
+    const params = new URLSearchParams(location.search)
+    if (conflictWorkspace) for (const key of ['conflict_action', 'receipt', 'barcode']) params.delete(key)
+    const search = params.toString()
+    navigate(location.pathname + (search ? '?' + search : ''), {
       replace: true, state: { ...location.state, ed2ActiveArea: area },
     })
   }
@@ -397,7 +406,7 @@ export default function ExternalDatabases2Page() {
       const canPreview = tablePage === 1
         && tableSort.key === 'receipt_line_text' && tableSort.direction === 'asc'
         && !activeStatusCounter && !queueTaskFocus?.sourceId
-        && !location.state?.selectedItemId && selectedIds.length === 0
+        && !selectedItemId && selectedIds.length === 0
         && !Object.values(filters).some((value) => String(value || '').trim())
       if (canPreview) {
         try {
@@ -444,9 +453,26 @@ export default function ExternalDatabases2Page() {
             classification_pending: loadedItems.filter((item) => item.link_status === 'classification_pending').length,
             linked: loadedItems.filter((item) => item.link_status === 'linked').length,
           })
-          if (queueTaskFocus?.sourceId || location.state?.selectedItemId) {
-            const targetId = queueTaskFocus?.sourceId || location.state.selectedItemId
-            setSelectedItem(loadedItems.find((item) => item.id === targetId) || null)
+          if (queueTaskFocus?.sourceId || selectedItemId) {
+            const targetId = queueTaskFocus?.sourceId || selectedItemId
+            const target = loadedItems.find((item) => item.id === targetId)
+            // Focus the exact live receipt once, without re-opening a saved
+            // detail on each refresh. Never select by the CSV's product name.
+            if (targetId !== focusedIdentityId || focusedIdentityOpened.current !== targetId) {
+              setSelectedItem(target || null)
+              if (targetId === focusedIdentityId) {
+                focusedIdentityOpened.current = targetId
+                if (target) {
+                  setFilters({ receipt_line_text: target.receipt_line_text, retailer: target.retailer,
+                    ...(target.receipt_article_number ? { receipt_article_number: target.receipt_article_number } : {}) })
+                  setActiveStatusCounter('')
+                  setTablePage(1)
+                } else {
+                  showFeedback({ variant: 'warning', title: 'Bonartikel niet gevonden',
+                    message: 'Het bonartikel is gewijzigd of bestaat niet meer. Controleer de actuele lijst.' })
+                }
+              }
+            }
           }
         }
       } catch {
@@ -462,7 +488,7 @@ export default function ExternalDatabases2Page() {
     }
     void load()
     return () => { cancelled = true; controller.abort() }
-  }, [location.state?.selectedItemId, queueTaskFocus?.sourceId, refreshVersion, activeArea, showFeedback])
+  }, [selectedItemId, focusedIdentityId, queueTaskFocus?.sourceId, refreshVersion, activeArea, showFeedback])
 
   useEffect(() => {
     const scanned = String(location.state?.scannedBarcode || '').trim()
@@ -501,7 +527,7 @@ export default function ExternalDatabases2Page() {
           }} /> : null}
         {activeArea === 'matching' && canMatch
           ? <Ed2MatchPage forceNewCheckOnEntry={freshMatchingSelection}
-            initialReceiptItemId={queueTaskFocus?.area === 'matching' ? queueTaskFocus.sourceId : ''} /> : null}
+            focusedReceiptItemId={focusedMatchId} initialReceiptItemId={queueTaskFocus?.area === 'matching' ? queueTaskFocus.sourceId : ''} /> : null}
         {activeArea === "classify" ? <CombinedClassificationWorkspace
           key={queueTaskFocus?.area === 'classify' ? queueTaskFocus.productId : 'classify'}
           initialProductId={queueTaskFocus?.area === 'classify' ? queueTaskFocus.productId : ''} /> : null}

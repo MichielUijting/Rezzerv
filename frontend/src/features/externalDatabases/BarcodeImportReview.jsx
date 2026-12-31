@@ -171,7 +171,7 @@ export default function BarcodeImportReview() {
   // Geblokkeerde voorstellen mogen wel uit de importlijst worden verwijderd,
   // maar kunnen nooit ter goedkeuring worden aangeboden.
   const selectableIds = useMemo(() => new Set(items.filter((row) => (
-    row.status !== 'Goedgekeurd'
+    row.status !== 'Goedgekeurd' && !(row.external_proposal && row.preview_status === 'al_gekoppeld')
   )).map((row) => row.line)), [items])
   const selectedRows = useMemo(() => items.filter((row) => (
     selectedIds.includes(row.line) && selectableIds.has(row.line)
@@ -564,7 +564,9 @@ export default function BarcodeImportReview() {
             Ingelezen: {preview.total} · Overgeslagen: {preview.skipped} · In importlijst: {items.length} ·
             {previewStale ? 'Actuele controle vereist · ' : <>
               Goedkeurbaar na broncontrole: {approvableIds.length} · Kandidaten individueel te bevestigen: {candidateCount} · Alleen beoordelen: {items.filter((row) => row.preview_status === 'review_only').length} ·
-              Geblokkeerd: {items.filter((row) => row.preview_status === 'geblokkeerd').length} · </>}
+              Geblokkeerd: {items.filter((row) => row.preview_status === 'geblokkeerd').length} ·
+              {items.some((row) => row.preview_status === 'al_gekoppeld') ?
+                `Al gekoppeld: ${items.filter((row) => row.preview_status === 'al_gekoppeld').length} · ` : ''}</>}
             Goedgekeurd: {approved.length}</p> : <p role="status">Ingelezen: {preview.total} · Overgeslagen: {preview.skipped} ·
             In importlijst: {items.length} · Geblokkeerd: {items.filter((row) => row.status !== 'Te beoordelen'
               && row.status !== 'Goedgekeurd' && row.status !== 'Niet opgeslagen').length} ·
@@ -637,6 +639,13 @@ export default function BarcodeImportReview() {
           canRemove={selectableIds.has(detailRow.line)} onClose={closeDetail}
           onSelect={() => { setSelectedIds([detailRow.line]); closeDetail() }}
           onRemove={() => { closeDetail(); deleteRows([detailRow], detailRow.external_proposal?.Bewijsstatus === 'conflict') }}
+          onOpenWorkspace={() => {
+            // The new tab may change authoritative identities. Preserve the
+            // original CSV and approvals, but never approve a stale preview.
+            setPreviewStale(true)
+            setSelectedIds([])
+            closeDetail()
+          }}
           onResolve={(action, targetIds, fingerprint) => confirmConflictAction(detailRow, action, targetIds, fingerprint)} /> : null}
       </div>
     </ScreenCard>
