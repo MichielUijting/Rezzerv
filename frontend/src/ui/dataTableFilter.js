@@ -2,6 +2,9 @@
 // a normal (including '=') query continues using case-insensitive contains.
 export const TABLE_FILTER_DROPDOWN_LIMIT = 10
 const EXACT_VALUE_PREFIX = '=waarde:'
+// A dropdown's empty choice belongs to the displayed option values, unlike
+// the existing typed =leeg query which retains its original filter semantics.
+const EMPTY_DROPDOWN_VALUE = '=leeg:keuze'
 
 export function normalizeTableFilterText(value) {
   return String(value ?? '').trim().toLocaleLowerCase('nl')
@@ -16,10 +19,11 @@ export function isEmptyTableCell(value) {
 
 // A dropdown selection is exact; typed text keeps the existing contains semantics.
 export function isExactTableFilter(filter) {
-  return typeof filter === 'string' && filter.startsWith(EXACT_VALUE_PREFIX)
+  return filter === EMPTY_DROPDOWN_VALUE || (typeof filter === 'string' && filter.startsWith(EXACT_VALUE_PREFIX))
 }
 
 export function tableFilterDisplayValue(filter) {
+  if (filter === EMPTY_DROPDOWN_VALUE) return '=leeg'
   return isExactTableFilter(filter) ? filter.slice(EXACT_VALUE_PREFIX.length) : String(filter ?? '')
 }
 
@@ -31,16 +35,28 @@ export function buildTableFilterOptions(rows, getValue) {
   for (const row of rows) {
     const raw = getValue(row)
     const empty = isEmptyTableCell(raw)
-    const label = empty ? 'Leeg' : String(raw).trim()
-    const value = empty ? '=leeg' : EXACT_VALUE_PREFIX + label
-    const key = empty ? '=leeg' : EXACT_VALUE_PREFIX + normalizeTableFilterText(raw)
+    const rawLabel = String(raw ?? '').trim()
+    const value = empty ? EMPTY_DROPDOWN_VALUE : EXACT_VALUE_PREFIX + rawLabel
+    const label = tableFilterOptionLabel(value)
+    const key = empty ? EMPTY_DROPDOWN_VALUE : EXACT_VALUE_PREFIX + normalizeTableFilterText(raw)
     if (!options.has(key)) options.set(key, { value, label })
     if (options.size > TABLE_FILTER_DROPDOWN_LIMIT) return null
   }
-  return options.size ? [...options.values()].sort((a, b) => a.label.localeCompare(b.label, 'nl', { numeric: true })) : null
+  return options.size ? [...options.values()].sort((a, b) => {
+    if (a.value === EMPTY_DROPDOWN_VALUE) return -1
+    if (b.value === EMPTY_DROPDOWN_VALUE) return 1
+    return a.label.localeCompare(b.label, 'nl', { numeric: true })
+  }) : null
+}
+
+export function tableFilterOptionLabel(filter) {
+  if (filter === EMPTY_DROPDOWN_VALUE) return 'Leeg'
+  const label = tableFilterDisplayValue(filter)
+  return isExactTableFilter(filter) && normalizeTableFilterText(label) === 'leeg' ? `${label} (tekstwaarde)` : label
 }
 
 export function matchesTableFilter(value, filter) {
+  if (filter === EMPTY_DROPDOWN_VALUE) return isEmptyTableCell(value)
   if (isExactTableFilter(filter)) return !isEmptyTableCell(value) && normalizeTableFilterText(value) === normalizeTableFilterText(tableFilterDisplayValue(filter))
   const term = normalizeTableFilterText(filter)
   if (!term) return true

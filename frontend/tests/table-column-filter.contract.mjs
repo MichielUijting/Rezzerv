@@ -1,11 +1,34 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import { buildTableFilterOptions, isExactTableFilter, matchesTableFilter, tableFilterDisplayValue } from '../src/ui/dataTableFilter.js'
+import { buildTableFilterOptions, isExactTableFilter, matchesTableFilter, tableFilterDisplayValue, tableFilterOptionLabel } from '../src/ui/dataTableFilter.js'
 
 const options = (values) => buildTableFilterOptions(values, (value) => value)
 assert.equal(options(null), null, 'unknown server-side cardinality')
 assert.equal(options([]), null, 'no data yet')
 assert.equal(options(['Lidl']).length, 1)
+assert.ok(!options(['Lidl']).some((option) => option.label === 'Leeg'))
+const emptyOptions = options([null, undefined, '', '  ', '\t', []])
+assert.equal(emptyOptions.length, 1, 'all empty representations count as one')
+assert.equal(emptyOptions[0].label, 'Leeg')
+const emptyChoice = emptyOptions[0].value
+assert.equal(isExactTableFilter(emptyChoice), true)
+assert.equal(tableFilterOptionLabel(emptyChoice), 'Leeg')
+assert.equal(tableFilterDisplayValue(emptyChoice), '=leeg', 'retain exact filter if UI switches to text')
+for (const value of [null, undefined, '', '  ', '\t', []]) {
+  assert.equal(matchesTableFilter(value, emptyChoice), true)
+}
+for (const value of [0, false, '0', 'Leeg', 'Lidl', '=leeg']) {
+  assert.equal(matchesTableFilter(value, emptyChoice), false)
+}
+assert.equal(matchesTableFilter('Lidl', ''), true, 'clear filter is not the empty filter')
+const tenWithEmpty = options([...Array.from({ length: 9 }, (_, i) => i), null, '', ' '])
+assert.equal(tenWithEmpty.length, 10)
+assert.equal(tenWithEmpty[0].label, 'Leeg', 'empty option is offered first')
+assert.equal(options([...Array.from({ length: 10 }, (_, i) => i), null]), null, 'empty counts toward 10')
+const literalLeegOptions = options([null, 'Leeg'])
+assert.deepEqual(literalLeegOptions.map(({ label }) => label), ['Leeg', 'Leeg (tekstwaarde)'])
+assert.equal(matchesTableFilter('Leeg', literalLeegOptions[1].value), true)
+assert.equal(matchesTableFilter(null, literalLeegOptions[1].value), false)
 assert.equal(options(Array.from({ length: 10 }, (_, i) => i)).length, 10)
 assert.equal(options(Array.from({ length: 11 }, (_, i) => i)), null)
 assert.equal(options(Array.from({ length: 600 }, (_, i) => i % 3)).length, 3)

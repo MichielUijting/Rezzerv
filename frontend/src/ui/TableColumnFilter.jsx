@@ -1,5 +1,5 @@
 import Select from './Select.jsx'
-import { buildTableFilterOptions, tableFilterDisplayValue } from './dataTableFilter.js'
+import { buildTableFilterOptions, tableFilterDisplayValue, tableFilterOptionLabel } from './dataTableFilter.js'
 
 // Use the same control in DataTable and specialized tables, including mobile.
 // rows must be the full unfiltered result set, never just the rendered page.
@@ -18,7 +18,7 @@ export default function TableColumnFilter({
     // Preserve an existing filter during dataset changes or a return from a detail.
     // Do not silently reinterpret a text query as an exact selection.
     if (value && !choices.some((option) => option.value === value)) {
-      choices.push({ value, label: tableFilterDisplayValue(value) })
+      choices.push({ value, label: tableFilterOptionLabel(value) })
     }
     return (
       <Select
