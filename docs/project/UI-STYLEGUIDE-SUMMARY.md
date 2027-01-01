@@ -2324,4 +2324,10 @@ nieuwe kleur of aparte platformvariant.
   Volledige bronverantwoording en bestaande gekoppelde bonartikelen staan
   standaard ingeklapt. Toon keuzes en eventuele invoervelden pas na de actie.
   Behoud bronlink, Koppelen met verpakkingsfactor / Alsnog koppelen, Matchen,
-  Ontkoppelen, Niet koppelen en OK volgens de bestaande bevoegdheden; geen X.
+  Ontkoppelen, Niet koppelen en OK bij concrete bronconflicten volgens de
+  bestaande bevoegdheden; geen X. Zonder concrete product- of barcodeverwijzing
+  en zonder aantoonbaar verpakkingsconflict: status Onvoldoende informatie,
+  één korte reden (met ontbrekend bonnummer indien van toepassing), uitsluitend
+  Identificeren, Matchen, Niet koppelen en OK. De eerste twee openen de bestaande
+  bevoegde werkruimte, ook zonder exacte bonartikelidentiteit; Niet koppelen
+  verwijdert alleen het importvoorstel. Geen extra schrijfroute.

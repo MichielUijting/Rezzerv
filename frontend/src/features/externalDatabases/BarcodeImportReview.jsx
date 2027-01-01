@@ -3,7 +3,7 @@ import AppShell from '../../app/AppShell'
 import ScreenCard from '../../ui/ScreenCard'
 import DataTable from '../../ui/DataTable'
 import { useMobileAppViewport } from '../../app/mobileViewport.js'
-import BarcodeImportDetail, { importRowStatus } from './BarcodeImportDetail.jsx'
+import BarcodeImportDetail, { importRowStatus, importReviewKind } from './BarcodeImportDetail.jsx'
 import Button from '../../ui/Button'
 import { fetchJsonWithAuth } from '../../lib/authSession'
 import { useAppFeedback } from '../../ui/AppFeedbackProvider.jsx'
@@ -271,7 +271,7 @@ export default function BarcodeImportReview() {
     showFeedback({
       variant: 'warning',
       title: declineConflict ? 'Niet koppelen?' : 'Importvoorstellen verwijderen',
-      message: declineConflict ? 'Dit artikel blijft ongekoppeld; de andere koppelingen blijven bestaan.' : `${ids.length} geselecteerde voorstellen uit deze importlijst verwijderen?`,
+      message: declineConflict ? 'Dit importvoorstel wordt niet gekoppeld; bestaande koppelingen blijven behouden.' : `${ids.length} geselecteerde voorstellen uit deze importlijst verwijderen?`,
       detail: 'Er worden geen artikelen, barcodes of andere gegevens uit de database verwijderd.',
       primaryActionLabel: declineConflict ? 'Niet koppelen' : 'Verwijderen',
       secondaryActionLabel: 'Annuleren',
@@ -643,7 +643,7 @@ export default function BarcodeImportReview() {
           canSelect={!busy && selectableIds.has(detailRow.line) && canApproveRows([detailRow])}
           canRemove={selectableIds.has(detailRow.line)} onClose={closeDetail}
           onSelect={() => { setSelectedIds([detailRow.line]); closeDetail() }}
-          onRemove={() => { closeDetail(); deleteRows([detailRow], detailRow.external_proposal?.Bewijsstatus === 'conflict') }}
+          onRemove={() => { closeDetail(); deleteRows([detailRow], Boolean(importReviewKind(detailRow))) }}
           onOpenWorkspace={() => {
             // The new tab may change authoritative identities. Preserve the
             // original CSV and approvals, but never approve a stale preview.

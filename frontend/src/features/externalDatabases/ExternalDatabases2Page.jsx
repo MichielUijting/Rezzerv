@@ -527,7 +527,7 @@ export default function ExternalDatabases2Page() {
           }} /> : null}
         {activeArea === 'matching' && canMatch
           ? <Ed2MatchPage forceNewCheckOnEntry={freshMatchingSelection}
-            focusedReceiptItemId={focusedMatchId} initialReceiptItemId={queueTaskFocus?.area === 'matching' ? queueTaskFocus.sourceId : ''} /> : null}
+            focusedReceiptItemId={focusedMatchId} manualReviewOnly={conflictWorkspace?.action === 'match'} initialReceiptItemId={queueTaskFocus?.area === 'matching' ? queueTaskFocus.sourceId : ''} /> : null}
         {activeArea === "classify" ? <CombinedClassificationWorkspace
           key={queueTaskFocus?.area === 'classify' ? queueTaskFocus.productId : 'classify'}
           initialProductId={queueTaskFocus?.area === 'classify' ? queueTaskFocus.productId : ''} /> : null}
