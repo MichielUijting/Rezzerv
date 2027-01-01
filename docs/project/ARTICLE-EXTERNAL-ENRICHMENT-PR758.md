@@ -289,3 +289,46 @@ hercontrole verplicht. Een inmiddels exact geïdentificeerd conflictbronartikel
 wordt read-only als Al gekoppeld getoond, nooit als goedgekeurd bronbewijs
 of opnieuw verwerkbaar voorstel. De zoekhints zijn nooit bewijs of invoer voor een
 barcodewriter. Geen extra API, writer, product, schema of matchingregel.
+
+
+## Uitbreiding: productgegevens voor historisch brononderzoek (1.12.593)
+
+Alleen bij de bestaande Superuser-desktopactie **Exporteren voor ChatGPT** vraagt de
+browser de geselecteerde artikelreferenties op via de alleen-lezen export-context.
+De normale zevenkoloms-export, formaatmarker v1 en alle import- en
+goedkeuringsregels blijven ongewijzigd. De vier optionele onderzoekskolommen
+zijn geen GTIN-, identiteits- of goedkeuringsbewijs en worden door terugimport
+niet verwerkt:
+
+- Aankoopdatum (maand), als JJJJ-MM in plaats van een individuele aankoopdag;
+- Prijs per verkoopeenheid (EUR), uitsluitend geregistreerde eenheidsprijs bij
+  positief integraal geteld aantal (ook zonder eenheidsaanduiding); nooit prijs
+  afleiden uit bon- of regeltotaal. Onzekere gewichteenheid blijft leeg;
+- Artikelkorting (EUR), geregistreerde korting bij precies één getelde
+  verkoopeenheid; bij meerdere stuks of onbekende korting blijft het veld leeg;
+- Oorspronkelijke kassabonregel, uitsluitend reeds zichtbare producttekst
+  waarvan de oorspronkelijke bronomschrijving overeenkomt.
+
+PO-correctie 1 januari 2027: geen drempel van vijf huishoudens en geen
+toestemmingsregister per huishouden. Ook één waarneming is voldoende voor
+productonderzoek. De expliciet toegestane platformbrede onderzoeksprojectie
+selecteert één samenhangende waarneming voor dezelfde exacte winkel, nummer
+(ook lege code, apart gehouden van genummerde varianten) en productnaam;
+voorkeur voor een prijs met aankoopmaand, daarna meest recente maand.
+De context is een zoekhint, geen bewijs dat een naam zonder nummer één
+productidentiteit vertegenwoordigt. De selectie is onafhankelijk van
+de huishoudcontext of de specifieke geselecteerde bronregel. Er is geen
+huishoudtelling. Geen nieuw bon-ID, huishoud-ID, gebruikers-ID, aankoopdag,
+winkelvestiging, volledige bon of bronkoppeling naar browser/CSV. De
+bestaande opake artikelreferentie blijft uitsluitend ter terugimport; de
+gekozen productfeiten hoeven niet uit die specifieke bronregel te komen.
+De autorisatie blijft de expliciete Superuser-systeemactie met live
+platform-viewpermissie; geen huishouddata-inzageroute. Productinformatie is
+niet hetzelfde als een volledige aankoopregistratie; absolute anonimiteit
+tegen externe voorkennis wordt niet geclaimd.
+
+Ontbrekende feiten blijven afzonderlijk leeg; onbekende verkoopeenheid
+blokkeert bijvoorbeeld niet de aankoopmaand of productomschrijving. Voor
+een niet-bonbron worden de vier velden niet afgeleid. Bij een technisch
+mislukte contextaanvraag wordt geen gedeeltelijk bestand gedownload.
+Geen migratie, nieuw gegevensregister of gegevenswijziging.

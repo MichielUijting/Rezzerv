@@ -11,7 +11,7 @@ import re
 import unicodedata
 from time import perf_counter
 
-from sqlalchemy import inspect, text
+from sqlalchemy import bindparam, inspect, text
 
 from app.db import engine
 from app.services.external_article_ui_projection import project_central_link_truth
@@ -242,6 +242,21 @@ def _requires_central_resolution(source, keys) -> bool:
     )
 
 
+# Shared canonical receipt article source for overview and product statistics.
+_RECEIPT_RETAILER = "COALESCE(NULLIF(rt.store_chain, ''), rt.store_name, '')"
+_RECEIPT_LABEL = "COALESCE(NULLIF(rtl.corrected_raw_label, ''), NULLIF(rtl.normalized_label, ''), NULLIF(rtl.raw_label, ''), '')"
+_RECEIPT_ARTICLE_SOURCE = """
+FROM receipt_table_lines rtl
+        JOIN receipt_tables rt ON rt.id = rtl.receipt_table_id
+        JOIN raw_receipts rr ON rr.id = rt.raw_receipt_id
+        WHERE COALESCE(rtl.is_deleted, FALSE) = FALSE
+          AND rt.deleted_at IS NULL AND rr.deleted_at IS NULL
+          AND COALESCE(rt.workflow_state, 'active') NOT IN ('removed_reimport_allowed', 'removed')
+          AND rtl.line_role = 'product' AND CAST(rtl.inventory_eligible AS INTEGER) = 1
+"""
+_RECEIPT_ARTICLE_REF_PREFIX = "receipt-table-line:"
+
+
 def _source_articles(conn):
     # No LIMIT: filtering and UI pagination must cover the complete source set.
     purchases = conn.execute(text("""
@@ -266,20 +281,14 @@ def _source_articles(conn):
     # product truth. Read their canonical receipt once below, with its current
     # business role and lifecycle. Stale copies must not reintroduce deposits,
     # loyalty, deleted details or deleted receipts into the article overview.
-    receipts = conn.execute(text("""
+    receipts = conn.execute(text(f"""
         SELECT rtl.id AS receipt_line_id,
-               COALESCE(NULLIF(rt.store_chain, ''), rt.store_name, '') AS retailer_code,
-               COALESCE(NULLIF(rtl.corrected_raw_label, ''), NULLIF(rtl.normalized_label, ''), NULLIF(rtl.raw_label, ''), '') AS receipt_line_text,
+               {_RECEIPT_RETAILER} AS retailer_code,
+               {_RECEIPT_LABEL} AS receipt_line_text,
                rtl.external_article_code AS retailer_article_number,
                rtl.barcode AS source_gtin,
                TRIM(COALESCE(CAST(rtl.quantity AS TEXT), '') || ' ' || COALESCE(rtl.unit, '')) AS quantity_label
-        FROM receipt_table_lines rtl
-        JOIN receipt_tables rt ON rt.id = rtl.receipt_table_id
-        JOIN raw_receipts rr ON rr.id = rt.raw_receipt_id
-        WHERE COALESCE(rtl.is_deleted, FALSE) = FALSE
-          AND rt.deleted_at IS NULL AND rr.deleted_at IS NULL
-          AND COALESCE(rt.workflow_state, 'active') NOT IN ('removed_reimport_allowed', 'removed')
-          AND rtl.line_role = 'product' AND CAST(rtl.inventory_eligible AS INTEGER) = 1
+        {_RECEIPT_ARTICLE_SOURCE}
         ORDER BY rt.created_at DESC, rtl.line_index ASC, rtl.id ASC
     """)).mappings()
     for row in receipts:
@@ -290,6 +299,95 @@ def _source_articles(conn):
         item["gtin"] = str(row["source_gtin"] or "")
         if not is_spaarzegels_flow_excluded(item):
             yield item
+
+
+
+def list_article_purchase_context(article_references: list[str], *, conn=None) -> dict:
+    """Read selected product research hints, not individual receipt histories.
+
+    Exact retailer, original article number (including missing number) and
+    displayed product label select one coherent, deterministic observation.
+    The same product has the same result regardless of which source reference
+    was selected. No household count, identifier, or consent flag is involved.
+    The SQL returns only the existing selection reference and allowed product
+    facts; the source observation's receipt/household/time-of-day is absent.
+    """
+    refs = {
+        ref[len(_RECEIPT_ARTICLE_REF_PREFIX):]
+        for ref in article_references
+        if ref.startswith(_RECEIPT_ARTICLE_REF_PREFIX) and len(ref) > len(_RECEIPT_ARTICLE_REF_PREFIX)
+    }
+    if not refs:
+        return {}
+    # The receipt parsers also store counted units with no unit designation.
+    # A recorded price for a positive integral count is a sale-unit price;
+    # never divide line totals or infer a price for an uncertain weight unit.
+    counted_unit = """rtl.quantity > 0 AND FLOOR(rtl.quantity) = rtl.quantity
+                   AND LOWER(TRIM(COALESCE(rtl.unit, ''))) IN
+                       ('', 'stuk', 'st', 'stuks', 'pcs', 'pc', 'piece', 'pieces')"""
+    statement = text(f"""
+        WITH eligible AS (
+            SELECT rtl.id AS source_id,
+                   LOWER(TRIM({_RECEIPT_RETAILER})) AS retailer,
+                   TRIM(COALESCE(rtl.external_article_code, '')) AS article_number,
+                   TRIM({_RECEIPT_LABEL}) AS product_label,
+                   SUBSTR(CAST(rt.purchase_at AS TEXT), 1, 7) AS purchase_month,
+                   CASE WHEN rt.currency = 'EUR' AND {counted_unit} AND rtl.unit_price > 0
+                        THEN rtl.unit_price ELSE NULL END AS unit_price,
+                   CASE WHEN rt.currency = 'EUR' AND {counted_unit} AND rtl.quantity = 1
+                        THEN rtl.discount_amount ELSE NULL END AS article_discount,
+                   CASE WHEN TRIM(rtl.raw_label) = TRIM({_RECEIPT_LABEL})
+                        THEN TRIM(rtl.raw_label) ELSE NULL END AS original_label
+            {_RECEIPT_ARTICLE_SOURCE}
+              AND rt.household_id = rr.household_id
+        ), selected AS (
+            SELECT source_id, retailer, article_number, product_label
+            FROM eligible
+            WHERE source_id IN :source_ids
+              AND retailer <> '' AND product_label <> ''
+        ), selected_keys AS (
+            SELECT DISTINCT retailer, article_number, product_label FROM selected
+        ), observations AS (
+            SELECT DISTINCT e.retailer, e.article_number, e.product_label,
+                   e.purchase_month, e.unit_price, e.article_discount, e.original_label
+            FROM eligible e
+            JOIN selected_keys k
+              ON e.retailer = k.retailer AND e.article_number = k.article_number
+             AND e.product_label = k.product_label
+            WHERE e.purchase_month IS NOT NULL OR e.unit_price IS NOT NULL
+               OR e.article_discount IS NOT NULL OR e.original_label IS NOT NULL
+        ), ranked AS (
+            SELECT observations.*, ROW_NUMBER() OVER (
+                PARTITION BY retailer, article_number, product_label
+                ORDER BY CASE WHEN purchase_month IS NOT NULL AND unit_price IS NOT NULL THEN 0
+                              WHEN unit_price IS NOT NULL THEN 1 ELSE 2 END,
+                         purchase_month DESC NULLS LAST,
+                         CASE WHEN article_discount IS NOT NULL THEN 0 ELSE 1 END,
+                         CASE WHEN original_label IS NOT NULL THEN 0 ELSE 1 END,
+                         unit_price NULLS LAST, article_discount NULLS LAST, original_label NULLS LAST
+            ) AS position
+            FROM observations
+        )
+        SELECT s.source_id, s.retailer, s.product_label,
+               r.purchase_month, r.unit_price, r.article_discount, r.original_label
+        FROM selected s
+        JOIN ranked r ON r.retailer = s.retailer AND r.article_number = s.article_number
+                     AND r.product_label = s.product_label AND r.position = 1
+    """).bindparams(bindparam("source_ids", expanding=True))
+    with (engine.connect() if conn is None else nullcontext(conn)) as connection:
+        rows = connection.execute(statement, {"source_ids": sorted(refs)}).mappings()
+        return {
+            _RECEIPT_ARTICLE_REF_PREFIX + str(row["source_id"]): {
+                "purchase_month": row["purchase_month"] or "",
+                "unit_price": str(row["unit_price"]) if row["unit_price"] is not None else "",
+                "article_discount": str(row["article_discount"]) if row["article_discount"] is not None else "",
+                "original_receipt_label": row["original_label"] or "",
+            }
+            for row in rows
+            if not is_spaarzegels_flow_excluded({
+                "retailer_code": row["retailer"], "receipt_line_text": row["product_label"],
+            })
+        }
 
 
 def list_articles_without_catalog_barcode() -> dict:
