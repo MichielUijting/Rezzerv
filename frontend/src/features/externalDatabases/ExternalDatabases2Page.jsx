@@ -132,6 +132,7 @@ export default function ExternalDatabases2Page() {
   const [pageIds, setPageIds] = useState([])
   const [filteredIds, setFilteredIds] = useState([])
   const [confirmUnlink, setConfirmUnlink] = useState(false)
+  const [exportingEnrichment, setExportingEnrichment] = useState(false)
   const [unlinking, setUnlinking] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [materializing, setMaterializing] = useState(false)
@@ -224,9 +225,39 @@ export default function ExternalDatabases2Page() {
     })
   }
 
-  function exportSelected(enrichment = false) {
-    if (!selectedRows.length || (enrichment && (!isPlatformSuperuser || loading))) return
-    const content = buildArticleEnrichmentCsv(selectedRows, STATUSES, { enrichment })
+  async function exportSelected(enrichment = false) {
+    if (!selectedRows.length || (enrichment && (!isPlatformSuperuser || loading || exportingEnrichment))) return
+    const rows = selectedRows
+    let purchaseContext = {}
+    if (enrichment) {
+      if (rows.length > 3000) {
+        showFeedback({ variant: 'warning', title: 'Selectie te groot',
+          message: 'Selecteer maximaal 3000 artikelen per verrijkingsbestand.', dismissMode: 'ok-only' })
+        return
+      }
+      setExportingEnrichment(true)
+      const controller = new AbortController()
+      const timeout = window.setTimeout(() => controller.abort(), 30000)
+      try {
+        const response = await fetchJsonWithAuth('/api/catalog/ed2/barcode-import/export-context', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: controller.signal,
+          body: JSON.stringify({ article_references: rows.map((row) => row.id) }),
+        })
+        const result = await response.json()
+        if (!response.ok || !result.items || Array.isArray(result.items) || typeof result.items !== 'object') {
+          throw new Error('Export niet bevestigd.')
+        }
+        purchaseContext = result.items
+      } catch (error) {
+        if (error.status !== 401) showFeedback({ variant: 'error', title: 'Export niet gelukt',
+          message: 'De productgegevens konden niet worden opgehaald. Probeer het opnieuw.', dismissMode: 'ok-only' })
+        return
+      } finally {
+        window.clearTimeout(timeout)
+        setExportingEnrichment(false)
+      }
+    }
+    const content = buildArticleEnrichmentCsv(rows, STATUSES, { enrichment, purchaseContext })
     const url = URL.createObjectURL(new Blob([content], { type: 'text/csv;charset=utf-8' }))
     const anchor = document.createElement('a')
     anchor.href = url
@@ -235,6 +266,12 @@ export default function ExternalDatabases2Page() {
     anchor.click()
     anchor.remove()
     window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+    if (enrichment) {
+      const unavailable = rows.filter((row) => !Object.hasOwn(purchaseContext, row.id)).length
+      if (unavailable) showFeedback({ variant: 'info', title: 'Export gereed',
+        message: `Bij ${unavailable} van de ${rows.length} artikelen ontbreken voldoende gedeelde productgegevens. Daar zijn de extra kolommen leeg.`,
+        dismissMode: 'ok-only' })
+    }
   }
 
   async function unlinkSelected() {
@@ -599,8 +636,8 @@ export default function ExternalDatabases2Page() {
           <Button type="button" variant="secondary" disabled={!selectedRows.length || unlinking || deleting}
             onClick={() => exportSelected()}>Exporteren</Button>
           {isPlatformSuperuser && !isMobile ? <Button type="button" variant="secondary"
-            disabled={!selectedRows.length || loading || unlinking || deleting}
-            onClick={() => exportSelected(true)}>Exporteren voor ChatGPT</Button> : null}
+            disabled={!selectedRows.length || loading || unlinking || deleting || exportingEnrichment}
+            onClick={() => exportSelected(true)}>{exportingEnrichment ? 'Exporteren...' : 'Exporteren voor ChatGPT'}</Button> : null}
           {isPlatformSuperuser ? <Button type="button" variant="secondary"
             onClick={() => navigate('/externe-databases-2/importeren',
               { state: { ed2TableState: returnState } })}>Importeren</Button> : null}

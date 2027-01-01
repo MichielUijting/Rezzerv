@@ -26,3 +26,16 @@ assert.equal(legacy, '\uFEFF"Artikel";"Winkelketen";"Bonartikelnummer";"Art./Bar
 console.log('Article enrichment CSV: legacy format, snapshot, empty proposal fields, privacy and formula protection OK')
 assert.ok(csv.includes('"Aantal per verpakking";"Inhoud per stuk";"Inhoudseenheid"'))
 assert.ok(csv.includes('"Omvang / gewicht"'))
+
+const researchHeaders = '"Aankoopdatum (maand)";"Prijs per verkoopeenheid (EUR)";"Artikelkorting (EUR)";"Oorspronkelijke kassabonregel"'
+assert.ok(csv.includes(researchHeaders))
+const purchaseContext = { [row.id]: { purchase_month: '2026-03', unit_price: '2.4900',
+  article_discount: '0.00', original_receipt_label: 'AH TEST', household_id: 'PRIVATE-HOUSEHOLD' },
+  'receipt-table-line:other': { purchase_month: 'PRIVATE-OTHER' } }
+const contextCsv = buildArticleEnrichmentCsv([row], labels, { purchaseContext })
+assert.ok(contextCsv.includes('"2026-03";"2.4900";"0.00";"AH TEST"'))
+assert.ok(!contextCsv.includes('PRIVATE-'))
+assert.equal(buildArticleEnrichmentCsv([row], labels, { enrichment: false, purchaseContext }), legacy)
+const missing = buildArticleEnrichmentCsv([{ ...row, id: 'receipt-table-line:missing' }], labels, { purchaseContext })
+assert.ok(!missing.includes('2026-03'))
+assert.ok(!missing.includes('PRIVATE-'))

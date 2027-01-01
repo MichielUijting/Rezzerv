@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
 import {
   attachConsoleErrorCollector,
   expectNoConsoleErrors,
@@ -59,6 +60,66 @@ test.describe('Externe databases 2: overzicht en OFF-kandidaten', () => {
     await expect(page.getByTestId('ed2-match-left-table')).toBeVisible()
     await expect(page.getByTestId('ed2-match-left-table')).not.toContainText('Courgette groen')
     expect(writes).toEqual([startPath])
+  })
+
+  test('verrijkingsexport vraagt uitsluitend geselecteerde gedeelde productfeiten op', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 })
+    const rows = [
+      { id: 'receipt-table-line:shared', receipt_line_text: 'AH TEST', retailer_code: 'ah',
+        receipt_article_number: '00042', link_status: 'unlinked', household_id: 'PRIVATE' },
+      { id: 'receipt-table-line:other', receipt_line_text: 'AH OTHER', retailer_code: 'ah',
+        receipt_article_number: '00043', link_status: 'unlinked' },
+    ]
+    const requests = []
+    let fail = false
+    await page.route('**/api/**', async (route) => {
+      const path = new URL(route.request().url()).pathname
+      if (path === '/api/session') return route.fulfill({ json: {
+        user_id: 'test-superuser', active_household_id: '0', context_type: 'system',
+        role: 'owner', is_platform_superuser: true,
+        permissions: { 'platform.system_household.access': true, 'platform.external_products.view': true,
+          'platform.external_products.link_existing': true },
+      } })
+      if (path === '/api/maintenance/status') return route.fulfill({ json: { state: 'normal' } })
+      if (path === '/api/onboarding') return route.fulfill({ json: { onboarding_status: 'completed' } })
+      if (path === '/api/features') return route.fulfill({ json: { features: {} } })
+      if (path === '/api/action-buttons') return route.fulfill({ json: { items: [] } })
+      if (path === '/api/external-databases/articles-overview') return route.fulfill({ json: {
+        items: rows, total: 2, counts: { unlinked: 2, classification_pending: 0, linked: 0 },
+      } })
+      if (path === '/api/catalog/ed2/barcode-import/export-context') {
+        requests.push(route.request().postDataJSON())
+        if (fail) return route.fulfill({ status: 503, json: { detail: 'unavailable' } })
+        return route.fulfill({ json: { items: { [rows[0].id]: {
+          purchase_month: '2026-03', unit_price: '2.4900', article_discount: '0.50',
+          original_receipt_label: 'AH TEST', household_id: 'PRIVATE',
+        } } } })
+      }
+      return route.fulfill({ json: {} })
+    })
+    await page.goto('/externe-databases-2')
+    await page.getByTestId('classification-work-monitor').getByRole('button', { name: 'Identificeren' }).click()
+    const table = page.getByTestId('external-databases-2-table')
+    await expect(table.locator('tbody tr')).toHaveCount(2)
+    await table.locator('tbody tr').filter({ hasText: 'AH TEST' }).getByRole('checkbox').check()
+    const standard = page.waitForEvent('download')
+    await page.getByRole('button', { name: 'Exporteren', exact: true }).click()
+    const legacy = await readFile(await (await standard).path(), 'utf8')
+    expect(legacy).not.toContain('Aankoopdatum')
+    expect(requests).toEqual([])
+    const enriched = page.waitForEvent('download')
+    await page.getByRole('button', { name: 'Exporteren voor ChatGPT', exact: true }).click()
+    const csv = await readFile(await (await enriched).path(), 'utf8')
+    expect(csv).toContain('"2026-03";"2.4900";"0.50";"AH TEST"')
+    expect(csv).not.toContain('PRIVATE')
+    expect(csv).not.toContain('AH OTHER')
+    expect(requests).toEqual([{ article_references: [rows[0].id] }])
+    fail = true
+    let unintendedDownload = false
+    page.once('download', () => { unintendedDownload = true })
+    await page.getByRole('button', { name: 'Exporteren voor ChatGPT', exact: true }).click()
+    await expect(page.getByText('Export niet gelukt', { exact: true })).toBeVisible()
+    expect(unintendedDownload).toBe(false)
   })
 
   test('tellers en kolom Art./Barcode filteren het complete overzicht; barcode zoekt exact in OFF', async ({ page }) => {

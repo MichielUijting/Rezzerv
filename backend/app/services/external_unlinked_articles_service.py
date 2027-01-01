@@ -11,7 +11,7 @@ import re
 import unicodedata
 from time import perf_counter
 
-from sqlalchemy import inspect, text
+from sqlalchemy import bindparam, inspect, text
 
 from app.db import engine
 from app.services.external_article_ui_projection import project_central_link_truth
@@ -242,6 +242,22 @@ def _requires_central_resolution(source, keys) -> bool:
     )
 
 
+# Shared canonical receipt article source for overview and product statistics.
+_RECEIPT_RETAILER = "COALESCE(NULLIF(rt.store_chain, ''), rt.store_name, '')"
+_RECEIPT_LABEL = "COALESCE(NULLIF(rtl.corrected_raw_label, ''), NULLIF(rtl.normalized_label, ''), NULLIF(rtl.raw_label, ''), '')"
+_RECEIPT_ARTICLE_SOURCE = """
+FROM receipt_table_lines rtl
+        JOIN receipt_tables rt ON rt.id = rtl.receipt_table_id
+        JOIN raw_receipts rr ON rr.id = rt.raw_receipt_id
+        WHERE COALESCE(rtl.is_deleted, FALSE) = FALSE
+          AND rt.deleted_at IS NULL AND rr.deleted_at IS NULL
+          AND COALESCE(rt.workflow_state, 'active') NOT IN ('removed_reimport_allowed', 'removed')
+          AND rtl.line_role = 'product' AND CAST(rtl.inventory_eligible AS INTEGER) = 1
+"""
+_MIN_SHARED_PRODUCT_HOUSEHOLDS = 5
+_RECEIPT_ARTICLE_REF_PREFIX = "receipt-table-line:"
+
+
 def _source_articles(conn):
     # No LIMIT: filtering and UI pagination must cover the complete source set.
     purchases = conn.execute(text("""
@@ -266,20 +282,14 @@ def _source_articles(conn):
     # product truth. Read their canonical receipt once below, with its current
     # business role and lifecycle. Stale copies must not reintroduce deposits,
     # loyalty, deleted details or deleted receipts into the article overview.
-    receipts = conn.execute(text("""
+    receipts = conn.execute(text(f"""
         SELECT rtl.id AS receipt_line_id,
-               COALESCE(NULLIF(rt.store_chain, ''), rt.store_name, '') AS retailer_code,
-               COALESCE(NULLIF(rtl.corrected_raw_label, ''), NULLIF(rtl.normalized_label, ''), NULLIF(rtl.raw_label, ''), '') AS receipt_line_text,
+               {_RECEIPT_RETAILER} AS retailer_code,
+               {_RECEIPT_LABEL} AS receipt_line_text,
                rtl.external_article_code AS retailer_article_number,
                rtl.barcode AS source_gtin,
                TRIM(COALESCE(CAST(rtl.quantity AS TEXT), '') || ' ' || COALESCE(rtl.unit, '')) AS quantity_label
-        FROM receipt_table_lines rtl
-        JOIN receipt_tables rt ON rt.id = rtl.receipt_table_id
-        JOIN raw_receipts rr ON rr.id = rt.raw_receipt_id
-        WHERE COALESCE(rtl.is_deleted, FALSE) = FALSE
-          AND rt.deleted_at IS NULL AND rr.deleted_at IS NULL
-          AND COALESCE(rt.workflow_state, 'active') NOT IN ('removed_reimport_allowed', 'removed')
-          AND rtl.line_role = 'product' AND CAST(rtl.inventory_eligible AS INTEGER) = 1
+        {_RECEIPT_ARTICLE_SOURCE}
         ORDER BY rt.created_at DESC, rtl.line_index ASC, rtl.id ASC
     """)).mappings()
     for row in receipts:
@@ -290,6 +300,91 @@ def _source_articles(conn):
         item["gtin"] = str(row["source_gtin"] or "")
         if not is_spaarzegels_flow_excluded(item):
             yield item
+
+
+
+def list_shared_article_purchase_context(article_references: list[str], *, conn=None) -> dict:
+    """Selected, numbered product identities only; never export a purchase.
+
+    The query releases a complete month/price/discount/product-text cohort
+    observed in >=5 distinct regular households. Individual household and
+    receipt data never leave the SQL aggregation. The selected reference
+    identifies the product, not the purchase behind the shared facts.
+    """
+    refs = {
+        ref[len(_RECEIPT_ARTICLE_REF_PREFIX):]
+        for ref in article_references
+        if ref.startswith(_RECEIPT_ARTICLE_REF_PREFIX) and len(ref) > len(_RECEIPT_ARTICLE_REF_PREFIX)
+    }
+    if not refs:
+        return {}
+    # Use exact retailer/number/displayed product name, not a name-only or
+    # inferred SKU match. Unnumbered and ambiguous non-receipt rows stay blank.
+    # A recorded unit price is meaningful here only for one counted sale unit;
+    # neither total-price division nor a presumed kg/pack conversion is used.
+    statement = text(f"""
+        WITH eligible AS (
+            SELECT rtl.id AS source_id,
+                   LOWER(TRIM({_RECEIPT_RETAILER})) AS retailer,
+                   TRIM(COALESCE(rtl.external_article_code, '')) AS article_number,
+                   TRIM({_RECEIPT_LABEL}) AS product_label,
+                   rt.household_id AS household_id,
+                   SUBSTR(CAST(rt.purchase_at AS TEXT), 1, 7) AS purchase_month,
+                   rt.currency, rtl.quantity, rtl.unit,
+                   rtl.unit_price, rtl.discount_amount,
+                   CASE WHEN TRIM(rtl.raw_label) = TRIM({_RECEIPT_LABEL})
+                        THEN TRIM(rtl.raw_label) ELSE NULL END AS original_label
+            {_RECEIPT_ARTICLE_SOURCE}
+              AND rt.household_id = rr.household_id
+        ), selected AS (
+            SELECT source_id, retailer, article_number, product_label
+            FROM eligible
+            WHERE source_id IN :source_ids
+              AND retailer <> '' AND LTRIM(article_number, '0') <> '' AND product_label <> ''
+        ), selected_keys AS (
+            SELECT DISTINCT retailer, article_number, product_label FROM selected
+        ), shared AS (
+            SELECT e.retailer, e.article_number, e.product_label,
+                   e.purchase_month, e.unit_price, e.discount_amount, e.original_label
+            FROM eligible e
+            JOIN selected_keys k
+              ON e.retailer = k.retailer AND e.article_number = k.article_number
+             AND e.product_label = k.product_label
+            JOIN household_registry h ON h.id = e.household_id AND h.context_type = 'regular'
+            WHERE e.currency = 'EUR' AND e.purchase_month IS NOT NULL
+              AND e.quantity = 1 AND LOWER(TRIM(COALESCE(e.unit, ''))) IN ('stuk', 'st', 'stuks', 'pcs', 'pc', 'piece', 'pieces')
+              AND e.unit_price > 0
+            GROUP BY e.retailer, e.article_number, e.product_label,
+                     e.purchase_month, e.unit_price, e.discount_amount, e.original_label
+            HAVING COUNT(DISTINCT e.household_id) >= :minimum_households
+        ), ranked AS (
+            SELECT shared.*, ROW_NUMBER() OVER (
+                PARTITION BY retailer, article_number, product_label
+                ORDER BY purchase_month DESC, unit_price, discount_amount NULLS LAST, original_label NULLS LAST
+            ) AS position
+            FROM shared
+        )
+        SELECT s.source_id, s.retailer, s.product_label, r.purchase_month, r.unit_price, r.discount_amount, r.original_label
+        FROM selected s
+        JOIN ranked r ON r.retailer = s.retailer AND r.article_number = s.article_number
+                     AND r.product_label = s.product_label AND r.position = 1
+    """).bindparams(bindparam("source_ids", expanding=True))
+    with (engine.connect() if conn is None else nullcontext(conn)) as connection:
+        rows = connection.execute(statement, {
+            "source_ids": sorted(refs), "minimum_households": _MIN_SHARED_PRODUCT_HOUSEHOLDS,
+        }).mappings()
+        return {
+            _RECEIPT_ARTICLE_REF_PREFIX + str(row["source_id"]): {
+                "purchase_month": row["purchase_month"],
+                "unit_price": str(row["unit_price"]),
+                "article_discount": str(row["discount_amount"]) if row["discount_amount"] is not None else "",
+                "original_receipt_label": row["original_label"] or "",
+            }
+            for row in rows
+            if not is_spaarzegels_flow_excluded({
+                "retailer_code": row["retailer"], "receipt_line_text": row["product_label"],
+            })
+        }
 
 
 def list_articles_without_catalog_barcode() -> dict:

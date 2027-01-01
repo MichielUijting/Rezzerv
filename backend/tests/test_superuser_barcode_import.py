@@ -1277,3 +1277,54 @@ def test_component_pack_disallows_direct_link_and_match(monkeypatch):
     assert not current["conflict_review"]["can_link"]
     assert not current["conflict_review"]["can_match"]
     assert current["conflict_review"]["can_unlink"]
+
+
+def test_export_context_requires_platform_permission_and_system_superuser(monkeypatch):
+    requested = []
+    monkeypatch.setattr(imports, "list_shared_article_purchase_context",
+                        lambda refs: requested.append(refs) or {"receipt-table-line:1": {"purchase_month": "2026-03"}})
+    payload = imports.ArticlePurchaseContextRequest(article_references=["receipt-table-line:1"])
+    for superuser, context in [(False, "system"), (True, "regular"), (False, "regular")]:
+        monkeypatch.setattr(imports, "require_platform_permission_from_session",
+                            lambda permission: SimpleNamespace(is_platform_superuser=superuser, context_type=context))
+        with pytest.raises(HTTPException) as err:
+            imports.article_purchase_export_context(payload)
+        assert err.value.status_code == 403
+    assert requested == []
+    def denied(permission):
+        assert permission == "platform.external_products.view"
+        raise HTTPException(status_code=403)
+    monkeypatch.setattr(imports, "require_platform_permission_from_session", denied)
+    with pytest.raises(HTTPException):
+        imports.article_purchase_export_context(payload)
+    assert requested == []
+    def allowed(permission):
+        assert permission == "platform.external_products.view"
+        return SimpleNamespace(is_platform_superuser=True, context_type="system")
+    monkeypatch.setattr(imports, "require_platform_permission_from_session", allowed)
+    assert imports.article_purchase_export_context(payload) == {
+        "items": {"receipt-table-line:1": {"purchase_month": "2026-03"}}}
+    assert requested == [["receipt-table-line:1"]]
+    with pytest.raises(HTTPException) as error:
+        imports.article_purchase_export_context(imports.ArticlePurchaseContextRequest(article_references=["x"*161]))
+    assert error.value.status_code == 422
+
+
+def test_research_context_columns_are_optional_and_never_approval_evidence(monkeypatch):
+    import csv
+    import io
+    _superuser(monkeypatch)
+    item = _item(retailer_code="lidl", receipt_article_number="0001234", identity_status="not_identified")
+    monkeypatch.setattr(imports, "list_all_external_articles", lambda: {"items": [item]})
+    monkeypatch.setattr(imports, "save_ed2_manual_barcode", lambda *a: pytest.fail("unexpected write"))
+    original = _enrichment_csv(item, **_external_proposal())
+    baseline = imports.preview_barcode_import(imports.PreviewRequest(csv_text=original))
+    reader = csv.DictReader(io.StringIO(original), delimiter=";")
+    fields = {"Aankoopdatum (maand)": "2026-03", "Prijs per verkoopeenheid (EUR)": "2.49",
+              "Artikelkorting (EUR)": "0.50", "Oorspronkelijke kassabonregel": "UNTRUSTED"}
+    out = io.StringIO(newline="")
+    writer = csv.DictWriter(out, fieldnames=[*reader.fieldnames, *fields], delimiter=";")
+    writer.writeheader()
+    for row in reader:
+        writer.writerow({**row, **fields})
+    assert imports.preview_barcode_import(imports.PreviewRequest(csv_text=out.getvalue())) == baseline

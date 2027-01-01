@@ -289,3 +289,36 @@ hercontrole verplicht. Een inmiddels exact geïdentificeerd conflictbronartikel
 wordt read-only als Al gekoppeld getoond, nooit als goedgekeurd bronbewijs
 of opnieuw verwerkbaar voorstel. De zoekhints zijn nooit bewijs of invoer voor een
 barcodewriter. Geen extra API, writer, product, schema of matchingregel.
+
+
+## Uitbreiding: gedeelde productgegevens voor historisch brononderzoek (1.12.592)
+
+Alleen bij de bestaande Superuser-desktopactie **Exporteren voor ChatGPT** vraagt de
+browser de geselecteerde artikelreferenties op via de alleen-lezen export-context.
+De normale zevenkoloms-export, formaatmarker v1 en alle import- en
+goedkeuringsregels blijven ongewijzigd. De vier optionele onderzoekskolommen
+zijn geen GTIN-, identiteits- of goedkeuringsbewijs en worden door terugimport
+niet verwerkt:
+
+- Aankoopdatum (maand), als JJJJ-MM in plaats van een individuele aankoopdag;
+- Prijs per verkoopeenheid (EUR), uitsluitend geregistreerde eenheidsprijs bij
+  één getelde verkoopeenheid; nooit prijs afleiden uit bon- of regeltotaal;
+- Artikelkorting (EUR), geregistreerde korting op die ene verkoopeenheid,
+  onbekend blijft leeg;
+- Oorspronkelijke kassabonregel, uitsluitend reeds zichtbare producttekst
+  waarvan de oorspronkelijke bronomschrijving overeenkomt.
+
+Privacygrens: de expliciet door de PO toegestane platformbrede onderzoeksprojectie
+leest uitsluitend geaggregeerde productfeiten. Een volledige combinatie van
+winkel, exact nummer en productnaam, maand, prijs, korting en toegestane bontekst
+moet voorkomen bij minimaal vijf verschillende reguliere huishoudens. De
+database telt distincte huishoudens, maar stuurt geen telling, huishoud-ID,
+bon-ID, gebruikers-ID, aankoopdag, winkelvestiging, volledige bon of individuele
+aankoopregel naar de browser of het CSV-bestand. De bestaande opake
+artikelreferentie blijft uitsluitend voor de terugimport behouden; de gekozen
+gedeelde productfeiten hoeven niet van die specifieke bronregel afkomstig te
+zijn. Herhaalde aankopen in één huishouden tellen niet mee als extra huishouden.
+Geen nummer, geen voldoende gedeelde waarneming, onbekende verkoopeenheid of
+bron uitsluitend uit een ander importtype: de onderzoekskolommen blijven leeg.
+Bij een technisch mislukte contextaanvraag wordt geen gedeeltelijk bestand
+gedownload. Geen migratie, nieuw gegevensregister of gegevenswijziging.

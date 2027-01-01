@@ -176,3 +176,86 @@ def test_postgresql_selected_cbs_bulk_snapshots_are_bounded_read_only(workqueue_
             load_selected_cbs_snapshots(conn, ["p1", "p1"])
         after = conn.execute(text("SELECT COUNT(*) FROM global_products")).scalar_one()
         assert before == after == 4
+
+
+def test_shared_research_context_requires_five_independent_households(workqueue_database):
+    """Actual PostgreSQL query, isolated fixture. No household/source mutation."""
+    from app.services.external_unlinked_articles_service import list_shared_article_purchase_context
+    with workqueue_database.begin() as conn:
+        for ddl in (
+            "CREATE TABLE household_registry (id TEXT PRIMARY KEY, context_type TEXT)",
+            "CREATE TABLE raw_receipts (id TEXT PRIMARY KEY, household_id TEXT, deleted_at TIMESTAMP)",
+            """CREATE TABLE receipt_tables (id TEXT PRIMARY KEY, raw_receipt_id TEXT,
+                household_id TEXT, store_chain TEXT, store_name TEXT, purchase_at TIMESTAMP,
+                currency TEXT, workflow_state TEXT, deleted_at TIMESTAMP)""",
+            """CREATE TABLE receipt_table_lines (id TEXT PRIMARY KEY, receipt_table_id TEXT,
+                raw_label TEXT, corrected_raw_label TEXT, normalized_label TEXT,
+                external_article_code TEXT, quantity NUMERIC, unit TEXT, unit_price NUMERIC(12,4),
+                discount_amount NUMERIC(12,2), is_deleted BOOLEAN,
+                line_role TEXT, inventory_eligible BOOLEAN)""",
+        ):
+            conn.exec_driver_sql(ddl)
+        for i in range(1, 7):
+            conn.execute(text("INSERT INTO household_registry VALUES (:id, 'regular')"), {"id": f"h{i}"})
+        conn.exec_driver_sql("INSERT INTO household_registry VALUES ('system', 'system')")
+        def add(source, household, *, number="00042", shop="ah", label="AH TEST", raw=None,
+                date="2026-03-15", price="2.49", discount="0.50", unit="stuk", quantity=1,
+                deleted=False, role="product", eligible=True, receipt_deleted=False,
+                receipt_household=None, currency="EUR"):
+            values = dict(id=source, household=household, receipt_household=receipt_household or household,
+                          number=number, shop=shop, label=label, raw=label if raw is None else raw,
+                          date=date, price=price, discount=discount, unit=unit,
+                          quantity=quantity, deleted=deleted, role=role, eligible=eligible,
+                          receipt_deleted=receipt_deleted, currency=currency)
+            conn.execute(text("""INSERT INTO raw_receipts
+                VALUES (:id, :receipt_household, CASE WHEN :receipt_deleted THEN CURRENT_TIMESTAMP ELSE NULL END)"""), values)
+            conn.execute(text("""INSERT INTO receipt_tables
+                VALUES (:id, :id, :household, :shop, NULL, CAST(:date AS TIMESTAMP),
+                        :currency, 'active', NULL)"""), values)
+            conn.execute(text("""INSERT INTO receipt_table_lines
+                VALUES (:id, :id, :raw, :label, NULL, :number, :quantity, :unit,
+                        CAST(:price AS NUMERIC), CAST(:discount AS NUMERIC), :deleted, :role, :eligible)"""), values)
+
+        for i in range(1, 5):
+            add(f"shared-{i}", f"h{i}")
+        # A repeat purchase, a system receipt and non-eligible sources never
+        # count as the fifth independent household.
+        add("repeat", "h1")
+        add("system-purchase", "system")
+        add("deleted-line", "h5", deleted=True)
+        add("deleted-receipt", "h5", receipt_deleted=True)
+        add("deposit", "h5", role="deposit")
+        add("ineligible", "h5", eligible=False)
+        add("wrong-household", "h5", receipt_household="h6")
+        add("variant", "h5", label="AH ANDER")
+        add("different-code", "h5", number="00043")
+        add("different-shop", "h5", shop="jumbo")
+        add("weight", "h5", unit="kg")
+        add("multi", "h5", quantity=6)
+        add("not-eur", "h5", currency="GBP")
+        add("different-discount", "h5", discount="0.75")
+        add("different-month", "h5", date="2026-04-15")
+        add("private-raw", "h5", raw="PRIVATE RAW TEXT")
+        add("numberless", "h5", number="")
+        ref = "receipt-table-line:shared-1"
+        assert list_shared_article_purchase_context([ref], conn=conn) == {}
+
+        add("shared-5", "h5")
+        # A selected source may have a completely different price/date from
+        # the shared product cohort. Never disclose that selected purchase.
+        add("unique-private", "h6", date="2026-05-01", price="99.99", discount="4.25")
+        private_ref = "receipt-table-line:unique-private"
+        before = conn.execute(text("SELECT * FROM receipt_table_lines ORDER BY id")).all()
+        found = list_shared_article_purchase_context([
+            ref, private_ref, "receipt-table-line:deleted-line",
+            "receipt-table-line:numberless", "purchase-import-line:1",
+            "receipt-table-line:missing",
+        ], conn=conn)
+        after = conn.execute(text("SELECT * FROM receipt_table_lines ORDER BY id")).all()
+        assert before == after
+        assert set(found) == {ref, private_ref}
+        assert found[ref] == found[private_ref] == {
+            "purchase_month": "2026-03", "unit_price": "2.4900",
+            "article_discount": "0.50", "original_receipt_label": "AH TEST",
+        }
+        assert "PRIVATE" not in repr(found) and "99.99" not in repr(found)

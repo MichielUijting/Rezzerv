@@ -23,6 +23,10 @@ const enrichmentColumns = [
   ['Identificatiestatus', (r) => r.identity_status],
   ['Koppelingstatus', (r) => r.link_status],
   ['Reden controle', (r) => r.automatic_match_review_reason || r.workqueue_review_reason || r.same_sku_variant_review_reason],
+  ['Aankoopdatum (maand)', (r, labels, context) => context.purchase_month],
+  ['Prijs per verkoopeenheid (EUR)', (r, labels, context) => context.unit_price],
+  ['Artikelkorting (EUR)', (r, labels, context) => context.article_discount],
+  ['Oorspronkelijke kassabonregel', (r, labels, context) => context.original_receipt_label],
   ...['Voorgestelde barcode', 'Gevonden productnaam', 'Merk', 'Variant', 'Verpakking',
     'Voorgestelde Catalogusreferentie', 'Bron-URL', 'Onderbouwing', 'Bewijsstatus',
     'Aantal per verpakking', 'Inhoud per stuk', 'Inhoudseenheid'].map((name) => [name, () => '']),
@@ -36,9 +40,9 @@ function csvCell(value) {
 }
 
 // Explicit allowlist: never spread private source/household data into the CSV.
-export function buildArticleEnrichmentCsv(rows, classificationLabels, { enrichment = true } = {}) {
+export function buildArticleEnrichmentCsv(rows, classificationLabels, { enrichment = true, purchaseContext = {} } = {}) {
   const columns = enrichment ? enrichmentColumns : legacyColumns
   return '\uFEFF' + [columns.map(([label]) => label),
-    ...rows.map((row) => columns.map(([, value]) => value(row, classificationLabels)))].map((row) =>
+    ...rows.map((row) => columns.map(([, value]) => value(row, classificationLabels, Object.hasOwn(purchaseContext, row.id) ? (purchaseContext[row.id] || {}) : {})))].map((row) =>
     row.map(csvCell).join(';')).join('\r\n')
 }
