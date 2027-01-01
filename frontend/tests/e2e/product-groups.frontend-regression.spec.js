@@ -1,3 +1,8 @@
+
+async function chooseColumnValue(scope, page, label, value) {
+  await scope.getByRole('button', { name: label, exact: true }).click()
+  await page.getByRole('option', { name: value, exact: true }).click()
+}
 import { test, expect } from '@playwright/test';
 import {
   attachConsoleErrorCollector,
@@ -73,10 +78,10 @@ test.describe('Productgroepen frontend-regressie', () => {
     await expect(page.getByLabel('Groep voor Mosterd fijne Dijon extra lange artikelnaam', { exact: true })).toBeVisible();
     await expect(page.getByLabel('Productgroep voor Mosterd fijne Dijon extra lange artikelnaam', { exact: true })).toBeVisible();
 
-    await page.getByLabel('Zoek artikel').fill('boor');
+    await chooseColumnValue(page, page, 'Zoek artikel', 'Boormachine met zeer lange artikelnaam');
     await expect(table).toContainText('Boormachine met zeer lange artikelnaam');
     await expect(table).not.toContainText('Mosterd fijne Dijon extra lange artikelnaam');
-    await page.getByLabel('Zoek artikel').fill('');
+    await chooseColumnValue(page, page, 'Zoek artikel', 'Zoek');
 
     await page.getByLabel('Hoofdgroep voor Boormachine met zeer lange artikelnaam', { exact: true }).selectOption('Voeding');
     await page.getByLabel('Groep voor Boormachine met zeer lange artikelnaam', { exact: true }).selectOption('Sauzen');

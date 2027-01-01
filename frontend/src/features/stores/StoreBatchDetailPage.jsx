@@ -1,3 +1,5 @@
+import TableColumnFilter from '../../ui/TableColumnFilter.jsx'
+import { isExactTableFilter, matchesTableFilter, tableFilterDisplayValue } from '../../ui/dataTableFilter.js'
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import { useMobileAppViewport } from '../../app/mobileViewport.js'
@@ -252,7 +254,7 @@ export function StoreBatchDetailContent({ batchIdOverride = '', embedded = false
 
   const [statusFilter, setStatusFilter] = useState('all')
   const [mappingFilter, setMappingFilter] = useState('all')
-  const [locationFilter, setLocationFilter] = useState('all')
+  const [locationFilter, setLocationFilter] = useState('')
   const [tableSort, setTableSort] = useState({ key: 'bonartikel', direction: 'asc' })
   const [processConfirm, setProcessConfirm] = useState(null)
   const storeBatchTableColumns = useMemo(() => ([
@@ -1883,8 +1885,10 @@ export function StoreBatchDetailContent({ batchIdOverride = '', embedded = false
       if (!isMobileViewport) {
         if (statusFilter !== 'all' && entry.statusKey !== statusFilter) return false
         if (mappingFilter !== 'all' && entry.mappingState !== mappingFilter) return false
-        if (locationFilter === 'filled' && !entry.hasValidLocation) return false
-        if (locationFilter === 'missing' && entry.hasValidLocation) return false
+        const value = entry.hasValidLocation
+          ? locationOptions.find((location) => String(location.id) === String(entry.draft.locationId || ''))?.label || ''
+          : ''
+        if (!matchesTableFilter(value, locationFilter)) return false
       }
 
       if (searchNeedle) {
@@ -1902,7 +1906,8 @@ export function StoreBatchDetailContent({ batchIdOverride = '', embedded = false
             .join(' ')
             .toLowerCase()
           : entry.searchText
-        if (!searchableText.includes(searchNeedle)) return false
+        const candidate = isExactTableFilter(searchValue) && !isMobileViewport ? formatReceiptLineLabel(entry.line.article_name_raw) : searchableText
+        if (!matchesTableFilter(candidate, searchValue)) return false
       }
       return true
     })
@@ -2077,7 +2082,7 @@ export function StoreBatchDetailContent({ batchIdOverride = '', embedded = false
                 <input
                   className="rz-input"
                   type="search"
-                  value={searchValue}
+                  value={tableFilterDisplayValue(searchValue)}
                   onChange={(event) => setSearchValue(event.target.value)}
                   placeholder="Zoek of filter bonregels"
                   aria-label="Zoek of filter bonregels"
@@ -2118,9 +2123,9 @@ export function StoreBatchDetailContent({ batchIdOverride = '', embedded = false
                 </tr>
                 <tr className="rz-table-filters">
                   <th />
-                  <th><input className="rz-input rz-inline-input" type="text" placeholder="Filter" value={searchValue} onChange={(event) => setSearchValue(event.target.value)} aria-label="Filter op bonartikel of artikelgroep" /></th>
+                  <th><TableColumnFilter rows={lineUiStates.filter((entry) => entry.processingStatus !== 'processed')} getValue={(entry) => formatReceiptLineLabel(entry.line.article_name_raw)} value={searchValue} onChange={setSearchValue} ariaLabel="Filter op bonartikel of artikelgroep" /></th>
                   <th />
-                  <th><select className="rz-input rz-inline-input" value={locationFilter} onChange={(event) => setLocationFilter(event.target.value)} aria-label="Filter op locatie">{LOCATION_FILTERS.map((filter) => <option key={filter.key} value={filter.key}>{filter.label}</option>)}</select></th>
+                  <th><TableColumnFilter rows={lineUiStates.filter((entry) => entry.processingStatus !== 'processed')} getValue={(entry) => entry.hasValidLocation ? locationOptions.find((location) => String(location.id) === String(entry.draft.locationId || ''))?.label || '' : ''} value={locationFilter} onChange={setLocationFilter} ariaLabel="Filter op locatie" /></th>
                   <th />
                 </tr>
               </thead>

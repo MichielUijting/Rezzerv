@@ -1,3 +1,4 @@
+import TableColumnFilter from '../../ui/TableColumnFilter.jsx'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import MobileModuleHeader from '../../ui/MobileModuleHeader.jsx'
 import Button from '../../ui/Button'
@@ -44,6 +45,7 @@ export default function MobileKassa({ scannerProvider = 'inhuis' }) {
   })
   const [householdId, setHouseholdId] = useState('')
   const [receipts, setReceipts] = useState([])
+  const [receiptFilterValues, setReceiptFilterValues] = useState(null)
   const [receiptPage, setReceiptPage] = useState(1)
   const [receiptTotal, setReceiptTotal] = useState(0)
   const [financialHistory, setFinancialHistory] = useState(false)
@@ -98,6 +100,7 @@ export default function MobileKassa({ scannerProvider = 'inhuis' }) {
     receiptQueryKeyRef.current = queryKey
     if (receiptHouseholdRef.current && receiptHouseholdRef.current !== String(id)) {
       setReceipts([])
+      setReceiptFilterValues(null)
       setReceiptTotal(0)
       setSelectedReceiptIds([])
       setReceipt(null)
@@ -125,6 +128,7 @@ export default function MobileKassa({ scannerProvider = 'inhuis' }) {
       }
       if (requestId === receiptRequestRef.current && financialHistory === financialHistoryRef.current) {
         setReceipts(result.items)
+        setReceiptFilterValues(result.filter_values?.search ?? null)
         setReceiptTotal(Number(result.total))
       }
       return result.items
@@ -614,9 +618,10 @@ export default function MobileKassa({ scannerProvider = 'inhuis' }) {
             setReceiptFilter('')
             setSelectedReceiptIds([])
             setReceipts([])
+            setReceiptFilterValues(null)
             setReceiptTotal(0)
           }} data-testid="mobile-kassa-financial-history">{financialHistory ? 'Actieve bonnen' : 'Financieel afgehandeld'}</Button>
-          <input className="rz-mobile-kassa-search" aria-label="Zoek kassabonnen" placeholder="Zoek winkel of status" value={receiptFilter} onChange={(event) => { setReceiptPage(1); setReceiptFilter(event.target.value) }} />
+          <TableColumnFilter className="rz-mobile-kassa-search" ariaLabel="Zoek kassabonnen" placeholder="Zoek winkel of status" optionValues={receiptFilterValues} value={receiptFilter} onChange={(value) => { setReceiptPage(1); setReceiptFilter(value) }} />
           {financialHistory ? <div role="status" data-testid="mobile-kassa-financial-count">{receiptsLoading ? 'Financieel afgehandelde bonnen laden…' : receiptsLoadError ? 'Financieel afgehandelde bonnen konden niet worden geladen.' : `Aantal financieel afgehandelde bonnen: ${receiptTotal}`}</div> : <div className="rz-mobile-table-select-row" aria-label="Selectie Kassa-bonnen">
             <label><input type="checkbox" aria-label="Selecteer alle zichtbare bonnen" checked={receiptPagination.pageItems.length > 0 && receiptPagination.pageItems.every((item) => selectedReceiptIds.includes(receiptId(item)))} onChange={(event) => setSelectedReceiptIds((current) => event.target.checked ? [...new Set([...current, ...receiptPagination.pageItems.map(receiptId)])] : current.filter((id) => !receiptPagination.pageItems.some((item) => receiptId(item) === id)))} disabled={financialHistory || busy || receiptsLoading || !receiptPagination.pageItems.length} /> Alles</label>
           </div>}

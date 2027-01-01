@@ -1,3 +1,4 @@
+import TableColumnFilter from '../ui/TableColumnFilter.jsx'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import Button from '../ui/Button'
@@ -135,7 +136,7 @@ async function loadMobileInventory(options = {}) {
     initialRows: buildMobileInventoryRows(data.rows),
     total: Number(data.total),
     inventoryTotal: Number(data.inventory_total || 0),
-    locations: Array.isArray(data.location_options) ? data.location_options : [],
+    locations: Array.isArray(data.location_filter_values) ? data.location_filter_values : (Array.isArray(data.location_options) ? data.location_options : []),
     groups: Array.isArray(data.article_group_options) ? data.article_group_options : [],
   }
 }
@@ -364,31 +365,13 @@ export default function MobileVoorraad({ locationTrackingEnabled = true }) {
             {locationTrackingEnabled ? (
               <div className="rz-mobile-inventory-field" data-testid="mobile-inventory-location-filter">
                 <span id="mobile-inventory-location-label" className="rz-mobile-inventory-label">Locatie</span>
-                <Select
-                  ariaLabelledby="mobile-inventory-location-label"
-                  value={locationFilter}
-                  onChange={(value) => { setInventoryPage(1); setLocationFilter(value) }}
-                  triggerClassName="rz-mobile-inventory-select-trigger"
-                  options={[
-                    { value: '', label: 'Alle locaties' },
-                    ...locationOptions.map((option) => ({ value: option, label: option })),
-                  ]}
-                />
+                <TableColumnFilter optionValues={locationOptions} value={locationFilter} onChange={(value) => { setInventoryPage(1); setLocationFilter(value) }} ariaLabel="Locatie" placeholder="Alle locaties" className="rz-mobile-inventory-select-trigger" />
               </div>
             ) : null}
 
             <div className="rz-mobile-inventory-field">
               <span id="mobile-inventory-group-label" className="rz-mobile-inventory-label">Artikelgroep</span>
-              <Select
-                ariaLabelledby="mobile-inventory-group-label"
-                value={groupFilter}
-                onChange={(value) => { setInventoryPage(1); setGroupFilter(value) }}
-                triggerClassName="rz-mobile-inventory-select-trigger"
-                options={[
-                  { value: '', label: 'Alle groepen' },
-                  ...articleGroupOptions.map((option) => ({ value: option, label: option })),
-                ]}
-              />
+              <TableColumnFilter optionValues={articleGroupOptions} value={groupFilter} onChange={(value) => { setInventoryPage(1); setGroupFilter(value) }} ariaLabel="Artikelgroep" placeholder="Alle groepen" className="rz-mobile-inventory-select-trigger" />
             </div>
 
             <div className="rz-mobile-inventory-field rz-mobile-inventory-sort">

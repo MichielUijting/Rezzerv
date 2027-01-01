@@ -81,6 +81,7 @@ export default function DataTable({
   onPageChange = null,
   pageReady = true,
   serverSide = false,
+  filterValues = null,
 }) {
   const isMobileViewport = useMobileAppViewport()
   const effectivePagination = Boolean(pagination || isMobileViewport)
@@ -258,6 +259,7 @@ export default function DataTable({
                   ) : column.filterable ? (
                     <TableColumnFilter
                       rows={serverSide ? null : data}
+                      optionValues={serverSide ? filterValues?.[column.key] ?? null : undefined}
                       getValue={(row) => getColumnOptionValue(row, column)}
                       value={activeFilters[column.key] || ''}
                       onChange={(value) => handleFilterChange(column.key, value)}

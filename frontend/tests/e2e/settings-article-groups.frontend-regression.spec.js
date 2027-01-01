@@ -1,3 +1,8 @@
+
+async function chooseColumnValue(scope, page, label, value) {
+  await scope.getByRole('button', { name: label, exact: true }).click()
+  await page.getByRole('option', { name: value, exact: true }).click()
+}
 import { test, expect } from '@playwright/test';
 import {
   attachConsoleErrorCollector,
@@ -112,11 +117,9 @@ test.describe('Instellingen Artikelgroepen frontend-regressie', () => {
     await expect(page.getByTestId('article-groups-read-only')).toHaveCount(0);
     await expect(page.getByText(universalArticleName, { exact: true })).toBeVisible();
 
-    const filterFields = pageRoot.locator('input[placeholder="Filter"]');
-    const articleFilter = filterFields.nth(1);
-    await articleFilter.fill('dijon');
+    await chooseColumnValue(pageRoot, page, 'Filter op huishoudartikel', universalArticleName);
     await expect(page.getByText(universalArticleName, { exact: true })).toBeVisible();
-    await articleFilter.fill('');
+    await chooseColumnValue(pageRoot, page, 'Filter op huishoudartikel', 'Filter');
 
     const articleRow = pageRoot.locator('tbody tr').filter({
       hasText: universalArticleName,

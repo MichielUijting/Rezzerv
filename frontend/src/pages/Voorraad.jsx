@@ -787,6 +787,8 @@ export default function Voorraad() {
   const [serverLoading, setServerLoading] = useState(true);
   const [serverLoadError, setServerLoadError] = useState('');
   const [firstPageSettled, setFirstPageSettled] = useState(false);
+  const [completeFilterRows, setCompleteFilterRows] = useState(null);
+  const completeFilterRequest = useRef(null);
   const [completeInventoryLoading, setCompleteInventoryLoading] = useState(false);
   const articleAssignmentsRef = useRef(null);
   const [localZeroRows, setLocalZeroRows] = useState([]);
@@ -808,6 +810,8 @@ export default function Voorraad() {
     const mergedLocationOptions = mergeLocationOptionStates(loadedOptions, buildLocationOptionStateFromRows(rowsWithArticleGroups))
     setLocalZeroRows([])
     setRows(rowsWithArticleGroups)
+    setCompleteFilterRows(rowsWithArticleGroups)
+    completeFilterRequest.current = null
     setServerPaged(false)
     setServerLoading(false)
     setCompleteInventoryLoading(false)
@@ -1050,6 +1054,25 @@ export default function Voorraad() {
     setFilters((prev) => ({ ...prev, [key]: value }));
   };
 
+  // Load the canonical full projection in the background only after the
+  // first ten rows are visible. Reuse that same request for global filtering.
+  // Never infer column cardinality from the first page.
+  const readCompleteFilterRows = () => {
+    if (!completeFilterRequest.current) {
+      completeFilterRequest.current = fetchInventoryRows()
+        .finally(() => { completeFilterRequest.current = null })
+    }
+    return completeFilterRequest.current
+  }
+  useEffect(() => {
+    if (!firstPageSettled || !serverPaged) return undefined;
+    let cancelled = false;
+    readCompleteFilterRows().then((items) => {
+      if (!cancelled) setCompleteFilterRows(items)
+    }).catch(() => { /* Keep the existing text filter until full values are available. */ })
+    return () => { cancelled = true }
+  }, [firstPageSettled, serverPaged]);
+
   // Full-list mode is activated only when a global filter or non-default
   // sorting needs all items. Normal name-A-Z browsing stays server-paged.
   const needsFullInventory = Object.values(filters).some(
@@ -1060,10 +1083,11 @@ export default function Voorraad() {
     if (!serverPaged || !needsFullInventory) return undefined;
     let cancelled = false;
     setCompleteInventoryLoading(true);
-    fetchInventoryRows()
+    readCompleteFilterRows()
       .then((loadedRows) => {
         if (cancelled) return;
         setRows(applyArticleGroupsToRows(loadedRows, articleAssignmentsRef.current));
+        setCompleteFilterRows(loadedRows);
         setLocationOptions((current) => mergeLocationOptionStates(
           current, buildLocationOptionStateFromRows(loadedRows)
         ));
@@ -1666,22 +1690,22 @@ export default function Voorraad() {
                   <tr className="rz-table-filters">
                     <th />
                     <th>
-                      <TableColumnFilter rows={serverPaged ? null : sourceRows} getValue={(row) => row.huishoudnaam} value={filters.huishoudnaam} onChange={(value) => handleFilterChange("huishoudnaam", value)} ariaLabel="Filter op voorraadartikel" />
+                      <TableColumnFilter rows={serverPaged ? completeFilterRows : sourceRows} getValue={(row) => row.huishoudnaam} value={filters.huishoudnaam} onChange={(value) => handleFilterChange("huishoudnaam", value)} ariaLabel="Filter op voorraadartikel" />
                     </th>
                     <th>
-                      <TableColumnFilter rows={serverPaged ? null : sourceRows} getValue={(row) => row.brick} value={filters.brick} onChange={(value) => handleFilterChange("brick", value)} ariaLabel="Filter op Brick" />
+                      <TableColumnFilter rows={serverPaged ? completeFilterRows : sourceRows} getValue={(row) => row.brick} value={filters.brick} onChange={(value) => handleFilterChange("brick", value)} ariaLabel="Filter op Brick" />
                     </th>
                     <th>
-                      <TableColumnFilter rows={serverPaged ? null : sourceRows} getValue={(row) => row.productfamilie} value={filters.productfamilie} onChange={(value) => handleFilterChange("productfamilie", value)} ariaLabel="Filter op productfamilie" />
+                      <TableColumnFilter rows={serverPaged ? completeFilterRows : sourceRows} getValue={(row) => row.productfamilie} value={filters.productfamilie} onChange={(value) => handleFilterChange("productfamilie", value)} ariaLabel="Filter op productfamilie" />
                     </th>
                     <th className="rz-num">
-                      <TableColumnFilter rows={serverPaged ? null : sourceRows} getValue={(row) => row.aantal} value={filters.aantal} onChange={(value) => handleFilterChange("aantal", value)} ariaLabel="Filter op aantal" />
+                      <TableColumnFilter rows={serverPaged ? completeFilterRows : sourceRows} getValue={(row) => row.aantal} value={filters.aantal} onChange={(value) => handleFilterChange("aantal", value)} ariaLabel="Filter op aantal" />
                     </th>
                     <th>
-                      <TableColumnFilter rows={serverPaged ? null : sourceRows} getValue={(row) => row.locatie} value={filters.locatie} onChange={(value) => handleFilterChange("locatie", value)} ariaLabel="Filter op locatie" />
+                      <TableColumnFilter rows={serverPaged ? completeFilterRows : sourceRows} getValue={(row) => row.locatie} value={filters.locatie} onChange={(value) => handleFilterChange("locatie", value)} ariaLabel="Filter op locatie" />
                     </th>
                     <th>
-                      <TableColumnFilter rows={serverPaged ? null : sourceRows} getValue={(row) => row.sublocatie} value={filters.sublocatie} onChange={(value) => handleFilterChange("sublocatie", value)} ariaLabel="Filter op sublocatie" />
+                      <TableColumnFilter rows={serverPaged ? completeFilterRows : sourceRows} getValue={(row) => row.sublocatie} value={filters.sublocatie} onChange={(value) => handleFilterChange("sublocatie", value)} ariaLabel="Filter op sublocatie" />
                     </th>
                   </tr>
                 </thead>

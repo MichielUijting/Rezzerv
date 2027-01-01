@@ -64,7 +64,7 @@ export default function ShoppingPage() {
     const ids = rows.map(row => row.id)
     setPageIds(current => current.length === ids.length && current.every((id, i) => id === ids[i]) ? current : ids)
   }, [])
-  const [filters, setFilters] = useState({ checked: 'all', article: '', productType: '', gpc: '' })
+  const [filters, setFilters] = useState({ checked: '', article: '', productType: '', gpc: '' })
   const [sort, setSort] = useState({ key: 'article', direction: 'asc' })
   const [loading, setLoading] = useState(true)
   const [searching, setSearching] = useState(false)
@@ -160,9 +160,9 @@ export default function ShoppingPage() {
   const productTypeOptions = useMemo(() => filterOptions(list.items, 'product_type_name'), [list.items])
 
   const visibleItems = useMemo(() => (list.items || []).filter((item) => {
-    if (filters.checked === 'checked' && !item.checked) return false
+    if (!matchesTableFilter(item.checked ? 'Ja' : 'Nee', filters.checked)) return false
     if (filters.article && !matchesTableFilter(item.article_name, filters.article)) return false
-    if (filters.productType && String(item.product_type_name || '') !== filters.productType) return false
+    if (!matchesTableFilter(item.product_type_name, filters.productType)) return false
     if (filters.gpc) {
       const gpc = [item.gpc_brick_name, item.gpc_class_name, item.gpc_family_name].filter(Boolean).join(' · ').toLowerCase()
       if (!matchesTableFilter(gpc, filters.gpc)) return false
@@ -380,7 +380,7 @@ export default function ShoppingPage() {
     article: filters.article,
     productType: filters.productType,
     gpc: filters.gpc,
-    checked: filters.checked === 'checked' ? 'checked' : '',
+    checked: filters.checked,
   }
   const shoppingColumns = useMemo(() => [
     {
@@ -433,19 +433,8 @@ export default function ShoppingPage() {
       sortable: true,
       filterable: true,
       getFilterValue: (item) => item.product_type_name || '',
-      filterPredicate: (item, value) => !value || String(item.product_type_name || '') === String(value),
       getSortValue: (item) => item.product_type_name || '',
-      renderFilter: ({ value, onChange }) => (
-        <select
-          className="rz-input rz-inline-input"
-          value={value || ''}
-          onChange={(event) => onChange(event.target.value)}
-          aria-label="Filter producttype"
-        >
-          <option value="">Filter</option>
-          {productTypeOptions.map((option) => <option key={option} value={option}>{option}</option>)}
-        </select>
-      ),
+      filterLabel: 'Filter producttype',
       renderCell: (item) => <span title={item.product_type_name}>{item.product_type_name}</span>,
     },
     {
@@ -521,18 +510,9 @@ export default function ShoppingPage() {
       sortable: true,
       filterable: true,
       headerStyle: { textAlign: 'center' },
-      getFilterValue: (item) => item.checked ? 'checked' : 'unchecked',
-      filterPredicate: (item, value) => !value || (value === 'checked' ? Boolean(item.checked) : !item.checked),
+      getFilterValue: (item) => item.checked ? 'Ja' : 'Nee',
+      filterLabel: 'Filter gekocht',
       getSortValue: (item) => Boolean(item.checked),
-      renderFilter: ({ value, onChange }) => (
-        <input
-          type="checkbox"
-          checked={value === 'checked'}
-          onChange={(event) => onChange(event.target.checked ? 'checked' : '')}
-          aria-label="Filter gekocht"
-          style={CHECKBOX_STYLE}
-        />
-      ),
       renderCell: (item) => (
         <div style={{ textAlign: 'center' }}>
           <input
@@ -561,7 +541,7 @@ export default function ShoppingPage() {
       return
     }
     if (key === 'checked') {
-      setFilters((current) => ({ ...current, checked: value === 'checked' ? 'checked' : 'all' }))
+      setFilters((current) => ({ ...current, checked: value }))
     }
   }
 

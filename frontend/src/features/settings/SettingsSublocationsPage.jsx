@@ -12,7 +12,7 @@ import { useAppFeedback } from '../../ui/AppFeedbackProvider.jsx'
 import { fetchJsonWithAuth, isHouseholdAdminFromContext, readStoredAuthContext } from '../../lib/authSession'
 
 const initialForm = { naam: '', space_id: '', active: true }
-const initialFilters = { naam: '', ruimte: '', actiefJa: false, actiefNee: false }
+const initialFilters = { naam: '', ruimte: '', actief: '' }
 const columnWidths = { select: 48, sublocatie: 320, ruimte: 260, actief: 140 }
 
 function SublocationModal({ mode, form, onChange, onClose, onSubmit, busy, spaces }) {
@@ -120,8 +120,7 @@ export default function SettingsSublocationsPage() {
     const naamOk = matchesTableFilter(item?.naam, filters.naam)
     const ruimteOk = matchesTableFilter(item?.space_name, filters.ruimte)
     const actief = Boolean(item?.active)
-    const actiefFilterAan = Boolean(filters.actiefJa) !== Boolean(filters.actiefNee)
-    const actiefOk = !actiefFilterAan || (filters.actiefJa ? actief : !actief)
+    const actiefOk = matchesTableFilter(actief ? 'Ja' : 'Nee', filters.actief)
     return naamOk && ruimteOk && actiefOk
   }), [sortedItems, filters])
 
@@ -302,16 +301,7 @@ export default function SettingsSublocationsPage() {
                   <th />
                   <th><TableColumnFilter rows={sortedItems} getValue={(item) => item.naam} value={filters.naam} onChange={(value) => setFilters((current) => ({ ...current, naam: value }))} ariaLabel="Filter op sublocatie" /></th>
                   <th><TableColumnFilter rows={sortedItems} getValue={(item) => item.space_name} value={filters.ruimte} onChange={(value) => setFilters((current) => ({ ...current, ruimte: value }))} ariaLabel="Filter op ruimte" /></th>
-                  <th className="rz-num">
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, justifyContent: 'center', minHeight: 20, width: '100%' }}>
-                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12 }}>
-                        <input type="checkbox" style={{ accentColor: 'var(--color-ui-primary)', width: 16, height: 16 }} checked={filters.actiefJa} onChange={(event) => setFilters((current) => ({ ...current, actiefJa: event.target.checked }))} />Ja
-                      </label>
-                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12 }}>
-                        <input type="checkbox" style={{ accentColor: 'var(--color-ui-primary)', width: 16, height: 16 }} checked={filters.actiefNee} onChange={(event) => setFilters((current) => ({ ...current, actiefNee: event.target.checked }))} />Nee
-                      </label>
-                    </div>
-                  </th>
+                  <th className="rz-num"><TableColumnFilter rows={sortedItems} getValue={(item) => item.active ? 'Ja' : 'Nee'} value={filters.actief} onChange={(value) => setFilters((current) => ({ ...current, actief: value }))} ariaLabel="Filter op actief" /></th>
                 </tr>
               </thead>
               <tbody>

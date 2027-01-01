@@ -189,9 +189,9 @@ test.describe('Boodschappen frontend-regressie', () => {
       await expect(header.locator('.rz-sort-indicator')).toHaveClass(/is-active/);
     }
 
-    await expect(page.getByLabel('Filter gekocht')).toHaveAttribute('type', 'checkbox');
+    await expect(page.getByRole('button', { name: 'Filter gekocht', exact: true })).toHaveAttribute('aria-haspopup', 'listbox');
     const filterControls = table.locator('thead tr:nth-child(2) .rz-input');
-    await expect(filterControls).toHaveCount(3);
+    await expect(filterControls).toHaveCount(4);
     for (let index = 0; index < await filterControls.count(); index += 1) {
       const metrics = await filterControls.nth(index).evaluate((element) => {
         const style = window.getComputedStyle(element);

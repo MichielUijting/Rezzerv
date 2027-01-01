@@ -1,3 +1,5 @@
+import TableColumnFilter from '../../ui/TableColumnFilter.jsx'
+import { matchesTableFilter } from '../../ui/dataTableFilter.js'
 import { useEffect, useMemo, useState } from 'react'
 import MobileModuleHeader from '../../ui/MobileModuleHeader.jsx'
 import Button from '../../ui/Button'
@@ -94,7 +96,7 @@ export default function MobileAlmostOut({ locationTrackingEnabled = true }) {
   const filteredRows = useMemo(() => {
     const needle = normalizeAlmostOutText(query)
     const nextRows = rows.filter((row) => {
-      if (locationTrackingEnabled && locationFilter && row.location !== locationFilter) return false
+      if (locationTrackingEnabled && !matchesTableFilter(row.location === '—' ? '' : row.location, locationFilter)) return false
       if (!needle) return true
       const searchableValues = [row.householdName, row.primaryName, row.productName, row.packaging, row.gpcBrickName, row.gpcClassName, row.gpcFamilyName]
       if (locationTrackingEnabled) searchableValues.push(row.location)
@@ -213,15 +215,7 @@ export default function MobileAlmostOut({ locationTrackingEnabled = true }) {
             <div className="rz-mobile-inventory-filter-grid rz-mobile-inventory-filter-grid--single">
               <div className="rz-mobile-inventory-field" data-testid="mobile-almost-out-location-filter">
                 <span id="mobile-almost-out-location-label" className="rz-mobile-inventory-label">Locatie</span>
-                <Select
-                  ariaLabelledby="mobile-almost-out-location-label"
-                  value={locationFilter}
-                  onChange={setLocationFilter}
-                  options={[
-                    { value: '', label: 'Alle locaties' },
-                    ...locationOptions.map((option) => ({ value: option, label: option })),
-                  ]}
-                />
+                <TableColumnFilter rows={rows} getValue={(row) => row.location === '—' ? '' : row.location} ariaLabel="Locatie" placeholder="Alle locaties" value={locationFilter} onChange={setLocationFilter} className="rz-input" />
               </div>
             </div>
           ) : null}

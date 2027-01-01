@@ -1,3 +1,5 @@
+import TableColumnFilter from '../../ui/TableColumnFilter.jsx'
+import { isExactTableFilter } from '../../ui/dataTableFilter.js'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import AppShell from '../../app/AppShell'
@@ -59,6 +61,7 @@ export default function CatalogPage() {
   const canUpdateGpc = canCurrentUserPerform('gpc.update', authContext)
   const isPlatformSuperuser = Boolean(authContext?.is_platform_superuser)
   const [items, setItems] = useState([])
+  const [filterValues, setFilterValues] = useState(null)
   const [total, setTotal] = useState(0)
   const [selectedRows, setSelectedRows] = useState({})
   const [filters, setFilters] = useState(() => ({
@@ -98,6 +101,7 @@ export default function CatalogPage() {
           offset: String((page - 1) * PAGE_SIZE),
           sort_by: sort.key,
           sort_direction: sort.direction,
+          include_filter_values: String(page === 1 || !filterValues),
         })
         const mappings = {
           name: 'name',
@@ -116,7 +120,7 @@ export default function CatalogPage() {
         Object.entries(mappings).forEach(([stateKey, parameter]) => {
           const value = String(filters[stateKey] || '').trim()
           if (!value) return
-          if (stateKey === 'catalogKind') {
+          if (stateKey === 'catalogKind' && !isExactTableFilter(value) && value !== '=leeg' && value !== '=nietleeg') {
             const normalized = value.toLowerCase()
             const apiValue = normalized.startsWith('gener')
               ? 'generic'
@@ -133,6 +137,7 @@ export default function CatalogPage() {
         if (!response.ok) throw new Error(data?.detail || 'Catalogus kon niet worden geladen')
         if (!cancelled) {
           setItems(Array.isArray(data?.items) ? data.items : [])
+          if (data?.filter_values) setFilterValues(data.filter_values)
           setTotal(Number(data?.total || 0))
         }
       } catch (err) {
@@ -346,18 +351,18 @@ export default function CatalogPage() {
                   </tr>
                   <tr className="rz-table-filters rz-external-databases-filter-row">
                     <th />
-                    <th><input className="rz-table-filter" placeholder="Zoek" value={filters.name} onChange={(event) => updateFilter('name', event.target.value)} /></th>
-                    <th><input className="rz-table-filter" aria-label="Filter artikelclassificatie" placeholder="Filter" value={filters.articleClassification} onChange={(event) => updateFilter('articleClassification', event.target.value)} /></th>
-                    <th><input className="rz-table-filter" placeholder="Filter" value={filters.catalogKind} onChange={(event) => updateFilter('catalogKind', event.target.value)} /></th>
-                    <th><input className="rz-table-filter" placeholder="Filter" value={filters.brand} onChange={(event) => updateFilter('brand', event.target.value)} /></th>
-                    <th><input className="rz-table-filter" placeholder="Filter" value={filters.primaryGtin} onChange={(event) => updateFilter('primaryGtin', event.target.value)} /></th>
-                    <th><input className="rz-table-filter" placeholder="Filter" value={filters.productType} onChange={(event) => updateFilter('productType', event.target.value)} /></th>
-                    <th><input className="rz-table-filter" placeholder="Filter" value={filters.gpcBrickCode} onChange={(event) => updateFilter('gpcBrickCode', event.target.value)} /></th>
-                    <th><input className="rz-table-filter" placeholder="Filter" value={filters.gpcBrickName} onChange={(event) => updateFilter('gpcBrickName', event.target.value)} /></th>
-                    <th><input className="rz-table-filter" placeholder="Filter" value={filters.gpcClass} onChange={(event) => updateFilter('gpcClass', event.target.value)} /></th>
-                    <th><input className="rz-table-filter" placeholder="Filter" value={filters.gpcFamily} onChange={(event) => updateFilter('gpcFamily', event.target.value)} /></th>
-                    <th><input className="rz-table-filter" placeholder="Filter" value={filters.householdArticleCount} onChange={(event) => updateFilter('householdArticleCount', event.target.value)} /></th>
-                    <th className="rz-num"><input className="rz-table-filter" aria-label="Filter gekoppelde winkels" placeholder="Filter" value={filters.linkedStoreCount} onChange={(event) => updateFilter('linkedStoreCount', event.target.value)} /></th>
+                    <th><TableColumnFilter className="rz-table-filter" optionValues={filterValues?.name ?? null} placeholder="Zoek" ariaLabel="Filter op artikel" value={filters.name} onChange={(value) => updateFilter('name', value)} /></th>
+                    <th><TableColumnFilter className="rz-table-filter" optionValues={filterValues?.article_classification ?? null} placeholder="Filter" ariaLabel="Filter artikelclassificatie" value={filters.articleClassification} onChange={(value) => updateFilter('articleClassification', value)} /></th>
+                    <th><TableColumnFilter className="rz-table-filter" optionValues={filterValues?.catalog_kind ?? null} formatOptionLabel={catalogKindLabel} placeholder="Filter" ariaLabel="Filter op soort" value={filters.catalogKind} onChange={(value) => updateFilter('catalogKind', value)} /></th>
+                    <th><TableColumnFilter className="rz-table-filter" optionValues={filterValues?.brand ?? null} placeholder="Filter" ariaLabel="Filter op merk" value={filters.brand} onChange={(value) => updateFilter('brand', value)} /></th>
+                    <th><TableColumnFilter className="rz-table-filter" optionValues={filterValues?.primary_gtin ?? null} placeholder="Filter" ariaLabel="Filter op barcode" value={filters.primaryGtin} onChange={(value) => updateFilter('primaryGtin', value)} /></th>
+                    <th><TableColumnFilter className="rz-table-filter" optionValues={filterValues?.product_type ?? null} placeholder="Filter" ariaLabel="Filter op producttype" value={filters.productType} onChange={(value) => updateFilter('productType', value)} /></th>
+                    <th><TableColumnFilter className="rz-table-filter" optionValues={filterValues?.gpc_brick_code ?? null} placeholder="Filter" ariaLabel="Filter op brickcode" value={filters.gpcBrickCode} onChange={(value) => updateFilter('gpcBrickCode', value)} /></th>
+                    <th><TableColumnFilter className="rz-table-filter" optionValues={filterValues?.gpc_brick_name ?? null} placeholder="Filter" ariaLabel="Filter op brick" value={filters.gpcBrickName} onChange={(value) => updateFilter('gpcBrickName', value)} /></th>
+                    <th><TableColumnFilter className="rz-table-filter" optionValues={filterValues?.gpc_class_name ?? null} placeholder="Filter" ariaLabel="Filter op GPC-groep" value={filters.gpcClass} onChange={(value) => updateFilter('gpcClass', value)} /></th>
+                    <th><TableColumnFilter className="rz-table-filter" optionValues={filterValues?.gpc_family_name ?? null} placeholder="Filter" ariaLabel="Filter op GPC-familie" value={filters.gpcFamily} onChange={(value) => updateFilter('gpcFamily', value)} /></th>
+                    <th><TableColumnFilter className="rz-table-filter" optionValues={filterValues?.household_article_count ?? null} placeholder="Filter" ariaLabel="Filter op huishoudartikelen" value={filters.householdArticleCount} onChange={(value) => updateFilter('householdArticleCount', value)} /></th>
+                    <th className="rz-num"><TableColumnFilter className="rz-table-filter" optionValues={filterValues?.linked_store_count ?? null} placeholder="Filter" ariaLabel="Filter gekoppelde winkels" value={filters.linkedStoreCount} onChange={(value) => updateFilter('linkedStoreCount', value)} /></th>
                   </tr>
                 </thead>
                 <tbody aria-busy={isLoading} style={{ pointerEvents: isLoading ? 'none' : undefined }}>

@@ -12547,14 +12547,18 @@ def list_unpack_start_batches(
     if page is None:
         log_unpack_timing()
         return {'items': items}
-    terms = (winkel.strip().casefold(), datum.strip().casefold(),
-             regels.strip().casefold(), status.strip().casefold())
+    from app.services.table_column_filter import collect_column_values, matches_column_filter
+    filter_getters = {
+        'winkel': lambda item: item.get('store_provider_name'),
+        'datum': lambda item: item.get('purchase_date'),
+        'regels': lambda item: item.get('summary', {}).get('total', 0),
+        'status': lambda item: item.get('inbox_status'),
+    }
+    filter_values = collect_column_values(items, filter_getters)
+    terms = {'winkel': winkel, 'datum': datum, 'regels': regels, 'status': status}
     items = [
         item for item in items
-        if terms[0] in str(item.get('store_provider_name') or '').casefold()
-        and terms[1] in str(item.get('purchase_date') or '').casefold()
-        and terms[2] in str(item.get('summary', {}).get('total', 0)).casefold()
-        and terms[3] in str(item.get('inbox_status') or '').casefold()
+        if all(matches_column_filter(getter(item), terms[key]) for key, getter in filter_getters.items())
     ]
     sort_fields = {
         'winkel': lambda item: str(item.get('store_provider_name') or '').casefold(),
@@ -12566,7 +12570,7 @@ def list_unpack_start_batches(
     total = len(items)
     start = (page - 1) * page_size
     log_unpack_timing()
-    return {'items': items[start:start + page_size], 'total': total, 'page': page, 'page_size': page_size}
+    return {'items': items[start:start + page_size], 'total': total, 'page': page, 'page_size': page_size, 'filter_values': filter_values}
 
 
 @app.get("/api/receipts")

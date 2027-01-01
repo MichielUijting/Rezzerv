@@ -13,8 +13,8 @@ import { fetchJsonWithAuth, isHouseholdAdminFromContext, readStoredAuthContext }
 
 const initialLocationForm = { naam: '', active: true }
 const initialSublocationForm = { naam: '', active: true, space_id: '' }
-const initialLocationFilters = { naam: '', actiefJa: false, actiefNee: false, sublocaties: '' }
-const initialSublocationFilters = { naam: '', actiefJa: false, actiefNee: false }
+const initialLocationFilters = { naam: '', actief: '', sublocaties: '' }
+const initialSublocationFilters = { naam: '', actief: '' }
 const locationTableColumns = [
   { key: 'select', width: 48 },
   { key: 'naam', width: 420 },
@@ -254,7 +254,7 @@ export default function SettingsLocationsPage() {
       const draft = locationDrafts[String(item.id)] || { naam: item.naam, active: item.active }
       const naamOk = matchesTableFilter(draft?.naam, locationFilters.naam)
       const actief = Boolean(draft?.active)
-      const actiefOk = !locationFilters.actiefJa || actief
+      const actiefOk = matchesTableFilter(actief ? 'Ja' : 'Nee', locationFilters.actief)
       const sublocatiesOk = matchesTableFilter(Number(item?.sublocation_count || 0), locationFilters.sublocaties)
       return naamOk && actiefOk && sublocatiesOk
     })
@@ -269,7 +269,7 @@ export default function SettingsLocationsPage() {
         const draft = sublocationDrafts[String(item.id)] || { naam: item.naam, active: item.active }
         const naamOk = matchesTableFilter(draft?.naam, sublocationFilters.naam)
         const actief = Boolean(draft?.active)
-        const actiefOk = !sublocationFilters.actiefJa || actief
+        const actiefOk = matchesTableFilter(actief ? 'Ja' : 'Nee', sublocationFilters.actief)
         return naamOk && actiefOk
       })
   }, [visibleSublocations, sublocationFilters, sublocationDrafts])
@@ -666,11 +666,7 @@ export default function SettingsLocationsPage() {
                   <tr className="rz-table-filters">
                     <th />
                     <th><TableColumnFilter rows={sortedLocations} getValue={(item) => locationDrafts[String(item.id)]?.naam ?? item.naam} value={locationFilters.naam} onChange={(value) => setLocationFilters((current) => ({ ...current, naam: value }))} ariaLabel="Filter op locatie" /></th>
-                    <th className="rz-num">
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', minHeight: 20, width: '100%' }}>
-                        <input type="checkbox" className="rz-filter-checkbox" style={greenCheckboxStyle} checked={locationFilters.actiefJa} onChange={(event) => setLocationFilters((current) => ({ ...current, actiefJa: event.target.checked }))} aria-label="Filter actieve locaties" title="Alleen actieve locaties tonen" />
-                      </div>
-                    </th>
+                    <th className="rz-num"><TableColumnFilter rows={sortedLocations} getValue={(row) => (locationDrafts[String(row.id)]?.active ?? row.active) ? 'Ja' : 'Nee'} value={locationFilters.actief} onChange={(value) => setLocationFilters((current) => ({ ...current, actief: value }))} ariaLabel="Filter op actief" /></th>
                     <th><TableColumnFilter rows={sortedLocations} getValue={(item) => Number(item.sublocation_count || 0)} value={locationFilters.sublocaties} onChange={(value) => setLocationFilters((current) => ({ ...current, sublocaties: value }))} ariaLabel="Filter op aantal sublocaties" /></th>
                   </tr>
                 </thead>
@@ -721,11 +717,7 @@ export default function SettingsLocationsPage() {
                   <tr className="rz-table-filters">
                     <th />
                     <th><TableColumnFilter rows={visibleSublocations} getValue={(item) => sublocationDrafts[String(item.id)]?.naam ?? item.naam} value={sublocationFilters.naam} onChange={(value) => setSublocationFilters((current) => ({ ...current, naam: value }))} ariaLabel="Filter op sublocatie" /></th>
-                    <th className="rz-num">
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', minHeight: 20, width: '100%' }}>
-                        <input type="checkbox" className="rz-filter-checkbox" style={greenCheckboxStyle} checked={sublocationFilters.actiefJa} onChange={(event) => setSublocationFilters((current) => ({ ...current, actiefJa: event.target.checked }))} aria-label="Filter actieve sublocaties" title="Alleen actieve sublocaties tonen" />
-                      </div>
-                    </th>
+                    <th className="rz-num"><TableColumnFilter rows={visibleSublocations} getValue={(row) => (sublocationDrafts[String(row.id)]?.active ?? row.active) ? 'Ja' : 'Nee'} value={sublocationFilters.actief} onChange={(value) => setSublocationFilters((current) => ({ ...current, actief: value }))} ariaLabel="Filter op actief" /></th>
                   </tr>
                 </thead>
                 <tbody>

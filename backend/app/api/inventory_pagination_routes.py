@@ -6,6 +6,8 @@ one article together. The original unpaged preview endpoint is unchanged.
 """
 from __future__ import annotations
 
+from app.services.table_column_filter import matches_column_filter
+
 import logging
 import unicodedata
 from time import perf_counter
@@ -136,7 +138,8 @@ def _fast_mobile_page(conn, household_id, *, page, page_size, location_tracking_
         "source_rows": selected_rows,
         "total": total,
         "inventory_total": total,
-        "location_options": sorted((value for value in locations if value), key=_fold),
+        "location_options": sorted(locations, key=_fold),
+        "location_filter_values": sorted(locations, key=_fold) + ([None] if location_tracking_enabled and any(not group.get("location_count") for group in group_index) else []),
         "article_group_options": sorted(article_groups, key=_fold),
         "page": page,
         "page_size": page_size,
@@ -212,9 +215,9 @@ def _project_page(
     q = _fold(query)
     subset = []
     for item in groups:
-        if location_tracking_enabled and location_filter and item["location"] != location_filter:
+        if location_tracking_enabled and not matches_column_filter(None if item["location"] == "Geen locatie" else item["location"], location_filter):
             continue
-        if group_filter and item["article_group"] != group_filter:
+        if not matches_column_filter(item["article_group"], group_filter):
             continue
         if q:
             searchable = [
@@ -244,6 +247,7 @@ def _project_page(
         "total": len(subset),
         "inventory_total": len(groups),
         "location_options": locations,
+        "location_filter_values": locations + ([None] if location_tracking_enabled and any(item["location"] == "Geen locatie" for item in groups) else []),
         "article_group_options": article_groups,
         "page": page,
         "page_size": page_size,

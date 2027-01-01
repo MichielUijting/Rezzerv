@@ -6,6 +6,8 @@ the visible ten summaries are returned to the frontend.
 """
 from __future__ import annotations
 
+from app.services.table_column_filter import collect_column_values, matches_column_filter
+
 import logging
 import re
 import unicodedata
@@ -193,16 +195,20 @@ def _sort_receipts(items, sort_key, direction):
 
 
 def _filter_receipts(items, winkel, datum, totaal, artikelen, status, zoek="", time_zone="UTC"):
-    terms = [str(term or "").strip().lower() for term in (winkel, datum, totaal, artikelen)]
+    terms = (winkel, datum, totaal, artikelen)
     search = str(zoek or "").strip().lower()
+    exact_search = search.startswith('=waarde:') or search == '=leeg:keuze'
     return [
         row for row in items
-        if terms[0] in str(row.get("store_name") or "").lower()
-        and terms[1] in _datetime_for_filter(row.get("purchase_at"), time_zone).lower()
-        and terms[2] in _money_for_filter(row.get("total_amount"), row.get("currency")).lower()
-        and terms[3] in str(row.get("line_count") or 0)
+        if matches_column_filter(row.get("store_name"), terms[0])
+        and matches_column_filter(_datetime_for_filter(row.get("purchase_at"), time_zone), terms[1])
+        and matches_column_filter(_money_for_filter(row.get("total_amount"), row.get("currency")), terms[2])
+        and matches_column_filter(row.get("line_count") or 0, terms[3])
         and (not status or row.get("inbox_status") == status)
-        and (not search or search in (str(row.get("store_name") or "") + " " + str(row.get("inbox_status") or "")).lower())
+        and (not search or (
+            any(matches_column_filter(row.get(key), zoek) for key in ("store_name", "inbox_status")) if exact_search
+            else search in (str(row.get("store_name") or "") + " " + str(row.get("inbox_status") or "")).lower()
+        ))
     ]
 
 
@@ -228,6 +234,16 @@ def _page_payload(rows, *, page, page_size, winkel="", datum="", totaal="",
         "items": sorted_items[start:start + page_size],
         "total": len(sorted_items),
         "counts": counts,
+        "filter_values": {**collect_column_values(items, {
+            "store": lambda row: row.get("store_name"),
+            "date": lambda row: _datetime_for_filter(row.get("purchase_at"), time_zone),
+            "total": lambda row: _money_for_filter(row.get("total_amount"), row.get("currency")),
+            "items": lambda row: row.get("line_count") or 0,
+            "status": lambda row: row.get("inbox_status"),
+        }), **collect_column_values(
+            (row.get(key) for row in items for key in ("store_name", "inbox_status")),
+            {"search": lambda value: value},
+        )},
         "page": page,
         "page_size": page_size,
     }

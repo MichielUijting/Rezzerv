@@ -1,3 +1,4 @@
+import TableColumnFilter from '../../ui/TableColumnFilter.jsx'
 import { useEffect, useMemo, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import Button from '../../ui/Button'
@@ -25,6 +26,7 @@ export default function MobileCatalogPage() {
   const location = useLocation()
   const restored = location.state?.mobileCatalogTableState
   const [items, setItems] = useState([])
+  const [filterValues, setFilterValues] = useState(null)
   const [total, setTotal] = useState(0)
   const [query, setQuery] = useState(() => restored?.query || '')
   const [kind, setKind] = useState(() => restored?.kind || '')
@@ -57,11 +59,13 @@ export default function MobileCatalogPage() {
         })
         if (query.trim()) params.set('search', query.trim())
         if (kind) params.set('catalog_kind', kind)
+        params.set('include_filter_values', String(page === 1 || !filterValues))
         const response = await fetchJsonWithAuth(`/api/catalog?${params.toString()}`, { method: 'GET' })
         const data = await response.json().catch(() => ({}))
         if (!response.ok) throw new Error(data?.detail || 'Catalogus kon niet worden geladen')
         if (!cancelled) {
           setItems(Array.isArray(data?.items) ? data.items : [])
+          if (data?.filter_values) setFilterValues(data.filter_values)
           setTotal(Number(data?.total || 0))
         }
       } catch (err) {
@@ -116,13 +120,7 @@ export default function MobileCatalogPage() {
           <div className="rz-mobile-catalog-filters">
             <div>
               <span id="mobile-catalog-kind-label" className="rz-mobile-catalog-visually-hidden">Soort</span>
-              <Select
-                ariaLabelledby="mobile-catalog-kind-label"
-                value={kind}
-                onChange={(value) => { setKind(value); setPage(1) }}
-                triggerClassName="rz-mobile-catalog-select"
-                options={kindOptions}
-              />
+              <TableColumnFilter ariaLabel="Soort" value={kind} onChange={(value) => { setKind(value); setPage(1) }} optionValues={filterValues ? filterValues.catalog_kind : kindOptions.filter((option) => option.value).map((option) => option.value)} formatOptionLabel={kindLabel} className="rz-mobile-catalog-select" placeholder="Alle soorten" />
             </div>
             <div>
               <span id="mobile-catalog-sort-label" className="rz-mobile-catalog-visually-hidden">Sorteren</span>
