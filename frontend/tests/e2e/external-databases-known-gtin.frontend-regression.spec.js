@@ -62,7 +62,7 @@ test.describe('Externe databases 2: overzicht en OFF-kandidaten', () => {
     expect(writes).toEqual([startPath])
   })
 
-  test('verrijkingsexport vraagt uitsluitend geselecteerde gedeelde productfeiten op', async ({ page }) => {
+  test('verrijkingsexport vraagt uitsluitend geselecteerde productfeiten op', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 900 })
     const rows = [
       { id: 'receipt-table-line:shared', receipt_line_text: 'AH TEST', retailer_code: 'ah',

@@ -291,7 +291,7 @@ of opnieuw verwerkbaar voorstel. De zoekhints zijn nooit bewijs of invoer voor e
 barcodewriter. Geen extra API, writer, product, schema of matchingregel.
 
 
-## Uitbreiding: gedeelde productgegevens voor historisch brononderzoek (1.12.592)
+## Uitbreiding: productgegevens voor historisch brononderzoek (1.12.593)
 
 Alleen bij de bestaande Superuser-desktopactie **Exporteren voor ChatGPT** vraagt de
 browser de geselecteerde artikelreferenties op via de alleen-lezen export-context.
@@ -302,23 +302,33 @@ niet verwerkt:
 
 - Aankoopdatum (maand), als JJJJ-MM in plaats van een individuele aankoopdag;
 - Prijs per verkoopeenheid (EUR), uitsluitend geregistreerde eenheidsprijs bij
-  één getelde verkoopeenheid; nooit prijs afleiden uit bon- of regeltotaal;
-- Artikelkorting (EUR), geregistreerde korting op die ene verkoopeenheid,
-  onbekend blijft leeg;
+  positief integraal geteld aantal (ook zonder eenheidsaanduiding); nooit prijs
+  afleiden uit bon- of regeltotaal. Onzekere gewichteenheid blijft leeg;
+- Artikelkorting (EUR), geregistreerde korting bij precies één getelde
+  verkoopeenheid; bij meerdere stuks of onbekende korting blijft het veld leeg;
 - Oorspronkelijke kassabonregel, uitsluitend reeds zichtbare producttekst
   waarvan de oorspronkelijke bronomschrijving overeenkomt.
 
-Privacygrens: de expliciet door de PO toegestane platformbrede onderzoeksprojectie
-leest uitsluitend geaggregeerde productfeiten. Een volledige combinatie van
-winkel, exact nummer en productnaam, maand, prijs, korting en toegestane bontekst
-moet voorkomen bij minimaal vijf verschillende reguliere huishoudens. De
-database telt distincte huishoudens, maar stuurt geen telling, huishoud-ID,
-bon-ID, gebruikers-ID, aankoopdag, winkelvestiging, volledige bon of individuele
-aankoopregel naar de browser of het CSV-bestand. De bestaande opake
-artikelreferentie blijft uitsluitend voor de terugimport behouden; de gekozen
-gedeelde productfeiten hoeven niet van die specifieke bronregel afkomstig te
-zijn. Herhaalde aankopen in één huishouden tellen niet mee als extra huishouden.
-Geen nummer, geen voldoende gedeelde waarneming, onbekende verkoopeenheid of
-bron uitsluitend uit een ander importtype: de onderzoekskolommen blijven leeg.
-Bij een technisch mislukte contextaanvraag wordt geen gedeeltelijk bestand
-gedownload. Geen migratie, nieuw gegevensregister of gegevenswijziging.
+PO-correctie 1 januari 2027: geen drempel van vijf huishoudens en geen
+toestemmingsregister per huishouden. Ook één waarneming is voldoende voor
+productonderzoek. De expliciet toegestane platformbrede onderzoeksprojectie
+selecteert één samenhangende waarneming voor dezelfde exacte winkel, nummer
+(ook lege code, apart gehouden van genummerde varianten) en productnaam;
+voorkeur voor een prijs met aankoopmaand, daarna meest recente maand.
+De context is een zoekhint, geen bewijs dat een naam zonder nummer één
+productidentiteit vertegenwoordigt. De selectie is onafhankelijk van
+de huishoudcontext of de specifieke geselecteerde bronregel. Er is geen
+huishoudtelling. Geen nieuw bon-ID, huishoud-ID, gebruikers-ID, aankoopdag,
+winkelvestiging, volledige bon of bronkoppeling naar browser/CSV. De
+bestaande opake artikelreferentie blijft uitsluitend ter terugimport; de
+gekozen productfeiten hoeven niet uit die specifieke bronregel te komen.
+De autorisatie blijft de expliciete Superuser-systeemactie met live
+platform-viewpermissie; geen huishouddata-inzageroute. Productinformatie is
+niet hetzelfde als een volledige aankoopregistratie; absolute anonimiteit
+tegen externe voorkennis wordt niet geclaimd.
+
+Ontbrekende feiten blijven afzonderlijk leeg; onbekende verkoopeenheid
+blokkeert bijvoorbeeld niet de aankoopmaand of productomschrijving. Voor
+een niet-bonbron worden de vier velden niet afgeleid. Bij een technisch
+mislukte contextaanvraag wordt geen gedeeltelijk bestand gedownload.
+Geen migratie, nieuw gegevensregister of gegevenswijziging.

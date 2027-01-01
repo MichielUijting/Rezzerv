@@ -178,12 +178,11 @@ def test_postgresql_selected_cbs_bulk_snapshots_are_bounded_read_only(workqueue_
         assert before == after == 4
 
 
-def test_shared_research_context_requires_five_independent_households(workqueue_database):
+def test_product_research_context_accepts_single_household_and_keeps_source_data_private(workqueue_database):
     """Actual PostgreSQL query, isolated fixture. No household/source mutation."""
-    from app.services.external_unlinked_articles_service import list_shared_article_purchase_context
+    from app.services.external_unlinked_articles_service import list_article_purchase_context
     with workqueue_database.begin() as conn:
         for ddl in (
-            "CREATE TABLE household_registry (id TEXT PRIMARY KEY, context_type TEXT)",
             "CREATE TABLE raw_receipts (id TEXT PRIMARY KEY, household_id TEXT, deleted_at TIMESTAMP)",
             """CREATE TABLE receipt_tables (id TEXT PRIMARY KEY, raw_receipt_id TEXT,
                 household_id TEXT, store_chain TEXT, store_name TEXT, purchase_at TIMESTAMP,
@@ -195,9 +194,6 @@ def test_shared_research_context_requires_five_independent_households(workqueue_
                 line_role TEXT, inventory_eligible BOOLEAN)""",
         ):
             conn.exec_driver_sql(ddl)
-        for i in range(1, 7):
-            conn.execute(text("INSERT INTO household_registry VALUES (:id, 'regular')"), {"id": f"h{i}"})
-        conn.exec_driver_sql("INSERT INTO household_registry VALUES ('system', 'system')")
         def add(source, household, *, number="00042", shop="ah", label="AH TEST", raw=None,
                 date="2026-03-15", price="2.49", discount="0.50", unit="stuk", quantity=1,
                 deleted=False, role="product", eligible=True, receipt_deleted=False,
@@ -216,46 +212,65 @@ def test_shared_research_context_requires_five_independent_households(workqueue_
                 VALUES (:id, :id, :raw, :label, NULL, :number, :quantity, :unit,
                         CAST(:price AS NUMERIC), CAST(:discount AS NUMERIC), :deleted, :role, :eligible)"""), values)
 
-        for i in range(1, 5):
-            add(f"shared-{i}", f"h{i}")
-        # A repeat purchase, a system receipt and non-eligible sources never
-        # count as the fifth independent household.
-        add("repeat", "h1")
-        add("system-purchase", "system")
-        add("deleted-line", "h5", deleted=True)
-        add("deleted-receipt", "h5", receipt_deleted=True)
-        add("deposit", "h5", role="deposit")
-        add("ineligible", "h5", eligible=False)
-        add("wrong-household", "h5", receipt_household="h6")
-        add("variant", "h5", label="AH ANDER")
-        add("different-code", "h5", number="00043")
-        add("different-shop", "h5", shop="jumbo")
-        add("weight", "h5", unit="kg")
-        add("multi", "h5", quantity=6)
-        add("not-eur", "h5", currency="GBP")
-        add("different-discount", "h5", discount="0.75")
-        add("different-month", "h5", date="2026-04-15")
-        add("private-raw", "h5", raw="PRIVATE RAW TEXT")
-        add("numberless", "h5", number="")
-        ref = "receipt-table-line:shared-1"
-        assert list_shared_article_purchase_context([ref], conn=conn) == {}
+        # One household, one recorded price and no explicit unit designation.
+        # This is common on real AH receipts and must not suppress the export.
+        add("single", "PRIVATE-H1", unit=None)
+        ref = "receipt-table-line:single"
+        expected = {"purchase_month": "2026-03", "unit_price": "2.4900",
+                    "article_discount": "0.50", "original_receipt_label": "AH TEST"}
+        assert list_article_purchase_context([ref], conn=conn) == {ref: expected}
 
-        add("shared-5", "h5")
-        # A selected source may have a completely different price/date from
-        # the shared product cohort. Never disclose that selected purchase.
-        add("unique-private", "h6", date="2026-05-01", price="99.99", discount="4.25")
-        private_ref = "receipt-table-line:unique-private"
+        # Ineligible, deleted, incorrectly scoped and different identities
+        # can never contaminate the selected product, including newer rows.
+        add("deleted-line", "PRIVATE-H2", deleted=True, date="2026-07-01", price="99.99")
+        add("deleted-receipt", "PRIVATE-H2", receipt_deleted=True, date="2026-07-01", price="99.99")
+        add("deposit", "PRIVATE-H2", role="deposit", date="2026-07-01", price="99.99")
+        add("ineligible", "PRIVATE-H2", eligible=False, date="2026-07-01", price="99.99")
+        add("wrong-household", "PRIVATE-H2", receipt_household="PRIVATE-H3", date="2026-07-01", price="99.99")
+        add("variant", "PRIVATE-H2", label="AH ANDER", date="2026-07-01", price="99.99")
+        add("different-code", "PRIVATE-H2", number="00043", date="2026-07-01", price="99.99")
+        add("different-shop", "PRIVATE-H2", shop="jumbo", date="2026-07-01", price="99.99")
+        add("numberless", "PRIVATE-H1", number="", unit=None, price="1.25", discount=None)
+        add("weight", "PRIVATE-H1", number="00044", unit="kg", quantity="0.5")
+        add("multi", "PRIVATE-H1", number="00045", unit=None, quantity=6)
+        add("not-eur", "PRIVATE-H1", number="00046", currency="GBP")
+        add("no-price", "PRIVATE-H1", number="00047", price=None, discount=None)
+        add("private-raw", "PRIVATE-H1", number="00048", raw="PRIVATE RAW TEXT")
+        add("no-date", "PRIVATE-H1", number="00049", date=None, discount="0.00")
+        assert list_article_purchase_context([ref], conn=conn) == {ref: expected}
+
+        # Select a second exact identity. Both references receive the same
+        # deterministic product observation, not their individual purchases.
+        add("later", "PRIVATE-H2", date="2026-04-15", price="3.19", discount=None)
+        later_ref = "receipt-table-line:later"
         before = conn.execute(text("SELECT * FROM receipt_table_lines ORDER BY id")).all()
-        found = list_shared_article_purchase_context([
-            ref, private_ref, "receipt-table-line:deleted-line",
-            "receipt-table-line:numberless", "purchase-import-line:1",
-            "receipt-table-line:missing",
+        found = list_article_purchase_context([
+            ref, later_ref, "receipt-table-line:deleted-line",
+            "receipt-table-line:wrong-household", "receipt-table-line:numberless",
+            "receipt-table-line:weight", "receipt-table-line:multi", "receipt-table-line:not-eur",
+            "receipt-table-line:no-price", "receipt-table-line:private-raw", "receipt-table-line:no-date",
+            "purchase-import-line:1", "receipt-table-line:missing",
         ], conn=conn)
         after = conn.execute(text("SELECT * FROM receipt_table_lines ORDER BY id")).all()
         assert before == after
-        assert set(found) == {ref, private_ref}
-        assert found[ref] == found[private_ref] == {
-            "purchase_month": "2026-03", "unit_price": "2.4900",
-            "article_discount": "0.50", "original_receipt_label": "AH TEST",
+        assert found[ref] == found[later_ref] == {
+            "purchase_month": "2026-04", "unit_price": "3.1900",
+            "article_discount": "", "original_receipt_label": "AH TEST",
         }
+        assert found["receipt-table-line:numberless"]["unit_price"] == "1.2500"
+        assert found["receipt-table-line:weight"] == {
+            "purchase_month": "2026-03", "unit_price": "", "article_discount": "",
+            "original_receipt_label": "AH TEST",
+        }
+        assert found["receipt-table-line:multi"]["unit_price"] == "2.4900"
+        assert found["receipt-table-line:multi"]["article_discount"] == ""
+        assert found["receipt-table-line:not-eur"]["unit_price"] == ""
+        assert found["receipt-table-line:not-eur"]["purchase_month"] == "2026-03"
+        assert found["receipt-table-line:no-price"]["purchase_month"] == "2026-03"
+        assert found["receipt-table-line:private-raw"]["original_receipt_label"] == ""
+        assert found["receipt-table-line:no-date"]["purchase_month"] == ""
+        assert found["receipt-table-line:no-date"]["article_discount"] == "0.00"
         assert "PRIVATE" not in repr(found) and "99.99" not in repr(found)
+        for missing in ("deleted-line", "wrong-household", "missing"):
+            assert f"receipt-table-line:{missing}" not in found
+        assert "purchase-import-line:1" not in found

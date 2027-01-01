@@ -269,7 +269,7 @@ export default function ExternalDatabases2Page() {
     if (enrichment) {
       const unavailable = rows.filter((row) => !Object.hasOwn(purchaseContext, row.id)).length
       if (unavailable) showFeedback({ variant: 'info', title: 'Export gereed',
-        message: `Bij ${unavailable} van de ${rows.length} artikelen ontbreken voldoende gedeelde productgegevens. Daar zijn de extra kolommen leeg.`,
+        message: `Bij ${unavailable} van de ${rows.length} artikelen zijn geen productgegevens beschikbaar. Daar zijn de extra kolommen leeg.`,
         dismissMode: 'ok-only' })
     }
   }

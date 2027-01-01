@@ -29,7 +29,7 @@ from app.services.external_article_confirmation_service import resolve_external_
 from app.services.authorization_foundation_service import write_authorization_audit
 from app.services.barcode_scope_service import classify_barcode_scope
 from app.services.external_unlinked_articles_service import (
-    list_all_external_articles, _overview_retailer_code, list_shared_article_purchase_context,
+    list_all_external_articles, _overview_retailer_code, list_article_purchase_context,
 )
 from app.services.external_article_product_link_service import (
     normalize_external_link_receipt_text,
@@ -651,13 +651,13 @@ class ArticlePurchaseContextRequest(BaseModel):
 @router.post("/export-context")
 def article_purchase_export_context(payload: ArticlePurchaseContextRequest):
     # Explicit platform-only action. The service returns product-level
-    # privacy-thresholded statistics, not scoped household purchase records.
+    # research hints, never household purchase histories or source identities.
     actor = require_platform_permission_from_session("platform.external_products.view")
     if not actor.is_platform_superuser or actor.context_type != "system":
         raise HTTPException(status_code=403, detail="Alleen de Superuser mag productgegevens exporteren.")
     if any(not ref or len(ref) > 160 for ref in payload.article_references):
         raise HTTPException(status_code=422, detail="Ongeldige artikelreferentie.")
-    return {"items": list_shared_article_purchase_context(payload.article_references)}
+    return {"items": list_article_purchase_context(payload.article_references)}
 
 
 @router.post("/preview")

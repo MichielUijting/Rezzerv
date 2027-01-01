@@ -1281,7 +1281,7 @@ def test_component_pack_disallows_direct_link_and_match(monkeypatch):
 
 def test_export_context_requires_platform_permission_and_system_superuser(monkeypatch):
     requested = []
-    monkeypatch.setattr(imports, "list_shared_article_purchase_context",
+    monkeypatch.setattr(imports, "list_article_purchase_context",
                         lambda refs: requested.append(refs) or {"receipt-table-line:1": {"purchase_month": "2026-03"}})
     payload = imports.ArticlePurchaseContextRequest(article_references=["receipt-table-line:1"])
     for superuser, context in [(False, "system"), (True, "regular"), (False, "regular")]:
