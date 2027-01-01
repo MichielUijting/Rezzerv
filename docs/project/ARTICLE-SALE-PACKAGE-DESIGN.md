@@ -149,3 +149,16 @@ Bijna op gebruikt de bestaande read-only inhoudprojectie voor exact bevestigde
 componentverpakkingen; bestaande automatische en synoniemgroepen blijven
 intact. Onbekend, tegenstrijdig en niet-bevestigd bewijs leidt niet tot
 een nieuwe automatische koppeling. Oude CSV-bestanden blijven compatibel.
+
+
+## Migratie-equivalentie
+
+De twee nieuwe nullable Cataloguskolommen en de componentindex zijn additieve
+Alembic-extensies; de componentverwijzing is een niet-cascaderende verwijzing
+naar een bestaand Catalogusartikel. PostgreSQL behoudt de bestaande DDL-route.
+De geïsoleerde SQLite-legacycontrole gebruikt een inline REFERENCES-kolom in
+plaats van tabelreconstructie. De oorspronkelijke Catalogusschema-fingerprint
+blijft ongewijzigd: alleen de twee exacte extensiekolommen en de specifieke
+nieuwe index worden uit de historische bytevergelijking geprojecteerd en
+afzonderlijk semantisch gecontroleerd op beide databases. De bevroren baseline
+wordt niet gewijzigd. Downgrade blijft geblokkeerd bij geregistreerd bewijs.
