@@ -12,8 +12,15 @@ def normalized(value):
     return str(value if value is not None else "").strip().lower()
 
 
+def _normalized_query(query):
+    # FastAPI route defaults are Query metadata in direct Python calls,
+    # whereas HTTP filter parameters are strings. Do not stringify metadata
+    # (or other non-text inputs) into a predicate that excludes all records.
+    return normalized(query) if isinstance(query, str) else ""
+
+
 def matches_column_filter(value, query):
-    term = normalized(query)
+    term = _normalized_query(query)
     candidate = normalized(value)
     if term in (EMPTY_CHOICE, "=leeg"):
         return not candidate
@@ -48,7 +55,7 @@ def _sql_trimmed_text(expression):
 
 def sql_filter_condition(expression, key, query, *, escape_like=False):
     """Build a bound predicate against a caller-owned scalar SQL expression."""
-    term = normalized(query)
+    term = _normalized_query(query)
     if not term:
         return None, {}
     candidate = f"LOWER({_sql_trimmed_text(expression)})"

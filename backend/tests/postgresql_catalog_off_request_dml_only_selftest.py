@@ -359,6 +359,21 @@ def _assert_off_identity_and_catalog_queries() -> None:
     if image_by_id.get(bravo_id) != f"https://images.openfoodfacts.test/{GTIN_BRAVO}.jpg":
         raise AssertionError(image_by_id)
 
+    # A direct API call omits other filters (FastAPI Query metadata).
+    # Barcode choices must be returned and filter by the entire GTIN.
+    exact_catalog = catalog_routes.list_catalog(
+        name=NAME_FILTER, primary_gtin=f"=waarde:{GTIN_ALPHA}",
+        limit=20, offset=0, include_filter_values=True,
+    )
+    if [item.get("id") for item in exact_catalog["items"]] != [alpha_id]:
+        raise AssertionError(exact_catalog["items"])
+    if "primary_gtin" not in exact_catalog["filter_values"]:
+        raise AssertionError("Catalog barcode facet is missing")
+    barcodes = exact_catalog["filter_values"]["primary_gtin"]
+    if barcodes is not None and not {GTIN_ALPHA, GTIN_BRAVO}.issubset(barcodes):
+        raise AssertionError(barcodes)
+    print("POSTGRESQL_CATALOG_BARCODE_FILTER_GREEN")
+
     # Numeric sort must not be wrapped in LOWER().
     numeric_catalog = catalog_routes.list_catalog(
         name=NAME_FILTER,
@@ -1369,10 +1384,16 @@ def _assert_off_index_matcher() -> None:
 
 
 def main() -> None:
-    from test_table_column_filter import assert_postgresql_column_filter, test_empty_is_one_distinct_value_and_not_the_clear_filter, test_exact_predicates_match_full_values_not_substrings
+    from test_table_column_filter import (
+        assert_postgresql_column_filter,
+        test_empty_is_one_distinct_value_and_not_the_clear_filter,
+        test_exact_predicates_match_full_values_not_substrings,
+        test_omitted_query_metadata_does_not_apply_a_filter,
+    )
 
     test_empty_is_one_distinct_value_and_not_the_clear_filter()
     test_exact_predicates_match_full_values_not_substrings()
+    test_omitted_query_metadata_does_not_apply_a_filter()
     with engine.connect() as conn:
         assert_postgresql_column_filter(conn)
     before_tables = set(inspect(engine).get_table_names())

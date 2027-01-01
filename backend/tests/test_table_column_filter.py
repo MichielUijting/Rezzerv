@@ -26,6 +26,15 @@ def test_exact_predicates_match_full_values_not_substrings():
     assert sql_filter_condition("label", "label", "Lidl")[1] == {"label": "%lidl%"}
 
 
+def test_omitted_query_metadata_does_not_apply_a_filter():
+    from fastapi import Query
+
+    for default in (Query(default=""), Query(default="", max_length=50), None):
+        assert sql_filter_condition("label", "label", default) == (None, {})
+        assert matches_column_filter("Lidl", default)
+    assert sql_filter_condition("label", "label", "0")[1] == {"label": "%0%"}
+
+
 def assert_postgresql_column_filter(conn):
     """Read-only value projections on the canonical isolated DML-only authority."""
     from sqlalchemy import text

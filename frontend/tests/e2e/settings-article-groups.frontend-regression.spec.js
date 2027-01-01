@@ -118,7 +118,8 @@ test.describe('Instellingen Artikelgroepen frontend-regressie', () => {
     await expect(page.getByText(universalArticleName, { exact: true })).toBeVisible();
 
     await chooseColumnValue(pageRoot, page, 'Filter op huishoudartikel', universalArticleName);
-    await expect(page.getByText(universalArticleName, { exact: true })).toBeVisible();
+    // The chosen value now appears in both the filter trigger and the data row.
+    await expect(pageRoot.getByRole('cell', { name: universalArticleName, exact: true })).toBeVisible();
     await chooseColumnValue(pageRoot, page, 'Filter op huishoudartikel', 'Filter');
 
     const articleRow = pageRoot.locator('tbody tr').filter({
