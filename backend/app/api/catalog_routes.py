@@ -40,6 +40,9 @@ from app.services.ed2_barcode_conflict_resolution_service import (
     preview_barcode_conflict_resolution, confirm_barcode_conflict_resolution,
 )
 from app.services.global_product_service import build_global_product_fingerprint
+from app.services.catalog_sale_package_service import (
+    SalePackageConfirmation, catalog_package_summary, confirm_catalog_sale_package,
+)
 from app.services.article_synonym_service import RETAILER_NAMES
 from app.services.external_article_confirmation_service import resolve_external_article_identity
 from app.services.external_article_product_link_service import (
@@ -94,6 +97,11 @@ class CatalogNameUpdateRequest(BaseModel):
         return normalized
 
 
+class CatalogSalePackageRequest(SalePackageConfirmation):
+    gtin: str = Field(max_length=14)
+    confirmed: bool = False
+
+
 class CatalogGtinUpdateRequest(BaseModel):
     gtin: str
 
@@ -108,6 +116,7 @@ class Ed2ManualBarcodeRequest(BaseModel):
     allow_off_mismatch: bool = False
     # Exclusive to Superuser barcode import: attach the full OFF product after explicit review.
     import_off_product_override: bool = False
+    sale_package: SalePackageConfirmation | None = None
 
 
 class Ed2HistoricalBarcodeSelection(BaseModel):
@@ -1262,6 +1271,8 @@ def save_ed2_manual_barcode(payload: Ed2ManualBarcodeRequest):
     OFF metadata override remains separate. No receipts or stock are changed.
     """
     actor_session = require_platform_permission_from_session("platform.external_products.link_existing")
+    if payload.sale_package is not None and (payload.import_off_product_override or not resolve_current_server_session().is_platform_superuser):
+        raise HTTPException(status_code=403, detail="Bevestig de verkoopverpakking als Superuser via de reguliere barcodeopslag.")
     if payload.import_off_product_override:
         if not payload.allow_off_mismatch or not resolve_current_server_session().is_platform_superuser:
             raise HTTPException(status_code=403, detail="Alleen de Superuser mag een OFF-afwijking volledig koppelen.")
@@ -1289,6 +1300,9 @@ def save_ed2_manual_barcode(payload: Ed2ManualBarcodeRequest):
                     external_article_code=source["external_article_code"],
                     barcode=gtin, confirmed_by=actor_session.user_id,
                 )
+                if payload.sale_package is not None:
+                    confirm_catalog_sale_package(conn, product_id=result["global_product_id"], gtin=gtin,
+                        composition=payload.sale_package, actor_id=actor_session.user_id, source="superuser_identification")
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         from app.services.article_recognition_background_worker import signal_receipt_committed
@@ -1438,6 +1452,24 @@ def save_ed2_manual_barcode(payload: Ed2ManualBarcodeRequest):
     }
 
 
+@router.put("/{global_product_id}/sale-package")
+def confirm_catalog_product_sale_package(global_product_id: str, payload: CatalogSalePackageRequest):
+    actor = require_platform_permission_from_session(CATALOG_IMAGE_UPDATE_PERMISSION)
+    if not resolve_current_server_session().is_platform_superuser:
+        raise HTTPException(status_code=403, detail="Alleen de Superuser mag de verkoopverpakking bevestigen.")
+    if not payload.confirmed:
+        raise HTTPException(status_code=422, detail="Bevestig eerst de barcode en de verkoopverpakking.")
+    if "sale_package_json" not in _columns("global_products"):
+        raise HTTPException(status_code=503, detail="Verpakkingsopslag is nog niet beschikbaar.")
+    try:
+        with engine.begin() as conn:
+            package = confirm_catalog_sale_package(conn, product_id=global_product_id, gtin=payload.gtin,
+                composition=payload, actor_id=actor.user_id, source="superuser_catalog")
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"sale_package": package}
+
+
 @router.put("/{global_product_id}/name")
 def update_catalog_product_name(global_product_id: str, payload: CatalogNameUpdateRequest):
     """Rename a shared Catalogus article without changing its identity or household links.
@@ -1460,8 +1492,9 @@ def update_catalog_product_name(global_product_id: str, payload: CatalogNameUpda
         current = conn.execute(
             text(
                 "SELECT id, name, status, primary_gtin, brand, variant, "
-                "size_value, size_unit, product_fingerprint "
-                "FROM global_products WHERE id = :product_id" + lock
+                "size_value, size_unit, product_fingerprint"
+                + (", sale_package_component_id" if "sale_package_component_id" in product_columns else "")
+                + " FROM global_products WHERE id = :product_id" + lock
             ),
             {"product_id": global_product_id},
         ).mappings().first()
@@ -1477,7 +1510,7 @@ def update_catalog_product_name(global_product_id: str, payload: CatalogNameUpda
         if existing_name == payload.name:
             return {"global_product_id": global_product_id, "name": existing_name, "changed": False}
 
-        fingerprint = build_global_product_fingerprint(
+        fingerprint = None if current.get("sale_package_component_id") else build_global_product_fingerprint(
             payload.name,
             current.get("brand"),
             current.get("variant"),
@@ -1552,13 +1585,16 @@ def set_catalog_primary_gtin(
 
         lock = " FOR UPDATE" if conn.dialect.name == "postgresql" else ""
         existing = conn.execute(
-            text("SELECT id, status, primary_gtin FROM global_products "
-                 "WHERE id = :product_id" + lock),
+            text("SELECT id, status, primary_gtin"
+                 + (", sale_package_component_id" if "sale_package_component_id" in product_columns else "")
+                 + " FROM global_products WHERE id = :product_id" + lock),
             {"product_id": global_product_id},
         ).mappings().first()
         if not existing or str(existing.get("status") or "").lower() == "deleted":
             raise HTTPException(status_code=404, detail="Catalogusartikel niet gevonden")
 
+        if existing.get("sale_package_component_id"):
+            raise HTTPException(status_code=409, detail="Deze verkoopverpakking is gekoppeld aan een los artikel. Bevestig een eventuele eigen verpakkingsbarcode via een afzonderlijke correctie.")
         previous_gtin = str(existing.get("primary_gtin") or "").strip()
         if previous_gtin and previous_gtin != gtin:
             raise HTTPException(
@@ -1674,8 +1710,9 @@ def replace_catalog_primary_gtin(
                 conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:gtin))"), {"gtin": value})
         lock = " FOR UPDATE" if conn.dialect.name == "postgresql" else ""
         current = conn.execute(text(
-            "SELECT id, status, primary_gtin FROM global_products "
-            "WHERE id = :product_id" + lock
+            "SELECT id, status, primary_gtin"
+            + (", sale_package_json" if "sale_package_json" in product_columns else "")
+            + " FROM global_products WHERE id = :product_id" + lock
         ), {"product_id": global_product_id}).mappings().first()
         if not current or str(current.get("status") or "").lower() == "deleted":
             raise HTTPException(status_code=404, detail="Catalogusartikel bestaat niet.")
@@ -1683,6 +1720,8 @@ def replace_catalog_primary_gtin(
             raise HTTPException(status_code=409,
                 detail="De bestaande barcode is intussen veranderd. Vernieuw het artikel.")
 
+        if current.get("sale_package_json"):
+            raise HTTPException(status_code=409, detail="De verkoopverpakking is bevestigd voor deze barcode. Gebruik de gecontroleerde identiteitscorrectie.")
         # A new global code may not steal any existing ownership. Check both
         # the primary column and EAN/UPC alias claims; never reassign identities.
         duplicate_query = text("""
@@ -1846,6 +1885,15 @@ def bulk_delete_catalog_products(payload: CatalogBulkDeleteRequest):
             if str(row.get("status") or "").strip().lower() == "deleted":
                 already_deleted_ids.append(product_id)
                 continue
+            if "sale_package_component_id" in product_columns:
+                # The component writer locks this same row. Never retire a
+                # live constituent or its confirmed sale-unit relation.
+                conn.execute(text("SELECT id FROM global_products WHERE id=:id FOR UPDATE"), {"id": product_id})
+                if conn.execute(text(
+                    "SELECT 1 FROM global_products WHERE (sale_package_component_id=:id AND status='active') "
+                    "OR (id=:id AND sale_package_component_id IS NOT NULL) LIMIT 1"
+                ), {"id": product_id}).first():
+                    raise HTTPException(status_code=409, detail="Dit artikel heeft een bevestigde verpakkingsrelatie. Er zijn geen artikelen verwijderd.")
             if has_synonym_links:
                 # The existing ED2 deletion rule also protects confirmed
                 # synonyms: explicitly unlink live relationships first.
@@ -2008,6 +2056,17 @@ def get_catalog_product(global_product_id: str):
     product = _catalog_row(global_product_id)
     if not product:
         raise HTTPException(status_code=404, detail="Universeel artikel niet gevonden")
+    # Only the detail route reads composition; do not expose actor/source JSON
+    # or widen the list endpoint and its compatible column contract.
+    columns = _columns("global_products")
+    if {"size_value", "size_unit"}.issubset(columns):
+        extra = "".join(", " + field for field in ("sale_package_json", "sale_package_component_id") if field in columns)
+        with engine.connect() as conn:
+            package_row = conn.execute(text(
+                "SELECT primary_gtin, size_value, size_unit" + extra + " FROM global_products WHERE id = :id"
+            ), {"id": global_product_id}).mappings().first()
+        if package_row:
+            product["sale_package"] = catalog_package_summary(package_row)
     return {
         "product": product,
         "identities": _identity_rows(global_product_id),

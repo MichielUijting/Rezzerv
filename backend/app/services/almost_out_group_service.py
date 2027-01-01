@@ -14,12 +14,7 @@ from typing import Any
 from sqlalchemy import bindparam, text
 
 
-UNITS = {
-    'l': ('l', 1), 'liter': ('l', 1), 'ml': ('l', .001),
-    'cl': ('l', .01), 'dl': ('l', .1),
-    'kg': ('kg', 1), 'g': ('kg', .001), 'mg': ('kg', .000001),
-    'stuk': ('stuk', 1), 'stuks': ('stuk', 1), 'st': ('stuk', 1),
-}
+from app.services.package_content_service import normalized_total, profile_total
 
 
 def positive_number(value):
@@ -31,11 +26,7 @@ def positive_number(value):
 
 
 def content(value, unit):
-    quantity = positive_number(value)
-    normalized_unit = UNITS.get(str(unit or '').strip().lower())
-    if quantity is None or normalized_unit is None:
-        return None
-    return quantity * normalized_unit[1], normalized_unit[0]
+    return profile_total(normalized_total(value, unit))
 
 
 def grouping_key(row, settings=None):
@@ -173,12 +164,66 @@ def confirmed_synonym_factors(conn, metadata):
             factors[pid] = (key, item_size[0])
     return factors
 
+def confirmed_component_package_factors(conn, metadata):
+    """Read-only exact component relationships; use the existing content conversion."""
+    from app.services.catalog_sale_package_service import catalog_package_summary
+    groups = {}
+    represented = {}
+    for row in metadata:
+        represented.setdefault(str(row.get("global_product_id") or ""), []).append(row)
+        component_id = row.get("sale_package_component_id")
+        if component_id:
+            groups.setdefault(str(component_id), []).append(row)
+    if not groups:
+        return {}
+    components = conn.execute(text("""
+        SELECT id, name, status AS product_status, primary_gtin, size_value, size_unit, sale_package_json
+        FROM global_products WHERE id IN :ids
+    """).bindparams(bindparam("ids", expanding=True)), {"ids": sorted(groups)}).mappings().all()
+    result = {}
+    from app.services.barcode_identity_service import strict_receipt_gtin_key
+    for component in components:
+        component_id = str(component["id"])
+        base = catalog_package_summary(component)
+        if component["product_status"] != "active" or base["state"] != "confirmed" or base["units_per_pack"] != 1:
+            continue
+        key_gtin = strict_receipt_gtin_key(component["primary_gtin"])
+        base_size = content(base["total"], base["unit"])
+        if not key_gtin or not base_size:
+            continue
+        entries = [*groups[component_id], *represented.get(component_id, [])]
+        if len(entries) < 2 or len({row["global_product_id"] for row in entries}) != len(entries):
+            continue
+        factors = {}
+        for row in entries:
+            pid = str(row["global_product_id"])
+            if row["product_status"] != "active":
+                break
+            if pid != component_id:
+                info = catalog_package_summary(row)
+                if (info["state"] != "confirmed" or info.get("component_gtin") != key_gtin
+                        or normalized_total(info["amount_per_unit"], info["unit"]) != normalized_total(base["total"], base["unit"])):
+                    break
+            size = content(row["size_value"], row["size_unit"])
+            if not size or size[1] != base_size[1] or size[0] / base_size[0] > 1000:
+                break
+            factors[pid] = (("confirmed_component_package", component_id, component["name"], size[1]), size[0])
+        else:
+            result.update(factors)
+    return result
+
+
 def load_groups(conn, household_id, article_rows, settings_by_article):
     ids = [str(row['id']) for row in article_rows]
     if not ids:
         return []
+    package_columns = (
+        ", to_jsonb(gp)->>'sale_package_component_id' AS sale_package_component_id"
+        ", to_jsonb(gp)->>'sale_package_json' AS sale_package_json, gp.primary_gtin"
+        if getattr(getattr(conn, 'dialect', None), 'name', '') == 'postgresql' else ""
+    )
     metadata = conn.execute(text('''
-        SELECT ha.id, ha.global_product_id, gp.size_value, gp.size_unit, gp.name AS product_name, gp.variant, gp.status AS product_status, gb.brick_code, cp.facts_json
+        SELECT ha.id, ha.global_product_id, gp.size_value, gp.size_unit, gp.name AS product_name, gp.variant, gp.status AS product_status, gb.brick_code, cp.facts_json''' + package_columns + '''
         FROM household_articles ha
         LEFT JOIN global_products gp ON gp.id = ha.global_product_id
         LEFT JOIN global_product_gpc_bricks gb ON gb.global_product_id = gp.id
@@ -188,6 +233,11 @@ def load_groups(conn, household_id, article_rows, settings_by_article):
     ''').bindparams(bindparam('ids', expanding=True)), {'household_id': str(household_id), 'ids': ids}).mappings().all()
     by_id = {str(row['id']): dict(row) for row in metadata}
     synonym_factors = confirmed_synonym_factors(conn, list(by_id.values()))
+    component_factors = confirmed_component_package_factors(conn, list(by_id.values()))
+    # Keep prior confirmed synonym groups intact. A component group must be
+    # eligible in its entirety, never split or double-count an existing group.
+    occupied = {value[0] for pid, value in component_factors.items() if pid in synonym_factors}
+    synonym_factors.update({pid: factor for pid, factor in component_factors.items() if factor[0] not in occupied})
     # Keep pre-existing automatic product-type groups intact: a new synonym pair
     # must not split an already aggregated three-or-more-member product type.
     baseline = {}
@@ -239,7 +289,7 @@ def should_project_group(group):
     original member IDs remain intact. An unproven name is never a key.
     """
     kind = group['key'][0]
-    if kind in {'automatic_product_type', 'confirmed_synonym'}:
+    if kind in {'automatic_product_type', 'confirmed_synonym', 'confirmed_component_package'}:
         return True
     if kind != 'product' or len(group['members']) < 2:
         return False
@@ -301,9 +351,9 @@ def _project_group_rows(group, inventory, events):
         'member_article_ids': ids,
         'member_data_inconsistent': inconsistent,
         'aggregation_scope': group['key'][0],
-        'aggregation_variant': group['key'][2] if group['key'][0] in {'automatic_product_type', 'confirmed_synonym'} else None,
-        'aggregation_unit': group['key'][3] if group['key'][0] in {'automatic_product_type', 'confirmed_synonym'} else None,
-        'representative_package_content': package_size if group['key'][0] in {'automatic_product_type', 'confirmed_synonym'} else None,
+        'aggregation_variant': group['key'][2] if group['key'][0] in {'automatic_product_type', 'confirmed_synonym', 'confirmed_component_package'} else None,
+        'aggregation_unit': group['key'][3] if group['key'][0] in {'automatic_product_type', 'confirmed_synonym', 'confirmed_component_package'} else None,
+        'representative_package_content': package_size if group['key'][0] in {'automatic_product_type', 'confirmed_synonym', 'confirmed_component_package'} else None,
     }
 
 

@@ -239,55 +239,11 @@ def materialize_saved_ed2_barcode(
             "Er is niets gewijzigd."
         )
 
-    created = not known
-    if not product_id:
-        product_id = str(uuid.uuid4())
-        conn.execute(text("""
-            INSERT INTO global_products (
-                id, primary_gtin, name, brand, variant, category,
-                size_value, size_unit, product_fingerprint, source, status,
-                created_at, updated_at
-            ) VALUES (
-                :id, :gtin, :name, NULL, NULL, NULL,
-                NULL, NULL, NULL, :source, 'active',
-                CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
-            )
-        """), {
-            "id": product_id,
-            "gtin": value if scope == "global_candidate" else None,
-            "name": title,
-            "source": "ed2_manual_gtin" if scope == "global_candidate" else "ed2_retailer_barcode",
-        })
-    elif scope == "global_candidate" and expected_existing_product_id is None:
-        conn.execute(text("""
-            UPDATE global_products SET primary_gtin = :gtin, updated_at = CURRENT_TIMESTAMP
-            WHERE id = :id AND (primary_gtin IS NULL OR TRIM(primary_gtin) = '')
-        """), {"id": product_id, "gtin": value})
-
-    identity_type = "gtin" if scope == "global_candidate" else "retailer_barcode"
-    identity_value = value if scope == "global_candidate" else retailer + ":" + label + ":" + code + ":" + value
-    existing_ident = _rows(conn, """
-        SELECT global_product_id AS product_id FROM product_identities
-        WHERE identity_type = :type AND identity_value IN (:value, :equivalent)
-          AND global_product_id IS NOT NULL
-    """, {"type": identity_type, "value": identity_value,
-          "equivalent": identity_value[:-len(value)] + _equivalent_barcode(value)})
-    if any(str(row["product_id"]) != product_id for row in existing_ident):
-        raise ValueError("Barcode-identiteit heeft meerdere producteigenaren.")
-    if not existing_ident:
-        conn.execute(text("""
-            INSERT INTO product_identities (
-                id, household_article_id, global_product_id, identity_type,
-                identity_value, source, confidence_score, is_primary,
-                created_at, updated_at
-            ) VALUES (
-                :id, '', :product_id, :type, :value, 'ed2_saved_barcode',
-                1.0, TRUE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
-            )
-        """), {
-            "id": str(uuid.uuid4()), "product_id": product_id,
-            "type": identity_type, "value": identity_value,
-        })
+    product_id, created = _materialize_barcode_product(
+        conn, product_id=product_id, known=known, scope=scope, value=value,
+        retailer=retailer, label=label, code=code, title=title,
+        preserve_existing_gtin=expected_existing_product_id is not None,
+    )
 
     if not manual:
         conn.execute(text("""
@@ -329,3 +285,75 @@ def materialize_saved_ed2_barcode(
         "global_product_id": product_id, "catalog_product_created": created,
         "household_changes": 0, "stock_changes": 0,
     }
+
+
+def _materialize_barcode_product(conn, *, product_id, known, scope, value, retailer, label, code,
+                                 title, preserve_existing_gtin=False):
+    """Shared Catalogus/GTIN writer, independent of the exact receipt tuple."""
+    created = not known
+    if not product_id:
+        product_id = str(uuid.uuid4())
+        conn.execute(text("""
+            INSERT INTO global_products (
+                id, primary_gtin, name, brand, variant, category,
+                size_value, size_unit, product_fingerprint, source, status,
+                created_at, updated_at
+            ) VALUES (
+                :id, :gtin, :name, NULL, NULL, NULL,
+                NULL, NULL, NULL, :source, 'active',
+                CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+            )
+        """), {
+            "id": product_id,
+            "gtin": value if scope == "global_candidate" else None,
+            "name": title,
+            "source": "ed2_manual_gtin" if scope == "global_candidate" else "ed2_retailer_barcode",
+        })
+    elif scope == "global_candidate" and not preserve_existing_gtin:
+        conn.execute(text("""
+            UPDATE global_products SET primary_gtin = :gtin, updated_at = CURRENT_TIMESTAMP
+            WHERE id = :id AND (primary_gtin IS NULL OR TRIM(primary_gtin) = '')
+        """), {"id": product_id, "gtin": value})
+
+    identity_type = "gtin" if scope == "global_candidate" else "retailer_barcode"
+    identity_value = value if scope == "global_candidate" else retailer + ":" + label + ":" + code + ":" + value
+    existing_ident = _rows(conn, """
+        SELECT global_product_id AS product_id FROM product_identities
+        WHERE identity_type = :type AND identity_value IN (:value, :equivalent)
+          AND global_product_id IS NOT NULL
+    """, {"type": identity_type, "value": identity_value,
+          "equivalent": identity_value[:-len(value)] + _equivalent_barcode(value)})
+    if any(str(row["product_id"]) != product_id for row in existing_ident):
+        raise ValueError("Barcode-identiteit heeft meerdere producteigenaren.")
+    if not existing_ident:
+        conn.execute(text("""
+            INSERT INTO product_identities (
+                id, household_article_id, global_product_id, identity_type,
+                identity_value, source, confidence_score, is_primary,
+                created_at, updated_at
+            ) VALUES (
+                :id, '', :product_id, :type, :value, 'ed2_saved_barcode',
+                1.0, TRUE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+            )
+        """), {
+            "id": str(uuid.uuid4()), "product_id": product_id,
+            "type": identity_type, "value": identity_value,
+        })
+
+    return product_id, created
+
+
+def confirm_global_barcode_product(conn, *, barcode, confirmed_product_name):
+    """Confirm a constituent GTIN without assigning it to the multipack SKU."""
+    checked = validate_barcode(barcode, "gtin")
+    title = " ".join(str(confirmed_product_name or "").split())
+    if not checked["valid"] or not title or len(title) > 200:
+        raise ValueError("Controleer de barcode en naam van het losse artikel.")
+    value = checked["normalized_value"]
+    if classify_barcode_scope(value)["scope"] != "global_candidate" or conn.dialect.name != "postgresql":
+        raise ValueError("Een wereldwijde barcode van het losse artikel is vereist.")
+    conn.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 677))"),
+                 {"key": "ed2-barcode:global:" + strict_receipt_gtin_key(value)})
+    product_id, known = _owner(conn, barcode=value, retailer="", label="", code="", scope="global_candidate")
+    return _materialize_barcode_product(conn, product_id=product_id, known=known,
+        scope="global_candidate", value=value, retailer="", label="", code="", title=title)

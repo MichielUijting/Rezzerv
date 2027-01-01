@@ -1216,3 +1216,64 @@ def test_conflict_action_revalidates_exact_single_source_and_delegates_to_centra
     assert [target["id"] for target in calls[2][1]] == [targets[0]["id"]]
     assert all(audit["old_value"]["proof"]["Bewijsstatus"] == "conflict" for audit in audits)
     assert len(signals) == 2  # deliberate unlink never triggers automatic recognition
+
+
+def test_sale_package_csv_proposal_is_explicit_not_purchase_quantity():
+    item = _item(identity_status="not_identified", quantity_label="2 stuk")
+    row = {key: "" for key in imports.ENRICHMENT_HEADERS}
+    row.update({"Exportformaat": imports.ENRICHMENT_FORMAT, **imports._enrichment_snapshot(item)})
+    row.update(_exact_proposal(Verpakking="6-pack"))
+    index = {imports._key("ah", item["receipt_line_text"], item["receipt_article_number"]): [item]}
+    legacy = imports._preview_enrichment_rows([row], index)["items"][0]
+    assert legacy["purchase_quantity"] == "2 stuk"
+    assert legacy["sale_package"]["state"] == "candidate"
+    assert legacy["sale_package"]["total"] is None
+    row.update({"Aantal per verpakking": "6", "Inhoud per stuk": "330", "Inhoudseenheid": "ml"})
+    preview = imports._preview_enrichment_rows([row], index)["items"][0]
+    assert preview["status"] == "klaar"
+    assert preview["sale_package"]["state"] == "explicit"
+    assert preview["sale_package"]["total"] == "1980"
+    row["Aantal per verpakking"] = "12"
+    wrong = imports._preview_enrichment_rows([row], index)["items"][0]
+    assert wrong["issue"]["code"] == "package_conflict"
+    assert wrong["status"] == "geblokkeerd"
+
+
+@pytest.mark.parametrize("count,unit_amount,unit,expected", [(6, "30", "cl", "1800"), (12, "250", "g", "3000")])
+def test_component_pack_conflict_is_reviewable_without_catalog_owner(monkeypatch, count, unit_amount, unit, expected):
+    item = _item(identity_status="not_identified", quantity_label="1")
+    row = {key: "" for key in imports.ENRICHMENT_HEADERS}
+    row.update({"Exportformaat": imports.ENRICHMENT_FORMAT, **imports._enrichment_snapshot(item)})
+    row.update(_exact_proposal(Bewijsstatus="conflict", Verpakking=f"{count}-pack",
+        **{"Voorgestelde barcode": "", "Onderbouwing":
+           f"Winkelartikel 12345; 04006381333931 is de consumenten-EAN van een fles, {unit_amount} {unit}: https://example.test/los."}))
+    index = {imports._key("ah", item["receipt_line_text"], item["receipt_article_number"]): [item]}
+    monkeypatch.setattr(imports, "_lookup_conflict_owner", lambda *args: (None, False))
+    result = imports._preview_enrichment_rows([row], index)
+    current = result["items"][0]
+    assert result["ready"] == 0 and current["status"] == "review_only" and not current["gtin"]
+    review = current["component_package_review"]
+    assert review["component_claim"] and review["can_package"]
+    assert review["package"]["units_per_pack"] == count
+    assert review["package"]["total"] == expected
+    assert current["purchase_quantity"] == "1"
+    assert "conflict_review" not in current
+    # No package action if the literal evidence mentions multiple credible GTINs.
+    row["Onderbouwing"] += " Andere GTIN 8712345678906."
+    assert "component_package_review" not in imports._preview_enrichment_rows([row], index)["items"][0]
+
+
+def test_component_pack_disallows_direct_link_and_match(monkeypatch):
+    item, targets, _ = _conflict_fixture()
+    monkeypatch.setattr(imports, "_lookup_conflict_owner", _conflict_owner)
+    row = {key: "" for key in imports.ENRICHMENT_HEADERS}
+    row.update({"Exportformaat": imports.ENRICHMENT_FORMAT, **imports._enrichment_snapshot(item)})
+    row.update(_exact_proposal(Bewijsstatus="conflict", Verpakking="6-pack", **{"Voorgestelde barcode": ""}))
+    index = {imports._key(i["retailer_code"], i["receipt_line_text"], i["receipt_article_number"]): [i]
+             for i in [item, *targets]}
+    current = imports._preview_enrichment_rows([row], index)["items"][0]
+    assert current["component_package_review"]["can_package"]
+    assert not current["component_package_review"]["component_claim"]
+    assert not current["conflict_review"]["can_link"]
+    assert not current["conflict_review"]["can_match"]
+    assert current["conflict_review"]["can_unlink"]

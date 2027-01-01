@@ -14,6 +14,10 @@ import unicodedata
 
 from sqlalchemy import text
 
+from app.services.package_content_service import (
+    UNIT_MEASURES, explicit_catalog_total, parse_sale_package, profile_total,
+)
+
 DATA = Path(__file__).resolve().parents[1] / 'data'
 
 
@@ -170,25 +174,15 @@ def classify_product_type(product, brick_code=''):
 
 def package_content(product):
     """Return total content per package, including explicit multipacks."""
-    import math
-    units = {'l': ('l', 1), 'liter': ('l', 1), 'ml': ('l', .001), 'cl': ('l', .01), 'dl': ('l', .1), 'kg': ('kg', 1), 'g': ('kg', .001), 'mg': ('kg', .000001), 'stuk': ('stuk', 1), 'stuks': ('stuk', 1), 'st': ('stuk', 1)}
     value, unit = product.get('size_value'), str(product.get('size_unit') or '').strip().lower()
-    if value is None or unit not in units:
-        label = str(product.get('quantity') or product.get('quantity_label') or product.get('net_content') or '')
-        match = re.fullmatch(r'\s*(?:(\d+)\s*[x×]\s*)?(\d+(?:[.,]\d+)?)\s*(ml|cl|dl|l|kg|g|mg|stuks?|st)\s*', label, flags=re.I)
-        if not match:
-            title = str(product.get('product_name') or product.get('name') or '')
-            found = list(re.finditer(r'(?<!\w)(?:\d+\s*[x×]\s*)?\d+(?:[.,]\d+)?\s*(?:ml|cl|dl|l|kg|g|mg|stuks?|st)\b', title, flags=re.I))
-            if len(found) != 1:
-                return None
-            return package_content({'quantity': found[0].group()})
-        value = float(match[1] or 1) * float(match[2].replace(',', '.'))
-        unit = match[3].lower()
-    try:
-        value = float(value)
-    except (TypeError, ValueError):
-        return None
-    return (value * units[unit][1], units[unit][0]) if math.isfinite(value) and value > 0 else None
+    if value is not None and unit in UNIT_MEASURES:
+        package = explicit_catalog_total(value, unit)
+    else:
+        label = product.get('quantity') or product.get('quantity_label') or product.get('net_content') or ''
+        package = parse_sale_package(label)
+        if package is None and not str(label).strip():
+            package = parse_sale_package(product.get('product_name') or product.get('name') or '', embedded=True)
+    return profile_total(package.normalized() if package else None)
 
 
 def persist_product_type(conn, global_product_id, product, brick_code):

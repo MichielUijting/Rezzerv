@@ -24,7 +24,8 @@ const enrichmentColumns = [
   ['Koppelingstatus', (r) => r.link_status],
   ['Reden controle', (r) => r.automatic_match_review_reason || r.workqueue_review_reason || r.same_sku_variant_review_reason],
   ...['Voorgestelde barcode', 'Gevonden productnaam', 'Merk', 'Variant', 'Verpakking',
-    'Voorgestelde Catalogusreferentie', 'Bron-URL', 'Onderbouwing', 'Bewijsstatus'].map((name) => [name, () => '']),
+    'Voorgestelde Catalogusreferentie', 'Bron-URL', 'Onderbouwing', 'Bewijsstatus',
+    'Aantal per verpakking', 'Inhoud per stuk', 'Inhoudseenheid'].map((name) => [name, () => '']),
 ]
 
 function csvCell(value) {

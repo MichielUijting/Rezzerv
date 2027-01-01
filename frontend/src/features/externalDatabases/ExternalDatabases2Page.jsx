@@ -79,7 +79,7 @@ const columns = [
       return exactName ? target === normalized : target.includes(normalized)
     },
     renderCell: (row) => STATUSES[row.link_status] || STATUSES.unlinked },
-  { key: 'quantity_label', label: 'Omvang / gewicht', width: 170, sortable: true, filterable: true },
+  { key: 'quantity_label', label: 'Gekocht aantal', width: 170, sortable: true, filterable: true },
 ]
 
 export default function ExternalDatabases2Page() {
@@ -527,7 +527,7 @@ export default function ExternalDatabases2Page() {
           }} /> : null}
         {activeArea === 'matching' && canMatch
           ? <Ed2MatchPage forceNewCheckOnEntry={freshMatchingSelection}
-            focusedReceiptItemId={focusedMatchId} initialReceiptItemId={queueTaskFocus?.area === 'matching' ? queueTaskFocus.sourceId : ''} /> : null}
+            focusedReceiptItemId={focusedMatchId} manualReviewOnly={conflictWorkspace?.action === 'match'} initialReceiptItemId={queueTaskFocus?.area === 'matching' ? queueTaskFocus.sourceId : ''} /> : null}
         {activeArea === "classify" ? <CombinedClassificationWorkspace
           key={queueTaskFocus?.area === 'classify' ? queueTaskFocus.productId : 'classify'}
           initialProductId={queueTaskFocus?.area === 'classify' ? queueTaskFocus.productId : ''} /> : null}

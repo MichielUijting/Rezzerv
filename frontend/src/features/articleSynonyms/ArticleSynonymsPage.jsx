@@ -364,6 +364,7 @@ export default function ArticleSynonymsPage({ embedded = false, initialArticleId
         </button>)}
       </div>
       <h2>Artikel-synoniemen</h2>
+      <p>Gelijkwaardige producten mogen een andere verkoopverpakking hebben. Inhoud wordt alleen omgerekend bij bekende, vergelijkbare eenheden.</p>
       <div className="rz-synonym-side-by-side">
         <section className="rz-synonym-side" aria-label="Catalogusartikelen links">
           <div className="rz-synonym-side-heading">

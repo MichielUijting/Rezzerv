@@ -10,7 +10,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable
 
-from app.receipt_ingestion.package_label_extraction import PACKAGE_LABEL_RE, extract_package_from_label
+from app.receipt_ingestion.package_label_extraction import extract_package_from_label
 from app.services.synonym_product_family_rules import normalized_package_quantity
 from app.services.barcode_scope_service import classify_barcode_scope
 from app.services.catalog_retailer_identity_keys import canonical_catalog_retailer
@@ -543,8 +543,7 @@ def _manual_relevance_query(query: str, retailer_code: str) -> str:
 
 def _package_signature(label: str) -> tuple | None:
     """Compare explicit package facts only; never purchase counts or prices."""
-    if len(list(PACKAGE_LABEL_RE.finditer(label))) != 1:
-        return None  # absent or ambiguous composition
+    # The central extractor rejects absent or ambiguous composition.
     package = extract_package_from_label("product " + label)
     if not package:
         return None

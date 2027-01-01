@@ -64,12 +64,13 @@ function needsManualMatching(item) {
   return isUnidentifiedSource(item) && Boolean(String(item.automatic_match_review_reason || '').trim())
 }
 
-export default function Ed2MatchPage({ initialReceiptItemId = '', forceNewCheckOnEntry = false, focusedReceiptItemId = '' }) {
+export default function Ed2MatchPage({ initialReceiptItemId = '', forceNewCheckOnEntry = false, focusedReceiptItemId = '', manualReviewOnly = false }) {
   const { showFeedback } = useAppFeedback()
   const actor = readStoredAuthContext()
   const canMatch = Boolean(actor?.is_platform_superuser || actor?.is_frontteam)
     && canCurrentUserPerform('platform.external_products.link_existing', actor)
   const focusedId = actor?.is_platform_superuser ? focusedReceiptItemId : ''
+  const manualReview = Boolean(actor?.is_platform_superuser && (focusedId || manualReviewOnly))
   const mountedRef = useRef(false)
   const inFlightRef = useRef(false)
   const [items, setItems] = useState([])
@@ -245,17 +246,17 @@ export default function Ed2MatchPage({ initialReceiptItemId = '', forceNewCheckO
     mountedRef.current = true
     // Reattach after viewport changes without launching a new matching scan.
     const task = window.setTimeout(() => {
-      if (focusedId || matchingWorkspaceHasChanges()) void refreshAfterConfirmation()
+      if (manualReview || matchingWorkspaceHasChanges()) void refreshAfterConfirmation()
       else void runAutomaticCheck(forceNewCheckOnEntry)
     }, 0)
     return () => {
       mountedRef.current = false
       window.clearTimeout(task)
      }
-  }, [canMatch, runAutomaticCheck, forceNewCheckOnEntry, refreshAfterConfirmation, focusedId])
+  }, [canMatch, runAutomaticCheck, forceNewCheckOnEntry, refreshAfterConfirmation, manualReview])
 
   const leftRows = useMemo(() => items.filter((item) => focusedId
-    ? item.id === focusedId && isUnidentifiedSource(item) : needsManualMatching(item)), [items, focusedId])
+    ? item.id === focusedId && isUnidentifiedSource(item) : manualReview ? isUnidentifiedSource(item) : needsManualMatching(item)), [items, focusedId, manualReview])
   const rightRows = useMemo(() => items.filter(confirmedTarget), [items])
   const left = leftRows.find((item) => item.id === leftId)
   const right = rightRows.find((item) => item.id === rightId)
@@ -266,7 +267,7 @@ export default function Ed2MatchPage({ initialReceiptItemId = '', forceNewCheckO
       variant: 'warning', title: 'Bonartikelen matchen?',
       message: left.receipt_line_text + ' (' + left.retailer + ') koppelen aan hetzelfde Catalogusproduct als '
         + right.receipt_line_text + ' (' + right.retailer + ')?',
-      detail: 'Inhuis controleert beide bonartikelidentiteiten opnieuw en bewaart de specifieke koppeling. De automatische controle en het historische voorraadherstel worden na het verlaten van Matchen gestart.',
+      detail: 'Bevestig uitsluitend hetzelfde product én dezelfde verkoopverpakking. Inhuis controleert beide bonartikelidentiteiten opnieuw en bewaart de specifieke koppeling. De automatische controle en het historische voorraadherstel worden na het verlaten van Matchen gestart.',
       primaryActionLabel: 'Match bevestigen', secondaryActionLabel: 'Annuleren',
       testId: 'ed2-manual-match-confirm',
       onPrimaryAction: async () => {
@@ -345,8 +346,8 @@ export default function Ed2MatchPage({ initialReceiptItemId = '', forceNewCheckO
 
   return <section aria-label="Bonartikelen matchen" data-testid="ed2-match-workspace">
     <h2>Matchen</h2>
-    {autoPhase === 'checking' && focusedId ? <p role="status">Actuele bonartikelen laden...</p> : null}
-    {autoPhase === 'checking' && !focusedId ? <div
+    {autoPhase === 'checking' && manualReview ? <p role="status">Actuele bonartikelen laden...</p> : null}
+    {autoPhase === 'checking' && !manualReview ? <div
       data-testid="ed2-auto-match-progress" role="group"
       aria-label="Voortgang automatisch matchen"
       className="rz-synonym-analysis-actions"
@@ -368,8 +369,8 @@ export default function Ed2MatchPage({ initialReceiptItemId = '', forceNewCheckO
         aria-label="Voorlopige totale voortgang van het matchen"
         style={{ width: '100%', accentColor: 'var(--color-ui-primary)' }} />
     </div> : null}
-    {autoPhase === 'error' ? <Button onClick={() => { if (focusedId) void refreshAfterConfirmation(); else void runAutomaticCheck(true) }}>
-      {focusedId ? 'Artikelen opnieuw laden' : 'Automatische controle opnieuw uitvoeren'}
+    {autoPhase === 'error' ? <Button onClick={() => { if (manualReview) void refreshAfterConfirmation(); else void runAutomaticCheck(true) }}>
+      {manualReview ? 'Artikelen opnieuw laden' : 'Automatische controle opnieuw uitvoeren'}
     </Button> : null}
     {autoPhase === 'ready' ? <>
       <div className="rz-synonym-side-by-side">
@@ -392,16 +393,17 @@ export default function Ed2MatchPage({ initialReceiptItemId = '', forceNewCheckO
       </div>
       {focusedId ? <p>Alleen het gekozen bonartikel wordt hier handmatig beoordeeld. Kies rechts uitsluitend hetzelfde product en dezelfde verkoopverpakking.
         {!leftRows.length ? ' Het bronartikel is niet meer beschikbaar voor een nieuwe match.' : ''}</p>
+        : manualReview ? <p>Kies links het bonartikel en rechts hetzelfde product en dezelfde verkoopverpakking.</p>
         : <p data-testid="ed2-auto-match-summary">
           Bij het openen automatisch gematcht: {autoResult.linked}.
           Artikelen zonder geschikte bewezen match blijven onder Identificeren beschikbaar.
         </p>}
-      {!focusedId && left && !left.article_code && !left.manual_barcode && curatedCourgette(left.receipt_line_text)
+      {!manualReview && left && !left.article_code && !left.manual_barcode && curatedCourgette(left.receipt_line_text)
         ? <Ed2CourgetteFamilyPanel item={left} onConfirmed={() => {
           noteMatchingWorkspaceChange()
           void refreshAfterConfirmation()
         }} /> : null}
-      {!focusedId && <details className="rz-match-tools">
+      {!manualReview && <details className="rz-match-tools">
         <summary>Bonnaamregels en familie-uitzonderingen</summary>
         <Ed2CuratedMatchingBatch autoOnEntryMode onConfirmed={() => {
           noteMatchingWorkspaceChange()

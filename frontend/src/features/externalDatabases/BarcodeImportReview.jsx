@@ -3,7 +3,7 @@ import AppShell from '../../app/AppShell'
 import ScreenCard from '../../ui/ScreenCard'
 import DataTable from '../../ui/DataTable'
 import { useMobileAppViewport } from '../../app/mobileViewport.js'
-import BarcodeImportDetail, { importRowStatus } from './BarcodeImportDetail.jsx'
+import BarcodeImportDetail, { importRowStatus, importReviewKind } from './BarcodeImportDetail.jsx'
 import Button from '../../ui/Button'
 import { fetchJsonWithAuth } from '../../lib/authSession'
 import { useAppFeedback } from '../../ui/AppFeedbackProvider.jsx'
@@ -271,7 +271,7 @@ export default function BarcodeImportReview() {
     showFeedback({
       variant: 'warning',
       title: declineConflict ? 'Niet koppelen?' : 'Importvoorstellen verwijderen',
-      message: declineConflict ? 'Dit artikel blijft ongekoppeld; de andere koppelingen blijven bestaan.' : `${ids.length} geselecteerde voorstellen uit deze importlijst verwijderen?`,
+      message: declineConflict ? 'Dit importvoorstel wordt niet gekoppeld; bestaande koppelingen blijven behouden.' : `${ids.length} geselecteerde voorstellen uit deze importlijst verwijderen?`,
       detail: 'Er worden geen artikelen, barcodes of andere gegevens uit de database verwijderd.',
       primaryActionLabel: declineConflict ? 'Niet koppelen' : 'Verwijderen',
       secondaryActionLabel: 'Annuleren',
@@ -439,7 +439,7 @@ export default function BarcodeImportReview() {
     }
   }
 
-  async function approveEnrichment(ids, csvText, confirmNumberlessIdentity = false, confirmCandidateIdentity = false, conflict = null) {
+  async function approveEnrichment(ids, csvText, confirmNumberlessIdentity = false, confirmCandidateIdentity = false, conflict = null, confirmSalePackages = false) {
     setBusy(true)
     setPreviewStale(true)
     showFeedback({ variant: 'progress', title: 'Artikelverrijking verwerken',
@@ -452,6 +452,7 @@ export default function BarcodeImportReview() {
         export_format: ARTICLE_ENRICHMENT_FORMAT, csv_text: csvText, lines: ids, confirm_evidence: true,
         ...(confirmNumberlessIdentity ? { confirm_numberless_identity: true } : {}),
         ...(confirmCandidateIdentity ? { confirm_candidate_identity: true } : {}),
+        ...(confirmSalePackages ? { confirm_sale_packages: true } : {}),
         ...(conflict || {}),
       })
       if (!response.saved || response.processed !== ids.length || response.items?.length !== ids.length ||
@@ -492,20 +493,22 @@ export default function BarcodeImportReview() {
     }
   }
 
-  function confirmConflictAction(row, action, targetIds, fingerprint) {
-    if (busy || previewStale || !row.conflict_review?.[`can_${action}`] || (action !== 'link' && !targetIds.length)) return
-    const labels = { link: 'Alsnog koppelen', match: 'Matchen', unlink: 'Ontkoppelen' }
-    const targets = row.conflict_review.targets.filter((target) => targetIds.includes(target.id))
+  function confirmConflictAction(row, action, targetIds, fingerprint, packageChoice) {
+    const review = action === 'package' ? row.component_package_review : row.conflict_review
+    if (busy || previewStale || !review?.[`can_${action}`] || (!['link', 'package'].includes(action) && !targetIds.length)) return
+    const labels = { package: 'Koppelen met verpakkingsfactor', link: 'Alsnog koppelen', match: 'Matchen', unlink: 'Ontkoppelen' }
+    const targets = (review.targets || []).filter((target) => targetIds.includes(target.id))
     const targetText = targets.map((target) => `${target.article} (${target.article_number || 'zonder nummer'})`).join(' · ')
     closeDetail()
     showFeedback({ variant: 'warning', title: `${labels[action]}?`,
-      message: action === 'unlink' ? `Ontkoppel alleen: ${targetText}.` : `${row.article} koppelen aan ${row.conflict_review.product_name || targets[0]?.product_name || targetText}?`,
-      detail: action === 'link' ? `Je accepteert bewust het bronconflict bij barcode ${row.conflict_review.barcode}. De bestaande koppelingen blijven behouden.`
-        : action === 'match' ? `Je bevestigt dat ${row.article} en ${targetText} hetzelfde fysieke product zijn.`
-          : 'Het Catalogusproduct en de bronbonnen blijven behouden. De gekozen bevestiging wordt verwijderd en vastgelegd in de audit.',
+      message: action === 'package' ? `${row.article}: ${packageChoice.units_per_pack} × ${packageChoice.amount_per_unit} ${packageChoice.unit}?` : action === 'unlink' ? `Ontkoppel alleen: ${targetText}.` : `${row.article} koppelen aan ${row.conflict_review.product_name || targets[0]?.product_name || targetText}?`,
+      detail: action === 'package' ? `Bevestig dat ${packageChoice.component_gtin} bij één stuk hoort. Geen wijziging van bestaande aankopen of koppelingen.` : action === 'link' ? `Accepteer het conflict bij ${row.conflict_review.barcode}. Bestaande koppelingen blijven.`
+        : action === 'match' ? `Bevestig hetzelfde product én dezelfde verpakking.`
+          : 'Alleen de gekozen koppelingen worden verwijderd.',
       primaryActionLabel: labels[action], secondaryActionLabel: 'Annuleren', testId: 'barcode-import-conflict-confirmation',
       onPrimaryAction: () => approveEnrichment([row.line], originalCsv.current, false, false, {
         conflict_action: action, conflict_fingerprint: fingerprint, conflict_target_ids: targetIds,
+        ...(packageChoice ? { [action === 'package' ? 'component_package' : 'sale_package']: packageChoice, confirm_sale_packages: true } : {}),
       }),
     })
   }
@@ -521,6 +524,7 @@ export default function BarcodeImportReview() {
     const numberlessCount = selectedRows.filter((row) => row.requires_numberless_confirmation).length
     const numberedCount = ids.length - numberlessCount - Number(Boolean(selectedCandidate))
     const candidateProposal = selectedCandidate?.external_proposal
+    const packageCount = selectedRows.filter((row) => row.sale_package?.state === 'explicit').length
     showFeedback({
       variant: 'warning', title: selectedCandidate ? 'Kandidaat individueel bevestigen' : 'Externe bronbewijzen goedkeuren',
       message: selectedCandidate ? `Bevestig je ${selectedCandidate.article} als ${selectedCandidate.product_name}?`
@@ -534,12 +538,13 @@ export default function BarcodeImportReview() {
         ].filter(Boolean).join(' · ') : '',
         numberedCount ? 'Ik heb de bron, het exacte winkelartikelnummer en de barcode van elk geselecteerd artikel met bonartikelnummer gecontroleerd.' : '',
         numberlessCount ? `Voor ${numberlessCount} artikel(en) zonder bonartikelnummer bevestig ik handmatig dat de winkel, exacte bonomschrijving, productvariant, verpakking en barcode bij de oorspronkelijke aankoop horen. De externe kandidaat is op zichzelf geen bewezen koppeling.` : '',
+        packageCount ? `Ik bevestig ook voor ${packageCount} artikel(en) het aantal per verkoopverpakking, de inhoud per stuk en bijbehorende barcode.` : '',
         'De bevestiging en bronverantwoording worden centraal opgeslagen; bestaande gegevens worden niet overschreven.',
       ].filter(Boolean).join(' '),
       primaryActionLabel: selectedCandidate ? 'Kandidaat bevestigen en verwerken' : 'Goedkeuren en verwerken',
       secondaryActionLabel: 'Annuleren',
       testId: 'barcode-import-enrichment-confirmation',
-      onPrimaryAction: () => approveEnrichment(ids, csvText, numberlessCount > 0, Boolean(selectedCandidate)),
+      onPrimaryAction: () => approveEnrichment(ids, csvText, numberlessCount > 0, Boolean(selectedCandidate), null, packageCount > 0),
     })
   }
 
@@ -638,7 +643,7 @@ export default function BarcodeImportReview() {
           canSelect={!busy && selectableIds.has(detailRow.line) && canApproveRows([detailRow])}
           canRemove={selectableIds.has(detailRow.line)} onClose={closeDetail}
           onSelect={() => { setSelectedIds([detailRow.line]); closeDetail() }}
-          onRemove={() => { closeDetail(); deleteRows([detailRow], detailRow.external_proposal?.Bewijsstatus === 'conflict') }}
+          onRemove={() => { closeDetail(); deleteRows([detailRow], Boolean(importReviewKind(detailRow))) }}
           onOpenWorkspace={() => {
             // The new tab may change authoritative identities. Preserve the
             // original CSV and approvals, but never approve a stale preview.
@@ -646,7 +651,7 @@ export default function BarcodeImportReview() {
             setSelectedIds([])
             closeDetail()
           }}
-          onResolve={(action, targetIds, fingerprint) => confirmConflictAction(detailRow, action, targetIds, fingerprint)} /> : null}
+          onResolve={(action, targetIds, fingerprint, packageChoice) => confirmConflictAction(detailRow, action, targetIds, fingerprint, packageChoice)} /> : null}
       </div>
     </ScreenCard>
   </AppShell>

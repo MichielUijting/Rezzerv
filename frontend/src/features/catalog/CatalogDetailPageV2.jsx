@@ -14,6 +14,7 @@ import CatalogGpcFrame from './CatalogGpcFrame'
 import CatalogProductImage from './CatalogProductImage'
 import CatalogBarcodeEntry from './CatalogBarcodeEntry'
 import CatalogNameEditor from './CatalogNameEditor'
+import CatalogSalePackageEditor from './CatalogSalePackageEditor.jsx'
 import { captureCatalogImageFromVideo, compressCatalogImage } from './catalogImageCompression'
 import './catalog.css'
 import './mobileCatalog.css'
@@ -357,6 +358,8 @@ export default function CatalogDetailPageV2() {
                 </div>
               </section>
 
+              <CatalogSalePackageEditor key={globalProductId} product={product} canEdit={canUpdateCatalogImage && Boolean(authContext?.is_platform_superuser)}
+                onSaved={(sale_package) => setDetail((current) => current ? { ...current, product: { ...current.product, sale_package } } : current)} />
               <CatalogBarcodeEntry globalProductId={globalProductId} productName={product.name} primaryGtin={product.primary_gtin} canEdit={canAddCatalogGtin} canReplace={canReplaceCatalogGtin} canScan={isFrontteamMemberFromContext(authContext)} mobile onSaved={(gtin) => { setDetail((current) => current ? { ...current, product: { ...current.product, primary_gtin: gtin } } : current) }} />
 
               <section className="rz-mobile-catalog-detail-card rz-mobile-catalog-gpc">
@@ -487,6 +490,8 @@ export default function CatalogDetailPageV2() {
                 </div>
               </section>
 
+              <CatalogSalePackageEditor key={globalProductId} product={product} canEdit={canUpdateCatalogImage && Boolean(authContext?.is_platform_superuser)}
+                onSaved={(sale_package) => setDetail((current) => current ? { ...current, product: { ...current.product, sale_package } } : current)} />
               <CatalogBarcodeEntry globalProductId={globalProductId} productName={product.name} primaryGtin={product.primary_gtin} canEdit={canAddCatalogGtin} canReplace={canReplaceCatalogGtin} canScan={isFrontteamMemberFromContext(authContext)} mobile={false} onSaved={(gtin) => { setDetail((current) => current ? { ...current, product: { ...current.product, primary_gtin: gtin } } : current) }} />
 
               <CatalogGpcFrame globalProductId={globalProductId} onAssignmentChange={handleGpcAssignmentChange} />

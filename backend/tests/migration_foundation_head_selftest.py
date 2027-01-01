@@ -126,6 +126,26 @@ def _remove_locked_sqlite_head_extensions(schema: str) -> str:
                 block,
                 flags=re.IGNORECASE,
             )
+        # These exact two additive Catalogus columns and their one index belong
+        # to revisions 20261231_01/02. They are checked semantically below.
+        # Do not exclude the table, other constraints, or other indexes.
+        if header == "-- index: ix_global_products_sale_package_component (table=global_products)":
+            continue
+        if header == "-- table: global_products (table=global_products)":
+            block = re.sub(
+                r",\s*sale_package_component_id\s+TEXT\s+CONSTRAINT\s+"
+                r"fk_global_products_sale_package_component\s+REFERENCES\s+global_products\s*\(\s*id\s*\)"
+                r"(?=\s*\)\s*;\s*$)",
+                "",
+                block,
+                flags=re.IGNORECASE,
+            )
+            block = re.sub(
+                r",\s*sale_package_json\s+TEXT(?=\s*\)\s*;\s*$)",
+                "",
+                block,
+                flags=re.IGNORECASE,
+            )
         if "(table=global_products)" in header or "(table=external_product_candidates)" in header:
             block = re.sub(
                 r",\s*image_url\s+TEXT(?=\s*\))",
@@ -433,6 +453,36 @@ def _assert_catalog_image_authority(connection) -> None:
         print("POSTGRESQL_CATALOG_IMAGE_SCHEMA_AUTHORITY_GREEN")
     else:
         print("SQLITE_CATALOG_IMAGE_SCHEMA_AUTHORITY_GREEN")
+
+
+def _assert_catalog_sale_package_authority(connection) -> None:
+    """Prove the two post-baseline columns and exact component relation."""
+    inspector = inspect(connection)
+    table = "global_products"
+    columns = {column["name"]: column for column in inspector.get_columns(table)}
+    for name in ("sale_package_json", "sale_package_component_id"):
+        col = columns.get(name)
+        if not col or not isinstance(col["type"], sa.Text) or not col["nullable"] or col.get("default") is not None:
+            raise AssertionError(f"Invalid nullable, non-backfilled Catalogus extension: {table}.{name}")
+    component_fks = [
+        fk for fk in inspector.get_foreign_keys(table)
+        if "sale_package_component_id" in (fk.get("constrained_columns") or ())
+    ]
+    if len(component_fks) != 1:
+        raise AssertionError("Expected exactly one Catalogus component foreign key")
+    fk = component_fks[0]
+    if (fk.get("constrained_columns") != ["sale_package_component_id"]
+            or fk.get("referred_table") != table or fk.get("referred_columns") != ["id"]
+            or any(str(fk.get("options", {}).get(key) or "NO ACTION").upper() != "NO ACTION"
+                   for key in ("ondelete", "onupdate"))
+            or (connection.dialect.name == "postgresql"
+                and fk.get("name") != "fk_global_products_sale_package_component")):
+        raise AssertionError(f"Invalid Catalogus component foreign key: {fk}")
+    foundation_test._assert_index(
+        inspector, table, "ix_global_products_sale_package_component",
+        ("sale_package_component_id",), unique=False,
+    )
+    print("CATALOG_SALE_PACKAGE_SCHEMA_AUTHORITY_GREEN")
 
 
 def _assert_household_representative_image_authority(connection) -> None:
@@ -1248,6 +1298,7 @@ def main() -> None:
             _assert_password_reset_authority(connection)
             _assert_home_action_order_authority(connection)
             _assert_catalog_image_authority(connection)
+            _assert_catalog_sale_package_authority(connection)
             _assert_household_representative_image_authority(connection)
             _assert_household_profile_schema(connection)
             _assert_lidl_import_window_schema(connection)

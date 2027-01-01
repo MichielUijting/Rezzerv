@@ -11,36 +11,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-PACKAGE_LABEL_RE = re.compile(
-    r'(?<![A-Za-z0-9])(?P<quantity>\d+(?:[\.,]\d+)?)\s*(?P<unit>kg|g|gr|gram|ml|cl|l|liter)\b',
-    re.IGNORECASE,
-)
-MULTIPACK_LABEL_RE = re.compile(
-    r'(?<![A-Za-z0-9])(?P<count>\d{1,4})\s*[x×]\s*(?P<quantity>\d+(?:[\.,]\d+)?)\s*(?P<unit>kg|g|gr|gram|ml|cl|l|liter)\b',
-    re.IGNORECASE,
-)
-
-UNIT_NORMALIZATION = {
-    'gr': 'g',
-    'gram': 'g',
-    'liter': 'l',
-}
-
-
-def _as_number(value: str) -> float | int | None:
-    try:
-        number = float(str(value or '').replace(',', '.'))
-    except (TypeError, ValueError):
-        return None
-    return int(number) if number.is_integer() else number
-
-
-def _normalize_unit(value: str | None) -> str | None:
-    unit = str(value or '').strip().lower()
-    if not unit:
-        return None
-    return UNIT_NORMALIZATION.get(unit, unit)
-
+from app.services.package_content_service import find_sale_package_measure, parse_sale_package
 
 def _article_label_without_match(text: str, match: re.Match[str]) -> str:
     return re.sub(r'\s+', ' ', (text[:match.start()] + ' ' + text[match.end():])).strip(' .:-')
@@ -52,16 +23,20 @@ def extract_package_from_label(label: str | None) -> dict[str, Any] | None:
     if not text:
         return None
 
-    multipack = MULTIPACK_LABEL_RE.search(text)
-    match = multipack or PACKAGE_LABEL_RE.search(text)
+    match = find_sale_package_measure(text, embedded=True)
     if not match:
         return None
-
-    quantity = _as_number(match.group('quantity'))
-    unit = _normalize_unit(match.group('unit'))
-    pack_count = _as_number(match.group('count')) if multipack else 1
-    if quantity is None or not unit or pack_count is None:
+    package = parse_sale_package(match.group(0))
+    # Receipt extraction only recognizes net mass/volume as before; count
+    # labels are not stripped from a product name.
+    if not package or package.unit not in {"kg", "g", "ml", "cl", "l"}:
         return None
+    quantity = float(package.amount_per_unit or package.total)
+    # This is a legacy source hint, not confirmed central composition.
+    pack_count = package.units_per_pack or 1
+    if pack_count > 9999:
+        return None
+    unit = package.unit
 
     article_label = _article_label_without_match(text, match)
     if len(article_label) < 2 or not re.search(r'[A-Za-zÀ-ÖØ-öø-ÿ]', article_label):

@@ -19,7 +19,9 @@ export function readConflictWorkspace(search, isSuperuser) {
   if (!Object.hasOwn(areas, action)) return null
   const receipt = params.get('receipt') || ''
   const barcode = params.get('barcode') || ''
-  if (action !== 'unlink' && !validReceiptId(receipt)) return null
+  // Without an exact receipt identity, open the authorized workspace for
+  // manual selection; reject malformed explicit identifiers.
+  if (action !== 'unlink' && params.has('receipt') && !validReceiptId(receipt)) return null
   return { action, area: areas[action], receiptItemId: action === 'unlink' ? '' : receipt,
     barcode: action === 'unlink' && validBarcode(barcode) ? barcode : '' }
 }

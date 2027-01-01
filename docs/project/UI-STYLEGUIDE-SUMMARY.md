@@ -2305,3 +2305,30 @@ barcode zonder bewezen koppeling, wachtende classificatie of afwijkende barcode
 blijft apart zichtbaar en niet goedkeurbaar. Hergebruik het ene importpreviewcontract
 en de bestaande Identificeren-/Catalogusroute; geen automatische gegevensmutatie.
 Volledige bronverantwoording blijft uitklapbaar; OK sluit zonder mutaties.
+
+### Artikelbeheer — verkoopverpakking en aankoophoeveelheid (PR 770)
+
+In Identificeren staat **Gekocht aantal** voor de oorspronkelijke bonhoeveelheid;
+in het bestaande importdetail en Catalogusdetail staat **Verkoopverpakking**
+afzonderlijk. Bij een bronconflict blijft de uitleg kort, met de vier bestaande
+acties en de knop **OK**, zonder X. Dezelfde optionele invoergroep voor aantal
+per verpakking, inhoud per stuk en inhoudseenheid wordt in Catalogusdetail,
+Identificeren en het bestaande bronconflictvenster gebruikt. Onbekend is geen
+standaardwaarde 1. De bestaande invoer-, Button-, focus-, Melding- en
+desktop/mobiele layoutpatronen blijven leidend. Geen nieuwe tabelstructuur,
+nieuwe kleur of aparte platformvariant.
+
+- Artikelbeheer, importoverlay: toon alleen relevante bekende gegevens, één
+  korte reden en de acties. Toon gekocht aantal, kandidaat-samenstelling en
+  barcode per stuk apart; herhaal geen bronverpakking, lege metadata of de
+  al zichtbare korte reden in de bronverantwoording.
+  Volledige bronverantwoording en bestaande gekoppelde bonartikelen staan
+  standaard ingeklapt. Toon keuzes en eventuele invoervelden pas na de actie.
+  Behoud bronlink, Koppelen met verpakkingsfactor / Alsnog koppelen, Matchen,
+  Ontkoppelen, Niet koppelen en OK bij concrete bronconflicten volgens de
+  bestaande bevoegdheden; geen X. Zonder concrete product- of barcodeverwijzing
+  en zonder aantoonbaar verpakkingsconflict: status Onvoldoende informatie,
+  één korte reden (met ontbrekend bonnummer indien van toepassing), uitsluitend
+  Identificeren, Matchen, Niet koppelen en OK. De eerste twee openen de bestaande
+  bevoegde werkruimte, ook zonder exacte bonartikelidentiteit; Niet koppelen
+  verwijdert alleen het importvoorstel. Geen extra schrijfroute.

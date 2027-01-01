@@ -1016,6 +1016,7 @@ test.describe('Superuser barcode-import: zelfstandige tabel met bulkacties', () 
     test(`bronconflict opent afzonderlijke details zonder selectie of opslag (${mobile ? 'mobiel' : 'desktop'})`, async ({ page }) => {
       await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1280, height: 900 })
       const writes = []
+      const packageNote = 'Een artikelnummer en losse barcode uit de bron. Het bronbewijs is nog niet bevestigd.'
       const note = 'Broncontrole: 12345 - 04006381333931. Gevonden variant bevat extra calcium. De eerdere export noemt dezelfde code bij een ander Catalogusproduct. Controleer het oorspronkelijke merk en de verpakking. Geen barcode voorgesteld.'
       await page.route('**/api/**', async (route) => {
         const path = new URL(route.request().url()).pathname
@@ -1028,8 +1029,8 @@ test.describe('Superuser barcode-import: zelfstandige tabel met bulkacties', () 
         if (path === '/api/features') return route.fulfill({ json: { features: {} } })
         if (path === '/api/action-buttons') return route.fulfill({ json: { items: [] } })
         if (path === '/api/catalog/ed2/barcode-import/preview') return route.fulfill({ json: {
-          format: 'inhuis-artikelverrijking-v1', total: 2, skipped: 0, ready: 0,
-          manual_candidate: 0, blocked: 0, review_only: 2,
+          format: 'inhuis-artikelverrijking-v1', total: 5, skipped: 0, ready: 0,
+          manual_candidate: 0, blocked: 0, review_only: 4, already_linked: 1,
           items: [
             { line: 2, article: 'TEST CONFLICT', retailer: 'ah', article_number: '12345',
               receipt_item_id: 'receipt:example', conflict_barcode_hints: ['04006381333931'],
@@ -1039,6 +1040,26 @@ test.describe('Superuser barcode-import: zelfstandige tabel met bulkacties', () 
             { line: 3, article: 'TEST ONBEKEND', retailer: 'ah', article_number: '12346',
               gtin: '', status: 'review_only', reason: 'Geen bewezen productidentiteit gevonden; geen opslag.',
               external_proposal: { Bewijsstatus: 'niet_gevonden', 'Bron-URL': 'javascript:alert(1)' } },
+            { line: 4, article: 'TEST VERPAKKING', retailer: 'ah', article_number: '12347',
+              receipt_item_id: 'receipt:pack', gtin: '', product_name: 'Testdrank 6-pack',
+              purchase_quantity: '1', status: 'review_only', reason: 'Technische conflictreden voor de volledige bronverantwoording.',
+              conflict_barcode_hints: ['04006381333931'],
+              sale_package: { state: 'candidate', units_per_pack: 6 },
+              component_package_review: { barcode: '04006381333931', component_claim: true,
+                component_name: 'Testdrank', product_id: 'product', can_package: true, fingerprint: 'pack-review',
+                package: { state: 'candidate', units_per_pack: 6, amount_per_unit: '300', unit: 'ml', total: '1800' } },
+              external_proposal: { Bewijsstatus: 'conflict', Verpakking: '6-pack',
+                'Bron-URL': 'https://example.test/pack', Onderbouwing: packageNote } },
+            { line: 5, article: 'TEST GEEN VOORSTEL', retailer: 'ah', article_number: '',
+              receipt_item_id: 'receipt:numberless', purchase_quantity: '1', gtin: '',
+              status: 'review_only', reason: 'Tegenstrijdig extern bewijs; los het conflict eerst op. Geen opslag.',
+              conflict_barcode_hints: [], sale_package: { state: 'unknown' },
+              external_proposal: { Bewijsstatus: 'conflict', 'Gevonden productnaam': '',
+                'Voorgestelde barcode': '', 'Voorgestelde Catalogusreferentie': '',
+                Onderbouwing: 'Geen bonartikelnummer; meerdere mogelijke uitvoeringen.' } },
+            { line: 6, article: 'TEST REEDS GEKOPPELD', retailer: 'ah', article_number: '12348',
+              gtin: '04006381333931', status: 'al_gekoppeld',
+              existing_catalog_gtin: '04006381333931', external_proposal: { Bewijsstatus: 'bewezen' } },
           ],
         } })
         if (path === '/api/catalog/ed2/barcode-import/approve') writes.push(route.request().postDataJSON())
@@ -1107,8 +1128,61 @@ test.describe('Superuser barcode-import: zelfstandige tabel met bulkacties', () 
       const unknown = table.locator('tbody tr').filter({ hasText: 'TEST ONBEKEND' })
       await unknown.focus()
       await page.keyboard.press('Enter')
-      await expect(detail).toContainText('geen betrouwbare productidentiteit')
+      await expect(unknown).toContainText('Onvoldoende informatie')
+      await expect(detail.getByTestId('barcode-import-short-reason')).toHaveText('Geen product vastgesteld. Barcode ontbreekt.')
       await expect(detail.getByRole('link', { name: /Bron openen/ })).toHaveCount(0)
+      for (const [missingRow, receipt, reason] of [
+        [unknown, '', 'Geen product vastgesteld. Barcode ontbreekt.'],
+        [table.locator('tbody tr').filter({ hasText: 'TEST GEEN VOORSTEL' }), '&receipt=receipt%3Anumberless',
+          'Geen product vastgesteld. Kassabonnummer en barcode ontbreken.'],
+      ]) {
+        await expect(missingRow).toContainText('Onvoldoende informatie')
+        await detail.getByRole('button', { name: 'OK', exact: true }).click()
+        await missingRow.focus()
+        await page.keyboard.press('Enter')
+        await expect(detail.getByTestId('barcode-import-short-reason')).toHaveText(reason)
+        for (const unavailable of ['Alsnog koppelen', 'Ontkoppelen', 'Bevestigen', 'Alleen dit voorstel selecteren', 'Verwijderen uit importlijst']) {
+          await expect(detail.getByRole('button', { name: unavailable, exact: true })).toHaveCount(0)
+        }
+        for (const [label, action, linkName] of [
+          ['Identificeren', 'identify', /Dit artikel identificeren/],
+          ['Matchen', 'match', /Dit artikel handmatig matchen/],
+        ]) {
+          await detail.getByRole('button', { name: label, exact: true }).click()
+          await expect(fallback.getByRole('link', { name: linkName })).toHaveAttribute('href',
+            '/externe-databases-2?conflict_action=' + action + receipt)
+          await expect(detail.getByRole('button', { name: 'Bevestigen', exact: true })).toHaveCount(0)
+        }
+        await expect(detail.getByRole('button', { name: 'Niet koppelen', exact: true })).toBeEnabled()
+      }
+      await detail.getByRole('button', { name: 'Niet koppelen', exact: true }).click()
+      const decline = page.getByTestId('barcode-import-delete-confirmation')
+      await expect(decline).toContainText('bestaande koppelingen blijven behouden')
+      await decline.getByRole('button', { name: 'Niet koppelen', exact: true }).click()
+      await expect(table.locator('tbody tr').filter({ hasText: 'TEST GEEN VOORSTEL' })).toHaveCount(0)
+      await expect(table.locator('tbody tr').filter({ hasText: 'TEST REEDS GEKOPPELD' })).toContainText('Al gekoppeld')
+      await expect(unknown).toBeVisible()
+      expect(writes).toEqual([])
+      const pack = table.locator('tbody tr').filter({ hasText: 'TEST VERPAKKING' })
+      await pack.focus()
+      await page.keyboard.press('Enter')
+      await expect(detail.getByTestId('barcode-import-short-reason')).toHaveText('Volgens de bron hoort de barcode bij één stuk, niet bij de verkoopverpakking.')
+      await expect(detail.getByText('6 × 300 ml (totaal 1800 ml) (bronvoorstel)', { exact: true })).toBeVisible()
+      await expect(detail.getByText('Barcode per stuk (bron)', { exact: true })).toBeVisible()
+      await expect(detail.getByText('Gekocht aantal', { exact: true })).toBeVisible()
+      await expect(detail.getByText(packageNote, { exact: true })).toBeHidden()
+      await expect(detail.getByText('Verpakking volgens bron: 6-pack', { exact: true })).toBeHidden()
+      await expect(detail.getByRole('button', { name: 'Koppelen met verpakkingsfactor' })).toBeEnabled()
+      for (const label of ['Matchen', 'Ontkoppelen', 'Niet koppelen']) {
+        await expect(detail.getByRole('button', { name: label, exact: true })).toBeEnabled()
+      }
+      await expect(detail.getByLabel('Aantal per verpakking')).toHaveCount(0)
+      await detail.getByRole('button', { name: 'Koppelen met verpakkingsfactor' }).click()
+      await expect(detail.getByLabel('Aantal per verpakking')).toHaveValue('6')
+      await expect(detail.getByLabel('Inhoud per stuk')).toHaveValue('300')
+      await expect(detail.getByRole('button', { name: 'Bevestigen', exact: true })).toBeEnabled()
+      await detail.getByText('Volledige bronverantwoording', { exact: true }).click()
+      await expect(detail.getByText(packageNote, { exact: true })).toBeVisible()
       await detail.getByRole('button', { name: 'OK', exact: true }).click()
       expect(writes).toEqual([])
       if (!mobile) {
@@ -1169,8 +1243,12 @@ test.describe('Superuser barcode-import: zelfstandige tabel met bulkacties', () 
       const row = page.getByTestId('barcode-import-review-table').locator('tbody tr').filter({ hasText: 'TEST BRON' })
       await row.dblclick()
       const detail = page.getByTestId('barcode-import-detail')
-      await expect(detail).toContainText('TEST GEKOPPELD 2')
-      await expect(detail).toContainText('TEST GEKOPPELD 3')
+      await expect(detail.getByText(/TEST GEKOPPELD 2/)).toBeHidden()
+      await expect(detail.getByText(/TEST GEKOPPELD 3/)).toBeHidden()
+      await detail.getByText('Volledige bronverantwoording', { exact: true }).click()
+      await expect(detail.getByText(/TEST GEKOPPELD 2/)).toBeVisible()
+      await expect(detail.getByText(/TEST GEKOPPELD 3/)).toBeVisible()
+      await detail.getByText('Volledige bronverantwoording', { exact: true }).click()
       for (const [key, name] of [['can_link', 'Alsnog koppelen'], ['can_match', 'Matchen'], ['can_unlink', 'Ontkoppelen']]) {
         const button = detail.getByRole('button', { name, exact: true })
         await expect(button).toBeEnabled()
@@ -1251,6 +1329,13 @@ test.describe('Superuser barcode-import: zelfstandige tabel met bulkacties', () 
     await expect(table).toContainText('TEST BEVESTIGDE VERPAKKING')
     await expect(table).not.toContainText('TEST MULTIPACK')
     await expect(page.getByRole('button', { name: 'Ontkoppelen', exact: true })).toBeDisabled()
+    expect(writes).toEqual([])
+    await page.goto('/externe-databases-2?conflict_action=identify')
+    await expect(table).toContainText('TEST MULTIPACK')
+    await expect(table.getByRole('textbox', { name: 'Filter op Artikel', exact: true })).toHaveValue('')
+    await page.goto('/externe-databases-2?conflict_action=match')
+    await expect(page.getByTestId('ed2-match-left-table')).toContainText('TEST MULTIPACK')
+    await expect(page.getByTestId('ed2-match-left-table').getByRole('checkbox', { name: /Selecteer links TEST MULTIPACK/ })).not.toBeChecked()
     expect(writes).toEqual([])
     await page.goto('/externe-databases-2?conflict_action=match&receipt=receipt-table-line%3Asource')
     const left = page.getByTestId('ed2-match-left-table')
@@ -1487,6 +1572,10 @@ test.describe('Superuser barcode-import: zelfstandige tabel met bulkacties', () 
       }
       await openRow(blocked, 'TEST AFWIJKING')
       await expect(detail.getByText(reason, { exact: true })).toBeVisible()
+      await expect(detail.getByText(reason, { exact: true })).toHaveCount(1)
+      await detail.getByText('Volledige bronverantwoording', { exact: true }).click()
+      await expect(detail.getByText(reason, { exact: true })).toHaveCount(1)
+      await expect(detail.getByText('Externe bewijsstatus: Bewezen volgens externe bron', { exact: true })).toBeVisible()
       await expect(detail.getByTestId('barcode-import-issue')).toContainText(next)
       await expect(detail.getByRole('link', { name: /Identificeren openen/ })).toHaveAttribute('href',
         '/externe-databases-2?conflict_action=identify&receipt=receipt%3Aexample')
