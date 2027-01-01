@@ -93,6 +93,14 @@ export default function BarcodeImportDetail({ row, offProduct, onClose, onSelect
   const packageInfo = component?.package || row.sale_package
   const packageText = packageInfo && packageInfo.state !== 'unknown'
     ? salePackageLabel(packageInfo) : proposal?.Verpakking || ''
+  const shortReason = stale ? guidance : component ? (component.component_claim
+    ? 'Volgens de bron hoort de barcode bij één stuk, niet bij de verkoopverpakking.'
+    : 'Onbekend of de barcode bij één stuk of de hele verpakking hoort.')
+    : isConflict && (row.sale_package?.state === 'conflict' || (row.sale_package?.units_per_pack && !row.sale_package.total))
+    ? 'Aantal of inhoud van de verpakking is onzeker.'
+    : guidance
+  // Keep the full source explanation, but do not repeat the visible reason.
+  const detailReason = !missingIdentity && row.reason !== shortReason ? row.reason : ''
   const canStart = !busy && !stale
   const workspaceLink = (action, label, barcode = '') => <a
     href={action === 'catalog' ? '/catalogus' : conflictWorkspaceHref(action, { receiptItemId: row.receipt_item_id, barcode })}
@@ -156,12 +164,7 @@ export default function BarcodeImportDetail({ row, offProduct, onClose, onSelect
         {row.existing_catalog_gtin && <><dt>Catalogusbarcode</dt><dd>{row.existing_catalog_gtin}</dd></>}
         {row.existing_manual_gtin && row.existing_manual_gtin !== row.existing_catalog_gtin && <><dt>Handmatige barcode</dt><dd>{row.existing_manual_gtin}</dd></>}
       </dl>
-      <p data-testid="barcode-import-short-reason">{stale ? guidance : component ? (component.component_claim
-        ? 'Volgens de bron hoort de barcode bij één stuk, niet bij de verkoopverpakking.'
-        : 'Onbekend of de barcode bij één stuk of de hele verpakking hoort.')
-        : isConflict && (row.sale_package?.state === 'conflict' || (row.sale_package?.units_per_pack && !row.sale_package.total))
-        ? 'Aantal of inhoud van de verpakking is onzeker.'
-        : guidance}</p>
+      <p data-testid="barcode-import-short-reason">{shortReason}</p>
       {issue && <section aria-label="Vervolgacties" data-testid="barcode-import-issue">
         <p>{issue.next_step}</p>
         <div className="rz-external-databases-actions">
@@ -226,7 +229,7 @@ export default function BarcodeImportDetail({ row, offProduct, onClose, onSelect
       </section>}
       <section>
         {url ? <p><a href={url.href} target="_blank" rel="noopener noreferrer" aria-label={`Bron openen (${url.hostname}, nieuw tabblad)`}>Bron openen ({url.hostname})</a></p> : null}
-        {note || source || row.reason || targets.length || proposal?.Verpakking ? <details>
+        {note || source || detailReason || targets.length || proposal ? <details>
           <summary>Volledige bronverantwoording</summary>
           {source && <p>Bron-URL: {source}</p>}
           {proposal?.Verpakking && <p>Verpakking volgens bron: {proposal.Verpakking}</p>}
@@ -236,7 +239,7 @@ export default function BarcodeImportDetail({ row, offProduct, onClose, onSelect
           </li>)}</ul>}
           {note && <p className="rz-barcode-import-evidence-text">{note}</p>}
           {proposal && <p>Externe bewijsstatus: {missingIdentity ? 'Geen concrete product- of barcodeverwijzing' : evidenceLabels[proposal.Bewijsstatus] || 'Onbekend'}</p>}
-          {row.reason && !missingIdentity && <p>{row.reason}</p>}
+          {detailReason && <p>{detailReason}</p>}
         </details> : null}
         {!canSelect && !alreadyLinked && !issue && !missingIdentity && <div className="rz-external-databases-actions">
           {workspaceLink('catalog', 'Catalogus openen')}

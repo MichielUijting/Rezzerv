@@ -1572,6 +1572,10 @@ test.describe('Superuser barcode-import: zelfstandige tabel met bulkacties', () 
       }
       await openRow(blocked, 'TEST AFWIJKING')
       await expect(detail.getByText(reason, { exact: true })).toBeVisible()
+      await expect(detail.getByText(reason, { exact: true })).toHaveCount(1)
+      await detail.getByText('Volledige bronverantwoording', { exact: true }).click()
+      await expect(detail.getByText(reason, { exact: true })).toHaveCount(1)
+      await expect(detail.getByText('Externe bewijsstatus: Bewezen volgens externe bron', { exact: true })).toBeVisible()
       await expect(detail.getByTestId('barcode-import-issue')).toContainText(next)
       await expect(detail.getByRole('link', { name: /Identificeren openen/ })).toHaveAttribute('href',
         '/externe-databases-2?conflict_action=identify&receipt=receipt%3Aexample')

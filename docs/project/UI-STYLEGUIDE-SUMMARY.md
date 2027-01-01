@@ -2320,7 +2320,8 @@ nieuwe kleur of aparte platformvariant.
 
 - Artikelbeheer, importoverlay: toon alleen relevante bekende gegevens, één
   korte reden en de acties. Toon gekocht aantal, kandidaat-samenstelling en
-  barcode per stuk apart; herhaal geen bronverpakking of lege metadata.
+  barcode per stuk apart; herhaal geen bronverpakking, lege metadata of de
+  al zichtbare korte reden in de bronverantwoording.
   Volledige bronverantwoording en bestaande gekoppelde bonartikelen staan
   standaard ingeklapt. Toon keuzes en eventuele invoervelden pas na de actie.
   Behoud bronlink, Koppelen met verpakkingsfactor / Alsnog koppelen, Matchen,
