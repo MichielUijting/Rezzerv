@@ -1,3 +1,5 @@
+import TableColumnFilter from '../ui/TableColumnFilter.jsx'
+import { matchesTableFilter } from '../ui/dataTableFilter.js'
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import useBarcodeScanner from "../lib/useBarcodeScanner.js";
 import { useBlocker, useNavigate } from "react-router-dom";
@@ -1085,13 +1087,11 @@ export default function Voorraad() {
     return () => { cancelled = true; };
   }, [serverPaged, needsFullInventory, showFeedback]);
 
+  const sourceRows = useMemo(() => serverPaged ? rows : mergeVisibleZeroRows(rows, localZeroRows), [serverPaged, rows, localZeroRows]);
   const filteredRows = useMemo(() => {
-    const sourceRows = serverPaged ? rows : mergeVisibleZeroRows(rows, localZeroRows)
     const filtered = sourceRows.filter((row) =>
       editableColumns.every((column) => {
-        const filterValue = String(filters[column.key] ?? "").trim().toLowerCase();
-        if (!filterValue) return true;
-        return String(row[column.key] ?? "").toLowerCase().includes(filterValue);
+        return matchesTableFilter(row[column.key], filters[column.key]);
       })
     );
     return sortItems(filtered, tableSort, {
@@ -1103,7 +1103,7 @@ export default function Voorraad() {
       locatie: (row) => row.locatie || '',
       sublocatie: (row) => row.sublocatie || '',
     });
-  }, [rows, localZeroRows, filters, tableSort, serverPaged]);
+  }, [sourceRows, filters, tableSort]);
 
   const paginationPageCount = Math.max(1, Math.ceil((serverPaged ? serverTotal : filteredRows.length) / 10));
   const visibleInventoryRows = (serverLoading || completeInventoryLoading || serverLoadError || (serverPaged && needsFullInventory))
@@ -1666,58 +1666,22 @@ export default function Voorraad() {
                   <tr className="rz-table-filters">
                     <th />
                     <th>
-                      <input
-                        className="rz-input rz-inline-input"
-                        value={filters.huishoudnaam}
-                        onChange={(e) => handleFilterChange("huishoudnaam", e.target.value)}
-                        placeholder="Filter"
-                        aria-label="Filter op voorraadartikel"
-                      />
+                      <TableColumnFilter rows={serverPaged ? null : sourceRows} getValue={(row) => row.huishoudnaam} value={filters.huishoudnaam} onChange={(value) => handleFilterChange("huishoudnaam", value)} ariaLabel="Filter op voorraadartikel" />
                     </th>
                     <th>
-                      <input
-                        className="rz-input rz-inline-input"
-                        value={filters.brick}
-                        onChange={(e) => handleFilterChange("brick", e.target.value)}
-                        placeholder="Filter"
-                        aria-label="Filter op Brick"
-                      />
+                      <TableColumnFilter rows={serverPaged ? null : sourceRows} getValue={(row) => row.brick} value={filters.brick} onChange={(value) => handleFilterChange("brick", value)} ariaLabel="Filter op Brick" />
                     </th>
                     <th>
-                      <input
-                        className="rz-input rz-inline-input"
-                        value={filters.productfamilie}
-                        onChange={(e) => handleFilterChange("productfamilie", e.target.value)}
-                        placeholder="Filter"
-                        aria-label="Filter op productfamilie"
-                      />
+                      <TableColumnFilter rows={serverPaged ? null : sourceRows} getValue={(row) => row.productfamilie} value={filters.productfamilie} onChange={(value) => handleFilterChange("productfamilie", value)} ariaLabel="Filter op productfamilie" />
                     </th>
                     <th className="rz-num">
-                      <input
-                        className="rz-input rz-inline-input"
-                        value={filters.aantal}
-                        onChange={(e) => handleFilterChange("aantal", e.target.value)}
-                        placeholder="Filter"
-                        aria-label="Filter op aantal"
-                      />
+                      <TableColumnFilter rows={serverPaged ? null : sourceRows} getValue={(row) => row.aantal} value={filters.aantal} onChange={(value) => handleFilterChange("aantal", value)} ariaLabel="Filter op aantal" />
                     </th>
                     <th>
-                      <input
-                        className="rz-input rz-inline-input"
-                        value={filters.locatie}
-                        onChange={(e) => handleFilterChange("locatie", e.target.value)}
-                        placeholder="Filter"
-                        aria-label="Filter op locatie"
-                      />
+                      <TableColumnFilter rows={serverPaged ? null : sourceRows} getValue={(row) => row.locatie} value={filters.locatie} onChange={(value) => handleFilterChange("locatie", value)} ariaLabel="Filter op locatie" />
                     </th>
                     <th>
-                      <input
-                        className="rz-input rz-inline-input"
-                        value={filters.sublocatie}
-                        onChange={(e) => handleFilterChange("sublocatie", e.target.value)}
-                        placeholder="Filter"
-                        aria-label="Filter op sublocatie"
-                      />
+                      <TableColumnFilter rows={serverPaged ? null : sourceRows} getValue={(row) => row.sublocatie} value={filters.sublocatie} onChange={(value) => handleFilterChange("sublocatie", value)} ariaLabel="Filter op sublocatie" />
                     </th>
                   </tr>
                 </thead>

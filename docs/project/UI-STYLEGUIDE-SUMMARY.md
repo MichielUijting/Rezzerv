@@ -552,6 +552,7 @@ Op desktop mag het bestaande centrale onderste-balkpatroon blijven gelden:
 ## Zoeken, invoer en filters
 
 - zoek- en filtervelden hebben dezelfde visuele familie;
+- In alle desktop- en mobiele tabellen gebruikt een filterbare kolom met één tot en met tien verschillende waarden een dropdown via de centrale `TableColumnFilter` en bestaande `Select`. De opties komen uit de volledige relevante, ongefilterde tabeldataset, nooit uit uitsluitend een pagina of een al gefilterde lijst. Bij meer dan tien waarden blijft het tekstfilter beschikbaar. Een keuze filtert exact; wissen herstelt alle waarden. Een leeg veld is een expliciete keuze indien aanwezig. Bij serverpaginering is een volledige, geautoriseerde waardenverzameling nodig; tot die bewezen is blijft het bestaande filter actief. Rijselectie en niet-filterbare actie-/bewerkingskolommen veranderen niet.
 - tekst is `14px`;
 - gebruikerszichtbare dropdowns gebruiken de centrale Inhuis-`Select`-component; native browser/OS-`<select>`-popups zijn voor deze schermen niet toegestaan omdat hun geopende optielijst de Inhuis-typografie niet betrouwbaar volgt;
 - de centrale Inhuis-`Select` gebruikt voor veldwaarde én alle opties in de geopende lijst exact `14px`, gelijk aan de veldlabels;

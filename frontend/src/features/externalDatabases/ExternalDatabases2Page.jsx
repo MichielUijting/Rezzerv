@@ -32,6 +32,12 @@ const columns = [
   { key: 'receipt_article_number', label: 'Bonartikelnummer', width: 190, sortable: true, filterable: true },
   { key: 'article_code', label: 'Art./Barcode', width: 185, sortable: true, filterable: true,
     getSortValue: (row) => displayEd2Gtin(row.article_code || row.manual_barcode || ''),
+    getFilterOptionValue: (row) => {
+      const { barcodeConflict, catalogOwnerConflict } = ed2BarcodeIdentityState(row)
+      return row.article_code && row.manual_barcode && (barcodeConflict || catalogOwnerConflict)
+        ? `${row.article_code} · Handmatig: ${row.manual_barcode}`
+        : displayEd2Gtin(row.article_code || row.manual_barcode || '')
+    },
     getFilterValue: (row) => [row.article_code, row.manual_barcode,
       displayEd2Gtin(row.article_code || row.manual_barcode || '')].filter(Boolean).join(' '),
     filterPredicate: (row, filter) => [row.article_code, row.manual_barcode,
@@ -70,6 +76,7 @@ const columns = [
   { key: 'link_status', label: 'GS1-class.', width: 210, sortable: true, filterable: true,
     filterLabel: 'Filter op GS1-class.',
     getSortValue: (row) => STATUSES[row.link_status] || STATUSES.unlinked,
+    getFilterOptionValue: (row) => STATUSES[row.link_status] || STATUSES.unlinked,
     filterPredicate: (row, filter) => {
       const normalized = String(filter || '').trim().toLocaleLowerCase('nl')
       const label = STATUSES[row.link_status] || STATUSES.unlinked

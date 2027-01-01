@@ -1,3 +1,5 @@
+import TableColumnFilter from '../../ui/TableColumnFilter.jsx'
+import { matchesTableFilter } from '../../ui/dataTableFilter.js'
 import { useEffect, useMemo, useState } from 'react'
 import Pagination from '../../ui/Pagination.jsx'
 import AppShell from '../../app/AppShell'
@@ -175,23 +177,24 @@ export default function SettingsArticleGroupsPage() {
     return result
   }, {}), [articles])
   const filteredGroups = useMemo(
-    () => sortedGroups.filter((group) => String(group.name || '').toLowerCase().includes(groupFilter.toLowerCase())),
+    () => sortedGroups.filter((group) => matchesTableFilter(group.name, groupFilter)),
     [sortedGroups, groupFilter],
   )
+  const articleFilterRows = useMemo(() => selectedGroupId
+    ? articles.filter((article) => String(article.article_group_id || '') === String(selectedGroupId))
+    : articles, [articles, selectedGroupId])
+  const getArticleGroupName = (article) => article.article_group_id
+    ? String(groups.find((group) => String(group.id) === String(article.article_group_id))?.name || '')
+    : UNASSIGNED_LABEL
   const visibleArticles = useMemo(() => {
-    const base = selectedGroupId
-      ? articles.filter((article) => String(article.article_group_id || '') === String(selectedGroupId))
-      : articles
-    return [...base]
+    return [...articleFilterRows]
       .sort((a, b) => String(a.article_name || '').localeCompare(String(b.article_name || ''), 'nl'))
       .filter((article) => {
-        const groupName = article.article_group_id
-          ? String(groups.find((group) => String(group.id) === String(article.article_group_id))?.name || '')
-          : UNASSIGNED_LABEL
-        return String(article.article_name || '').toLowerCase().includes(articleFilter.toLowerCase())
-          && groupName.toLowerCase().includes(articleGroupFilter.toLowerCase())
+        const groupName = getArticleGroupName(article)
+        return matchesTableFilter(article.article_name, articleFilter)
+          && matchesTableFilter(groupName, articleGroupFilter)
       })
-  }, [articles, groups, selectedGroupId, articleFilter, articleGroupFilter])
+  }, [articleFilterRows, groups, articleFilter, articleGroupFilter])
 
   const groupPageCount = Math.max(1, Math.ceil(filteredGroups.length / 10))
   const articlePageCount = Math.max(1, Math.ceil(visibleArticles.length / 10))
@@ -408,7 +411,7 @@ export default function SettingsArticleGroupsPage() {
                 </tr>
                 <tr className="rz-table-filters">
                   <th />
-                  <th><input className="rz-input rz-inline-input" value={groupFilter} onChange={(event) => setGroupFilter(event.target.value)} placeholder="Filter" /></th>
+                  <th><TableColumnFilter rows={sortedGroups} getValue={(group) => group.name} value={groupFilter} onChange={setGroupFilter} ariaLabel="Filter op artikelgroep" /></th>
                   <th />
                   <th />
                 </tr>
@@ -457,8 +460,8 @@ export default function SettingsArticleGroupsPage() {
                 </tr>
                 <tr className="rz-table-filters">
                   <th />
-                  <th><input className="rz-input rz-inline-input" value={articleFilter} onChange={(event) => setArticleFilter(event.target.value)} placeholder="Filter" /></th>
-                  <th><input className="rz-input rz-inline-input" value={articleGroupFilter} onChange={(event) => setArticleGroupFilter(event.target.value)} placeholder="Filter" /></th>
+                  <th><TableColumnFilter rows={articleFilterRows} getValue={(article) => article.article_name} value={articleFilter} onChange={setArticleFilter} ariaLabel="Filter op huishoudartikel" /></th>
+                  <th><TableColumnFilter rows={articleFilterRows} getValue={getArticleGroupName} value={articleGroupFilter} onChange={setArticleGroupFilter} ariaLabel="Filter op gekoppelde artikelgroep" /></th>
                   <th />
                 </tr>
               </thead>

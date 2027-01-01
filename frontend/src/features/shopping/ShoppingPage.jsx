@@ -1,3 +1,4 @@
+import { matchesTableFilter } from '../../ui/dataTableFilter.js'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import AppShell from '../../app/AppShell.jsx'
 import Card from '../../ui/Card.jsx'
@@ -160,11 +161,11 @@ export default function ShoppingPage() {
 
   const visibleItems = useMemo(() => (list.items || []).filter((item) => {
     if (filters.checked === 'checked' && !item.checked) return false
-    if (filters.article && !String(item.article_name || '').toLowerCase().includes(filters.article.toLowerCase())) return false
+    if (filters.article && !matchesTableFilter(item.article_name, filters.article)) return false
     if (filters.productType && String(item.product_type_name || '') !== filters.productType) return false
     if (filters.gpc) {
       const gpc = [item.gpc_brick_name, item.gpc_class_name, item.gpc_family_name].filter(Boolean).join(' · ').toLowerCase()
-      if (!gpc.includes(String(filters.gpc || '').toLowerCase())) return false
+      if (!matchesTableFilter(gpc, filters.gpc)) return false
     }
     return true
   }), [list.items, filters])

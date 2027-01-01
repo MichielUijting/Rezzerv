@@ -1,3 +1,5 @@
+import TableColumnFilter from '../../ui/TableColumnFilter.jsx'
+import { matchesTableFilter } from '../../ui/dataTableFilter.js'
 ﻿import { useEffect, useMemo, useRef, useState } from 'react'
 import { Navigate } from 'react-router-dom'
 import AppShell from '../../app/AppShell'
@@ -250,10 +252,10 @@ export default function SettingsLocationsPage() {
   const filteredLocations = useMemo(() => {
     return sortedLocations.filter((item) => {
       const draft = locationDrafts[String(item.id)] || { naam: item.naam, active: item.active }
-      const naamOk = !locationFilters.naam || String(draft?.naam || '').toLowerCase().includes(locationFilters.naam.toLowerCase())
+      const naamOk = matchesTableFilter(draft?.naam, locationFilters.naam)
       const actief = Boolean(draft?.active)
       const actiefOk = !locationFilters.actiefJa || actief
-      const sublocatiesOk = !locationFilters.sublocaties || String(Number(item?.sublocation_count || 0)).includes(locationFilters.sublocaties)
+      const sublocatiesOk = matchesTableFilter(Number(item?.sublocation_count || 0), locationFilters.sublocaties)
       return naamOk && actiefOk && sublocatiesOk
     })
   }, [sortedLocations, locationFilters, locationDrafts])
@@ -265,7 +267,7 @@ export default function SettingsLocationsPage() {
       .sort((a, b) => String(a?.naam || '').localeCompare(String(b?.naam || ''), 'nl'))
       .filter((item) => {
         const draft = sublocationDrafts[String(item.id)] || { naam: item.naam, active: item.active }
-        const naamOk = !sublocationFilters.naam || String(draft?.naam || '').toLowerCase().includes(sublocationFilters.naam.toLowerCase())
+        const naamOk = matchesTableFilter(draft?.naam, sublocationFilters.naam)
         const actief = Boolean(draft?.active)
         const actiefOk = !sublocationFilters.actiefJa || actief
         return naamOk && actiefOk
@@ -663,13 +665,13 @@ export default function SettingsLocationsPage() {
                   </tr>
                   <tr className="rz-table-filters">
                     <th />
-                    <th><input className="rz-input rz-inline-input" value={locationFilters.naam} onChange={(event) => setLocationFilters((current) => ({ ...current, naam: event.target.value }))} placeholder="Filter" aria-label="Filter op locatie" /></th>
+                    <th><TableColumnFilter rows={sortedLocations} getValue={(item) => locationDrafts[String(item.id)]?.naam ?? item.naam} value={locationFilters.naam} onChange={(value) => setLocationFilters((current) => ({ ...current, naam: value }))} ariaLabel="Filter op locatie" /></th>
                     <th className="rz-num">
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', minHeight: 20, width: '100%' }}>
                         <input type="checkbox" className="rz-filter-checkbox" style={greenCheckboxStyle} checked={locationFilters.actiefJa} onChange={(event) => setLocationFilters((current) => ({ ...current, actiefJa: event.target.checked }))} aria-label="Filter actieve locaties" title="Alleen actieve locaties tonen" />
                       </div>
                     </th>
-                    <th><input className="rz-input rz-inline-input" value={locationFilters.sublocaties} onChange={(event) => setLocationFilters((current) => ({ ...current, sublocaties: event.target.value }))} placeholder="Filter" aria-label="Filter op aantal sublocaties" /></th>
+                    <th><TableColumnFilter rows={sortedLocations} getValue={(item) => Number(item.sublocation_count || 0)} value={locationFilters.sublocaties} onChange={(value) => setLocationFilters((current) => ({ ...current, sublocaties: value }))} ariaLabel="Filter op aantal sublocaties" /></th>
                   </tr>
                 </thead>
                 <tbody>
@@ -718,7 +720,7 @@ export default function SettingsLocationsPage() {
                   </tr>
                   <tr className="rz-table-filters">
                     <th />
-                    <th><input className="rz-input rz-inline-input" value={sublocationFilters.naam} onChange={(event) => setSublocationFilters((current) => ({ ...current, naam: event.target.value }))} placeholder="Filter" aria-label="Filter op sublocatie" /></th>
+                    <th><TableColumnFilter rows={visibleSublocations} getValue={(item) => sublocationDrafts[String(item.id)]?.naam ?? item.naam} value={sublocationFilters.naam} onChange={(value) => setSublocationFilters((current) => ({ ...current, naam: value }))} ariaLabel="Filter op sublocatie" /></th>
                     <th className="rz-num">
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', minHeight: 20, width: '100%' }}>
                         <input type="checkbox" className="rz-filter-checkbox" style={greenCheckboxStyle} checked={sublocationFilters.actiefJa} onChange={(event) => setSublocationFilters((current) => ({ ...current, actiefJa: event.target.checked }))} aria-label="Filter actieve sublocaties" title="Alleen actieve sublocaties tonen" />

@@ -1,3 +1,5 @@
+import TableColumnFilter from '../../ui/TableColumnFilter.jsx'
+import { matchesTableFilter } from '../../ui/dataTableFilter.js'
 import { useEffect, useMemo, useState } from 'react'
 import Pagination from '../../ui/Pagination.jsx'
 import { Navigate } from 'react-router-dom'
@@ -123,11 +125,11 @@ export default function SettingsSpacesPage() {
 
   const filteredItems = useMemo(() => {
     return sortedItems.filter((item) => {
-      const naamOk = !filters.naam || String(item?.naam || '').toLowerCase().includes(filters.naam.toLowerCase())
+      const naamOk = matchesTableFilter(item?.naam, filters.naam)
       const actief = Boolean(item?.active)
       const actiefFilterAan = Boolean(filters.actiefJa) !== Boolean(filters.actiefNee)
       const actiefOk = !actiefFilterAan || (filters.actiefJa ? actief : !actief)
-      const sublocatiesOk = !filters.sublocaties || String(Number(item?.sublocation_count || 0)).includes(filters.sublocaties)
+      const sublocatiesOk = matchesTableFilter(Number(item?.sublocation_count || 0), filters.sublocaties)
       return naamOk && actiefOk && sublocatiesOk
     })
   }, [sortedItems, filters])
@@ -331,13 +333,7 @@ export default function SettingsSpacesPage() {
                 <tr className="rz-table-filters">
                   <th />
                   <th>
-                    <input
-                      className="rz-input rz-inline-input"
-                      value={filters.naam}
-                      onChange={(event) => setFilters((current) => ({ ...current, naam: event.target.value }))}
-                      placeholder="Filter"
-                      aria-label="Filter op ruimte"
-                    />
+                    <TableColumnFilter rows={items} getValue={(item) => item.naam} value={filters.naam} onChange={(value) => setFilters((current) => ({ ...current, naam: value }))} ariaLabel="Filter op ruimte" />
                   </th>
                   <th className="rz-num">
                     <div style={{ display: 'flex', alignItems: 'center', gap: 10, justifyContent: 'center', minHeight: 20, width: '100%' }}>
@@ -364,13 +360,7 @@ export default function SettingsSpacesPage() {
                     </div>
                   </th>
                   <th>
-                    <input
-                      className="rz-input rz-inline-input"
-                      value={filters.sublocaties}
-                      onChange={(event) => setFilters((current) => ({ ...current, sublocaties: event.target.value }))}
-                      placeholder="Filter"
-                      aria-label="Filter op aantal sublocaties"
-                    />
+                    <TableColumnFilter rows={items} getValue={(item) => Number(item.sublocation_count || 0)} value={filters.sublocaties} onChange={(value) => setFilters((current) => ({ ...current, sublocaties: value }))} ariaLabel="Filter op aantal sublocaties" />
                   </th>
                 </tr>
               </thead>

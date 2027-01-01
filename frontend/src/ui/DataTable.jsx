@@ -4,7 +4,8 @@ import Pagination from './Pagination.jsx'
 import { buildTableWidth, ResizableHeaderCell, useResizableColumnWidths } from './resizableTable.jsx'
 import { nextSortState, sortItems } from './sorting'
 import { useMobileAppViewport } from '../app/mobileViewport.js'
-import { matchesTableFilter, normalizeTableFilterText } from './dataTableFilter.js'
+import TableColumnFilter from './TableColumnFilter.jsx'
+import { isExactTableFilter, matchesTableFilter, normalizeTableFilterText } from './dataTableFilter.js'
 
 function normalizeText(value) {
   return String(value ?? '').trim().toLowerCase()
@@ -13,6 +14,20 @@ function normalizeText(value) {
 function defaultGetValue(row, column) {
   if (!row || !column?.key) return ''
   return row[column.key]
+}
+
+function getColumnFilterValue(row, column) {
+  return typeof column.getFilterValue === 'function'
+    ? column.getFilterValue(row)
+    : typeof column.getValue === 'function'
+      ? column.getValue(row)
+      : defaultGetValue(row, column)
+}
+
+function getColumnOptionValue(row, column) {
+  return typeof column.getFilterOptionValue === 'function'
+    ? column.getFilterOptionValue(row)
+    : getColumnFilterValue(row, column)
 }
 
 function buildDefaultWidths(columns) {
@@ -131,15 +146,13 @@ export default function DataTable({
     if (!filterValue) return true
     // Reserved exact-match terms are handled centrally, also for columns
     // providing their own normal text predicate.
-    if (filterValue !== '=leeg' && filterValue !== '=nietleeg'
+    if (!isExactTableFilter(activeFilterValue) && filterValue !== '=leeg' && filterValue !== '=nietleeg'
       && typeof column.filterPredicate === 'function') {
       return Boolean(column.filterPredicate(row, activeFilterValue))
     }
-    const rawValue = typeof column.getFilterValue === 'function'
-      ? column.getFilterValue(row)
-      : typeof column.getValue === 'function'
-        ? column.getValue(row)
-        : defaultGetValue(row, column)
+    const rawValue = isExactTableFilter(activeFilterValue)
+      ? getColumnOptionValue(row, column)
+      : getColumnFilterValue(row, column)
     return matchesTableFilter(rawValue, activeFilterValue)
   })), [data, visibleColumns, activeFilters, serverSide])
 
@@ -243,12 +256,13 @@ export default function DataTable({
                       placement: 'filter',
                     })
                   ) : column.filterable ? (
-                    <input
-                      className="rz-input rz-inline-input"
+                    <TableColumnFilter
+                      rows={serverSide ? null : data}
+                      getValue={(row) => getColumnOptionValue(row, column)}
                       value={activeFilters[column.key] || ''}
-                      onChange={(event) => handleFilterChange(column.key, event.target.value)}
+                      onChange={(value) => handleFilterChange(column.key, value)}
                       placeholder={column.filterPlaceholder || 'Filter'}
-                      aria-label={column.filterLabel || `Filter op ${column.label || column.header || column.key}`}
+                      ariaLabel={column.filterLabel || `Filter op ${column.label || column.header || column.key}`}
                     />
                   ) : null}
                 </th>

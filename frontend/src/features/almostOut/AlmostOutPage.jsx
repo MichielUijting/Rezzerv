@@ -1,3 +1,5 @@
+import TableColumnFilter from '../../ui/TableColumnFilter.jsx'
+import { matchesTableFilter } from '../../ui/dataTableFilter.js'
 import { useEffect, useMemo, useState } from 'react'
 import AppShell from '../../app/AppShell'
 import ScreenCard from '../../ui/ScreenCard'
@@ -210,7 +212,7 @@ export default function AlmostOutPage({ locationTrackingEnabled = false }) {
 
   const filteredRows = useMemo(() => {
     const filtered = rows.filter((row) => {
-      if (filters.householdName && !normalizeText(row.householdName).includes(normalizeText(filters.householdName))) return false
+      if (filters.householdName && !matchesTableFilter(row.householdName, filters.householdName)) return false
       if (filters.productName && !normalizeText(row.productName).includes(normalizeText(filters.productName))) return false
       if (filters.gpc && !normalizeText(row.gpc).includes(normalizeText(filters.gpc))) return false
       if (filters.currentQuantity && !normalizeText(formatQuantity(row.currentQuantity)).includes(normalizeText(filters.currentQuantity))) return false
@@ -337,7 +339,7 @@ export default function AlmostOutPage({ locationTrackingEnabled = false }) {
                 </tr>
                 <tr className="rz-table-filters">
                   <th />
-                  <th><input value={filters.householdName} onChange={(event) => handleFilterChange('householdName', event.target.value)} placeholder="Filter" /></th>
+                  <th><TableColumnFilter rows={rows} getValue={(row) => row.householdName} value={filters.householdName} onChange={(value) => handleFilterChange('householdName', value)} ariaLabel="Filter op artikel" /></th>
                 </tr>
               </thead>
               <tbody>

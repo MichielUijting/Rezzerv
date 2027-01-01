@@ -1,3 +1,5 @@
+import TableColumnFilter from '../../ui/TableColumnFilter.jsx'
+import { matchesTableFilter } from '../../ui/dataTableFilter.js'
 import { useEffect, useMemo, useState } from 'react'
 import Pagination from '../../ui/Pagination.jsx'
 import { Navigate } from 'react-router-dom'
@@ -115,8 +117,8 @@ export default function SettingsSublocationsPage() {
 
   const sortedItems = useMemo(() => [...items].sort((a, b) => `${a?.space_name || ''} ${a?.naam || ''}`.localeCompare(`${b?.space_name || ''} ${b?.naam || ''}`, 'nl')), [items])
   const filteredItems = useMemo(() => sortedItems.filter((item) => {
-    const naamOk = !filters.naam || String(item?.naam || '').toLowerCase().includes(filters.naam.toLowerCase())
-    const ruimteOk = !filters.ruimte || String(item?.space_name || '').toLowerCase().includes(filters.ruimte.toLowerCase())
+    const naamOk = matchesTableFilter(item?.naam, filters.naam)
+    const ruimteOk = matchesTableFilter(item?.space_name, filters.ruimte)
     const actief = Boolean(item?.active)
     const actiefFilterAan = Boolean(filters.actiefJa) !== Boolean(filters.actiefNee)
     const actiefOk = !actiefFilterAan || (filters.actiefJa ? actief : !actief)
@@ -298,8 +300,8 @@ export default function SettingsSublocationsPage() {
                 </tr>
                 <tr className="rz-table-filters">
                   <th />
-                  <th><input className="rz-input rz-inline-input" value={filters.naam} onChange={(event) => setFilters((current) => ({ ...current, naam: event.target.value }))} placeholder="Filter" aria-label="Filter op sublocatie" /></th>
-                  <th><input className="rz-input rz-inline-input" value={filters.ruimte} onChange={(event) => setFilters((current) => ({ ...current, ruimte: event.target.value }))} placeholder="Filter" aria-label="Filter op ruimte" /></th>
+                  <th><TableColumnFilter rows={sortedItems} getValue={(item) => item.naam} value={filters.naam} onChange={(value) => setFilters((current) => ({ ...current, naam: value }))} ariaLabel="Filter op sublocatie" /></th>
+                  <th><TableColumnFilter rows={sortedItems} getValue={(item) => item.space_name} value={filters.ruimte} onChange={(value) => setFilters((current) => ({ ...current, ruimte: value }))} ariaLabel="Filter op ruimte" /></th>
                   <th className="rz-num">
                     <div style={{ display: 'flex', alignItems: 'center', gap: 10, justifyContent: 'center', minHeight: 20, width: '100%' }}>
                       <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12 }}>
