@@ -533,13 +533,16 @@ test('Classificeren: selecteer alle gefilterde tabelrijen over paginagrenzen', a
   await expect(page.getByTestId('classification-import-panel').getByText('0 rijen geselecteerd')).toBeVisible()
 
   // Both controls obey the current DataTable filters, without forgetting other selections.
-  await table.getByRole('textbox', { name: 'Filter op Artikel' }).fill('Product 09')
+  const articleFilter = table.getByRole('button', { name: 'Filter op Artikel', exact: true })
+  await articleFilter.click()
+  await page.getByRole('option', { name: 'Product 09', exact: true }).click()
   await expect(table).toContainText('Product 09')
   await expect(table.getByRole('checkbox', { name: /^Selecteer Product/ })).toHaveCount(1)
   await all.check()
   await expect(pageAll).toBeChecked()
   await expect(page.getByTestId('classification-import-panel').getByText('1 rijen geselecteerd')).toBeVisible()
-  await table.getByRole('textbox', { name: 'Filter op Artikel' }).fill('')
+  await articleFilter.click()
+  await page.getByRole('option', { name: 'Filter', exact: true }).click()
   await expect(all).not.toBeChecked()
   await expect(page.getByTestId('classification-import-panel').getByText('1 rijen geselecteerd')).toBeVisible()
 })

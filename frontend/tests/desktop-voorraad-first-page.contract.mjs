@@ -25,9 +25,14 @@ assert.match(page, /const needsFullInventory =/)
 assert.match(page, /if \(!serverPaged \|\| !needsFullInventory\) return undefined/)
 assert.match(page, /fetchInventoryRows\(\)/)
 assert.match(page, /setServerPaged\(false\)/)
-assert.match(page, /handleFilterChange\("brick", e\.target\.value\)/)
-assert.match(page, /handleFilterChange\("productfamilie", e\.target\.value\)/)
+assert.match(page, /<TableColumnFilter[^\n]*getValue=\{\(row\) => row\.brick\}[^\n]*handleFilterChange\("brick", value\)/)
+assert.match(page, /<TableColumnFilter[^\n]*getValue=\{\(row\) => row\.productfamilie\}[^\n]*handleFilterChange\("productfamilie", value\)/)
 assert.match(page, /reloadInventoryRows = async/)
+// Full facet lookup does not block the first page and is reused for full-list filtering.
+assert.match(page, /if \(!firstPageSettled \|\| !serverPaged\) return undefined/)
+assert.match(page, /const readCompleteFilterRows = \(\) =>/)
+assert.match(page, /rows=\{serverPaged \? completeFilterRows : sourceRows\}/)
+assert.match(page, /if \(!completeFilterRequest\.current\)/)
 
 // The SQL pages before loading the physical positions. Count and both queries
 // must remain scoped to the authenticated household, with positive stock.

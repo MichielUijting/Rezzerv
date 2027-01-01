@@ -1369,6 +1369,12 @@ def _assert_off_index_matcher() -> None:
 
 
 def main() -> None:
+    from test_table_column_filter import assert_postgresql_column_filter, test_empty_is_one_distinct_value_and_not_the_clear_filter, test_exact_predicates_match_full_values_not_substrings
+
+    test_empty_is_one_distinct_value_and_not_the_clear_filter()
+    test_exact_predicates_match_full_values_not_substrings()
+    with engine.connect() as conn:
+        assert_postgresql_column_filter(conn)
     before_tables = set(inspect(engine).get_table_names())
     try:
         _assert_runtime_create_denied()

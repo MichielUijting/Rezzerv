@@ -64,6 +64,14 @@ export const APPROVED_UI_COMPONENTS = Object.freeze([
     contractTests: ['tests/ui-component-reuse.contract.mjs'],
   },
   {
+    id: 'table-column-filter',
+    source: 'src/ui/TableColumnFilter.jsx',
+    publicApi: 'TableColumnFilter',
+    purpose: 'Adaptief kolomfilter: maximaal tien verschillende kolomwaarden via Select, anders tekstfilter.',
+    reuseRule: 'Gebruik voor desktop en mobiel TableColumnFilter met de volledige ongefilterde dataset of geautoriseerde serverfacetten; Leeg is een afzonderlijke waarde en een dropdownkeuze filtert exact.',
+    contractTests: ['tests/table-column-filter.contract.mjs', 'tests/ui-component-reuse.contract.mjs'],
+  },
+  {
     id: 'mobile-pagination',
     source: 'src/ui/MobilePagination.jsx',
     publicApi: 'MobilePagination',

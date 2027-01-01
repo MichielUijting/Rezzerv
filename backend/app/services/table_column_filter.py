@@ -40,12 +40,18 @@ def collect_column_values(rows, getters):
             for key, bucket in values.items()}
 
 
+def _sql_trimmed_text(expression):
+    # PostgreSQL TRIM alone does not remove tabs/newlines. Match the shared
+    # Python/JS empty-cell and exact-choice semantics for whitespace.
+    return f"REGEXP_REPLACE(COALESCE(CAST({expression} AS TEXT), ''), '^[[:space:]]+|[[:space:]]+$', '', 'g')"
+
+
 def sql_filter_condition(expression, key, query, *, escape_like=False):
     """Build a bound predicate against a caller-owned scalar SQL expression."""
     term = normalized(query)
     if not term:
         return None, {}
-    candidate = f"LOWER(TRIM(COALESCE(CAST({expression} AS TEXT), '')))"
+    candidate = f"LOWER({_sql_trimmed_text(expression)})"
     if term in (EMPTY_CHOICE, "=leeg"):
         return f"NULLIF({candidate}, '') IS NULL", {}
     if term == "=nietleeg":
@@ -66,7 +72,7 @@ def sql_column_values(conn, from_sql, expressions, params=None):
 
     options = {}
     for key, expression in expressions.items():
-        raw = f"TRIM(COALESCE(CAST({expression} AS TEXT), ''))"
+        raw = _sql_trimmed_text(expression)
         rows = conn.execute(text(
             f"SELECT MIN({raw}) AS label {from_sql} "
             f"GROUP BY LOWER({raw}) LIMIT {LIMIT + 1}"

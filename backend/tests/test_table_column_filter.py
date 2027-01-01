@@ -1,6 +1,4 @@
 """Bounded values and exact selection on complete authorized result projections."""
-import sqlite3
-
 from app.services.table_column_filter import (
     collect_column_values, matches_column_filter, sql_filter_condition, sql_column_values,
 )
@@ -23,27 +21,37 @@ def test_exact_predicates_match_full_values_not_substrings():
     assert matches_column_filter("Lidl", "=waarde:Lidl")
     assert not matches_column_filter("Lidl XL", "=waarde:Lidl")
     assert matches_column_filter("Lidl XL", "Lidl")
-    with sqlite3.connect(":memory:") as conn:
-        conn.execute("CREATE TABLE sample (label TEXT)")
-        conn.executemany("INSERT INTO sample VALUES (?)", [("Lidl",), ("Lidl XL",), (None,), (" ",), ("Leeg",)])
-        for query, expected in (("=waarde:Lidl", ["Lidl"]), ("=leeg:keuze", [None, " "]), ("Lidl", ["Lidl", "Lidl XL"])):
-            condition, params = sql_filter_condition("label", "label", query)
-            result = [row[0] for row in conn.execute("SELECT label FROM sample WHERE " + condition, params)]
-            assert result == expected
+    condition, params = sql_filter_condition("label", "label", "=waarde:Lidl")
+    assert " = :label" in condition and params == {"label": "lidl"}
+    assert sql_filter_condition("label", "label", "Lidl")[1] == {"label": "%lidl%"}
 
 
-def test_sql_facets_are_bounded_by_distinct_values_not_page_size():
-    from sqlalchemy import create_engine, text
-    engine = create_engine("sqlite://")
-    with engine.begin() as conn:
-        conn.execute(text("CREATE TABLE sample (label TEXT, household TEXT)"))
-        conn.execute(text("INSERT INTO sample VALUES (:label, :household)"),
-                     [{"label": str(i % 9), "household": "own"} for i in range(120)]
-                     + [{"label": None, "household": "own"}, {"label": "foreign", "household": "other"}])
-        values = sql_column_values(conn, "FROM sample WHERE household = :household",
-                                    {"label": "label"}, {"household": "own"})["label"]
-        assert len(values) == 10
-        assert None in values and "foreign" not in values
-        conn.execute(text("INSERT INTO sample VALUES ('10', 'own')"))
-        assert sql_column_values(conn, "FROM sample WHERE household = :household",
-                                 {"label": "label"}, {"household": "own"})["label"] is None
+def assert_postgresql_column_filter(conn):
+    """Read-only value projections on the canonical isolated DML-only authority."""
+    from sqlalchemy import text
+
+    assert conn.dialect.name == "postgresql"
+    sample = "FROM (VALUES (1, 'Lidl'), (2, 'Lidl XL'), (3, NULL), (4, ' '), (5, 'Leeg'), (6, CHR(9))) AS sample(seq, label)"
+    for query, expected in (
+        ("=waarde:Lidl", ["Lidl"]),
+        ("=leeg:keuze", [None, " ", "\t"]),
+        ("Lidl", ["Lidl", "Lidl XL"]),
+        ("=waarde:Leeg", ["Leeg"]),
+    ):
+        condition, params = sql_filter_condition("label", "label", query)
+        result = conn.execute(text("SELECT label " + sample + " WHERE " + condition + " ORDER BY seq"), params).scalars().all()
+        assert result == expected, (query, result)
+
+    for extra, expected_count in ((False, 10), (True, None)):
+        extra_row = " UNION ALL SELECT '10', 'own'" if extra else ""
+        dataset = ("FROM (SELECT CAST(n % 9 AS TEXT) AS label, 'own' AS household "
+                   "FROM generate_series(1, 120) AS n UNION ALL SELECT NULL, 'own' "
+                   "UNION ALL SELECT 'foreign', 'other'" + extra_row +
+                   ") AS sample WHERE household = :household")
+        values = sql_column_values(conn, dataset, {"label": "label"}, {"household": "own"})["label"]
+        if expected_count is None:
+            assert values is None
+        else:
+            assert len(values) == expected_count
+            assert None in values and "foreign" not in values
+    print("POSTGRESQL_TABLE_COLUMN_FILTER_GREEN")

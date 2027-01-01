@@ -42,11 +42,6 @@ async function requestJson(url, options = {}) {
   return payload
 }
 
-function filterOptions(items, field) {
-  return [...new Set((items || []).map((item) => String(item?.[field] || '').trim()).filter(Boolean))]
-    .sort((a, b) => a.localeCompare(b, 'nl'))
-}
-
 function csvValue(value) {
   return `"${String(value ?? '').replaceAll('"', '""')}"`
 }
@@ -156,8 +151,6 @@ export default function ShoppingPage() {
     () => catalogResults.find((item) => `${item.source_type}:${item.source_id}` === selectedResultId) || null,
     [catalogResults, selectedResultId],
   )
-
-  const productTypeOptions = useMemo(() => filterOptions(list.items, 'product_type_name'), [list.items])
 
   const visibleItems = useMemo(() => (list.items || []).filter((item) => {
     if (!matchesTableFilter(item.checked ? 'Ja' : 'Nee', filters.checked)) return false
@@ -525,7 +518,7 @@ export default function ShoppingPage() {
         </div>
       ),
     },
-  ], [allVisibleSelected, pageIds, productTypeOptions, selectedItemIds])
+  ], [allVisibleSelected, pageIds, selectedItemIds])
 
   function handleDataTableFilterChange(key, value) {
     if (key === 'article') {
