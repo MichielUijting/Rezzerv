@@ -66,6 +66,15 @@ def test_zero_stock_removed_before_pagination_and_disabled_location_filter():
     assert result["location_options"] == []
 
 
+def test_hidden_location_values_are_not_searchable():
+    row = _stock("a", "a", location="Keuken")
+    row["sublocatie"] = "Dichte kast"
+    assert _project_page([row], query="Dichte kast")["total"] == 1
+    assert _project_page([row], query="Dichte kast", sublocation_tracking_enabled=False)["total"] == 0
+    assert _project_page([row], query="Keuken", sublocation_tracking_enabled=False)["total"] == 1
+    assert _project_page([row], query="Keuken", location_tracking_enabled=False)["total"] == 0
+
+
 def test_name_desc_sorts_entire_data_before_slicing():
     rows = [_stock(str(i), str(i), name=f"Artikel {i:02d}") for i in range(21)]
     page = _project_page(rows, page=2, sort_key="name-desc", page_size=10)

@@ -1,3 +1,4 @@
+import { locationLabelForLevel } from '../onboarding/locationTrackingPolicy.js'
 function normalizeNumber(value) {
   const number = Number(value)
   return Number.isFinite(number) ? number : 0
@@ -21,24 +22,21 @@ function buildPackagingLabel(item) {
   return '—'
 }
 
-function buildLocationLabel(item) {
+export function buildLocationLabel(item, level = 'exact') {
   const primary = item?.primary_location && typeof item.primary_location === 'object' ? item.primary_location : null
   const fallback = item?.default_location && typeof item.default_location === 'object' ? item.default_location : null
   const source = primary || fallback
   if (!source) return '—'
   const spaceName = String(source.space_name || source.locatie || '').trim()
   const sublocationName = String(source.sublocation_name || source.sublocatie || '').trim()
-  if (spaceName && sublocationName) return `${spaceName} / ${sublocationName}`
-  if (spaceName) return spaceName
-  if (sublocationName) return sublocationName
-  return '—'
+  return locationLabelForLevel(spaceName, sublocationName, level)
 }
 
 export function normalizeAlmostOutText(value) {
   return String(value || '').trim().toLowerCase()
 }
 
-export function buildMobileAlmostOutRows(items = []) {
+export function buildMobileAlmostOutRows(items = [], level = 'exact') {
   return (items || []).map((item, index) => {
     const householdName = String(item?.household_article_name || '').trim()
     const productName = String(item?.product_name || item?.article_name || '').trim()
@@ -65,7 +63,7 @@ export function buildMobileAlmostOutRows(items = []) {
       idealStock: normalizeNumber(item?.ideal_stock ?? item?.streefvoorraad),
       amountToBuy: normalizeNumber(item?.amount_to_buy ?? item?.aantal_te_kopen),
       packaging: buildPackagingLabel(item),
-      location: buildLocationLabel(item),
+      location: buildLocationLabel(item, level),
     }
   })
 }

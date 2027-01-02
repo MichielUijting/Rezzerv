@@ -33,7 +33,7 @@ async function resolveHouseholdId() {
   return resolvedHouseholdId
 }
 
-async function loadMobileAlmostOut() {
+async function loadMobileAlmostOut(level) {
   const householdId = await resolveHouseholdId()
   const response = await fetchJsonWithAuth(
     `/api/households/${encodeURIComponent(householdId)}/almost-out`,
@@ -43,10 +43,10 @@ async function loadMobileAlmostOut() {
   if (!response.ok) {
     throw new Error(data?.detail || 'Bijna-op-artikelen konden niet worden geladen')
   }
-  return buildMobileAlmostOutRows(Array.isArray(data?.items) ? data.items : [])
+  return buildMobileAlmostOutRows(Array.isArray(data?.items) ? data.items : [], level)
 }
 
-export default function MobileAlmostOut({ locationTrackingEnabled = true }) {
+export default function MobileAlmostOut({ locationTrackingEnabled = true, locationTrackingLevel = locationTrackingEnabled ? 'exact' : 'none' }) {
   const [rows, setRows] = useState([])
   const [detailRow, setDetailRow] = useState(null)
   const [selectedIds, setSelectedIds] = useState([])
@@ -62,7 +62,7 @@ export default function MobileAlmostOut({ locationTrackingEnabled = true }) {
     setIsLoading(true)
     setError('')
     try {
-      setRows(await loadMobileAlmostOut())
+      setRows(await loadMobileAlmostOut(locationTrackingLevel))
     } catch (err) {
       setRows([])
       const message = String(err?.message || 'Bijna-op-artikelen konden niet worden geladen')
@@ -79,7 +79,7 @@ export default function MobileAlmostOut({ locationTrackingEnabled = true }) {
       return
     }
     reload()
-  }, [])
+  }, [locationTrackingLevel])
 
   useEffect(() => {
     if (locationTrackingEnabled) return
@@ -137,7 +137,7 @@ export default function MobileAlmostOut({ locationTrackingEnabled = true }) {
 
   async function handleBulkAction(action) {
     if (bulkBusy || (action !== 'restore' && !selectedRows.length)) return
-    if (action === 'export') return exportAlmostOutRows(selectedRows)
+    if (action === 'export') return exportAlmostOutRows(selectedRows, locationTrackingEnabled)
     if (action === 'hide' && !window.confirm(`Verwijder ${selectedRows.length} melding(en) uit Bijna op? De voorraad blijft bewaard. Verborgen meldingen zijn herstelbaar.`)) return
     setBulkBusy(true)
     setError('')
@@ -148,7 +148,7 @@ export default function MobileAlmostOut({ locationTrackingEnabled = true }) {
       } else {
         if (action === 'hide') await hideAlmostOutRows(selectedRows)
         else await restoreAlmostOutRows()
-        setRows(await loadMobileAlmostOut())
+        setRows(await loadMobileAlmostOut(locationTrackingLevel))
         setSelectedIds([])
         showFeedback({ variant: 'success', message: action === 'hide' ? 'Meldingen verborgen, voorraad behouden.' : 'Verwijderingen ongedaan gemaakt.' })
       }
@@ -160,7 +160,7 @@ export default function MobileAlmostOut({ locationTrackingEnabled = true }) {
       // Reconcile the view also when part of a batch transfer succeeded.
       if (action === 'shopping') {
         try {
-          setRows(await loadMobileAlmostOut())
+          setRows(await loadMobileAlmostOut(locationTrackingLevel))
           setSelectedIds([])
         } catch {
           // Preserve the actionable transfer error.

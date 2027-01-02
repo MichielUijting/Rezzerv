@@ -57,6 +57,30 @@ async function registerAndComplete(page, { prefix, useCase, profile, householdNa
   return state
 }
 
+async function assertStockLocationPresentation(page, level) {
+  await page.goto('/voorraad')
+  const table = page.getByTestId('inventory-table')
+  await expect(table).toBeVisible()
+  await expect(page.locator('.rz-inventory-presentation')).toHaveAttribute('data-location-tracking-level', level)
+  await expect(table.getByLabel('Filter op aantal')).toBeVisible()
+  for (const [label, enabled] of [['locatie', level !== 'none'], ['sublocatie', level === 'exact']]) {
+    const filter = table.getByLabel('Filter op ' + label, { exact: true })
+    if (enabled) await expect(filter).toBeVisible()
+    else await expect(filter).toHaveCount(0)
+  }
+  const viewport = page.viewportSize()
+  if (viewport) {
+    await page.setViewportSize({ width: 390, height: 844 })
+    try {
+      const mobile = page.getByTestId('mobile-inventory-page')
+      await expect(mobile).toHaveAttribute('data-location-tracking-level', level)
+      await expect(mobile.getByTestId('mobile-inventory-location-filter')).toHaveCount(level === 'none' ? 0 : 1)
+    } finally {
+      await page.setViewportSize(viewport)
+    }
+  }
+}
+
 async function dismissFeedback(page) {
   const ok = page.getByRole('button', { name: 'OK' })
   await expect(ok).toBeVisible()
@@ -129,6 +153,7 @@ test('Wat Inhuis global locations keep the full standard management UX without s
     },
   }, testInfo.retry)
 
+  await assertStockLocationPresentation(page, 'global')
   await page.goto('/instellingen')
   await expect(page.getByTestId('settings-page')).toHaveAttribute('data-settings-mode', 'dynamic')
   await expect(page.getByTestId('settings-tile-locations')).toBeVisible()
@@ -248,6 +273,7 @@ test('Quick Start onboarding asks for no locations and preserves Wat Inhuis defa
   expect(onboarding.product_configuration.location_tracking_level).toBe('none')
 
   await page.getByTestId('onboarding-stores-later').click()
+  await assertStockLocationPresentation(page, 'none')
   await page.goto('/instellingen')
   await expect(page.getByTestId('settings-page')).toHaveAttribute('data-settings-mode', 'dynamic')
   await expect(page.getByTestId('settings-active-profile')).toContainText('Wat Inhuis')
@@ -266,6 +292,7 @@ test('Waar Inhuis exact locations keep full main-location and sublocation manage
     },
   }, testInfo.retry)
 
+  await assertStockLocationPresentation(page, 'exact')
   await page.goto('/instellingen')
   await expect(page.getByTestId('settings-tile-locations')).toBeVisible()
   await page.getByTestId('settings-tile-locations').click()

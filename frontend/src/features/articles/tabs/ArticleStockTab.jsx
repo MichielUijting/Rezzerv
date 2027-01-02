@@ -1,3 +1,4 @@
+import { locationCapabilities, locationLabelForLevel } from '../../onboarding/locationTrackingPolicy.js'
 import { useEffect, useMemo, useState } from 'react'
 import Button from '../../../ui/Button'
 import { useAppFeedback } from '../../../ui/AppFeedbackProvider.jsx'
@@ -38,8 +39,9 @@ function emptyAssignmentForm() {
   }
 }
 
-export default function ArticleStockTab({ article = {}, articleData, onInventoryChanged = async () => {} }) {
+export default function ArticleStockTab({ locationTrackingLevel = 'exact', article = {}, articleData, onInventoryChanged = async () => {} }) {
   const sourceArticle = articleData ?? article
+  const { locationTrackingEnabled, sublocationTrackingEnabled } = locationCapabilities(locationTrackingLevel)
   const locations = Array.isArray(sourceArticle.locations) ? sourceArticle.locations : []
   const authContext = readStoredAuthContext() || {}
   const canEditInventory = isHouseholdAdminFromContext(authContext)
@@ -96,11 +98,11 @@ export default function ArticleStockTab({ article = {}, articleData, onInventory
   )
 
   const assignmentSublocations = useMemo(() => {
-    if (!selectedAssignmentSpace) return []
+    if (!sublocationTrackingEnabled || !selectedAssignmentSpace) return []
     return locationOptions.sublocations.filter(
       (item) => String(item.space_id) === String(selectedAssignmentSpace.id),
     )
-  }, [locationOptions.sublocations, selectedAssignmentSpace])
+  }, [locationOptions.sublocations, selectedAssignmentSpace, sublocationTrackingEnabled])
 
   function resetFeedback() {
     setMutationError('')
@@ -141,7 +143,7 @@ export default function ArticleStockTab({ article = {}, articleData, onInventory
   }
 
   async function openAssignment(row) {
-    if (!canEditInventory || !householdArticleId || !row?.inventoryId || !row?.isUnassigned) return
+    if (!locationTrackingEnabled || !canEditInventory || !householdArticleId || !row?.inventoryId || !row?.isUnassigned) return
     resetFeedback()
     setMutationForm(emptyMutationForm())
     setAssignmentOptionsBusy(true)
@@ -284,25 +286,25 @@ export default function ArticleStockTab({ article = {}, articleData, onInventory
 
 
       {inventoryRows.length === 0 ? (
-        <div className="rz-empty-state">Er zijn nog geen voorraadlocaties bekend voor dit artikel.</div>
+        <div className="rz-empty-state">{locationTrackingEnabled ? 'Er zijn nog geen voorraadlocaties bekend voor dit artikel.' : 'Er is nog geen voorraad bekend voor dit artikel.'}</div>
       ) : (
         <section className="rz-stock-block rz-article-detail-section">
-          <h3 className="rz-stock-block-title rz-article-detail-section-title">Voorraad per sublocatie</h3>
+          <h3 className="rz-stock-block-title rz-article-detail-section-title">{sublocationTrackingEnabled ? 'Voorraad per sublocatie' : locationTrackingEnabled ? 'Voorraad per locatie' : 'Voorraad'}</h3>
           <div className="rz-stock-block-body rz-article-detail-section-body">
-            <div className="rz-stock-summary-table" role="table" aria-label="Voorraad per sublocatie">
-              <div className="rz-stock-summary-table-header" role="row">
-                <div role="columnheader">Locatie</div>
-                <div role="columnheader">Sublocatie</div>
+            <div className="rz-stock-summary-table" role="table" aria-label={sublocationTrackingEnabled ? "Voorraad per sublocatie" : locationTrackingEnabled ? "Voorraad per locatie" : "Voorraad"}>
+              <div className="rz-stock-summary-table-header" role="row" style={!sublocationTrackingEnabled ? { gridTemplateColumns: locationTrackingEnabled ? "1fr 100px 1fr" : "100px 1fr" } : undefined}>
+                {locationTrackingEnabled ? <div role="columnheader">Locatie</div> : null}
+                {sublocationTrackingEnabled ? <div role="columnheader">Sublocatie</div> : null}
                 <div role="columnheader" className="rz-stock-summary-table-header-quantity">Aantal</div>
                 <div role="columnheader">Acties</div>
               </div>
               {inventoryRows.map((row) => (
-                <div key={row.rowKey} className="rz-stock-summary-table-row" role="row" data-testid={`article-stock-row-${row.rowKey}`}>
-                  <span data-testid={row.isUnassigned ? `article-stock-unassigned-${row.inventoryId}` : undefined}>{row.locationName}</span>
-                  <span>{row.sublocationName}</span>
+                <div key={row.rowKey} className="rz-stock-summary-table-row" role="row" style={!sublocationTrackingEnabled ? { gridTemplateColumns: locationTrackingEnabled ? "1fr 100px 1fr" : "100px 1fr" } : undefined} data-testid={`article-stock-row-${row.rowKey}`}>
+                  {locationTrackingEnabled ? <span data-testid={row.isUnassigned ? `article-stock-unassigned-${row.inventoryId}` : undefined}>{row.locationName}</span> : null}
+                  {sublocationTrackingEnabled ? <span>{row.sublocationName}</span> : null}
                   <span className="rz-stock-summary-table-quantity">{formatQuantity(row.quantity)}</span>
                   <span className="rz-stock-action-buttons">
-                    {row.isUnassigned ? (
+                    {locationTrackingEnabled && row.isUnassigned ? (
                       <Button
                         type="button"
                         variant="secondary"
@@ -320,7 +322,7 @@ export default function ArticleStockTab({ article = {}, articleData, onInventory
               ))}
             </div>
 
-            {assignmentForm.inventoryId && selectedAssignmentRow ? (
+            {locationTrackingEnabled && assignmentForm.inventoryId && selectedAssignmentRow ? (
               <form className="rz-stock-mutation-form" onSubmit={handleAssignmentSubmit} data-testid="article-stock-location-assignment-form">
                 <div className="rz-stock-mutation-title">Locatie toewijzen</div>
                 <div className="rz-stock-selected-row-summary">
@@ -351,7 +353,7 @@ export default function ArticleStockTab({ article = {}, articleData, onInventory
                     ))}
                   </select>
                 </label>
-                {selectedAssignmentSpace && assignmentSublocations.length > 0 ? (
+                {sublocationTrackingEnabled && selectedAssignmentSpace && assignmentSublocations.length > 0 ? (
                   <label className="rz-field">
                     <span className="rz-label">Sublocatie</span>
                     <select
@@ -386,7 +388,7 @@ export default function ArticleStockTab({ article = {}, articleData, onInventory
                   {mutationForm.action === 'consume' ? 'Voorraad afboeken' : 'Voorraad corrigeren'}
                 </div>
                 <div className="rz-stock-selected-row-summary">
-                  {selectedRow.locationName} / {selectedRow.sublocationName} — huidige voorraad {formatQuantity(selectedRow.quantity)}
+                  {locationTrackingEnabled ? locationLabelForLevel(selectedRow.locationName, selectedRow.sublocationName, locationTrackingLevel) + ' — ' : ''}huidige voorraad {formatQuantity(selectedRow.quantity)}
                 </div>
                 <Input
                   label={mutationForm.action === 'consume' ? 'Aantal afboeken' : 'Nieuwe hoeveelheid'}

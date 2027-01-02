@@ -1,3 +1,4 @@
+import { locationCapabilities } from '../features/onboarding/locationTrackingPolicy.js'
 import TableColumnFilter from '../ui/TableColumnFilter.jsx'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
@@ -120,6 +121,7 @@ async function loadMobileInventory(options = {}) {
     group_filter: String(options.groupFilter || ''),
     sort_key: String(options.sortKey || 'name-asc'),
     location_tracking_enabled: String(options.locationTrackingEnabled !== false),
+    sublocation_tracking_enabled: String(options.sublocationTrackingEnabled !== false),
   })
   const response = await fetchJsonWithAuth(
     `/api/voorraad/mobile-page?${params.toString()}`,
@@ -141,7 +143,8 @@ async function loadMobileInventory(options = {}) {
   }
 }
 
-export default function MobileVoorraad({ locationTrackingEnabled = true }) {
+export default function MobileVoorraad({ locationTrackingEnabled = true, locationTrackingLevel = locationTrackingEnabled ? 'exact' : 'none' }) {
+  const { sublocationTrackingEnabled } = locationCapabilities(locationTrackingLevel)
   const navigate = useNavigate()
   const [rows, setRows] = useState([])
   const selection = useArticleSelection()
@@ -171,7 +174,7 @@ export default function MobileVoorraad({ locationTrackingEnabled = true }) {
     const generation = ++loadGenerationRef.current
     try {
       const { initialRows, total, inventoryTotal: overallTotal, locations, groups } = await loadMobileInventory({
-        page: inventoryPage, query, locationFilter, groupFilter, sortKey, locationTrackingEnabled,
+        page: inventoryPage, query, locationFilter: locationTrackingEnabled ? locationFilter : '', groupFilter, sortKey: !locationTrackingEnabled && sortKey === 'location' ? 'name-asc' : sortKey, locationTrackingEnabled, sublocationTrackingEnabled,
       })
       if (generation !== loadGenerationRef.current) return
       setRows(initialRows)
@@ -197,7 +200,7 @@ export default function MobileVoorraad({ locationTrackingEnabled = true }) {
       window.clearTimeout(timer)
       ++loadGenerationRef.current
     }
-  }, [inventoryPage, query, locationFilter, groupFilter, sortKey, locationTrackingEnabled])
+  }, [inventoryPage, query, locationFilter, groupFilter, sortKey, locationTrackingEnabled, sublocationTrackingEnabled])
 
   useEffect(() => {
     if (locationTrackingEnabled) return
@@ -331,6 +334,7 @@ export default function MobileVoorraad({ locationTrackingEnabled = true }) {
     <div
       className="rz-screen rz-mobile-inventory-screen"
       data-testid="mobile-inventory-page"
+      data-location-tracking-level={locationTrackingLevel}
       data-location-tracking={locationTrackingEnabled ? 'enabled' : 'disabled'}
     >
       <MobileModuleHeader title="Voorraad" testId="mobile-inventory-header" />
@@ -438,7 +442,7 @@ export default function MobileVoorraad({ locationTrackingEnabled = true }) {
                   subtitle=""
                   meta={[
                     locationTrackingEnabled && row.location && row.location !== 'Geen locatie' ? `Locatie: ${row.location}` : '',
-                    locationTrackingEnabled && row.sublocation ? `Sublocatie: ${row.sublocation}` : '',
+                    sublocationTrackingEnabled && row.sublocation ? `Sublocatie: ${row.sublocation}` : '',
                   ].filter(Boolean)}
                   imageUrl={row.imageUrl}
                   imageProductName={row.productName || row.householdName}

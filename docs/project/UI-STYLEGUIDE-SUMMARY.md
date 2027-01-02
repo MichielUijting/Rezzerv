@@ -1118,7 +1118,7 @@ Op alle mobiele lijst- en instellingenschermen met een detailroute wordt de voll
 
 ### Voorraad-hoofdscherm en Kassa-volgorde — 6 oktober 2026
 
-- Het hoofdscherm **Voorraad** toont naast artikelnaam en aantal uitsluitend de gebruikte metadata **Brick**, **Productfamilie**, **Locatie** en **Sublocatie**. Lege locatievelden worden niet als placeholdermetadata getoond.
+- Het hoofdscherm **Voorraad** toont naast artikelnaam en aantal uitsluitend de gebruikte metadata **Brick**, **Productfamilie**, **Locatie** en **Sublocatie**. Op desktop en mobiel bepaalt de huishoudelijke locatiemodus (`none`, `global`, `exact`) centraal de zichtbare velden: geen locaties, alleen hoofdlocaties, of hoofd- en sublocaties. Deze regel geldt ook voor filters, sortering, detailvelden, aankoop, Uitpakken, Bijna op en locatiegebonden exports; de bestaande opgeslagen historische gegevens blijven behouden. Kolommen worden op sleutel geselecteerd, nooit op fysieke kolompositie. Lege locatievelden worden niet als placeholdermetadata getoond.
 - **GPC-groep/Class**, Artikelgroep en een tweede productnaam worden niet meer als extra metadata in het Voorraad-hoofdscherm getoond; zij blijven waar van toepassing beschikbaar in detail- of beheercontext.
 - De open bonnen in **Kassa** worden op aankoopdatum oplopend weergegeven: de oudste bon staat bovenaan. Bij gelijke of ontbrekende aankoopdatum is aanmaaktijd de stabiele vervolgsortering.
 

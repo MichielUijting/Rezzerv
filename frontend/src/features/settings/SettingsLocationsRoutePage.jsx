@@ -1,3 +1,4 @@
+import { locationCapabilities } from '../onboarding/locationTrackingPolicy.js'
 import { useEffect, useState } from 'react'
 import AppShell from '../../app/AppShell'
 import Card from '../../ui/Card'
@@ -53,9 +54,8 @@ export default function SettingsLocationsRoutePage() {
     return <SettingsLocationsManagementPage sublocationsEnabled />
   }
 
-  const level = String(configuration.location_tracking_level || '').trim().toLowerCase()
-  if (level === 'global') return <SettingsLocationsManagementPage sublocationsEnabled={false} />
-  if (level === 'exact') return <SettingsLocationsManagementPage sublocationsEnabled />
+  const { locationTrackingEnabled, sublocationTrackingEnabled } = locationCapabilities(configuration.location_tracking_level)
+  if (locationTrackingEnabled) return <SettingsLocationsManagementPage sublocationsEnabled={sublocationTrackingEnabled} />
 
   return (
     <AppShell title="Locaties" showExit={false}>

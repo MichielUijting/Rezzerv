@@ -1,3 +1,4 @@
+import { locationCapabilities } from '../../onboarding/locationTrackingPolicy.js'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ArticleGlobalSectionToggle, ArticleSectionAccordion } from '../components/ArticleSectionControls'
 import useBarcodeScanner from '../../../lib/useBarcodeScanner'
@@ -360,7 +361,8 @@ function buildHouseholdSettingsFormState(settings = {}) {
   }
 }
 
-function HouseholdArticleSettingsCard({ articleData = {}, onDetailsSaved = null, sectionOpen = undefined, onToggleSection = null }) {
+function HouseholdArticleSettingsCard({ locationTrackingLevel = 'exact', articleData = {}, onDetailsSaved = null, sectionOpen = undefined, onToggleSection = null }) {
+  const { locationTrackingEnabled, sublocationTrackingEnabled } = locationCapabilities(locationTrackingLevel)
   const authContext = readStoredAuthContext() || {}
   const canEdit = Boolean(authContext) && !isHouseholdViewerFromContext(authContext)
   const resolvedArticleId = String(articleData?.household_article_id || articleData?.article_id || articleData?.id || '').trim()
@@ -427,11 +429,11 @@ function HouseholdArticleSettingsCard({ articleData = {}, onDetailsSaved = null,
         if (!cancelled) setIsLoadingLocations(false)
       }
     }
-    loadLocations()
+    if (locationTrackingEnabled) loadLocations()
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [locationTrackingEnabled])
 
   useEffect(() => {
     let cancelled = false
@@ -485,8 +487,8 @@ function HouseholdArticleSettingsCard({ articleData = {}, onDetailsSaved = null,
         favorite_store: formState.favorite_store.trim(),
         average_price: formState.average_price === '' ? null : Number(formState.average_price),
         status: formState.status || 'active',
-        default_location_id: formState.default_location_id || null,
-        default_sublocation_id: formState.default_sublocation_id || null,
+        default_location_id: (locationTrackingEnabled ? formState.default_location_id : settings.default_location_id) || null,
+        default_sublocation_id: (sublocationTrackingEnabled ? formState.default_sublocation_id : settings.default_sublocation_id) || null,
         auto_restock: Boolean(formState.auto_restock),
         packaging_unit: formState.packaging_unit.trim(),
         packaging_quantity: formState.packaging_quantity === '' ? null : Number(formState.packaging_quantity),
@@ -539,6 +541,7 @@ function HouseholdArticleSettingsCard({ articleData = {}, onDetailsSaved = null,
             </select>
           </div>
         </div>
+        {locationTrackingEnabled ? (
         <div className="rz-field-row rz-field-row--editable">
           <label className="rz-field-row-label" htmlFor="article-household-settings-location">Standaardruimte:</label>
           <div className="rz-field-row-value rz-field-row-value--editable">
@@ -548,6 +551,8 @@ function HouseholdArticleSettingsCard({ articleData = {}, onDetailsSaved = null,
             </select>
           </div>
         </div>
+        ) : null}
+        {sublocationTrackingEnabled ? (
         <div className="rz-field-row rz-field-row--editable">
           <label className="rz-field-row-label" htmlFor="article-household-settings-sublocation">Standaardsublocatie:</label>
           <div className="rz-field-row-value rz-field-row-value--editable">
@@ -557,6 +562,7 @@ function HouseholdArticleSettingsCard({ articleData = {}, onDetailsSaved = null,
             </select>
           </div>
         </div>
+        ) : null}
         <div className="rz-field-row rz-field-row--editable">
           <label className="rz-field-row-label" htmlFor="article-household-settings-auto-restock">Automatisch aanvullen:</label>
           <div className="rz-field-row-value rz-field-row-value--editable">
@@ -854,7 +860,7 @@ function ExternalLinkCard({ articleData = {}, onDetailsSaved = null, sectionOpen
   )
 }
 
-export default function ArticleOverviewTab({ articleData = {}, visibilityMap = {}, visibilityLoading = false, visibilityError = null, onDetailsSaved = null }) {
+export default function ArticleOverviewTab({ locationTrackingLevel = 'exact', articleData = {}, visibilityMap = {}, visibilityLoading = false, visibilityError = null, onDetailsSaved = null }) {
   const groupedFields = useMemo(() => getFieldsByTabAndGroup(ARTICLE_TABS.OVERVIEW), [])
   const overviewVisibility = visibilityMap?.overview || {}
   const sectionIds = useMemo(() => {
@@ -938,7 +944,7 @@ export default function ArticleOverviewTab({ articleData = {}, visibilityMap = {
     <div className="rz-overview-tab">
       <ArticleGlobalSectionToggle ariaLabelPrefix="Overzicht" onExpandAll={expandAllSections} onCollapseAll={collapseAllSections} canExpand={canExpandAll} canCollapse={canCollapseAll} />
       <ArticleDetailsEditor articleData={articleData} onDetailsSaved={onDetailsSaved} sectionOpen={sectionStates['article-details']} onToggleSection={() => toggleSection('article-details')} />
-      <HouseholdArticleSettingsCard articleData={articleData} onDetailsSaved={onDetailsSaved} sectionOpen={sectionStates['household-settings']} onToggleSection={() => toggleSection('household-settings')} />
+      <HouseholdArticleSettingsCard locationTrackingLevel={locationTrackingLevel} articleData={articleData} onDetailsSaved={onDetailsSaved} sectionOpen={sectionStates['household-settings']} onToggleSection={() => toggleSection('household-settings')} />
       <ExternalLinkCard articleData={articleData} onDetailsSaved={onDetailsSaved} sectionOpen={sectionStates['external-link']} onToggleSection={() => toggleSection('external-link')} />
       <ProductDetailsCard articleData={articleData} sectionOpen={sectionStates['product-enrichment']} onToggleSection={() => toggleSection('product-enrichment')} />
       <AutomationOverrideCard articleData={articleData} sectionOpen={sectionStates['automation-override']} onToggleSection={() => toggleSection('automation-override')} />

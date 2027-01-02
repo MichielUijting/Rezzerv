@@ -1,3 +1,4 @@
+import { locationCapabilities, locationLabelForLevel } from '../../onboarding/locationTrackingPolicy.js'
 import { useEffect, useMemo, useState } from 'react'
 import Button from '../../../ui/Button'
 import { useAppFeedback } from '../../../ui/AppFeedbackProvider.jsx'
@@ -42,7 +43,7 @@ function groupSpacesWithSublocations(spaces = [], sublocations = []) {
   }))
 }
 
-export default function ArticleLocationsTab({ articleData = {}, onInventoryChanged = async () => {} }) {
+export default function ArticleLocationsTab({ locationTrackingLevel = 'exact', articleData = {}, onInventoryChanged = async () => {} }) {
   const articleName = String(articleData?.name || articleData?.article_name || '').trim()
   const householdArticleId = String(articleData?.household_article_id || articleData?.article_id || articleData?.id || '').trim()
   const locations = Array.isArray(articleData.locations) ? articleData.locations : []
@@ -110,10 +111,11 @@ export default function ArticleLocationsTab({ articleData = {}, onInventoryChang
   }, [locations])
 
   const spaceOptions = useMemo(() => groupSpacesWithSublocations(spaces, sublocations), [spaces, sublocations])
+  const { sublocationTrackingEnabled } = locationCapabilities(locationTrackingLevel)
   const targetSublocationOptions = useMemo(() => {
-    if (!transferForm.targetSpaceId) return []
+    if (!sublocationTrackingEnabled || !transferForm.targetSpaceId) return []
     return sublocations.filter((entry) => String(entry?.space_id || '') === String(transferForm.targetSpaceId))
-  }, [transferForm.targetSpaceId, sublocations])
+  }, [transferForm.targetSpaceId, sublocations, sublocationTrackingEnabled])
 
   const defaultTransferRow = locationRows.find((row) => row.unassigned && Number(row.aantal) > 0) || locationRows[0]
   const selectedRow = useMemo(() => locationRows.find((row) => row.inventoryId === transferForm.inventoryId) || null, [locationRows, transferForm.inventoryId])
@@ -209,7 +211,7 @@ export default function ArticleLocationsTab({ articleData = {}, onInventoryChang
       <section className="rz-locations-summary-card rz-article-detail-section rz-article-detail-section--summary">
         <div className="rz-locations-summary-label">Primaire locatie</div>
         <div className="rz-locations-summary-value">{normalizeLocationName(primaryLocation?.locatie)}</div>
-        <div className="rz-locations-summary-subvalue">{normalizeSubLocationName(primaryLocation?.sublocatie)}</div>
+        {sublocationTrackingEnabled ? <div className="rz-locations-summary-subvalue">{normalizeSubLocationName(primaryLocation?.sublocatie)}</div> : null}
       </section>
 
       <section className="rz-locations-group rz-article-detail-section">
@@ -231,7 +233,7 @@ export default function ArticleLocationsTab({ articleData = {}, onInventoryChang
           {canMutate && transferForm.inventoryId ? (
             <form className="rz-stock-mutation-form" onSubmit={handleTransferSubmit} data-testid="article-location-transfer-form">
               <div className="rz-stock-mutation-title">Actie: {isLocationAssignment ? 'Locatie toewijzen' : 'Verplaatsen'}</div>
-              {selectedRow ? <div className="rz-stock-selected-row-summary" data-testid="article-location-selected-row">Geselecteerd: {selectedRow.locatie} / {selectedRow.sublocatie} — huidige voorraad {selectedRow.aantal}</div> : null}
+              {selectedRow ? <div className="rz-stock-selected-row-summary" data-testid="article-location-selected-row">Geselecteerd: {locationLabelForLevel(selectedRow.locatie, selectedRow.sublocatie, locationTrackingLevel)} — huidige voorraad {selectedRow.aantal}</div> : null}
               <label className="rz-input-field">
                 <div className="rz-label">Doelruimte</div>
                 <select className="rz-input" value={transferForm.targetSpaceId} onChange={(formEvent) => handleFormChange('targetSpaceId', formEvent.target.value)} disabled={transferBusy || locationsLoading}>
@@ -241,7 +243,8 @@ export default function ArticleLocationsTab({ articleData = {}, onInventoryChang
                   ))}
                 </select>
               </label>
-              <label className="rz-input-field">
+              {sublocationTrackingEnabled ? (
+<label className="rz-input-field">
                 <div className="rz-label">Doelsublocatie</div>
                 <select className="rz-input" value={transferForm.targetSublocationId} onChange={(formEvent) => handleFormChange('targetSublocationId', formEvent.target.value)} disabled={transferBusy || !transferForm.targetSpaceId}>
                   <option value="">Kies een doelsublocatie</option>
@@ -250,6 +253,7 @@ export default function ArticleLocationsTab({ articleData = {}, onInventoryChang
                   ))}
                 </select>
               </label>
+) : null}
               <Input label="Aantal" type="number" min="0" max={String(transferMaxQuantity)} value={transferForm.quantity} onChange={(formEvent) => handleFormChange('quantity', formEvent.target.value)} disabled={transferBusy} />
               <Input label="Notitie (optioneel)" type="text" value={transferForm.note} onChange={(formEvent) => handleFormChange('note', formEvent.target.value)} disabled={transferBusy} />
               <div className="rz-stock-mutation-actions">
@@ -273,7 +277,7 @@ export default function ArticleLocationsTab({ articleData = {}, onInventoryChang
               >
                 <div className="rz-location-row-main">
                   <div className="rz-location-row-title">{row.locatie}</div>
-                  <div className="rz-location-row-subtitle">{row.sublocatie}</div>
+                  {sublocationTrackingEnabled ? <div className="rz-location-row-subtitle">{row.sublocatie}</div> : null}
                 </div>
                 <div className="rz-location-row-meta">
                   <div className="rz-location-row-label">Aantal</div>

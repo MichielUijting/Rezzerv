@@ -1,3 +1,4 @@
+import { buildLocationLabel } from './mobileAlmostOutModel.js'
 import TableColumnFilter from '../../ui/TableColumnFilter.jsx'
 import { matchesTableFilter } from '../../ui/dataTableFilter.js'
 import { useEffect, useMemo, useState } from 'react'
@@ -13,7 +14,6 @@ import { nextSortState, sortItems } from '../../ui/sorting'
 import CatalogArticleThumbnail from '../../ui/CatalogArticleThumbnail.jsx'
 import AlmostOutDetailOverlay from './AlmostOutDetailOverlay.jsx'
 import AlmostOutPredictionTerm from './AlmostOutPredictionTerm.jsx'
-import '../stores/locationlessStoreImport.css'
 import './almostOutCatalogPresentation.css'
 import { useAppFeedback } from '../../ui/AppFeedbackProvider.jsx'
 
@@ -51,18 +51,6 @@ function buildArticleNames(item) {
   }
 }
 
-function buildLocationLabel(item) {
-  const primary = item?.primary_location && typeof item.primary_location === 'object' ? item.primary_location : null
-  const fallback = item?.default_location && typeof item.default_location === 'object' ? item.default_location : null
-  const source = primary || fallback
-  if (!source) return '—'
-  const spaceName = String(source.space_name || source.locatie || '').trim()
-  const sublocationName = String(source.sublocation_name || source.sublocatie || '').trim()
-  if (spaceName && sublocationName) return `${spaceName} / ${sublocationName}`
-  if (spaceName) return spaceName
-  if (sublocationName) return sublocationName
-  return '—'
-}
 
 function normalizeText(value) {
   return String(value || '').trim().toLowerCase()
@@ -83,22 +71,7 @@ async function resolveHouseholdId() {
   return resolvedHouseholdId
 }
 
-async function syncLocationTrackingLevel() {
-  try {
-    const response = await fetchJsonWithAuth('/api/onboarding/capabilities', { method: 'GET', cache: 'no-store' })
-    if (!response.ok) return
-    const data = await response.json().catch(() => ({}))
-    const level = String(data?.product_configuration?.location_tracking_level || '').trim().toLowerCase()
-    if (!['none', 'global', 'exact'].includes(level)) return
-    if (typeof document !== 'undefined' && document?.documentElement) {
-      document.documentElement.dataset.rezzervLocationTrackingLevel = level
-    }
-  } catch {
-    // Bijna-op blijft bruikbaar als de capability-read tijdelijk niet beschikbaar is.
-  }
-}
-
-export default function AlmostOutPage({ locationTrackingEnabled = false }) {
+export default function AlmostOutPage({ locationTrackingEnabled = false, locationTrackingLevel = locationTrackingEnabled ? 'exact' : 'none' }) {
   const [items, setItems] = useState([])
   const [detailRow, setDetailRow] = useState(null)
   const [isLoading, setIsLoading] = useState(true)
@@ -181,7 +154,6 @@ export default function AlmostOutPage({ locationTrackingEnabled = false }) {
       }
     }
 
-    syncLocationTrackingLevel()
     loadAlmostOut()
     return () => { cancelled = true }
   }, [showFeedback, refreshTick])
@@ -206,9 +178,9 @@ export default function AlmostOutPage({ locationTrackingEnabled = false }) {
       idealStock: normalizeNumber(item?.ideal_stock ?? item?.streefvoorraad),
       amountToBuy: normalizeNumber(item?.amount_to_buy ?? item?.aantal_te_kopen),
       packaging: buildPackagingLabel(item),
-      location: buildLocationLabel(item),
+      location: buildLocationLabel(item, locationTrackingLevel),
     }))
-  }, [items])
+  }, [items, locationTrackingLevel])
 
   const filteredRows = useMemo(() => {
     const filtered = rows.filter((row) => {
@@ -220,11 +192,11 @@ export default function AlmostOutPage({ locationTrackingEnabled = false }) {
       if (filters.idealStock && !normalizeText(formatQuantity(row.idealStock)).includes(normalizeText(filters.idealStock))) return false
       if (filters.amountToBuy && !normalizeText(formatQuantity(row.amountToBuy)).includes(normalizeText(filters.amountToBuy))) return false
       if (filters.packaging && !normalizeText(row.packaging).includes(normalizeText(filters.packaging))) return false
-      if (filters.location && !normalizeText(row.location).includes(normalizeText(filters.location))) return false
+      if (locationTrackingEnabled && filters.location && !matchesTableFilter(row.location === '—' ? '' : row.location, filters.location)) return false
       return true
     })
 
-    return sortItems(filtered, tableSort, {
+    return sortItems(filtered, !locationTrackingEnabled && tableSort.key === 'location' ? { key: 'householdName', direction: 'asc' } : tableSort, {
       householdName: (row) => row.householdName || row.primaryName || '',
       productName: (row) => row.productName || '',
       gpc: (row) => row.gpc || '',
@@ -235,7 +207,13 @@ export default function AlmostOutPage({ locationTrackingEnabled = false }) {
       packaging: (row) => row.packaging || '',
       location: (row) => row.location || '',
     })
-  }, [filters, rows, tableSort])
+  }, [filters, rows, tableSort, locationTrackingEnabled])
+  useEffect(() => {
+    if (!locationTrackingEnabled) {
+      setFilters(current => ({ ...current, location: '' }))
+      setTableSort(current => current.key === 'location' ? { key: 'householdName', direction: 'asc' } : current)
+    }
+  }, [locationTrackingEnabled])
 
   const [paginationPage, setPaginationPage] = useState(1)
   const paginationPageCount = Math.max(1, Math.ceil(filteredRows.length / 10))
@@ -259,7 +237,7 @@ export default function AlmostOutPage({ locationTrackingEnabled = false }) {
   async function handleBulkAction(action) {
     if (bulkBusy || (action !== 'restore' && !selectedRows.length)) return
     if (action === 'export') {
-      exportAlmostOutRows(selectedRows)
+      exportAlmostOutRows(selectedRows, locationTrackingEnabled)
       return
     }
     if (action === 'hide' && !window.confirm(`Verwijder ${selectedRows.length} melding(en) uit Bijna op? De voorraadartikelen blijven bestaan en verborgen meldingen kunnen worden hersteld.`)) return
@@ -318,11 +296,11 @@ export default function AlmostOutPage({ locationTrackingEnabled = false }) {
           ) : null}
           <details className="rz-almost-out-filters">
             <summary>Meer filters en sortering</summary>
-            {Object.entries({ productName: 'Productnaam', gpc: 'GPC', currentQuantity: 'Huidig', minStock: 'Minimum', idealStock: 'Streef', amountToBuy: 'Te kopen', packaging: 'Verpakking', location: 'Locatie' }).map(([key, label]) => (
-              <label key={key}>{label}<input className="rz-input" value={filters[key]} onChange={event => handleFilterChange(key, event.target.value)} aria-label={'Filter op ' + label} /></label>
+            {Object.entries({ productName: 'Productnaam', gpc: 'GPC', currentQuantity: 'Huidig', minStock: 'Minimum', idealStock: 'Streef', amountToBuy: 'Te kopen', packaging: 'Verpakking', ...(locationTrackingEnabled ? { location: 'Locatie' } : {}) }).map(([key, label]) => (
+              <label key={key}>{label}{key === 'location' ? <TableColumnFilter rows={rows} getValue={row => row.location === '—' ? '' : row.location} value={filters[key]} onChange={value => handleFilterChange(key, value)} ariaLabel={'Filter op ' + label} /> : <input className="rz-input" value={filters[key]} onChange={event => handleFilterChange(key, event.target.value)} aria-label={'Filter op ' + label} />}</label>
             ))}
             <label>Sorteren <select className="rz-input" value={tableSort.key} onChange={event => setTableSort({ key: event.target.value, direction: tableSort.direction })}>
-              {Object.entries({ householdName: 'Artikelnaam', productName: 'Productnaam', gpc: 'GPC', currentQuantity: 'Huidig', minStock: 'Minimum', idealStock: 'Streef', amountToBuy: 'Te kopen', packaging: 'Verpakking', location: 'Locatie' }).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+              {Object.entries({ householdName: 'Artikelnaam', productName: 'Productnaam', gpc: 'GPC', currentQuantity: 'Huidig', minStock: 'Minimum', idealStock: 'Streef', amountToBuy: 'Te kopen', packaging: 'Verpakking', ...(locationTrackingEnabled ? { location: 'Locatie' } : {}) }).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
             </select></label>
             <label>Volgorde <select className="rz-input" value={tableSort.direction} onChange={event => setTableSort(current => ({ ...current, direction: event.target.value }))}><option value="asc">Oplopend</option><option value="desc">Aflopend</option></select></label>
           </details>

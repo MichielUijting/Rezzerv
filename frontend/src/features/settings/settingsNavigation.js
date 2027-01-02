@@ -1,3 +1,4 @@
+import { locationCapabilities } from '../onboarding/locationTrackingPolicy.js'
 export const SETTINGS_SECTIONS = [
   {
     key: 'account',
@@ -225,12 +226,12 @@ function isRelevant(tile, configuration) {
   if (tile.relevance === 'always') return true
 
   const inventoryLevel = String(configuration.inventory_tracking_level || '').trim().toLowerCase()
-  const locationLevel = String(configuration.location_tracking_level || '').trim().toLowerCase()
+  const { locationTrackingEnabled } = locationCapabilities(configuration.location_tracking_level)
   const inventoryEnabled = inventoryLevel !== 'none'
 
   if (tile.relevance === 'inventory') return inventoryEnabled
   if (tile.relevance === 'quantity-inventory') return inventoryLevel === 'quantity'
-  if (tile.relevance === 'locations') return locationLevel !== 'none'
+  if (tile.relevance === 'locations') return locationTrackingEnabled
   if (tile.relevance === 'almost-out') return Boolean(configuration.almost_out_enabled)
   if (tile.relevance === 'shopping-or-receipts') {
     return Boolean(configuration.shopping_enabled || configuration.receipt_processing_enabled)

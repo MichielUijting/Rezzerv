@@ -1,3 +1,4 @@
+import { normalizeLocationTrackingLevel } from '../onboarding/locationTrackingPolicy.js'
 import { useEffect, useMemo, useState } from 'react'
 import Button from '../../ui/Button'
 import { useAppFeedback } from '../../ui/AppFeedbackProvider.jsx'
@@ -7,7 +8,6 @@ import { fetchJsonWithAuth, getAuthHeaders } from '../../lib/authSession'
 import './locationlessStoreImport.css'
 
 const LOCATIONLESS_UI_SENTINEL = '__rezzerv_locationless__'
-const LOCATION_TRACKING_LEVELS = new Set(['none', 'global', 'exact'])
 let activeLocationTrackingLevel = ''
 
 function requestMethod(options = {}) {
@@ -23,8 +23,7 @@ function apiPath(url) {
 }
 
 function setActiveLocationTrackingLevel(value) {
-  const normalized = String(value || '').trim().toLowerCase()
-  activeLocationTrackingLevel = LOCATION_TRACKING_LEVELS.has(normalized) ? normalized : ''
+  activeLocationTrackingLevel = normalizeLocationTrackingLevel(value, '')
 
   if (typeof document !== 'undefined' && document?.documentElement) {
     if (activeLocationTrackingLevel) {
@@ -61,7 +60,7 @@ async function syncLocationTrackingLevel(householdData) {
       || ''
   ).trim().toLowerCase()
 
-  if (LOCATION_TRACKING_LEVELS.has(inlineLevel)) {
+  if (normalizeLocationTrackingLevel(inlineLevel, '')) {
     return setActiveLocationTrackingLevel(inlineLevel)
   }
 
@@ -199,7 +198,8 @@ async function requestJson(url, options = {}) {
   }
 
   if (apiPath(url) === '/api/household' && requestMethod(effectiveOptions) === 'GET') {
-    await syncLocationTrackingLevel(data)
+    const level = await syncLocationTrackingLevel(data)
+    if (level && data && typeof data === 'object') data = { ...data, location_tracking_level: level }
   }
 
   return projectLocationlessRead(url, effectiveOptions, data)

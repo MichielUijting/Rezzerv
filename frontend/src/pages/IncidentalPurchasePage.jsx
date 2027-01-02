@@ -1,3 +1,5 @@
+import useHouseholdLocationTracking from '../features/onboarding/useHouseholdLocationTracking.js'
+import { purchaseLocationFields } from '../features/onboarding/locationTrackingPolicy.js'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import AppShell from '../app/AppShell.jsx'
@@ -225,18 +227,9 @@ async function scanBarcodeArticle(barcode, articleName = '') {
   return data
 }
 
-function validateIncidentalPurchaseForm(form, availableSublocations = []) {
-  if (!String(form.location || '').trim()) {
-    throw new Error('Locatie is verplicht')
-  }
-  if (availableSublocations.length > 0 && !String(form.sublocation || '').trim()) {
-    throw new Error('Sublocatie is verplicht')
-  }
-}
-
 async function createIncidentalPurchase(form, options = {}) {
-  const { availableSublocations = [] } = options
-  validateIncidentalPurchaseForm(form, availableSublocations)
+  const { availableSublocations = [], locationTrackingLevel = 'exact' } = options
+  const locationFields = purchaseLocationFields(form, locationTrackingLevel, availableSublocations)
 
   const quantity = Number(form.quantity || 0)
   if (!Number.isFinite(quantity) || quantity <= 0) {
@@ -249,8 +242,7 @@ async function createIncidentalPurchase(form, options = {}) {
 
   const payload = {
     quantity,
-    space_name: form.location || null,
-    sublocation_name: form.sublocation || null,
+    ...locationFields,
     purchase_date: toBackendPurchaseDate(form.purchaseDate),
     supplier: form.supplier || null,
     article_number: String(form.articleNumber || '').trim() || null,
@@ -294,6 +286,7 @@ function detectMobileScannerSupport() {
 }
 
 export default function IncidentalPurchasePage() {
+  const { level: locationTrackingLevel, locationTrackingEnabled, sublocationTrackingEnabled } = useHouseholdLocationTracking()
   const navigate = useNavigate()
   const isMobileViewport = useMobileAppViewport()
   const { showFeedback } = useAppFeedback()
@@ -316,11 +309,12 @@ export default function IncidentalPurchasePage() {
 
   useEffect(() => {
     let cancelled = false
+    if (!locationTrackingEnabled) { setLocationOptions(buildLocationOptionState([])); return undefined }
     fetchLocationOptions()
       .then((data) => { if (!cancelled) setLocationOptions(data) })
       .catch(() => { if (!cancelled) setLocationOptions(buildLocationOptionState([])) })
     return () => { cancelled = true }
-  }, [])
+  }, [locationTrackingEnabled])
 
   const {
     videoRef: purchaseBarcodeVideoRef,
@@ -352,11 +346,9 @@ export default function IncidentalPurchasePage() {
     },
   })
 
-  const purchaseSublocationOptions = purchaseForm.location ? (locationOptions.sublocationsByLocation.get(purchaseForm.location) || []) : []
+  const purchaseSublocationOptions = sublocationTrackingEnabled && purchaseForm.location ? (locationOptions.sublocationsByLocation.get(purchaseForm.location) || []) : []
   const locationOptionsEmpty = locationOptions.locations.length === 0
-  const mobileLocationOptions = locationOptions.locations.filter(
-    (location) => (locationOptions.sublocationsByLocation.get(location) || []).length > 0,
-  )
+  const mobileLocationOptions = locationOptions.locations
   const mobileLocationOptionsEmpty = mobileLocationOptions.length === 0
 
   useEffect(() => {
@@ -537,15 +529,6 @@ export default function IncidentalPurchasePage() {
       setPurchaseSaveState({ status: 'error', message: 'Artikelnaam ontbreekt om op te slaan.' })
       return
     }
-    if (!purchaseForm.location) {
-      setPurchaseSaveState({ status: 'error', message: 'Locatie is verplicht.' })
-      return
-    }
-    if (!purchaseForm.sublocation) {
-      setPurchaseSaveState({ status: 'error', message: 'Sublocatie is verplicht.' })
-      return
-    }
-
     setPurchaseSaveState({ status: 'saving', message: 'Incidentele aankoop opslaan…' })
     try {
       let formForSave = purchaseFormRef.current
@@ -558,7 +541,7 @@ export default function IncidentalPurchasePage() {
         setPurchaseForm(formForSave)
         applyBarcodeLookupResult(normalizedBarcode, lookupResult)
       }
-      await createIncidentalPurchase(formForSave, { availableSublocations: purchaseSublocationOptions })
+      await createIncidentalPurchase(formForSave, { availableSublocations: purchaseSublocationOptions, locationTrackingLevel })
       setPurchaseSaveState({ status: 'success', message: 'Incidentele aankoop toegevoegd aan Voorraad.' })
       window.setTimeout(() => navigate('/voorraad'), 700)
     } catch (error) {
@@ -678,6 +661,7 @@ export default function IncidentalPurchasePage() {
                   <span>Catalogus is al bijgewerkt. Vul alleen de gegevens voor Voorraad aan.</span>
                 </div>
 
+                {locationTrackingEnabled ? (
                 <div className="rz-mobile-incidental-purchase-required">
                   <div className="rz-mobile-incidental-purchase-field">
                     <span id="mobile-incidental-purchase-location-label">Locatie</span>
@@ -695,6 +679,7 @@ export default function IncidentalPurchasePage() {
                     />
                   </div>
 
+                  {sublocationTrackingEnabled ? (
                   <div className="rz-mobile-incidental-purchase-field">
                     <span id="mobile-incidental-purchase-sublocation-label">Sublocatie</span>
                     <Select
@@ -710,6 +695,7 @@ export default function IncidentalPurchasePage() {
                       ]}
                     />
                   </div>
+                  ) : null}
 
                   {mobileLocationOptionsEmpty ? (
                     <Button
@@ -722,6 +708,7 @@ export default function IncidentalPurchasePage() {
                     </Button>
                   ) : null}
                 </div>
+                ) : null}
 
                 <Button
                   type="button"
@@ -846,6 +833,7 @@ export default function IncidentalPurchasePage() {
               <div className="rz-label">Aankoopdatum</div>
               <input className="rz-input" type="date" value={purchaseForm.purchaseDate} onChange={(event) => updatePurchaseForm('purchaseDate', event.target.value)} />
             </label>
+            {locationTrackingEnabled ? (
             <label className="rz-input-field">
               <div className="rz-label">Locatie</div>
               <select className="rz-input" value={purchaseForm.location} onChange={(event) => updatePurchaseForm('location', event.target.value)} disabled={locationOptionsEmpty}>
@@ -853,6 +841,8 @@ export default function IncidentalPurchasePage() {
                 {locationOptions.locations.map((option) => <option key={option} value={option}>{option}</option>)}
               </select>
             </label>
+            ) : null}
+            {sublocationTrackingEnabled ? (
             <label className="rz-input-field">
               <div className="rz-label">Sublocatie</div>
               <select className="rz-input" value={purchaseForm.sublocation} onChange={(event) => updatePurchaseForm('sublocation', event.target.value)} disabled={locationOptionsEmpty || !purchaseForm.location || purchaseSublocationOptions.length === 0}>
@@ -860,6 +850,7 @@ export default function IncidentalPurchasePage() {
                 {purchaseSublocationOptions.map((option) => <option key={option} value={option}>{option}</option>)}
               </select>
             </label>
+            ) : null}
             <label className="rz-input-field">
               <div className="rz-label">Winkel / platform</div>
               <input className="rz-input" value={purchaseForm.supplier} onChange={(event) => updatePurchaseForm('supplier', event.target.value)} placeholder="Bijvoorbeeld: Bol.com" />

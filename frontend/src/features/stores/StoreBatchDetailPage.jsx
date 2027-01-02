@@ -1,3 +1,4 @@
+import { locationCapabilities, normalizeLocationTrackingLevel, locationColumnVisible } from '../onboarding/locationTrackingPolicy.js'
 import TableColumnFilter from '../../ui/TableColumnFilter.jsx'
 import { isExactTableFilter, matchesTableFilter, tableFilterDisplayValue } from '../../ui/dataTableFilter.js'
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
@@ -212,6 +213,8 @@ export function StoreBatchDetailContent({ batchIdOverride = '', embedded = false
   const receiptLineId = String(params.receiptLineId || '').trim()
   const isReceiptLineDetail = Boolean(receiptLineId)
   const [household, setHousehold] = useState(null)
+  const locationTrackingLevel = normalizeLocationTrackingLevel(household?.product_configuration?.location_tracking_level ?? household?.location_tracking_level, household ? 'exact' : 'none')
+  const { locationTrackingEnabled, sublocationTrackingEnabled } = locationCapabilities(locationTrackingLevel)
   const [providers, setProviders] = useState([])
   const [batch, setBatch] = useState(null)
   const [articleOptions, setArticleOptions] = useState(articleFallbackOptions)
@@ -257,13 +260,21 @@ export function StoreBatchDetailContent({ batchIdOverride = '', embedded = false
   const [locationFilter, setLocationFilter] = useState('')
   const [tableSort, setTableSort] = useState({ key: 'bonartikel', direction: 'asc' })
   const [processConfirm, setProcessConfirm] = useState(null)
+  useEffect(() => {
+    if (!locationTrackingEnabled) {
+      setLocationFilter('')
+      setTableSort(current => current.key === 'locatie' ? { key: 'bonartikel', direction: 'asc' } : current)
+      setLocationPickerLineId('')
+      setPendingDefaultLocationChoice(null)
+    }
+  }, [locationTrackingEnabled])
   const storeBatchTableColumns = useMemo(() => ([
     { key: 'select', width: 44 },
     { key: 'bonartikel', width: 360 },
     { key: 'aantal', width: 110 },
     { key: 'locatie', width: 260 },
     { key: 'gekoppeld', width: 320 },
-  ]), [])
+  ]).filter(column => locationColumnVisible(column.key, locationTrackingLevel)), [locationTrackingLevel])
   const lineColumnDefaults = useMemo(() => Object.fromEntries(storeBatchTableColumns.map(({ key, width }) => [key, width])), [storeBatchTableColumns])
   const { widths: lineColumnWidths, startResize: startLineResize } = useResizableColumnWidths(lineColumnDefaults)
 
@@ -888,7 +899,7 @@ export function StoreBatchDetailContent({ batchIdOverride = '', embedded = false
       fetchJson('/api/spaces?_ts=' + Date.now()).catch(() => ({ items: [] })),
       fetchJson('/api/sublocations?_ts=' + Date.now()).catch(() => ({ items: [] })),
     ])
-    const nextLocations = buildActiveLocationOptions(spacesData, sublocationsData, household?.location_tracking_level)
+    const nextLocations = buildActiveLocationOptions(spacesData, sublocationsData, locationTrackingLevel)
     setLocationOptions(nextLocations)
     return nextLocations
   }
@@ -1043,7 +1054,7 @@ export function StoreBatchDetailContent({ batchIdOverride = '', embedded = false
       setNewLocationName('')
       if (mode === 'space') {
         setActiveLocationSpaceId(String(created.space_id || created.id))
-        if (household?.location_tracking_level === 'exact') {
+        if (locationTrackingLevel === 'exact') {
           setLocationCreateMode('sublocation')
           showUitpakkenFeedback('success', `Locatie ${name} toegevoegd. Voeg nu een sublocatie toe.`, { key: `uitpakken-location-created-space-${created.id}` })
           return
@@ -1416,7 +1427,7 @@ export function StoreBatchDetailContent({ batchIdOverride = '', embedded = false
       setProviders(providerData)
       setArticleOptions(Array.isArray(backendArticles) && backendArticles.length ? sortOptionObjects(backendArticles, (article) => articleLabel(article)) : articleFallbackOptions)
       setArticleGroupOptions(sortOptionObjects(Array.isArray(articleGroupsData?.items) ? articleGroupsData.items.filter((group) => String(group?.status || 'active') === 'active') : [], (group) => group?.name || ''))
-      setLocationOptions(buildActiveLocationOptions(spacesData, sublocationsData, householdData?.location_tracking_level))
+      setLocationOptions(buildActiveLocationOptions(spacesData, sublocationsData, normalizeLocationTrackingLevel(householdData?.product_configuration?.location_tracking_level ?? householdData?.location_tracking_level, 'exact')))
       setBatch(loadedBatch)
       await refreshInventoryHandling(loadedBatch, householdData)
       setBatchDiagnostics(null)
@@ -1528,14 +1539,14 @@ export function StoreBatchDetailContent({ batchIdOverride = '', embedded = false
     if (!batch || selectedLineIds.length === 0) return
     const selectedSet = new Set(selectedLineIds.map((id) => String(id)))
     const rows = lineUiStates.filter((entry) => selectedSet.has(String(entry.line.id)))
-    const header = ['Bonartikel', 'Artikelgroep', 'Locatie', 'Aantal', 'Universeel artikel', 'Status']
+    const header = ['Bonartikel', 'Artikelgroep', ...(locationTrackingEnabled ? ['Locatie'] : []), 'Aantal', 'Universeel artikel', 'Status']
     const csvRows = rows.map((entry) => {
       const articleName = entry.line.resolved_household_article_name || articleLabel(articleOptions.find((option) => String(option.id) === String(entry.draft.articleId))) || ''
       const locationLabel = locationOptions.find((location) => String(location.id) === String(entry.draft.locationId))?.label || ''
       return [
         entry.line.article_name_raw || '',
         articleName,
-        locationLabel,
+        ...(locationTrackingEnabled ? [locationLabel] : []),
         formatDutchReceiptQuantity(entry.line.quantity_raw, entry.line.unit_raw),
         standardProductLabel(entry.line),
         entry.statusLabel || '',
@@ -1584,7 +1595,7 @@ export function StoreBatchDetailContent({ batchIdOverride = '', embedded = false
         const quantity = Number(line.quantity_raw ?? 0)
         const hasValidQuantity = Number.isFinite(quantity) && quantity > 0
         const hasValidLocation = isLocationSelectionValid(
-          household?.location_tracking_level,
+          locationTrackingLevel,
           draft.locationId,
           validLocationIds,
         )
@@ -1707,7 +1718,7 @@ export function StoreBatchDetailContent({ batchIdOverride = '', embedded = false
         draft,
         validLocationIds,
         processingStatus,
-        locationTrackingLevel: household?.location_tracking_level,
+        locationTrackingLevel,
       })
       const {
         effectiveArticleId,
@@ -1803,7 +1814,7 @@ export function StoreBatchDetailContent({ batchIdOverride = '', embedded = false
           .toLowerCase(),
       }
     })
-  }, [batch?.lines, lineSaveState, lineDrafts, selectedLineIds, validLocationIds, inventoryHandlingByArticleId, inventoryHandlingOverridesByLineId, household?.location_tracking_level])
+  }, [batch?.lines, lineSaveState, lineDrafts, selectedLineIds, validLocationIds, inventoryHandlingByArticleId, inventoryHandlingOverridesByLineId, locationTrackingLevel])
 
   useEffect(() => {
     if (handlingReconcileRef.current || isLoading || busyLineId || isProcessingBatch) return
@@ -1888,7 +1899,7 @@ export function StoreBatchDetailContent({ batchIdOverride = '', embedded = false
         const value = entry.hasValidLocation
           ? locationOptions.find((location) => String(location.id) === String(entry.draft.locationId || ''))?.label || ''
           : ''
-        if (!matchesTableFilter(value, locationFilter)) return false
+        if (locationTrackingEnabled && !matchesTableFilter(value, locationFilter)) return false
       }
 
       if (searchNeedle) {
@@ -1901,7 +1912,7 @@ export function StoreBatchDetailContent({ batchIdOverride = '', embedded = false
             : 'onbekende mapping'
         const processingLabel = entry.processingStatus === 'processed' ? 'al naar voorraad verwerkt' : ''
         const searchableText = isMobileViewport
-          ? [entry.searchText, entry.statusLabel, entry.statusReason, mappingLabel, locationLabel, articleGroupLabel, processingLabel]
+          ? [entry.searchText, entry.statusLabel, entry.statusReason, mappingLabel, ...(locationTrackingEnabled ? [locationLabel] : []), articleGroupLabel, processingLabel]
             .filter(Boolean)
             .join(' ')
             .toLowerCase()
@@ -1911,7 +1922,7 @@ export function StoreBatchDetailContent({ batchIdOverride = '', embedded = false
       }
       return true
     })
-  }, [lineUiStates, activeSummaryFilter, statusFilter, mappingFilter, locationFilter, searchValue, isMobileViewport, locationOptions, articleGroupOptions])
+  }, [lineUiStates, activeSummaryFilter, statusFilter, mappingFilter, locationFilter, searchValue, isMobileViewport, locationOptions, articleGroupOptions, locationTrackingEnabled])
   const selectedLineStates = useMemo(() => {
     const selectedSet = new Set(selectedLineIds)
     return lineUiStates.filter((entry) => selectedSet.has(entry.line.id))
@@ -1923,7 +1934,7 @@ export function StoreBatchDetailContent({ batchIdOverride = '', embedded = false
     const visible = isMobileViewport
       ? filteredLineUiStates
       : filteredLineUiStates.filter((entry) => entry.processingStatus !== 'processed')
-    return sortItems(visible, tableSort, {
+    return sortItems(visible, !locationTrackingEnabled && tableSort.key === 'locatie' ? { key: 'bonartikel', direction: 'asc' } : tableSort, {
       bonartikel: (entry) => entry.line.article_name_raw || '',
       aantal: (entry) => Number(entry.line.quantity_raw ?? 0),
       standaardartikel: (entry) => standardProductLabel(entry.line),
@@ -1934,7 +1945,7 @@ export function StoreBatchDetailContent({ batchIdOverride = '', embedded = false
       locatie: (entry) => (locationOptions.find((location) => String(location.id) === String(entry.draft.locationId || ''))?.label || ''),
       status: (entry) => entry.statusLabel || '',
     })
-  }, [filteredLineUiStates, tableSort, locationOptions, articleGroupOptions, isMobileViewport])
+  }, [filteredLineUiStates, tableSort, locationOptions, articleGroupOptions, isMobileViewport, locationTrackingEnabled])
 
   const mobileLinePagination = useMobilePagination(
     visibleLineUiStates,
@@ -2066,7 +2077,7 @@ export function StoreBatchDetailContent({ batchIdOverride = '', embedded = false
             {!isMobileViewport ? (
               <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
                 <Button variant="secondary" type="button" onClick={handleExportSelected} disabled={selectedLineIds.length === 0} data-testid="receipt-export-button">Exporteren</Button>
-                <Button variant="secondary" type="button" onClick={openBulkLocationPicker} disabled={selectedLineIds.length === 0 || isProcessingBatch || isViewer} data-testid="receipt-bulk-location-button">Locatie toepassen</Button>
+                {locationTrackingEnabled ? <Button variant="secondary" type="button" onClick={openBulkLocationPicker} disabled={selectedLineIds.length === 0 || isProcessingBatch || isViewer} data-testid="receipt-bulk-location-button">Locatie toepassen</Button> : null}
                 <Button variant="secondary" onClick={handlePrimaryProcessClick} disabled={isProcessingBatch || isViewer} data-testid="receipt-process-button">Naar voorraad</Button>
               </div>
             ) : null}
@@ -2103,12 +2114,12 @@ export function StoreBatchDetailContent({ batchIdOverride = '', embedded = false
             </>
           ) : null}
 
-          <Table wrapperClassName="rz-store-batch-table-wrapper" tableClassName="rz-store-workbench-table rz-data-table--sticky-header rz-data-table--sticky-filters" dataTestId="receipt-lines-table" tableStyle={{ tableLayout: 'fixed', width: buildTableWidth(lineColumnWidths), minWidth: buildTableWidth(lineColumnWidths), '--rz-sticky-header-offset': '36px' }}>
+          <Table wrapperClassName="rz-store-batch-table-wrapper" tableClassName="rz-store-workbench-table rz-data-table--sticky-header rz-data-table--sticky-filters" dataTestId="receipt-lines-table" tableStyle={{ tableLayout: 'fixed', width: buildTableWidth(Object.fromEntries(storeBatchTableColumns.map(({ key, width }) => [key, lineColumnWidths[key] ?? width]))), minWidth: buildTableWidth(Object.fromEntries(storeBatchTableColumns.map(({ key, width }) => [key, lineColumnWidths[key] ?? width]))), '--rz-sticky-header-offset': '36px' }}>
               <colgroup>
                 <col style={{ width: `${lineColumnWidths.select}px` }} />
                 <col style={{ width: `${lineColumnWidths.bonartikel}px` }} />
                 <col style={{ width: `${lineColumnWidths.aantal}px` }} />
-                <col style={{ width: `${lineColumnWidths.locatie}px` }} />
+                {locationTrackingEnabled ? <col style={{ width: `${lineColumnWidths.locatie ?? 260}px` }} /> : null}
                 <col style={{ width: `${lineColumnWidths.gekoppeld}px` }} />
               </colgroup>
               <thead>
@@ -2118,20 +2129,20 @@ export function StoreBatchDetailContent({ batchIdOverride = '', embedded = false
                   </ResizableHeaderCell>
                   <ResizableHeaderCell columnKey="bonartikel" widths={lineColumnWidths} onStartResize={startLineResize} className="rz-store-batch-col-item" sortable isSorted={tableSort.key === 'bonartikel'} sortDirection={tableSort.direction} onSort={(key) => setTableSort((current) => nextSortState(current, key, { bonartikel: 'asc', aantal: 'desc', status: 'asc' }))}>Bonartikel</ResizableHeaderCell>
                   <ResizableHeaderCell columnKey="aantal" widths={lineColumnWidths} onStartResize={startLineResize} className="rz-num rz-store-batch-col-quantity" sortable isSorted={tableSort.key === 'aantal'} sortDirection={tableSort.direction} onSort={(key) => setTableSort((current) => nextSortState(current, key, { bonartikel: 'asc', aantal: 'desc', verwerking: 'asc', locatie: 'asc', gekoppeld: 'asc' }))}>Aantal</ResizableHeaderCell>
-                  <ResizableHeaderCell columnKey="locatie" widths={lineColumnWidths} onStartResize={startLineResize} sortable isSorted={tableSort.key === 'locatie'} sortDirection={tableSort.direction} onSort={(key) => setTableSort((current) => nextSortState(current, key, { bonartikel: 'asc', aantal: 'desc', locatie: 'asc', gekoppeld: 'asc' }))}>Locatie</ResizableHeaderCell>
+                  {locationTrackingEnabled ? <ResizableHeaderCell columnKey="locatie" widths={lineColumnWidths} onStartResize={startLineResize} sortable isSorted={tableSort.key === 'locatie'} sortDirection={tableSort.direction} onSort={(key) => setTableSort((current) => nextSortState(current, key, { bonartikel: 'asc', aantal: 'desc', locatie: 'asc', gekoppeld: 'asc' }))}>Locatie</ResizableHeaderCell> : null}
                   <ResizableHeaderCell columnKey="gekoppeld" widths={lineColumnWidths} onStartResize={startLineResize} sortable isSorted={tableSort.key === 'gekoppeld'} sortDirection={tableSort.direction} onSort={(key) => setTableSort((current) => nextSortState(current, key, { bonartikel: 'asc', aantal: 'desc', locatie: 'asc', gekoppeld: 'asc' }))}>Artikelgroep</ResizableHeaderCell>
                 </tr>
                 <tr className="rz-table-filters">
                   <th />
                   <th><TableColumnFilter rows={lineUiStates.filter((entry) => entry.processingStatus !== 'processed')} getValue={(entry) => formatReceiptLineLabel(entry.line.article_name_raw)} value={searchValue} onChange={setSearchValue} ariaLabel="Filter op bonartikel of artikelgroep" /></th>
                   <th />
-                  <th><TableColumnFilter rows={lineUiStates.filter((entry) => entry.processingStatus !== 'processed')} getValue={(entry) => entry.hasValidLocation ? locationOptions.find((location) => String(location.id) === String(entry.draft.locationId || ''))?.label || '' : ''} value={locationFilter} onChange={setLocationFilter} ariaLabel="Filter op locatie" /></th>
+                  {locationTrackingEnabled ? <th><TableColumnFilter rows={lineUiStates.filter((entry) => entry.processingStatus !== 'processed')} getValue={(entry) => entry.hasValidLocation ? locationOptions.find((location) => String(location.id) === String(entry.draft.locationId || ''))?.label || '' : ''} value={locationFilter} onChange={setLocationFilter} ariaLabel="Filter op locatie" /></th> : null}
                   <th />
                 </tr>
               </thead>
               <tbody>
                 {renderedLineUiStates.length === 0 ? (
-                  <tr><td colSpan={5}>Geen open bonregels in deze selectie.</td></tr>
+                  <tr><td colSpan={storeBatchTableColumns.length}>Geen open bonregels in deze selectie.</td></tr>
                 ) : renderedLineUiStates.map((entry) => {
                   const { line } = entry
                   const selected = entry.isSelected
@@ -2191,7 +2202,8 @@ export function StoreBatchDetailContent({ batchIdOverride = '', embedded = false
                         <span data-testid={`receipt-line-status-${line.id}`} style={{ display: 'none' }}>{entry.statusKey}</span>
                       </td>
                       <td className="rz-num rz-store-batch-col-quantity"><div className="rz-store-amount">{formatDutchReceiptQuantity(line.quantity_raw, line.unit_raw)}</div></td>
-                      <td onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}>
+                      {locationTrackingEnabled ? (
+<td onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}>
                         {isMobileViewport ? (
                           <div className="rz-mobile-unpack-location-field">
                           <Select
@@ -2220,7 +2232,7 @@ export function StoreBatchDetailContent({ batchIdOverride = '', embedded = false
                               data-testid={`mobile-unpack-add-location-${line.id}`}
                               onClick={() => openLocationPicker(line.id, 'handling')}
                             >
-                              + Nieuwe locatie / sublocatie
+                              {sublocationTrackingEnabled ? "+ Nieuwe locatie / sublocatie" : "+ Nieuwe locatie"}
                             </button>
                           ) : null}
                           </div>
@@ -2238,6 +2250,7 @@ export function StoreBatchDetailContent({ batchIdOverride = '', embedded = false
                           </button>
                         )}
                       </td>
+) : null}
                       <td onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}>
               {isMobileViewport ? (
                 <Select
@@ -2290,7 +2303,7 @@ export function StoreBatchDetailContent({ batchIdOverride = '', embedded = false
             {isMobileViewport ? <MobilePaginationControls {...mobileLinePagination} ariaLabel="Paginering Bonregels Uitpakken" /> : desktopLinePageCount > 1 ? <Pagination page={currentDesktopLinePage} pageCount={desktopLinePageCount} onPageChange={setDesktopLinePage} /> : null}
             {isMobileViewport ? (
               <div className="rz-mobile-table-bulk-actions" data-testid="mobile-unpack-detail-bulk-actions">
-                <Button variant="secondary" type="button" onClick={openBulkLocationPicker} disabled={selectedLineIds.length === 0 || isProcessingBatch || isViewer} data-testid="receipt-bulk-location-button">Pas standaardlocatie toe</Button>
+                {locationTrackingEnabled ? <Button variant="secondary" type="button" onClick={openBulkLocationPicker} disabled={selectedLineIds.length === 0 || isProcessingBatch || isViewer} data-testid="receipt-bulk-location-button">Pas standaardlocatie toe</Button> : null}
                 <Button variant="secondary" onClick={handlePrimaryProcessClick} disabled={isProcessingBatch || isViewer} data-testid="receipt-process-button">Naar voorraad</Button>
               </div>
             ) : null}
@@ -2367,7 +2380,7 @@ export function StoreBatchDetailContent({ batchIdOverride = '', embedded = false
                       data-testid={`receipt-line-save-quantity-${line.id}`}
                     >Opslaan</Button>
                   </dd></div>
-                  <div className="rz-receipt-line-detail__wide"><dt>Locatie / sublocatie</dt><dd><button type="button" className="rz-input rz-store-select" data-testid={`receipt-line-location-select-${line.id}`} disabled={lineBusy || isViewer || activeDetailEntry.processingStatus === 'processed'} onClick={() => openLocationPicker(line.id)}>{selectedLocationLabel || 'Kies locatie'}</button></dd></div>
+                  {locationTrackingEnabled ? <div className="rz-receipt-line-detail__wide"><dt>{sublocationTrackingEnabled ? "Locatie / sublocatie" : "Locatie"}</dt><dd><button type="button" className="rz-input rz-store-select" data-testid={`receipt-line-location-select-${line.id}`} disabled={lineBusy || isViewer || activeDetailEntry.processingStatus === 'processed'} onClick={() => openLocationPicker(line.id)}>{selectedLocationLabel || 'Kies locatie'}</button></dd></div> : null}
 
                   <div className="rz-receipt-line-detail__wide"><dt>Artikelgroep</dt><dd><select className="rz-input rz-inline-input" data-testid={`receipt-line-article-group-select-${line.id}`} value={draft.articleGroupId || ''} disabled={lineBusy || isViewer} onChange={(event) => { const nextValue = event.target.value; if (nextValue === '__add_article_group__') { openCreateArticleGroup(line.id); return } persistLineDraft(line, { articleGroupId: nextValue }) }}><option value="">Niet ingedeeld</option>{articleGroupOptions.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}{canCreateArticleGroup ? <option value="__add_article_group__">Artikelgroep toevoegen</option> : null}</select></dd></div>
                   <div className="rz-receipt-line-detail__wide"><dt>Barcode / GTIN</dt><dd>
@@ -2477,7 +2490,7 @@ export function StoreBatchDetailContent({ batchIdOverride = '', embedded = false
             </div>
           ) : null}
 
-          {pendingDefaultLocationChoice ? (
+          {locationTrackingEnabled && pendingDefaultLocationChoice ? (
             <div
               className="rz-modal-backdrop"
               role="presentation"
@@ -2522,7 +2535,7 @@ export function StoreBatchDetailContent({ batchIdOverride = '', embedded = false
               </div>
             </div>
           ) : null}
-          {locationPickerLineId ? (() => {
+          {locationTrackingEnabled && locationPickerLineId ? (() => {
             const pickerIsBulk = locationPickerMode === 'bulk'
             const pickerEntry = pickerIsBulk ? null : lineUiStates.find((entry) => String(entry.line.id) === String(locationPickerLineId))
             if (!pickerIsBulk && !pickerEntry) return null
@@ -2550,7 +2563,7 @@ export function StoreBatchDetailContent({ batchIdOverride = '', embedded = false
                   style={{ width: 'min(600px, calc(100vw - 48px))', maxHeight: '90vh', overflow: 'auto' }}
                 >
                   <h3 id="location-picker-title" className="rz-modal-title">
-                    {pickerIsBulk ? 'Locatie toepassen op geselecteerde regels' : 'Locatie / sublocatie kiezen'}
+                    {pickerIsBulk ? 'Locatie toepassen op geselecteerde regels' : sublocationTrackingEnabled ? 'Locatie / sublocatie kiezen' : 'Locatie kiezen'}
                   </h3>
                   <p className="rz-modal-text">
                     {pickerIsBulk
@@ -2561,12 +2574,12 @@ export function StoreBatchDetailContent({ batchIdOverride = '', embedded = false
                     className="rz-input"
                     type="text"
                     autoFocus
-                    placeholder="Zoek locatie of sublocatie..."
+                    placeholder={sublocationTrackingEnabled ? "Zoek locatie of sublocatie..." : "Zoek locatie..."}
                     value={locationPickerSearch}
                     onChange={(event) => setLocationPickerSearch(event.target.value)}
                     data-testid={pickerIsBulk ? 'receipt-bulk-location-search' : `receipt-line-location-search-${pickerEntry.line.id}`}
                   />
-                  <div className="rz-unpack-location-picker-columns" style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '14px', overflow: 'hidden', marginTop: '12px' }}>
+                  <div className="rz-unpack-location-picker-columns" style={{ display: 'grid', gridTemplateColumns: sublocationTrackingEnabled ? 'minmax(0, 1fr) minmax(0, 1fr)' : 'minmax(0, 1fr)', gap: '14px', overflow: 'hidden', marginTop: '12px' }}>
                     <div style={{ display: 'grid', gap: '8px', minWidth: 0 }}>
                       <div style={{ color: 'var(--color-ui-primary)', fontSize: 14, fontWeight: 400, letterSpacing: '0' }}>Stap 1: locatie</div>
                       <div style={{ display: 'grid', gap: '6px', height: '246px', overflowY: 'auto', padding: '6px', border: '1px solid #d8e8de', borderRadius: '12px', background: '#f8fbf9', alignContent: 'start', gridAutoRows: '42px' }}>
@@ -2633,7 +2646,8 @@ export function StoreBatchDetailContent({ batchIdOverride = '', embedded = false
                       ) : null}
                     </div>
 
-                    <div style={{ display: 'grid', gap: '8px', minWidth: 0 }}>
+                    {sublocationTrackingEnabled ? (
+<div style={{ display: 'grid', gap: '8px', minWidth: 0 }}>
                       <div style={{ color: 'var(--color-ui-primary)', fontSize: 14, fontWeight: 400, letterSpacing: '0' }}>Stap 2: sublocatie</div>
                       <div style={{ display: 'grid', gap: '6px', height: '246px', overflowY: 'auto', padding: '6px', border: '1px solid #d8e8de', borderRadius: '12px', background: '#f8fbf9', alignContent: 'start', gridAutoRows: '42px' }}>
                         {visibleSublocations.length ? visibleSublocations.map((location) => (
@@ -2679,6 +2693,7 @@ export function StoreBatchDetailContent({ batchIdOverride = '', embedded = false
                         </Button>
                       ) : null}
                     </div>
+) : null}
                   </div>
                   {canManageLocations && locationCreateMode ? (
                     <div

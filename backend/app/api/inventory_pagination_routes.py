@@ -204,6 +204,7 @@ def _group_rows(rows, gpc_map=None):
 def _project_page(
     rows, *, page=1, page_size=10, query="", location_filter="",
     group_filter="", sort_key="name-asc", location_tracking_enabled=True, gpc_map=None,
+    sublocation_tracking_enabled=True,
 ):
     groups = _group_rows(rows, gpc_map=gpc_map)
     locations = sorted(
@@ -225,7 +226,9 @@ def _project_page(
                 item["gpc_brick"], item["gpc_class"], item["gpc_family"],
             ]
             if location_tracking_enabled:
-                searchable.extend((item["location"], item["sublocation"]))
+                searchable.append(item["location"])
+                if sublocation_tracking_enabled:
+                    searchable.append(item["sublocation"])
             if not any(q in _fold(v) for v in searchable):
                 continue
         subset.append(item)
@@ -263,6 +266,7 @@ def mobile_inventory_page(
     group_filter: str = Query(default="", max_length=200),
     sort_key: str = Query(default="name-asc", pattern="^(name-asc|name-desc|location)$"),
     location_tracking_enabled: bool = Query(default=True),
+    sublocation_tracking_enabled: bool = Query(default=True),
     authorization: str | None = Header(default=None),
 ):
     from app import main as legacy
@@ -305,7 +309,7 @@ def mobile_inventory_page(
                 rows, page=page, page_size=page_size, query=query,
                 location_filter=location_filter, group_filter=group_filter,
                 sort_key=sort_key, location_tracking_enabled=location_tracking_enabled,
-                gpc_map=gpc_all,
+                sublocation_tracking_enabled=sublocation_tracking_enabled, gpc_map=gpc_all,
             )
             selected_rows = model.pop("source_rows")
             stock_rows_fetched = len(rows)

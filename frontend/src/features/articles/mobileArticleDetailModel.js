@@ -1,3 +1,4 @@
+import { householdLocationTrackingLevel, locationCapabilities, locationLabelForLevel } from '../onboarding/locationTrackingPolicy.js'
 function normalizeText(value) {
   return String(value || '').trim().toLowerCase()
 }
@@ -51,17 +52,11 @@ export function chooseMobileInventoryRow(rows = [], settings = {}) {
 }
 
 export function formatMobileLocation(row) {
-  if (!row) return 'Geen locatie'
-  if (row.location && row.sublocation) return `${row.location} / ${row.sublocation}`
-  return row.location || row.sublocation || 'Geen locatie'
+  return locationLabelForLevel(row?.location, row?.sublocation, 'exact', 'Geen locatie')
 }
 
 export function isMobileArticleLocationTrackingEnabled(context = {}, onboarding = null) {
-  if (context?.context_type && context.context_type !== 'regular') return true
-  const level = String(onboarding?.product_configuration?.location_tracking_level || 'none')
-    .trim()
-    .toLowerCase()
-  return level !== 'none'
+  return locationCapabilities(householdLocationTrackingLevel(onboarding, context)).locationTrackingEnabled
 }
 
 function nullableNumber(value) {

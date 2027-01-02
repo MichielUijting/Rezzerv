@@ -1,3 +1,4 @@
+import { locationCapabilities, locationColumnVisible, visibleLocationColumns, purchaseLocationFields } from '../features/onboarding/locationTrackingPolicy.js'
 import TableColumnFilter from '../ui/TableColumnFilter.jsx'
 import { matchesTableFilter } from '../ui/dataTableFilter.js'
 import React, { useEffect, useMemo, useRef, useState } from "react";
@@ -129,18 +130,9 @@ async function scanBarcodeArticle(barcode) {
   return data
 }
 
-function validateIncidentalPurchaseForm(form, availableSublocations = []) {
-  if (!String(form.location || '').trim()) {
-    throw new Error('Locatie is verplicht')
-  }
-  if (availableSublocations.length > 0 && !String(form.sublocation || '').trim()) {
-    throw new Error('Sublocatie is verplicht')
-  }
-}
-
 async function createIncidentalPurchase(form, options = {}) {
-  const { availableSublocations = [] } = options
-  validateIncidentalPurchaseForm(form, availableSublocations)
+  const { availableSublocations = [], locationTrackingLevel = 'exact' } = options
+  const locationFields = purchaseLocationFields(form, locationTrackingLevel, availableSublocations)
 
   const quantity = Number(form.quantity || 0)
   if (!Number.isFinite(quantity) || quantity <= 0) {
@@ -153,8 +145,7 @@ async function createIncidentalPurchase(form, options = {}) {
 
   const payload = {
     quantity,
-    space_name: form.location || null,
-    sublocation_name: form.sublocation || null,
+    ...locationFields,
     purchase_date: toBackendPurchaseDate(form.purchaseDate),
     supplier: form.supplier || null,
     article_number: String(form.articleNumber || '').trim() || null,
@@ -748,13 +739,13 @@ async function saveInventoryRow(row) {
 const initialData = [];
 const INVENTORY_VISIBLE_ROW_COUNT = 10;
 
-const editableColumns = [
-  { key: "huishoudnaam", label: "Voorraadartikel", type: "text", width: "28%" },
-  { key: "brick", label: "Brick", type: "text", width: "20%" },
-  { key: "productfamilie", label: "Productfamilie", type: "text", width: "22%" },
-  { key: "aantal", label: "Aantal", type: "number", width: "11%" },
-  { key: "locatie", label: "Locatie", type: "text", width: "19.5%" },
-  { key: "sublocatie", label: "Sublocatie", type: "text", width: "19.5%" }
+const inventoryColumns = [
+  { key: "huishoudnaam", label: "Voorraadartikel", type: "text", width: 325 },
+  { key: "brick", label: "Brick", type: "text", width: 240 },
+  { key: "productfamilie", label: "Productfamilie", type: "text", width: 280 },
+  { key: "aantal", label: "Aantal", type: "number", width: 150 },
+  { key: "locatie", label: "Locatie", type: "text", width: 200 },
+  { key: "sublocatie", label: "Sublocatie", type: "text", width: 200 }
 ];
 
 function isColumnEditable(row, key) {
@@ -774,7 +765,9 @@ function getColumnLockMessage(row, key) {
   return 'Niet bewerkbaar'
 }
 
-export default function Voorraad() {
+export default function Voorraad({ locationTrackingLevel = 'exact' }) {
+  const { locationTrackingEnabled, sublocationTrackingEnabled } = locationCapabilities(locationTrackingLevel)
+  const editableColumns = useMemo(() => visibleLocationColumns(inventoryColumns, locationTrackingLevel), [locationTrackingLevel])
   const navigate = useNavigate();
   const { showFeedback } = useAppFeedback();
   const [rows, setRows] = useState(initialData);
@@ -828,18 +821,17 @@ export default function Voorraad() {
     sublocatie: ""
   });
   const [tableSort, setTableSort] = useState({ key: "huishoudnaam", direction: "asc" });
-  const inventoryTableColumns = useMemo(() => ([
-    { key: "select", width: 55 },
-    { key: "huishoudnaam", width: 325 },
-    { key: "brick", width: 240 },
-    { key: "productfamilie", width: 280 },
-    { key: "aantal", width: 150 },
-    { key: "locatie", width: 200 },
-    { key: "sublocatie", width: 200 },
-  ]), []);
+  const inventoryTableColumns = useMemo(() => [{ key: "select", width: 55 }, ...editableColumns], [editableColumns]);
   const inventoryColumnDefaults = useMemo(() => Object.fromEntries(inventoryTableColumns.map(({ key, width }) => [key, width])), [inventoryTableColumns]);
   const { widths: inventoryColumnWidths, startResize: startInventoryResize } = useResizableColumnWidths(inventoryColumnDefaults);
+  const activeTableWidth = buildTableWidth(Object.fromEntries(inventoryTableColumns.map(({ key, width }) => [key, inventoryColumnWidths[key] ?? width])));
   const [editingCell, setEditingCell] = useState(null);
+  useEffect(() => {
+    setFilters(current => ({ ...current, ...(!locationTrackingEnabled ? { locatie: '' } : {}), ...(!sublocationTrackingEnabled ? { sublocatie: '' } : {}) }))
+    setTableSort(current => locationColumnVisible(current.key, locationTrackingLevel) ? current : { key: 'huishoudnaam', direction: 'asc' })
+    setEditingCell(current => current && !locationColumnVisible(current.key, locationTrackingLevel) ? null : current)
+  }, [locationTrackingLevel, locationTrackingEnabled, sublocationTrackingEnabled])
+
   const [saveState, setSaveState] = useState({});
   const [articleGroupOptions, setArticleGroupOptions] = useState([]);
   const [articleGroupCreateTarget, setArticleGroupCreateTarget] = useState(null);
@@ -1075,9 +1067,7 @@ export default function Voorraad() {
 
   // Full-list mode is activated only when a global filter or non-default
   // sorting needs all items. Normal name-A-Z browsing stays server-paged.
-  const needsFullInventory = Object.values(filters).some(
-    (value) => String(value ?? '').trim() !== ''
-  ) || tableSort.key !== 'huishoudnaam' || tableSort.direction !== 'asc';
+  const needsFullInventory = editableColumns.some(column => String(filters[column.key] ?? '').trim() !== '') || (locationColumnVisible(tableSort.key, locationTrackingLevel) && (tableSort.key !== 'huishoudnaam' || tableSort.direction !== 'asc'));
 
   useEffect(() => {
     if (!serverPaged || !needsFullInventory) return undefined;
@@ -1118,7 +1108,7 @@ export default function Voorraad() {
         return matchesTableFilter(row[column.key], filters[column.key]);
       })
     );
-    return sortItems(filtered, tableSort, {
+    return sortItems(filtered, locationColumnVisible(tableSort.key, locationTrackingLevel) ? tableSort : { key: 'huishoudnaam', direction: 'asc' }, {
       huishoudnaam: (row) => row.huishoudnaam || row.artikel || '',
       productnaam: (row) => row.productnaam || '',
       brick: (row) => row.brick || '',
@@ -1127,7 +1117,7 @@ export default function Voorraad() {
       locatie: (row) => row.locatie || '',
       sublocatie: (row) => row.sublocatie || '',
     });
-  }, [sourceRows, filters, tableSort]);
+  }, [sourceRows, filters, tableSort, editableColumns, locationTrackingLevel]);
 
   const paginationPageCount = Math.max(1, Math.ceil((serverPaged ? serverTotal : filteredRows.length) / 10));
   const visibleInventoryRows = (serverLoading || completeInventoryLoading || serverLoadError || (serverPaged && needsFullInventory))
@@ -1183,13 +1173,14 @@ export default function Voorraad() {
       const selected = allRows.filter(row => selection.selectedIds.includes(row.id));
       if (!selected.length) return;
       downloadCsv({ filenamePrefix: 'inhuis-voorraad-selectie', rows: selected,
-        columns: [{ label: 'Artikel', key: 'huishoudnaam' }, { label: 'Aantal', key: 'aantal' }, { label: 'Product', key: 'productnaam' }, { label: 'Artikelgroep', key: 'artikelgroep' }, { label: 'Locatie', key: 'locatie' }] });
+        columns: [{ label: 'Artikel', key: 'huishoudnaam' }, { label: 'Aantal', key: 'aantal' }, { label: 'Product', key: 'productnaam' }, { label: 'Artikelgroep', key: 'artikelgroep' }, ...(locationTrackingEnabled ? [{ label: 'Locatie', key: 'locatie' }] : [])] });
     } catch (error) {
       showFeedback({ variant: 'error', message: error.message || 'Exporteren mislukt.' });
     } finally { setSelectionBusy(false); }
   }
 
   const startEdit = (row, key) => {
+    if (!locationColumnVisible(key, locationTrackingLevel)) return;
     if (!isColumnEditable(row, key)) return;
     setEditingCell({ rowId: row.id, key, originalRow: { ...row } });
   };
@@ -1378,7 +1369,7 @@ export default function Voorraad() {
         setPurchaseForm(formForSave)
         applyBarcodeLookupResult(normalizedBarcode, lookupResult)
       }
-      await createIncidentalPurchase(formForSave, { availableSublocations: purchaseSublocationOptions })
+      await createIncidentalPurchase(formForSave, { availableSublocations: purchaseSublocationOptions, locationTrackingLevel })
       await reloadInventoryRows()
       setPurchaseLookupState({ status: 'idle', message: '' })
       setPurchaseSaveState({ status: 'success', message: 'Incidentele aankoop toegevoegd aan Voorraad.' })
@@ -1657,15 +1648,9 @@ export default function Voorraad() {
         <div className="rz-content-inner rz-inventory-content-inner">
           <div className="rz-card rz-inventory-card">
             <div style={{ display: "flex", justifyContent: "flex-end", gap: 12 }}><label><input type="checkbox" checked={allStockSelected} disabled={selectionBusy || serverLoading || completeInventoryLoading} onChange={event => toggleAllStock(event.target.checked)} /> Alle rijen in de tabel</label></div>
-            <Table wrapperClassName="rz-stock-table-wrapper" tableClassName="rz-stock-table rz-data-table--sticky-header rz-data-table--sticky-filters" dataTestId="inventory-table" tableStyle={{ tableLayout: 'fixed', width: buildTableWidth(inventoryColumnWidths), minWidth: buildTableWidth(inventoryColumnWidths) }}>
+            <Table wrapperClassName="rz-stock-table-wrapper" tableClassName="rz-stock-table rz-data-table--sticky-header rz-data-table--sticky-filters" dataTestId="inventory-table" tableStyle={{ tableLayout: 'fixed', width: activeTableWidth, minWidth: activeTableWidth }}>
                 <colgroup>
-                  <col style={{ width: `${inventoryColumnWidths.select}px` }} />
-                  <col style={{ width: `${inventoryColumnWidths.huishoudnaam}px` }} />
-                  <col style={{ width: `${inventoryColumnWidths.brick}px` }} />
-                  <col style={{ width: `${inventoryColumnWidths.productfamilie}px` }} />
-                  <col style={{ width: `${inventoryColumnWidths.aantal}px` }} />
-                  <col style={{ width: `${inventoryColumnWidths.locatie}px` }} />
-                  <col style={{ width: `${inventoryColumnWidths.sublocatie}px` }} />
+                  {inventoryTableColumns.map(({ key, width }) => <col key={key} style={{ width: `${inventoryColumnWidths[key] ?? width}px` }} />)}
                 </colgroup>
 
                 <thead>
@@ -1679,34 +1664,18 @@ export default function Voorraad() {
                         aria-label="Selecteer alle zichtbare artikelen"
                       />
                     </ResizableHeaderCell>
-                    <ResizableHeaderCell columnKey="huishoudnaam" widths={inventoryColumnWidths} onStartResize={startInventoryResize} sortable isSorted={tableSort.key === "huishoudnaam"} sortDirection={tableSort.direction} onSort={(key) => setTableSort((current) => nextSortState(current, key, { huishoudnaam: "asc", productnaam: "asc", artikelgroep: "asc", aantal: "desc", locatie: "asc", sublocatie: "asc" }))}>Voorraadartikel</ResizableHeaderCell>
-                    <ResizableHeaderCell columnKey="brick" widths={inventoryColumnWidths} onStartResize={startInventoryResize} sortable isSorted={tableSort.key === "brick"} sortDirection={tableSort.direction} onSort={(key) => setTableSort((current) => nextSortState(current, key, { huishoudnaam: "asc", brick: "asc", productfamilie: "asc", aantal: "desc", locatie: "asc", sublocatie: "asc" }))}>Brick</ResizableHeaderCell>
-                    <ResizableHeaderCell columnKey="productfamilie" widths={inventoryColumnWidths} onStartResize={startInventoryResize} sortable isSorted={tableSort.key === "productfamilie"} sortDirection={tableSort.direction} onSort={(key) => setTableSort((current) => nextSortState(current, key, { huishoudnaam: "asc", brick: "asc", productfamilie: "asc", aantal: "desc", locatie: "asc", sublocatie: "asc" }))}>Productfamilie</ResizableHeaderCell>
-                    <ResizableHeaderCell columnKey="aantal" widths={inventoryColumnWidths} onStartResize={startInventoryResize} className="rz-num" sortable isSorted={tableSort.key === "aantal"} sortDirection={tableSort.direction} onSort={(key) => setTableSort((current) => nextSortState(current, key, { huishoudnaam: "asc", productnaam: "asc", artikelgroep: "asc", aantal: "desc", locatie: "asc", sublocatie: "asc" }))}>Aantal</ResizableHeaderCell>
-                    <ResizableHeaderCell columnKey="locatie" widths={inventoryColumnWidths} onStartResize={startInventoryResize} sortable isSorted={tableSort.key === "locatie"} sortDirection={tableSort.direction} onSort={(key) => setTableSort((current) => nextSortState(current, key, { huishoudnaam: "asc", productnaam: "asc", artikelgroep: "asc", aantal: "desc", locatie: "asc", sublocatie: "asc" }))}>Locatie</ResizableHeaderCell>
-                    <ResizableHeaderCell columnKey="sublocatie" widths={inventoryColumnWidths} onStartResize={startInventoryResize} sortable isSorted={tableSort.key === "sublocatie"} sortDirection={tableSort.direction} onSort={(key) => setTableSort((current) => nextSortState(current, key, { huishoudnaam: "asc", productnaam: "asc", artikelgroep: "asc", aantal: "desc", locatie: "asc", sublocatie: "asc" }))}>Sublocatie</ResizableHeaderCell>
+                    {editableColumns.map(column => (
+                      <ResizableHeaderCell key={column.key} columnKey={column.key} widths={inventoryColumnWidths} onStartResize={startInventoryResize} className={column.key === 'aantal' ? 'rz-num' : ''} sortable isSorted={tableSort.key === column.key} sortDirection={tableSort.direction} onSort={key => setTableSort(current => nextSortState(current, key, { aantal: 'desc' }))}>{column.label}</ResizableHeaderCell>
+                    ))}
                   </tr>
 
                   <tr className="rz-table-filters">
                     <th />
-                    <th>
-                      <TableColumnFilter rows={serverPaged ? completeFilterRows : sourceRows} getValue={(row) => row.huishoudnaam} value={filters.huishoudnaam} onChange={(value) => handleFilterChange("huishoudnaam", value)} ariaLabel="Filter op voorraadartikel" />
-                    </th>
-                    <th>
-                      <TableColumnFilter rows={serverPaged ? completeFilterRows : sourceRows} getValue={(row) => row.brick} value={filters.brick} onChange={(value) => handleFilterChange("brick", value)} ariaLabel="Filter op Brick" />
-                    </th>
-                    <th>
-                      <TableColumnFilter rows={serverPaged ? completeFilterRows : sourceRows} getValue={(row) => row.productfamilie} value={filters.productfamilie} onChange={(value) => handleFilterChange("productfamilie", value)} ariaLabel="Filter op productfamilie" />
-                    </th>
-                    <th className="rz-num">
-                      <TableColumnFilter rows={serverPaged ? completeFilterRows : sourceRows} getValue={(row) => row.aantal} value={filters.aantal} onChange={(value) => handleFilterChange("aantal", value)} ariaLabel="Filter op aantal" />
-                    </th>
-                    <th>
-                      <TableColumnFilter rows={serverPaged ? completeFilterRows : sourceRows} getValue={(row) => row.locatie} value={filters.locatie} onChange={(value) => handleFilterChange("locatie", value)} ariaLabel="Filter op locatie" />
-                    </th>
-                    <th>
-                      <TableColumnFilter rows={serverPaged ? completeFilterRows : sourceRows} getValue={(row) => row.sublocatie} value={filters.sublocatie} onChange={(value) => handleFilterChange("sublocatie", value)} ariaLabel="Filter op sublocatie" />
-                    </th>
+                    {editableColumns.map(column => (
+                      <th key={column.key} className={column.key === 'aantal' ? 'rz-num' : ''}>
+                        <TableColumnFilter rows={serverPaged ? completeFilterRows : sourceRows} getValue={row => row[column.key]} value={filters[column.key]} onChange={value => handleFilterChange(column.key, value)} ariaLabel={'Filter op ' + (['Brick', 'Productfamilie'].includes(column.label) ? column.label : column.label.toLowerCase())} />
+                      </th>
+                    ))}
                   </tr>
                 </thead>
 
@@ -1744,13 +1713,13 @@ export default function Voorraad() {
                   ))}
 
                   {(serverLoading || completeInventoryLoading) && (
-                    <tr><td colSpan={7}>Voorraadartikelen laden…</td></tr>
+                    <tr><td colSpan={inventoryTableColumns.length}>Voorraadartikelen laden…</td></tr>
                   )}
                   {!serverLoading && !completeInventoryLoading && serverLoadError && (
-                    <tr><td colSpan={7}>{serverLoadError}</td></tr>
+                    <tr><td colSpan={inventoryTableColumns.length}>{serverLoadError}</td></tr>
                   )}
                   {!serverLoading && !completeInventoryLoading && !serverLoadError && filteredRows.length === 0 && (
-                    <tr><td colSpan={7}>Nog geen live voorraad beschikbaar.</td></tr>
+                    <tr><td colSpan={inventoryTableColumns.length}>Nog geen live voorraad beschikbaar.</td></tr>
                   )}
 
                   {Array.from({ length: inventoryFillerRowCount }, (_, index) => (
@@ -1760,7 +1729,7 @@ export default function Voorraad() {
                       aria-hidden="true"
                       data-testid="inventory-filler-row"
                     >
-                      <td colSpan={7}>&nbsp;</td>
+                      <td colSpan={inventoryTableColumns.length}>&nbsp;</td>
                     </tr>
                   ))}
                 </tbody>
@@ -1885,6 +1854,7 @@ export default function Voorraad() {
                   <div className="rz-label">Aankoopdatum</div>
                   <input className="rz-input" type="date" value={purchaseForm.purchaseDate} onChange={(event) => updatePurchaseForm('purchaseDate', event.target.value)} />
                 </label>
+                {locationTrackingEnabled ? (
                 <label className="rz-input-field">
                   <div className="rz-label">Locatie</div>
                   <select className="rz-input" value={purchaseForm.location} onChange={(event) => updatePurchaseForm('location', event.target.value)} disabled={locationOptionsEmpty}>
@@ -1892,6 +1862,8 @@ export default function Voorraad() {
                     {locationOptions.locations.map((option) => <option key={option} value={option}>{option}</option>)}
                   </select>
                 </label>
+                ) : null}
+                {sublocationTrackingEnabled ? (
                 <label className="rz-input-field">
                   <div className="rz-label">Sublocatie</div>
                   <select className="rz-input" value={purchaseForm.sublocation} onChange={(event) => updatePurchaseForm('sublocation', event.target.value)} disabled={locationOptionsEmpty || !purchaseForm.location || purchaseSublocationOptions.length === 0}>
@@ -1899,6 +1871,7 @@ export default function Voorraad() {
                     {purchaseSublocationOptions.map((option) => <option key={option} value={option}>{option}</option>)}
                   </select>
                 </label>
+                ) : null}
                 <label className="rz-input-field">
                   <div className="rz-label">Winkel / platform</div>
                   <input className="rz-input" value={purchaseForm.supplier} onChange={(event) => updatePurchaseForm('supplier', event.target.value)} placeholder="Bijvoorbeeld: Bol.com" />

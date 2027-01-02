@@ -1,3 +1,4 @@
+import { locationCapabilities, locationLabelForLevel } from '../onboarding/locationTrackingPolicy.js'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import CatalogArticleThumbnail from '../../ui/CatalogArticleThumbnail.jsx'
@@ -22,9 +23,7 @@ import {
   buildMobileArticleInventoryRows,
   buildShoppingListPayload,
   chooseMobileInventoryRow,
-  formatMobileLocation,
   isMobileArticleAlmostOut,
-  isMobileArticleLocationTrackingEnabled,
   isStableHouseholdArticleId,
 } from './mobileArticleDetailModel.js'
 import './articleDetailMutationPolicy.css'
@@ -67,23 +66,13 @@ async function fetchMobileInventoryRows(articleId) {
   return Array.isArray(payload?.rows) ? payload.rows : []
 }
 
-async function fetchMobileLocationTracking(authContext = {}) {
-  if (isMobileArticleLocationTrackingEnabled(authContext)) return true
-  try {
-    const payload = await requestJson('/api/onboarding', { method: 'GET', cache: 'no-store' })
-    return isMobileArticleLocationTrackingEnabled(authContext, payload)
-  } catch {
-    return false
-  }
-}
-
 function formatQuantity(value) {
   const number = Number(value)
   if (!Number.isFinite(number)) return '0'
   return Number.isInteger(number) ? String(number) : String(Number(number.toFixed(2)))
 }
 
-export default function MobileArticlePage() {
+export default function MobileArticlePage({ locationTrackingLevel = 'none' }) {
   const navigate = useNavigate()
   const { articleId = '' } = useParams()
   const [searchParams] = useSearchParams()
@@ -107,9 +96,7 @@ export default function MobileArticlePage() {
   const [historyRows, setHistoryRows] = useState([])
   const [historyLoading, setHistoryLoading] = useState(false)
   const [historyError, setHistoryError] = useState('')
-  const [locationTrackingEnabled, setLocationTrackingEnabled] = useState(() => (
-    isMobileArticleLocationTrackingEnabled(authContext)
-  ))
+  const { locationTrackingEnabled } = locationCapabilities(locationTrackingLevel)
   const [selectedInventoryId, setSelectedInventoryId] = useState('')
   const [activeDetailTab, setActiveDetailTab] = useState('Artikel')
   const [loading, setLoading] = useState(true)
@@ -188,14 +175,12 @@ export default function MobileArticlePage() {
     if (showLoading) setLoading(true)
     setError('')
     try {
-      const [details, inventory, locationTracking] = await Promise.all([
+      const [details, inventory] = await Promise.all([
         fetchMobileArticleDetails(articleId),
         fetchMobileInventoryRows(articleId),
-        fetchMobileLocationTracking(authContext),
       ])
       setArticleData(details)
       setLiveRows(inventory)
-      setLocationTrackingEnabled(locationTracking)
     } catch (loadError) {
       setError(loadError?.message || 'Artikeldetails konden niet worden geladen.')
     } finally {
@@ -415,7 +400,7 @@ export default function MobileArticlePage() {
             <div className="rz-mobile-article-stock-copy">
               <span className="rz-mobile-article-stock-label">Actuele voorraad</span>
               {locationTrackingEnabled && selectedRow ? (
-                <span className="rz-mobile-article-stock-location">{formatMobileLocation(selectedRow)}</span>
+                <span className="rz-mobile-article-stock-location">{locationLabelForLevel(selectedRow.location, selectedRow.sublocation, locationTrackingLevel, 'Geen locatie')}</span>
               ) : null}
             </div>
             <div className="rz-mobile-article-stock-control">
@@ -470,7 +455,7 @@ export default function MobileArticlePage() {
               if (['Artikel', 'Huishouden', 'Identiteit', 'Productdata'].includes(currentTab)) {
                 return (
                   <div className="rz-mobile-article-tab-stack">
-                    <ArticleOverviewSubtabs
+                    <ArticleOverviewSubtabs locationTrackingLevel={locationTrackingLevel}
                       articleData={fullArticleData}
                       activeSubtab={currentTab}
                       showTabs={false}
@@ -497,13 +482,13 @@ export default function MobileArticlePage() {
                 )
               }
               if (currentTab === 'Voorraad') {
-                return <ArticleStockTab articleData={fullArticleData} onInventoryChanged={refreshInventory} />
+                return <ArticleStockTab locationTrackingLevel={locationTrackingLevel} articleData={fullArticleData} onInventoryChanged={refreshInventory} />
               }
               if (currentTab === 'Locaties') {
-                return <ArticleLocationsTab articleData={fullArticleData} onInventoryChanged={refreshInventory} />
+                return <ArticleLocationsTab locationTrackingLevel={locationTrackingLevel} articleData={fullArticleData} onInventoryChanged={refreshInventory} />
               }
               if (currentTab === 'Historie') {
-                return <ArticleHistoryTab articleData={{ history: historyRows }} isLoading={historyLoading} loadError={historyError} />
+                return <ArticleHistoryTab locationTrackingLevel={locationTrackingLevel} articleData={{ history: historyRows }} isLoading={historyLoading} loadError={historyError} />
               }
               return null
             }}
