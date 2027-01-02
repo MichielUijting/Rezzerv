@@ -229,8 +229,9 @@ test('L4-05 duplicate Naar voorraad submission is idempotent for inventory and p
 
   const locationButton = page.getByTestId(`receipt-line-location-select-${lineId}`)
   await locationButton.click()
-  const locationDialog = page.getByRole('dialog', { name: 'Locatie / sublocatie kiezen' })
+  const locationDialog = page.getByRole('dialog', { name: 'Locatie kiezen', exact: true })
   await expect(locationDialog).toBeVisible()
+  await expect(locationDialog.getByTestId('receipt-location-create-sublocation')).toHaveCount(0)
   await page.getByTestId('receipt-location-create-space').click()
   await page.getByTestId('receipt-location-create-name').fill(expectedLocationName)
   await page.getByTestId('receipt-location-create-save').click()

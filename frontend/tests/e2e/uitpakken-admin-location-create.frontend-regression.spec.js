@@ -27,7 +27,7 @@ function batchPayload(batchId, lineId, targetLocationId = '') {
   };
 }
 
-async function installUitpakkenMocks(page, { role = 'admin' } = {}) {
+async function installUitpakkenMocks(page, { role = 'admin', locationTrackingLevel = 'exact' } = {}) {
   const batchId = `admin-location-${role}`;
   const lineId = `line-${role}`;
   const state = {
@@ -82,6 +82,7 @@ async function installUitpakkenMocks(page, { role = 'admin' } = {}) {
         role,
         is_viewer: false,
         permissions,
+        location_tracking_level: locationTrackingLevel,
         store_import_simplification_level: 'gebalanceerd',
       });
     }
@@ -141,8 +142,8 @@ async function installUitpakkenMocks(page, { role = 'admin' } = {}) {
 }
 
 test.describe('Uitpakken Admin locatiebeheer regressie', () => {
-  test('Admin voegt vanuit de locatiepicker een locatie toe en die wordt direct geselecteerd', async ({ page }) => {
-    const { batchId, lineId, state } = await installUitpakkenMocks(page, { role: 'admin' });
+  test('Admin voegt bij globale locatietracking vanuit de locatiepicker een locatie toe en die wordt direct geselecteerd', async ({ page }) => {
+    const { batchId, lineId, state } = await installUitpakkenMocks(page, { role: 'admin', locationTrackingLevel: 'global' });
 
     await page.goto(`/kassabonnen?batch=${batchId}`);
     const locationButton = page.getByTestId(`receipt-line-location-select-${lineId}`);
@@ -150,10 +151,10 @@ test.describe('Uitpakken Admin locatiebeheer regressie', () => {
     expect(await locationButton.evaluate((element) => element.tagName)).toBe('BUTTON');
     await locationButton.click();
 
-    await expect(page.getByRole('dialog', { name: 'Locatie / sublocatie kiezen' })).toBeVisible();
+    await expect(page.getByRole('dialog', { name: 'Locatie kiezen' })).toBeVisible();
     await expect(page.getByTestId('receipt-location-use-standard')).toBeVisible();
     await expect(page.getByTestId('receipt-location-create-space')).toBeVisible();
-    await expect(page.getByTestId('receipt-location-create-sublocation')).toBeVisible();
+    await expect(page.getByTestId('receipt-location-create-sublocation')).toHaveCount(0);
 
     await page.getByTestId('receipt-location-create-space').click();
     await page.getByTestId('receipt-location-create-name').fill('Garage');
@@ -163,6 +164,31 @@ test.describe('Uitpakken Admin locatiebeheer regressie', () => {
     await expect.poll(() => state.targetLocationWrites.map((item) => item.target_location_id)).toContain('space-2');
     await expect.poll(() => state.handlingOverrideWrites.map((item) => item.inventory_handling_override)).toContain('STOCK');
     await expect(locationButton).toContainText('Garage');
+  });
+
+  test('Admin kiest bij exacte locatietracking eerst een nieuwe sublocatie onder de nieuwe locatie', async ({ page }) => {
+    const { batchId, lineId, state } = await installUitpakkenMocks(page, { role: 'admin', locationTrackingLevel: 'exact' });
+    await page.goto(`/kassabonnen?batch=${batchId}`);
+    const locationButton = page.getByTestId(`receipt-line-location-select-${lineId}`);
+    await locationButton.click();
+    await expect(page.getByRole('dialog', { name: 'Locatie / sublocatie kiezen' })).toBeVisible();
+    await page.getByTestId('receipt-location-create-space').click();
+    await page.getByTestId('receipt-location-create-name').fill('Garage');
+    await page.getByTestId('receipt-location-create-save').click();
+    await expect(page.getByTestId('receipt-location-create-panel')).toContainText('Nieuwe sublocatie');
+    expect(state.createdSpaces.map(item => item.naam)).toContain('Garage');
+    expect(state.targetLocationWrites).toEqual([]);
+    const createdDialog = page.getByRole('dialog', { name: 'Gelukt' });
+    await expect(createdDialog).toContainText('Locatie Garage toegevoegd. Voeg nu een sublocatie toe.');
+    await createdDialog.getByRole('button', { name: 'OK', exact: true }).click();
+    await expect(createdDialog).toBeHidden();
+
+    await page.getByTestId('receipt-location-create-name').fill('Plank');
+    await page.getByTestId('receipt-location-create-save').click();
+    await expect.poll(() => state.createdSublocations.map(item => `${item.space_id}:${item.naam}`)).toContain('space-2:Plank');
+    await expect.poll(() => state.targetLocationWrites.map(item => item.target_location_id)).toContain('sublocation-1');
+    await expect.poll(() => state.handlingOverrideWrites.map(item => item.inventory_handling_override)).toContain('STOCK');
+    await expect(locationButton).toContainText('Garage / Plank');
   });
 
   test('Admin voegt een sublocatie onder de gekozen locatie toe en die wordt direct geselecteerd', async ({ page }) => {

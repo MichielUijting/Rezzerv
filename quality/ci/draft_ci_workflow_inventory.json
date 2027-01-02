@@ -252,7 +252,8 @@
       "file": "f5-postgresql-unclassified-unpacking-choice-regression.yml",
       "category": "already_routed",
       "reason": "Bij begin stap 1 al expliciet gemarkeerd, met pull_request.paths en workflow_dispatch.",
-      "execution_profile": "routed_workflow"
+      "execution_profile": "routed_workflow",
+      "optimization_review": "PR772: herstel uitsluitend de goedkope guard voor de zichtbare canonieke Select; de bestaande fullstack browser/PostgreSQL-job blijft alle ready-only en mutatiebewijzen toetsen. Geen extra jobs, triggerwijziging of dekkingreductie."
     },
     {
       "file": "f5-standard-api-error-feedback-regression.yml",

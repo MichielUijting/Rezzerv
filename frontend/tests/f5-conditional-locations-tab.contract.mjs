@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
+import { householdLocationTrackingLevel, locationCapabilities } from '../src/features/onboarding/locationTrackingPolicy.js'
 
 const articlePageUrl = new URL('../src/features/articles/ArticlePage.jsx', import.meta.url)
 const source = await readFile(articlePageUrl, 'utf8')
@@ -7,16 +8,35 @@ const source = await readFile(articlePageUrl, 'utf8')
 assert.match(source, /TABS_WITH_LOCATIONS\s*=\s*\['Overzicht', 'Voorraad', 'Locaties', 'Historie', 'Analyse'\]/)
 assert.match(source, /TABS_WITHOUT_LOCATIONS\s*=\s*\['Overzicht', 'Voorraad', 'Historie', 'Analyse'\]/)
 
-assert.match(
-  source,
-  /product_configuration/,
-  'ArticlePage moet de gezaghebbende product_configuration uit /api/onboarding gebruiken',
-)
-assert.match(
-  source,
-  /location_tracking_level/,
-  'De zichtbaarheid van de Locaties-tab moet afhangen van location_tracking_level',
-)
+const responsive = await readFile(new URL('../src/features/articles/ArticlePageResponsive.jsx', import.meta.url), 'utf8')
+const hook = await readFile(new URL('../src/features/onboarding/useHouseholdLocationTracking.js', import.meta.url), 'utf8')
+const mobile = await readFile(new URL('../src/features/articles/MobileArticlePage.jsx', import.meta.url), 'utf8')
+
+assert.match(responsive, /const\s+\{\s*level\s*\}\s*=\s*useHouseholdLocationTracking\(\)/)
+assert.match(responsive, /<ArticlePage locationTrackingLevel=\{level\}/)
+assert.match(responsive, /<MobileArticlePage locationTrackingLevel=\{level\}/)
+assert.match(hook, /fetchHouseholdOnboarding\(context,\s*\{\s*force:\s*true\s*\}\)/)
+assert.match(hook, /householdLocationTrackingLevel\(onboarding, context\)/)
+assert.match(mobile, /locationCapabilities\(locationTrackingLevel\)/)
+
+const context = { context_type: 'regular' }
+for (const primary_use_case of ['wat_inhuis', 'waar_inhuis']) {
+  for (const level of ['none', 'global', 'exact']) {
+    const actual = householdLocationTrackingLevel({
+      primary_use_case,
+      product_configuration: { primary_use_case, location_tracking_level: level },
+    }, context)
+    assert.equal(actual, level)
+    assert.deepEqual(locationCapabilities(actual), {
+      level,
+      locationTrackingEnabled: level !== 'none',
+      sublocationTrackingEnabled: level === 'exact',
+    })
+  }
+}
+assert.equal(householdLocationTrackingLevel(null, context), 'none')
+assert.equal(householdLocationTrackingLevel({ product_configuration: { location_tracking_level: 'unknown' } }, context), 'none')
+assert.equal(householdLocationTrackingLevel(null, { context_type: 'system' }), 'exact')
 assert.doesNotMatch(
   source,
   /primaryUseCase\s*===\s*['"]waar_inhuis['"]\s*\?\s*TABS_WITH_LOCATIONS/,
