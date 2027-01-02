@@ -1,3 +1,4 @@
+import AlmostOutLoadError from './AlmostOutLoadError.jsx'
 import { buildLocationLabel } from './mobileAlmostOutModel.js'
 import TableColumnFilter from '../../ui/TableColumnFilter.jsx'
 import { matchesTableFilter } from '../../ui/dataTableFilter.js'
@@ -75,6 +76,7 @@ export default function AlmostOutPage({ locationTrackingEnabled = false, locatio
   const [items, setItems] = useState([])
   const [detailRow, setDetailRow] = useState(null)
   const [isLoading, setIsLoading] = useState(true)
+  const [loadError, setLoadError] = useState(false)
   const [refreshTick, setRefreshTick] = useState(0)
   const { showFeedback } = useAppFeedback()
   const [selectedIds, setSelectedIds] = useState([])
@@ -135,6 +137,7 @@ export default function AlmostOutPage({ locationTrackingEnabled = false, locatio
 
     async function loadAlmostOut() {
       setIsLoading(true)
+      setLoadError(false)
       try {
         const householdId = await resolveHouseholdId()
         if (cancelled) return
@@ -147,6 +150,10 @@ export default function AlmostOutPage({ locationTrackingEnabled = false, locatio
         if (!cancelled) setItems(nextItems)
       } catch (err) {
         if (!cancelled) {
+          setLoadError(true)
+          setItems([])
+          setSelectedIds([])
+          setDetailRow(null)
           showFeedback({ variant: 'error', message: String(err?.message || 'Bijna-op-artikelen konden niet worden geladen') })
         }
       } finally {
@@ -321,7 +328,9 @@ export default function AlmostOutPage({ locationTrackingEnabled = false, locatio
                 </tr>
               </thead>
               <tbody>
-                {filteredRows.length === 0 ? (
+                {loadError ? (
+                  <tr><td colSpan={2}><AlmostOutLoadError onRetry={() => setRefreshTick(tick => tick + 1)} /></td></tr>
+                ) : filteredRows.length === 0 ? (
                   <tr><td colSpan={2}>{isLoading ? 'Bijna-op-artikelen laden…' : 'Er zijn op dit moment geen artikelen die aangevuld moeten worden.'}</td></tr>
                 ) : visibleAlmostOutRows.map((row) => (
                   <tr key={row.id}>

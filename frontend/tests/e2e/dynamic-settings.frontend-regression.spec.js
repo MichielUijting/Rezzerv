@@ -432,6 +432,7 @@ for (const width of [390, 1280]) {
     }
     const writes = []
     let almostOutReads = 0
+    let failAlmostOutRead = false
     await page.route('**/api/**', route => {
       const request = route.request()
       const path = new URL(request.url()).pathname
@@ -453,6 +454,7 @@ for (const width of [390, 1280]) {
       }
       if (path === '/api/households/horizon-household/almost-out') {
         almostOutReads += 1
+        if (failAlmostOutRead) return route.fulfill({ status: 503, json: { detail: 'Tijdelijke laadfout' } })
         return route.fulfill({ json: { items: [] } })
       }
       const responses = {
@@ -507,5 +509,15 @@ for (const width of [390, 1280]) {
     await page.reload()
     await expect(page.getByTestId('almost-out-prediction-term')).toContainText('12 dagen')
     await expect(page.getByTestId('almost-out-prediction-edit')).toHaveCount(0)
+    // A failed request is not a successful empty result; retry must restore it.
+    failAlmostOutRead = true
+    await page.reload()
+    await expect(page.getByTestId('almost-out-load-error')).toBeVisible()
+    await expect(page.getByText('Er zijn op dit moment geen artikelen die aangevuld moeten worden.')).toHaveCount(0)
+    await dismissFeedback(page)
+    failAlmostOutRead = false
+    await page.getByTestId('almost-out-load-error').getByRole('button', { name: 'Opnieuw proberen' }).click()
+    await expect(page.getByText('Er zijn op dit moment geen artikelen die aangevuld moeten worden.')).toBeVisible()
+    await expect(page.getByTestId('almost-out-load-error')).toHaveCount(0)
   })
 }

@@ -1,3 +1,4 @@
+import AlmostOutLoadError from './AlmostOutLoadError.jsx'
 import TableColumnFilter from '../../ui/TableColumnFilter.jsx'
 import { matchesTableFilter } from '../../ui/dataTableFilter.js'
 import { useEffect, useMemo, useState } from 'react'
@@ -65,6 +66,8 @@ export default function MobileAlmostOut({ locationTrackingEnabled = true, locati
       setRows(await loadMobileAlmostOut(locationTrackingLevel))
     } catch (err) {
       setRows([])
+      setSelectedIds([])
+      setDetailRow(null)
       const message = String(err?.message || 'Bijna-op-artikelen konden niet worden geladen')
       setError(message)
       showFeedback({ variant: 'error', message })
@@ -243,9 +246,11 @@ export default function MobileAlmostOut({ locationTrackingEnabled = true, locati
           </div>
         </section>
 
-        <div className="rz-mobile-inventory-summary" aria-live="polite">
-          {isLoading && rows.length === 0 ? 'Bijna-op-artikelen laden…' : `${filteredRows.length} van ${rows.length} artikelen`}
-        </div>
+        {error ? <AlmostOutLoadError onRetry={reload} /> : (
+          <div className="rz-mobile-inventory-summary" aria-live="polite">
+            {isLoading && rows.length === 0 ? 'Bijna-op-artikelen laden…' : `${filteredRows.length} van ${rows.length} artikelen`}
+          </div>
+        )}
 
 
         {!error && !isLoading && filteredRows.length === 0 ? (

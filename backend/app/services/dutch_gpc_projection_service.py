@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 import json
+import logging
+from time import perf_counter
 from pathlib import Path
 from typing import Any, Iterable
 
 from sqlalchemy import inspect, text, bindparam
 from sqlalchemy.engine import Connection
 
-from app.services.gpc_candidate_service import build_product_signals, rank_gpc_candidates
+from app.services.gpc_candidate_service import (
+    build_product_signals, prepare_gpc_candidates, rank_gpc_candidates,
+)
 
 
 BUNDLED_DUTCH_GPC_PATH = Path(__file__).resolve().parent.parent / "data" / "gpc_bricks_nl.json"
@@ -384,7 +388,11 @@ def ensure_dutch_gpc_assignments(
             """).bindparams(bindparam("global_product_ids", expanding=True)),
             {"global_product_ids": still_missing},
         ).mappings().all()
-        candidates = _candidate_rows(conn)
+        prepare_started = perf_counter()
+        # Reuse the official-reference index for every unclassified product
+        # in this batch; do not normalize or scan all Bricks for each item.
+        candidates = prepare_gpc_candidates(_candidate_rows(conn))
+        prepared_at = perf_counter()
         for row in rows:
             product_id = str(row.get("id") or "").strip()
             signal_bundle = build_product_signals({
@@ -413,6 +421,15 @@ def ensure_dutch_gpc_assignments(
                 "confidence": float(best.get("confidence") or 0.30),
             })
             assigned += 1
+
+        # Phase evidence only: no product names, IDs or household data.
+        ranked_at = perf_counter()
+        if ranked_at - prepare_started >= 0.5 or len(rows) >= 10:
+            logging.getLogger("uvicorn.error").info(
+                "gpc_assignment_timing products=%d bricks=%d prepare_ms=%.1f rank_and_write_ms=%.1f",
+                len(rows), len(candidates.rows),
+                (prepared_at - prepare_started) * 1000, (ranked_at - prepared_at) * 1000,
+            )
 
     unresolved = max(0, len(ids) - len(existing) - assigned)
     return {

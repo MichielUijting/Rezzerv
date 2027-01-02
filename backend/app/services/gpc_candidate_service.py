@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from difflib import SequenceMatcher
+from functools import lru_cache
 import re
 from typing import Any, Iterable
 
@@ -42,7 +43,7 @@ _COMPOUND_SUFFIXES = (
 )
 
 
-def _semantic_anchor_tokens(signal_tokens: list[str]) -> set[str]:
+def _semantic_anchor_tokens(signal_tokens: Iterable[str]) -> set[str]:
     return {
         token
         for token in signal_tokens
@@ -330,16 +331,16 @@ def build_product_signals(metadata: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _candidate_haystacks(candidate: dict[str, Any]) -> dict[str, str]:
+def _candidate_haystacks(candidate: dict[str, Any], normalize_label=normalize_taxonomy_text) -> dict[str, str]:
     result: dict[str, str] = {}
     is_dutch_reference = str(candidate.get("reference_source") or "").strip() == "gs1_gpc_nl"
     for level in ("brick", "class", "family", "segment"):
         display_field = f"{level}_description"
         nl_field = f"{level}_description_nl"
         en_field = f"{level}_description_en"
-        display_value = normalize_taxonomy_text(candidate.get(display_field))
-        nl_value = normalize_taxonomy_text(candidate.get(nl_field))
-        en_value = normalize_taxonomy_text(candidate.get(en_field))
+        display_value = normalize_label(str(candidate.get(display_field) or ""))
+        nl_value = normalize_label(str(candidate.get(nl_field) or ""))
+        en_value = normalize_label(str(candidate.get(en_field) or ""))
         # De canonieke gebruikerszichtbare referentie levert Nederlandse
         # labels in de generieke description-velden. Alleen wanneer een
         # expliciete Engelse variant aanwezig is, mag die als interne
@@ -353,52 +354,122 @@ def _candidate_haystacks(candidate: dict[str, Any]) -> dict[str, str]:
     return result
 
 
-def _signal_match(signal: dict[str, Any], haystacks: dict[str, str], hierarchy_weights: dict[str, float]) -> tuple[float, str]:
+class PreparedGpcCandidates:
+    """Request-scoped index of the exact evidence the existing scorer requires.
+
+    It excludes only candidates with no matching semantic anchor at any
+    hierarchy level. Full scoring, weights, tie-breaking and confidence remain
+    in the existing ranker. Nothing is retained across catalogue requests.
+    """
+
+    def __init__(self, candidates: Iterable[dict[str, Any]]):
+        self.rows: list[tuple[dict[str, Any], dict[str, str]]] = []
+        self._tokens: dict[str, frozenset[str]] = {}
+        self._by_token: dict[str, set[int]] = {}
+        self._anchor_cache: dict[str, frozenset[int]] = {}
+        normalize_label = lru_cache(maxsize=8192)(normalize_taxonomy_text)
+        for raw in candidates:
+            candidate = dict(raw)
+            if not str(candidate.get("brick_code") or "").strip():
+                continue
+            haystacks = _candidate_haystacks(candidate, normalize_label)
+            index = len(self.rows)
+            self.rows.append((candidate, haystacks))
+            for label in set(haystacks.values()):
+                if label:
+                    for token in self.token_set(label):
+                        self._by_token.setdefault(token, set()).add(index)
+
+    def token_set(self, text: str) -> frozenset[str]:
+        if text not in self._tokens:
+            self._tokens[text] = frozenset(_meaningful_tokens(text))
+        return self._tokens[text]
+
+    def _anchor_matches(self, anchor: str) -> frozenset[int]:
+        if anchor not in self._anchor_cache:
+            matches = set(self._by_token.get(anchor, ()))
+            if len(anchor) >= 5:
+                for token, indexes in self._by_token.items():
+                    if len(token) >= 5 and (anchor in token or token in anchor):
+                        matches.update(indexes)
+            if len(self._anchor_cache) >= 256:
+                self._anchor_cache.clear()
+            self._anchor_cache[anchor] = frozenset(matches)
+        return self._anchor_cache[anchor]
+
+    def matching_rows(self, signals: list[dict[str, Any]]) -> Iterable[tuple[dict[str, Any], dict[str, str]]]:
+        anchors = _semantic_anchor_tokens(
+            token for signal in signals for token in (signal.get("tokens") or ())
+        )
+        indexes: set[int] = set()
+        for anchor in anchors:
+            indexes.update(self._anchor_matches(anchor))
+        # Preserve source order for otherwise identical sort keys.
+        return (self.rows[index] for index in sorted(indexes))
+
+
+def prepare_gpc_candidates(candidates: Iterable[dict[str, Any]]) -> PreparedGpcCandidates:
+    return PreparedGpcCandidates(candidates)
+
+
+def _location_score(
+    signal_text: str,
+    signal_tokens: tuple[str, ...],
+    requires_exact_anchor: bool,
+    haystack: str,
+    token_set,
+) -> float:
+    # Pure comparison of product evidence against an official hierarchy label.
+    # Many Bricks share the same Class, Family and Segment descriptions.
+    if not haystack:
+        return 0.0
+    haystack_tokens = token_set(haystack)
+    signal_token_set = set(signal_tokens)
+    # Processing words and spelling similarity alone are not product evidence.
+    anchors = _semantic_anchor_tokens(signal_tokens)
+    if not anchors or not any(
+        anchor == token or (len(anchor) >= 5 and len(token) >= 5 and (anchor in token or token in anchor))
+        for anchor in anchors for token in haystack_tokens
+    ):
+        return 0.0
+    if requires_exact_anchor and not (anchors & haystack_tokens):
+        return 0.0
+    location_score = 0.0
+    if signal_text and signal_text == haystack:
+        location_score += 7.0
+    elif signal_text and signal_text in haystack:
+        location_score += 5.0
+    overlap = len(signal_token_set & haystack_tokens)
+    if signal_tokens and overlap:
+        location_score += 3.0 * (overlap / len(signal_token_set))
+    elif signal_tokens and haystack_tokens:
+        partial_overlap = 0
+        for signal_token in signal_token_set:
+            if len(signal_token) < 5:
+                continue
+            if any(len(haystack_token) >= 5 and (signal_token in haystack_token or haystack_token in signal_token) for haystack_token in haystack_tokens):
+                partial_overlap += 1
+        if partial_overlap:
+            location_score += 1.8 * (partial_overlap / len(signal_token_set))
+    if len(signal_text) >= 5 and len(haystack) >= 5:
+        fuzzy = SequenceMatcher(None, signal_text, haystack).ratio()
+        if fuzzy >= 0.66:
+            location_score += (fuzzy - 0.60) * 3.0
+    return location_score
+
+
+def _signal_match(signal: dict[str, Any], haystacks: dict[str, str], hierarchy_weights: dict[str, float], score_location) -> tuple[float, str]:
     signal_text = str(signal.get("normalized") or "")
-    signal_tokens = list(signal.get("tokens") or [])
+    signal_tokens = tuple(signal.get("tokens") or ())
     signal_weight = float(signal.get("weight") or 1.0)
+    requires_exact_anchor = str(signal.get("source") or "") in _ANCHOR_REQUIRED_SIGNAL_SOURCES
     best_score = 0.0
     best_field = ""
-    source = str(signal.get("source") or "")
     for field, hierarchy_weight in hierarchy_weights.items():
         haystack = haystacks.get(field) or ""
         if not haystack:
             continue
-        location_score = 0.0
-        if signal_text and signal_text == haystack:
-            location_score += 7.0
-        elif signal_text and signal_text in haystack:
-            location_score += 5.0
-        haystack_tokens = set(_meaningful_tokens(haystack))
-        signal_token_set = set(signal_tokens)
-        # Processing words and spelling similarity alone are not product evidence.
-        # In particular "ongebrand" must not match "brand-/graveergereedschap".
-        anchors = _semantic_anchor_tokens(signal_tokens)
-        if not anchors or not any(
-            anchor == token or (len(anchor) >= 5 and len(token) >= 5 and (anchor in token or token in anchor))
-            for anchor in anchors for token in haystack_tokens
-        ):
-            continue
-        if source in _ANCHOR_REQUIRED_SIGNAL_SOURCES:
-            semantic_anchors = _semantic_anchor_tokens(signal_tokens)
-            if semantic_anchors and not (semantic_anchors & haystack_tokens):
-                continue
-        overlap = len(signal_token_set & haystack_tokens)
-        if signal_tokens and overlap:
-            location_score += 3.0 * (overlap / len(signal_token_set))
-        elif signal_tokens and haystack_tokens:
-            partial_overlap = 0
-            for signal_token in signal_token_set:
-                if len(signal_token) < 5:
-                    continue
-                if any(len(haystack_token) >= 5 and (signal_token in haystack_token or haystack_token in signal_token) for haystack_token in haystack_tokens):
-                    partial_overlap += 1
-            if partial_overlap:
-                location_score += 1.8 * (partial_overlap / len(signal_token_set))
-        if len(signal_text) >= 5 and len(haystack) >= 5:
-            fuzzy = SequenceMatcher(None, signal_text, haystack).ratio()
-            if fuzzy >= 0.66:
-                location_score += (fuzzy - 0.60) * 3.0
+        location_score = score_location(signal_text, signal_tokens, requires_exact_anchor, haystack)
         weighted = location_score * hierarchy_weight * signal_weight
         if weighted > best_score:
             best_score = weighted
@@ -406,12 +477,12 @@ def _signal_match(signal: dict[str, Any], haystacks: dict[str, str], hierarchy_w
     return best_score, best_field
 
 
-def _score_candidate(signals: list[dict[str, Any]], haystacks: dict[str, str], hierarchy_weights: dict[str, float]) -> tuple[float, list[tuple[float, str, str, str]]]:
+def _score_candidate(signals: list[dict[str, Any]], haystacks: dict[str, str], hierarchy_weights: dict[str, float], score_location) -> tuple[float, list[tuple[float, str, str, str]]]:
     total = 0.0
     evidence: list[tuple[float, str, str, str]] = []
     matched: set[tuple[str, str]] = set()
     for signal in signals:
-        score, field = _signal_match(signal, haystacks, hierarchy_weights)
+        score, field = _signal_match(signal, haystacks, hierarchy_weights, score_location)
         if score <= 0:
             continue
         total += score
@@ -432,26 +503,30 @@ def _confidence_label(value: float) -> str:
     return "laag"
 
 
-def rank_gpc_candidates(candidates: Iterable[dict[str, Any]], signal_bundle: dict[str, Any], *, limit: int = 5) -> list[dict[str, Any]]:
+def rank_gpc_candidates(candidates: Iterable[dict[str, Any]] | PreparedGpcCandidates, signal_bundle: dict[str, Any], *, limit: int = 5) -> list[dict[str, Any]]:
     """Rank all official GPC rows, preferring official Dutch translations."""
     signals = list(signal_bundle.get("signals") or [])
     if not signals:
         return []
     direct_signals = [signal for signal in signals if str(signal.get("source") or "") not in _SEMANTIC_GPC_SIGNAL_SOURCES]
+    prepared = candidates if isinstance(candidates, PreparedGpcCandidates) else prepare_gpc_candidates(candidates)
+
+    @lru_cache(maxsize=65536)
+    def score_location(signal_text, signal_tokens, requires_exact_anchor, haystack):
+        return _location_score(signal_text, signal_tokens, requires_exact_anchor, haystack, prepared.token_set)
+
     scored: list[dict[str, Any]] = []
-    for raw_candidate in candidates:
+    for raw_candidate, haystacks in prepared.matching_rows(signals):
         candidate = dict(raw_candidate)
-        if not str(candidate.get("brick_code") or "").strip():
-            continue
-        haystacks = _candidate_haystacks(candidate)
-        dutch_total, dutch_evidence = _score_candidate(direct_signals, haystacks, _DUTCH_HIERARCHY_WEIGHTS)
-        fallback_total, fallback_evidence = _score_candidate(signals, haystacks, _ENGLISH_HIERARCHY_WEIGHTS)
+        dutch_total, dutch_evidence = _score_candidate(direct_signals, haystacks, _DUTCH_HIERARCHY_WEIGHTS, score_location)
         if dutch_total >= 0.85:
             candidate["_tier"], candidate["_basis"], candidate["_score"], candidate["_evidence"] = 0, "dutch_gpc_translation", dutch_total, dutch_evidence
-        elif fallback_total >= 0.85:
-            candidate["_tier"], candidate["_basis"], candidate["_score"], candidate["_evidence"] = 1, "semantic_or_english_fallback", fallback_total, fallback_evidence
         else:
-            continue
+            # Fallback cannot outrank a Dutch match for this Brick.
+            fallback_total, fallback_evidence = _score_candidate(signals, haystacks, _ENGLISH_HIERARCHY_WEIGHTS, score_location)
+            if not fallback_total >= 0.85:
+                continue
+            candidate["_tier"], candidate["_basis"], candidate["_score"], candidate["_evidence"] = 1, "semantic_or_english_fallback", fallback_total, fallback_evidence
         scored.append(candidate)
     if not scored:
         return []
