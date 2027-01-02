@@ -24,6 +24,14 @@ export const APPROVED_UI_COMPONENTS = Object.freeze([
     contractTests: ['tests/inhuis-select.contract.mjs', 'tests/ui-component-reuse.contract.mjs'],
   },
   {
+    id: 'select-field',
+    source: 'src/ui/SelectField.jsx',
+    publicApi: 'SelectField',
+    purpose: 'Adapter voor bestaande gecontroleerde formulierkeuzes met JSX-opties, via de canonieke Select.',
+    reuseRule: 'Gebruik SelectField alleen als JSX-opties en de bestaande value/onChange-interface nodig zijn; alle weergave en interactie blijven bij Select. Geen native select of tweede dropdownimplementatie.',
+    contractTests: ['tests/inhuis-select.contract.mjs', 'tests/ui-component-reuse.contract.mjs'],
+  },
+  {
     id: 'search-candidate-list',
     source: 'src/ui/SearchCandidateList.jsx',
     publicApi: 'SearchCandidateList',
