@@ -4,7 +4,7 @@ export const TABLE_FILTER_DROPDOWN_LIMIT = 10
 const EXACT_VALUE_PREFIX = '=waarde:'
 // A dropdown's empty choice belongs to the displayed option values, unlike
 // the existing typed =leeg query which retains its original filter semantics.
-const EMPTY_DROPDOWN_VALUE = '=leeg:keuze'
+export const EMPTY_DROPDOWN_VALUE = '=leeg:keuze'
 
 export function normalizeTableFilterText(value) {
   return String(value ?? '').trim().toLocaleLowerCase('nl')
@@ -42,11 +42,17 @@ export function buildTableFilterOptions(rows, getValue) {
     if (!options.has(key)) options.set(key, { value, label })
     if (options.size > TABLE_FILTER_DROPDOWN_LIMIT) return null
   }
-  return options.size ? [...options.values()].sort((a, b) => {
+  if (!options.size) return null
+  // Leeg is always a selectable predicate; only observed values determine
+  // the threshold. In particular a complete nonempty set may return zero rows.
+  if (!options.has(EMPTY_DROPDOWN_VALUE)) {
+    options.set(EMPTY_DROPDOWN_VALUE, { value: EMPTY_DROPDOWN_VALUE, label: 'Leeg' })
+  }
+  return [...options.values()].sort((a, b) => {
     if (a.value === EMPTY_DROPDOWN_VALUE) return -1
     if (b.value === EMPTY_DROPDOWN_VALUE) return 1
     return a.label.localeCompare(b.label, 'nl', { numeric: true })
-  }) : null
+  })
 }
 
 export function tableFilterOptionLabel(filter) {

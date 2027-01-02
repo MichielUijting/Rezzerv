@@ -1,3 +1,4 @@
+import SelectField from '../../ui/SelectField.jsx'
 import Button from '../../ui/Button'
 
 export const emptySalePackage = () => ({ units_per_pack: '', amount_per_unit: '', unit: '' })
@@ -30,10 +31,10 @@ export default function SalePackageFields({ value, onChange, disabled = false, h
           onChange={(event) => change('amount_per_unit', event.target.value)} />
       </label>
       <label className="rz-input-field"><span className="rz-label">Inhoudseenheid</span>
-        <select className="rz-input" value={value.unit} onChange={(event) => change('unit', event.target.value)}>
+        <SelectField className="rz-input" value={value.unit} onChange={(event) => change('unit', event.target.value)}>
           <option value="">Kies eenheid</option>
           {['ml', 'cl', 'dl', 'l', 'mg', 'g', 'kg', 'stuk'].map((unit) => <option key={unit} value={unit}>{unit}</option>)}
-        </select>
+        </SelectField>
       </label>
     </div>
     {!componentMode && <Button type="button" variant="secondary" onClick={() => onChange(null)}>Samenstelling onbekend</Button>}

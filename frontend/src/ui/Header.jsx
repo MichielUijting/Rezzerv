@@ -1,3 +1,4 @@
+import SelectField from './SelectField.jsx'
 import { useEffect, useState } from "react";
 import { useLocation } from "react-router-dom";
 import BrandLogo from "./BrandLogo.jsx";
@@ -107,7 +108,7 @@ export default function Header({ title }) {
           {canSwitchHouseholds && (
             <label className="rz-header-household-switch">
               <span className="sr-only">Wissel huishouden</span>
-              <select
+              <SelectField
                 className="rz-header-household-select"
                 value={activeHouseholdId}
                 onChange={switchHousehold}
@@ -120,7 +121,7 @@ export default function Header({ title }) {
                     {item.household_name}
                   </option>
                 ))}
-              </select>
+              </SelectField>
             </label>
           )}
         </div>

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 
 const selectSource = readFileSync(new URL('../src/ui/Select.jsx', import.meta.url), 'utf8')
 const selectCss = readFileSync(new URL('../src/ui/components/select.css', import.meta.url), 'utf8')
@@ -47,4 +47,13 @@ for (const source of [voorraadSource, almostOutSource]) {
 assert.match(voorraadSource, /ariaLabelledby="mobile-inventory-sort-label"/)
 assert.match(almostOutSource, /ariaLabelledby="mobile-almost-out-sort-label"/)
 
+assert.match(selectCss, /:is\(\.rz-select-popover,[^)]*\) \{[^}]*box-shadow: none !important;/)
+assert.match(selectCss, /:is\(\.rz-select-option,[^)]*\) \{[^}]*border-bottom: 1px solid var\(--color-table-grid\) !important;[^}]*border-radius: 0 !important;[^}]*box-shadow: none !important;/)
+const selectFieldSource = readFileSync(new URL('../src/ui/SelectField.jsx', import.meta.url), 'utf8')
+assert.match(selectFieldSource, /import Select from '\.\/Select\.jsx'/)
+// Guard all screen code against restoring browser-native option popups.
+const sourceDir = new URL('../src/', import.meta.url)
+for (const file of readdirSync(sourceDir, { recursive: true }).filter((name) => /\.[jt]sx$/.test(name))) {
+  assert.doesNotMatch(readFileSync(new URL(file, sourceDir), 'utf8'), /<select\b/, file)
+}
 console.log('INHUIS_SELECT_CONTRACT_GREEN')

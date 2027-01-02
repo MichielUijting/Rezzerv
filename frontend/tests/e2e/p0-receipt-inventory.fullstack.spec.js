@@ -1,3 +1,4 @@
+import { chooseInhuisOption } from './helpers/inhuisSelect.js'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test, expect } from '@playwright/test'
@@ -44,7 +45,7 @@ async function registerLocationsOnHousehold(page, accountEmail, accountPassword,
   // Keep this existing receipt/inventory authority's global-location scenario.
   await page.goto('/instellingen/mogelijkheden')
   await expect(page.getByTestId('settings-capabilities-page')).toBeVisible()
-  await page.getByTestId('workflow-location-level').selectOption('global')
+  await chooseInhuisOption(page.getByTestId('workflow-location-level'), 'global')
   const workflowResponsePromise = page.waitForResponse((response) => (
     new URL(response.url()).pathname === '/api/onboarding/workflow-preferences'
     && response.request().method() === 'PUT'

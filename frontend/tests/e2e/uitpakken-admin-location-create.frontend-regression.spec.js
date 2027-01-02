@@ -1,3 +1,4 @@
+import { chooseInhuisOption } from './helpers/inhuisSelect.js'
 import { test, expect } from '@playwright/test';
 
 function batchPayload(batchId, lineId, targetLocationId = '') {
@@ -171,7 +172,7 @@ test.describe('Uitpakken Admin locatiebeheer regressie', () => {
     await page.getByTestId(`receipt-line-location-select-${lineId}`).click();
 
     await page.getByTestId('receipt-location-create-sublocation').click();
-    await page.getByTestId('receipt-location-create-parent-space').selectOption('space-keuken');
+    await chooseInhuisOption(page.getByTestId('receipt-location-create-parent-space'), 'space-keuken');
     await page.getByTestId('receipt-location-create-name').fill('Voorraadkast');
     await page.getByTestId('receipt-location-create-save').click();
 

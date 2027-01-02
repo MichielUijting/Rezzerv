@@ -1,3 +1,4 @@
+import SelectField from '../../../ui/SelectField.jsx'
 import { locationCapabilities } from '../../onboarding/locationTrackingPolicy.js'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ArticleGlobalSectionToggle, ArticleSectionAccordion } from '../components/ArticleSectionControls'
@@ -191,7 +192,7 @@ function AutomationOverrideCard({ articleData = {}, sectionOpen = undefined, onT
         <div className="rz-article-automation-controls">
           <label className="rz-article-automation-field">
             <span className="rz-article-automation-label">Slim afboeken bij herhaalaankoop:</span>
-            <select
+            <SelectField
               className="rz-article-automation-select"
               value={mode}
               onChange={handleChange}
@@ -200,7 +201,7 @@ function AutomationOverrideCard({ articleData = {}, sectionOpen = undefined, onT
               {automationOptions.map((option) => (
                 <option key={option.value} value={option.value}>{option.label}</option>
               ))}
-            </select>
+            </SelectField>
           </label>
         </div>
       </div>
@@ -536,19 +537,19 @@ function HouseholdArticleSettingsCard({ locationTrackingLevel = 'exact', article
         <div className="rz-field-row rz-field-row--editable">
           <label className="rz-field-row-label" htmlFor="article-household-settings-status">Status:</label>
           <div className="rz-field-row-value rz-field-row-value--editable">
-            <select id="article-household-settings-status" className="rz-input rz-article-inline-input" value={formState.status} onChange={(event) => updateField('status', event.target.value)} disabled={!canEdit || isSaving} data-testid="article-household-settings-status">
+            <SelectField id="article-household-settings-status" className="rz-input rz-article-inline-input" value={formState.status} onChange={(event) => updateField('status', event.target.value)} disabled={!canEdit || isSaving} data-testid="article-household-settings-status">
               {HOUSEHOLD_SETTINGS_STATUS_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-            </select>
+            </SelectField>
           </div>
         </div>
         {locationTrackingEnabled ? (
         <div className="rz-field-row rz-field-row--editable">
           <label className="rz-field-row-label" htmlFor="article-household-settings-location">Standaardruimte:</label>
           <div className="rz-field-row-value rz-field-row-value--editable">
-            <select id="article-household-settings-location" className="rz-input rz-article-inline-input" value={formState.default_location_id} onChange={(event) => updateField('default_location_id', event.target.value)} disabled={!canEdit || isSaving || isLoadingLocations} data-testid="article-household-settings-location">
+            <SelectField id="article-household-settings-location" className="rz-input rz-article-inline-input" value={formState.default_location_id} onChange={(event) => updateField('default_location_id', event.target.value)} disabled={!canEdit || isSaving || isLoadingLocations} data-testid="article-household-settings-location">
               <option value="">Geen standaardruimte</option>
               {locationOptions.map((option) => <option key={option.id} value={option.id}>{option.naam}</option>)}
-            </select>
+            </SelectField>
           </div>
         </div>
         ) : null}
@@ -556,10 +557,10 @@ function HouseholdArticleSettingsCard({ locationTrackingLevel = 'exact', article
         <div className="rz-field-row rz-field-row--editable">
           <label className="rz-field-row-label" htmlFor="article-household-settings-sublocation">Standaardsublocatie:</label>
           <div className="rz-field-row-value rz-field-row-value--editable">
-            <select id="article-household-settings-sublocation" className="rz-input rz-article-inline-input" value={formState.default_sublocation_id} onChange={(event) => updateField('default_sublocation_id', event.target.value)} disabled={!canEdit || isSaving || isLoadingLocations || !formState.default_location_id} data-testid="article-household-settings-sublocation">
+            <SelectField id="article-household-settings-sublocation" className="rz-input rz-article-inline-input" value={formState.default_sublocation_id} onChange={(event) => updateField('default_sublocation_id', event.target.value)} disabled={!canEdit || isSaving || isLoadingLocations || !formState.default_location_id} data-testid="article-household-settings-sublocation">
               <option value="">Geen standaardsublocatie</option>
               {visibleSublocations.map((option) => <option key={option.id} value={option.id}>{option.naam}</option>)}
-            </select>
+            </SelectField>
           </div>
         </div>
         ) : null}

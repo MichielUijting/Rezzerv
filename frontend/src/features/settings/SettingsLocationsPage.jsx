@@ -1,3 +1,4 @@
+import SelectField from '../../ui/SelectField.jsx'
 import TableColumnFilter from '../../ui/TableColumnFilter.jsx'
 import { matchesTableFilter } from '../../ui/dataTableFilter.js'
 ﻿import { useEffect, useMemo, useRef, useState } from 'react'
@@ -64,10 +65,10 @@ function SublocationModal({ mode, form, onChange, onClose, onSubmit, busy, locat
         <div style={{ display: 'grid', gap: 16 }}>
           <label className="rz-input-field">
             <div className="rz-label">Locatie</div>
-            <select className="rz-input" value={form.space_id} onChange={(event) => onChange({ ...form, space_id: event.target.value })}>
+            <SelectField className="rz-input" value={form.space_id} onChange={(event) => onChange({ ...form, space_id: event.target.value })}>
               <option value="">Kies een locatie</option>
               {locationOptions.map((option) => <option key={option.id} value={String(option.id)}>{option.naam}</option>)}
-            </select>
+            </SelectField>
           </label>
           <label className="rz-input-field">
             <div className="rz-label">Sublocatie naam</div>

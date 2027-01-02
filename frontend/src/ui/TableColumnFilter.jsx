@@ -1,5 +1,5 @@
 import Select from './Select.jsx'
-import { buildTableFilterOptions, tableFilterDisplayValue, tableFilterOptionLabel } from './dataTableFilter.js'
+import { EMPTY_DROPDOWN_VALUE, buildTableFilterOptions, tableFilterDisplayValue, tableFilterOptionLabel } from './dataTableFilter.js'
 
 // Use the same control in DataTable and specialized tables, including mobile.
 // rows must be the full unfiltered result set, never just the rendered page.
@@ -28,7 +28,7 @@ export default function TableColumnFilter({
         value={value}
         onChange={onChange}
         options={choices}
-        persistentOptionValues={['']}
+        persistentOptionValues={['', EMPTY_DROPDOWN_VALUE]}
         className="rz-table-column-filter"
         triggerClassName={className}
         ariaLabel={ariaLabel}

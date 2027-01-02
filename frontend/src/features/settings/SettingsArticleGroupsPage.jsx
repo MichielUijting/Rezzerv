@@ -1,3 +1,4 @@
+import SelectField from '../../ui/SelectField.jsx'
 import TableColumnFilter from '../../ui/TableColumnFilter.jsx'
 import { matchesTableFilter } from '../../ui/dataTableFilter.js'
 import { useEffect, useMemo, useState } from 'react'
@@ -97,10 +98,10 @@ function BulkAssignModal({ open, groups, onClose, onSave, busy }) {
     <div className="rz-modal-backdrop" role="presentation">
       <div className="rz-modal-card" role="dialog" aria-modal="true">
         <h3 className="rz-modal-title">Toewijzen aan Artikelgroep</h3>
-        <select className="rz-input" value={groupId} onChange={(event) => setGroupId(event.target.value)}>
+        <SelectField className="rz-input" value={groupId} onChange={(event) => setGroupId(event.target.value)}>
           <option value="">{UNASSIGNED_LABEL}</option>
           {groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
-        </select>
+        </SelectField>
         <div className="rz-modal-actions">
           <Button type="button" variant="secondary" onClick={onClose} disabled={busy}>Annuleren</Button>
           <Button type="button" onClick={() => onSave(groupId)} disabled={busy}>Opslaan</Button>
@@ -470,7 +471,7 @@ export default function SettingsArticleGroupsPage() {
                   <tr key={article.id} className={selectedArticleIds.includes(String(article.id)) ? 'rz-row-selected' : ''}>
                     <td><input type="checkbox" style={greenCheckboxStyle} checked={selectedArticleIds.includes(String(article.id))} disabled={!canManage} onChange={() => setSelectedArticleIds((current) => current.includes(String(article.id)) ? current.filter((id) => id !== String(article.id)) : [...current, String(article.id)])} /></td>
                     <td>{article.article_name || 'Onbekend artikel'}</td>
-                    <td><select className="rz-input rz-inline-input" value={article.article_group_id || ''} onChange={(event) => changeArticleGroup(article.id, event.target.value)} disabled={!canManage || saving}><option value="">{UNASSIGNED_LABEL}</option>{sortedGroups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</select></td>
+                    <td><SelectField className="rz-input rz-inline-input" value={article.article_group_id || ''} onChange={(event) => changeArticleGroup(article.id, event.target.value)} disabled={!canManage || saving}><option value="">{UNASSIGNED_LABEL}</option>{sortedGroups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</SelectField></td>
                     <td style={{ textAlign: 'center' }}><input type="checkbox" style={greenCheckboxStyle} checked={normalizeHandling(defaults[String(article.id)]) === DIRECT_CONSUMPTION} disabled={!mayManageDefaults || saving} onChange={(event) => setArticleHandling(article.id, event.target.checked)} aria-label={`Directe consumptie ${article.article_name || 'huishoudartikel'}`} /></td>
                   </tr>
                 ))}

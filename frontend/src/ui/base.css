@@ -1267,10 +1267,6 @@ button.rz-tab.rz-tab-active {
   left: 0;
   right: 0;
   z-index: 20;
-  background: #ffffff;
-  border: 1px solid #d0d5dd;
-  border-radius: 12px;
-  box-shadow: 0 8px 24px rgba(16, 24, 40, 0.12);
   max-height: 180px;
   overflow-y: auto;
 }

@@ -1,3 +1,4 @@
+import { chooseInhuisOption } from './helpers/inhuisSelect.js'
 
 async function chooseColumnValue(scope, page, label, value) {
   await scope.getByRole('button', { name: label, exact: true }).click()
@@ -135,7 +136,7 @@ test.describe('Instellingen Artikelgroepen frontend-regressie', () => {
       hasText: 'Toewijzen aan Artikelgroep',
     });
     await expect(assignDialog).toBeVisible();
-    await assignDialog.locator('select').selectOption('group-sauzen');
+    await chooseInhuisOption(assignDialog.getByRole('combobox'), 'group-sauzen');
     await assignDialog.getByRole('button', {
       name: 'Opslaan',
       exact: true,
@@ -148,7 +149,7 @@ test.describe('Instellingen Artikelgroepen frontend-regressie', () => {
     await expect(page.getByText('Geselecteerde huishoudartikelen bijgewerkt.', {
       exact: true,
     })).toBeVisible();
-    await expect(articleRow.locator('select')).toHaveValue('group-sauzen');
+    await expect(articleRow.getByRole('combobox')).toHaveAttribute('data-select-value', 'group-sauzen');
 
     await expectNoConsoleErrors(consoleErrors);
   });

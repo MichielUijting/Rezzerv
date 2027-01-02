@@ -1,3 +1,4 @@
+import SelectField from '../../../ui/SelectField.jsx'
 import { locationCapabilities, locationLabelForLevel } from '../../onboarding/locationTrackingPolicy.js'
 import { useEffect, useMemo, useState } from 'react'
 import Button from '../../../ui/Button'
@@ -340,7 +341,7 @@ export default function ArticleStockTab({ locationTrackingLevel = 'exact', artic
                 />
                 <label className="rz-field">
                   <span className="rz-label">Locatie</span>
-                  <select
+                  <SelectField
                     className="rz-input"
                     value={assignmentForm.spaceId}
                     disabled={assignmentBusy}
@@ -351,12 +352,12 @@ export default function ArticleStockTab({ locationTrackingLevel = 'exact', artic
                     {locationOptions.spaces.map((space) => (
                       <option key={space.id} value={space.id}>{space.naam}</option>
                     ))}
-                  </select>
+                  </SelectField>
                 </label>
                 {sublocationTrackingEnabled && selectedAssignmentSpace && assignmentSublocations.length > 0 ? (
                   <label className="rz-field">
                     <span className="rz-label">Sublocatie</span>
-                    <select
+                    <SelectField
                       className="rz-input"
                       value={assignmentForm.sublocationId}
                       disabled={assignmentBusy}
@@ -367,7 +368,7 @@ export default function ArticleStockTab({ locationTrackingLevel = 'exact', artic
                       {assignmentSublocations.map((sublocation) => (
                         <option key={sublocation.id} value={sublocation.id}>{sublocation.naam}</option>
                       ))}
-                    </select>
+                    </SelectField>
                   </label>
                 ) : null}
                 {locationOptions.spaces.length === 0 ? (

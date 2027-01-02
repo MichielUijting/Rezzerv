@@ -1,3 +1,4 @@
+import SelectField from '../../ui/SelectField.jsx'
 import { useEffect, useState } from 'react'
 import Button from '../../ui/Button'
 import { fetchJsonWithAuth } from '../../lib/authSession'
@@ -84,13 +85,13 @@ export default function Ed2CourgetteFamilyPanel({ item, onConfirmed }) {
     {loading ? <p>Kandidaten laden...</p> : available.length
       ? <>
           <label htmlFor="ed2-courgette-candidate">Bestaand Catalogusproduct</label>
-          <select id="ed2-courgette-candidate" value={chosen}
+          <SelectField id="ed2-courgette-candidate" value={chosen}
             onChange={(event) => setChosen(event.target.value)} disabled={saving}>
             <option value="">Kies het juiste Catalogusproduct</option>
             {available.map((row) => <option key={row.fingerprint} value={row.fingerprint}>
               {row.product_name} — {row.mode_label}
             </option>)}
-          </select>
+          </SelectField>
           <Button disabled={!option || saving} onClick={requestConfirm}>
             {saving ? 'Bevestigen...' : option?.mode === 'synonym_variant'
               ? 'Variant als synoniem bevestigen'

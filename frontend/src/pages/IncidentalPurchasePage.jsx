@@ -1,3 +1,4 @@
+import SelectField from '../ui/SelectField.jsx'
 import useHouseholdLocationTracking from '../features/onboarding/useHouseholdLocationTracking.js'
 import { purchaseLocationFields } from '../features/onboarding/locationTrackingPolicy.js'
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -836,19 +837,19 @@ export default function IncidentalPurchasePage() {
             {locationTrackingEnabled ? (
             <label className="rz-input-field">
               <div className="rz-label">Locatie</div>
-              <select className="rz-input" value={purchaseForm.location} onChange={(event) => updatePurchaseForm('location', event.target.value)} disabled={locationOptionsEmpty}>
+              <SelectField className="rz-input" value={purchaseForm.location} onChange={(event) => updatePurchaseForm('location', event.target.value)} disabled={locationOptionsEmpty}>
                 <option value="">{locationOptionsEmpty ? 'Nog geen locaties beschikbaar' : 'Kies een locatie'}</option>
                 {locationOptions.locations.map((option) => <option key={option} value={option}>{option}</option>)}
-              </select>
+              </SelectField>
             </label>
             ) : null}
             {sublocationTrackingEnabled ? (
             <label className="rz-input-field">
               <div className="rz-label">Sublocatie</div>
-              <select className="rz-input" value={purchaseForm.sublocation} onChange={(event) => updatePurchaseForm('sublocation', event.target.value)} disabled={locationOptionsEmpty || !purchaseForm.location || purchaseSublocationOptions.length === 0}>
+              <SelectField className="rz-input" value={purchaseForm.sublocation} onChange={(event) => updatePurchaseForm('sublocation', event.target.value)} disabled={locationOptionsEmpty || !purchaseForm.location || purchaseSublocationOptions.length === 0}>
                 <option value="">{locationOptionsEmpty ? 'Nog geen sublocaties beschikbaar' : 'Kies een sublocatie'}</option>
                 {purchaseSublocationOptions.map((option) => <option key={option} value={option}>{option}</option>)}
-              </select>
+              </SelectField>
             </label>
             ) : null}
             <label className="rz-input-field">

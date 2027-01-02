@@ -10,6 +10,7 @@ assert.match(header, /setCanSwitchHouseholds\(false\)/)
 const headerCss = readFileSync(new URL('../src/ui/components/header.css', import.meta.url), 'utf8')
 assert.match(header, /className="rz-header-household-select"/)
 assert.match(headerCss, /\.rz-header-household-select\s*\{[^}]*background-color:\s*#fff;[^}]*color:\s*#134b2e;/)
-assert.match(headerCss, /\.rz-header-household-select option\s*\{[^}]*background-color:\s*#fff;[^}]*color:\s*#134b2e;/)
+const selectCss = readFileSync(new URL('../src/ui/components/select.css', import.meta.url), 'utf8')
+assert.match(selectCss, /\.rz-header-household-select \.rz-select-value \{[^}]*color:\s*#134b2e !important;/)
 
 console.log('HOUSEHOLD_SWITCHER_VISIBILITY_CONTRACT_GREEN')

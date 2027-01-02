@@ -1,3 +1,4 @@
+import { chooseInhuisOption } from './helpers/inhuisSelect.js'
 import { test, expect } from '@playwright/test'
 
 function uniqueEmail() {
@@ -141,7 +142,7 @@ test('later activating Waar Inhuis preserves and partially assigns existing loca
   await page.getByTestId(`article-stock-assign-location-${inventoryId}`).click()
   await expect(page.getByTestId('article-stock-location-assignment-form')).toBeVisible()
   await page.getByLabel('Aantal toewijzen').fill('2')
-  await page.getByTestId('article-stock-assignment-space').selectOption({ label: 'Keuken overgangstest' })
+  await chooseInhuisOption(page.getByTestId('article-stock-assignment-space'), { label: 'Keuken overgangstest' })
   await page.getByTestId('article-stock-location-assignment-form').getByRole('button', { name: 'Toewijzen', exact: true }).click()
   await expect(page.getByTestId('article-stock-mutation-success')).toContainText('2 toegewezen aan Keuken overgangstest')
 

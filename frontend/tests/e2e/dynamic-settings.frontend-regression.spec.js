@@ -1,3 +1,4 @@
+import { chooseInhuisOption, openInhuisSelect } from './helpers/inhuisSelect.js'
 import { test, expect } from '@playwright/test'
 
 function uniqueEmail(prefix) {
@@ -315,7 +316,7 @@ test('Waar Inhuis exact locations keep full main-location and sublocation manage
   await expect(page.getByTestId('sublocations-heading')).toHaveText('Sublocaties van Woning exact')
 
   const newSublocationRow = page.getByTestId('new-sublocation-row')
-  await newSublocationRow.getByLabel('Hoofdlocatie voor nieuwe sublocatie').selectOption({ label: 'Woning exact' })
+  await chooseInhuisOption(newSublocationRow.getByLabel('Hoofdlocatie voor nieuwe sublocatie'), { label: 'Woning exact' })
   await newSublocationRow.getByLabel('Naam nieuwe sublocatie').fill('Kast 1')
   await newSublocationRow.getByRole('button', { name: 'Toevoegen' }).click()
   await dismissFeedback(page)
@@ -403,11 +404,12 @@ for (const width of [390, 1280]) {
     })
     await page.goto('/instellingen/bijna-op-voorspelling')
     const policy = page.getByTestId('almost-out-policy-mode')
-    await expect(policy.locator('option')).toHaveCount(2)
-    await expect(policy.locator('option[value="override_fallback_to_stock"]')).toHaveCount(0)
+    const policyOptions = await openInhuisSelect(policy)
+    await expect(policyOptions.getByRole('option')).toHaveCount(2)
+    await expect(policyOptions.locator('[data-select-option-value="override_fallback_to_stock"]')).toHaveCount(0)
     await page.getByTestId('almost-out-prediction-enabled').check()
     await page.getByTestId('almost-out-shopping-days').fill('3')
-    await policy.selectOption('override')
+    await chooseInhuisOption(policy, 'override')
     await page.getByTestId('almost-out-settings-save').click()
     await expect(page.getByTestId('app-feedback-error')).toContainText('De instellingen zijn niet opgeslagen.')
     await page.getByTestId('app-feedback-error').getByRole('button', { name: 'OK', exact: true }).click()

@@ -1,3 +1,4 @@
+import { chooseInhuisOption, openInhuisSelect } from './helpers/inhuisSelect.js'
 import { writeFileSync } from 'node:fs'
 import { test, expect } from '@playwright/test'
 
@@ -280,9 +281,9 @@ test('F5-09 Niet ingedeeld remains valid in ready-only unpacking', async ({ page
 
   const groupSelect = page.getByTestId(`receipt-line-article-group-select-${lineId}`)
   await expect(groupSelect).toBeVisible({ timeout: 30_000 })
-  await expect(groupSelect.locator('option[value=""]')).toHaveText('Niet ingedeeld')
-  await groupSelect.selectOption('')
-  await expect(groupSelect).toHaveValue('')
+  await expect((await openInhuisSelect(groupSelect)).getByRole('option', { name: 'Niet ingedeeld', exact: true })).toBeVisible()
+  await chooseInhuisOption(groupSelect, '')
+  await expect(groupSelect).toHaveAttribute('data-select-value', '')
 
   const targetLocationId = await assignLocationToLine(page, lineId, locationName)
   expect(targetLocationId).not.toBe('')

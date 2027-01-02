@@ -1,3 +1,4 @@
+import { chooseInhuisOption } from './helpers/inhuisSelect.js'
 import { expect, test } from '@playwright/test'
 
 const LOGS_PERMISSION = 'platform.logs.view'
@@ -126,7 +127,7 @@ test('platform logs is a read-only cookie-session projection with level filterin
   expect(auditReads).toBe(0)
   expect(platformMutations).toBe(0)
 
-  await page.getByTestId('platform-logs-level').selectOption('ERROR')
+  await chooseInhuisOption(page.getByTestId('platform-logs-level'), 'ERROR')
   await expect.poll(() => reads.length).toBe(2)
   await expect(page.getByTestId('platform-log-item-2')).toBeVisible()
   await expect(page.getByTestId('platform-log-item-1')).toHaveCount(0)

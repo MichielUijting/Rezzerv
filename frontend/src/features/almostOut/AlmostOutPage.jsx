@@ -1,3 +1,4 @@
+import SelectField from '../../ui/SelectField.jsx'
 import AlmostOutLoadError from './AlmostOutLoadError.jsx'
 import { buildLocationLabel } from './mobileAlmostOutModel.js'
 import TableColumnFilter from '../../ui/TableColumnFilter.jsx'
@@ -306,10 +307,10 @@ export default function AlmostOutPage({ locationTrackingEnabled = false, locatio
             {Object.entries({ productName: 'Productnaam', gpc: 'GPC', currentQuantity: 'Huidig', minStock: 'Minimum', idealStock: 'Streef', amountToBuy: 'Te kopen', packaging: 'Verpakking', ...(locationTrackingEnabled ? { location: 'Locatie' } : {}) }).map(([key, label]) => (
               <label key={key}>{label}{key === 'location' ? <TableColumnFilter rows={rows} getValue={row => row.location === '—' ? '' : row.location} value={filters[key]} onChange={value => handleFilterChange(key, value)} ariaLabel={'Filter op ' + label} /> : <input className="rz-input" value={filters[key]} onChange={event => handleFilterChange(key, event.target.value)} aria-label={'Filter op ' + label} />}</label>
             ))}
-            <label>Sorteren <select className="rz-input" value={tableSort.key} onChange={event => setTableSort({ key: event.target.value, direction: tableSort.direction })}>
+            <label>Sorteren <SelectField className="rz-input" value={tableSort.key} onChange={event => setTableSort({ key: event.target.value, direction: tableSort.direction })}>
               {Object.entries({ householdName: 'Artikelnaam', productName: 'Productnaam', gpc: 'GPC', currentQuantity: 'Huidig', minStock: 'Minimum', idealStock: 'Streef', amountToBuy: 'Te kopen', packaging: 'Verpakking', ...(locationTrackingEnabled ? { location: 'Locatie' } : {}) }).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-            </select></label>
-            <label>Volgorde <select className="rz-input" value={tableSort.direction} onChange={event => setTableSort(current => ({ ...current, direction: event.target.value }))}><option value="asc">Oplopend</option><option value="desc">Aflopend</option></select></label>
+            </SelectField></label>
+            <label>Volgorde <SelectField className="rz-input" value={tableSort.direction} onChange={event => setTableSort(current => ({ ...current, direction: event.target.value }))}><option value="asc">Oplopend</option><option value="desc">Aflopend</option></SelectField></label>
           </details>
           <div style={{ display: 'flex', justifyContent: 'flex-end' }}><label><input type="checkbox" checked={rows.length > 0 && rows.every(row => selectedIds.includes(row.id))} onChange={event => setSelectedIds(event.target.checked ? rows.map(row => row.id) : [])} disabled={bulkBusy || !rows.length} /> Alle rijen in de tabel</label></div>
           <Table tableClassName="rz-stock-table rz-data-table--sticky-header rz-data-table--sticky-filters" dataTestId="almost-out-table" tableStyle={{ tableLayout: 'fixed', width: buildTableWidth(tableWidths), minWidth: buildTableWidth(tableWidths) }}>

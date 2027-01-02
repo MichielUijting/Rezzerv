@@ -1,3 +1,4 @@
+import SelectField from '../../ui/SelectField.jsx'
 import { useEffect, useState } from 'react'
 import AppShell from '../../app/AppShell.jsx'
 import Button from '../../ui/Button.jsx'
@@ -215,27 +216,27 @@ export default function SettingsHouseholdProfilePage() {
                 </div>
                 <label className="rz-input-field">
                   <span className="rz-label">Bewonerstype</span>
-                  <select className="rz-input" value={resident.resident_type} onChange={(e) => setResident((current) => ({ ...current, resident_type: e.target.value }))} disabled={saving}>
+                  <SelectField className="rz-input" value={resident.resident_type} onChange={(e) => setResident((current) => ({ ...current, resident_type: e.target.value }))} disabled={saving}>
                     <option value="adult">Volwassene</option>
                     <option value="child">Kind</option>
                     <option value="other">Anders</option>
-                  </select>
+                  </SelectField>
                 </label>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 12 }}>
                   <Input label="Geboortedatum (optioneel)" type="date" value={resident.birth_date} onChange={(e) => setResident((current) => ({ ...current, birth_date: e.target.value, age_band: e.target.value ? '' : current.age_band }))} disabled={saving} />
                   <label className="rz-input-field">
                     <span className="rz-label">Leeftijdscategorie (optioneel)</span>
-                    <select className="rz-input" value={resident.age_band} onChange={(e) => setResident((current) => ({ ...current, age_band: e.target.value, birth_date: e.target.value ? '' : current.birth_date }))} disabled={saving}>
+                    <SelectField className="rz-input" value={resident.age_band} onChange={(e) => setResident((current) => ({ ...current, age_band: e.target.value, birth_date: e.target.value ? '' : current.birth_date }))} disabled={saving}>
                       {AGE_BANDS.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-                    </select>
+                    </SelectField>
                   </label>
                 </div>
                 <label className="rz-input-field">
                   <span className="rz-label">Gekoppeld Inhuis-account (optioneel)</span>
-                  <select className="rz-input" value={resident.linked_user_id} onChange={(e) => setResident((current) => ({ ...current, linked_user_id: e.target.value }))} disabled={saving}>
+                  <SelectField className="rz-input" value={resident.linked_user_id} onChange={(e) => setResident((current) => ({ ...current, linked_user_id: e.target.value }))} disabled={saving}>
                     <option value="">Geen account gekoppeld</option>
                     {(data?.linked_users || []).map((user) => <option key={user.user_id} value={user.user_id}>{user.display_name || user.email}</option>)}
-                  </select>
+                  </SelectField>
                 </label>
                 <div style={{ display: 'flex', gap: 8 }}>
                   <Button type="submit" disabled={saving}>{saving ? 'Opslaan…' : resident.id ? 'Bewoner opslaan' : 'Bewoner toevoegen'}</Button>

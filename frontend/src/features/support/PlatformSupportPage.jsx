@@ -1,3 +1,4 @@
+import SelectField from '../../ui/SelectField.jsx'
 import { useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import AppShell from '../../app/AppShell.jsx'
@@ -214,9 +215,9 @@ export default function PlatformSupportPage() {
             <Button variant="secondary" onClick={() => downloadPlatformSupportCsv(status).catch((error) => setFeedback(error.message))}>CSV exporteren</Button>
           </div>
           <div className="rz-support-filters">
-            <select value={status} onChange={(event) => setStatus(event.target.value)} aria-label="Filter op status">
+            <SelectField value={status} onChange={(event) => setStatus(event.target.value)} aria-label="Filter op status">
               {STATUSES.map((value) => <option key={value || 'all'} value={value}>{value || 'Alle statussen'}</option>)}
-            </select>
+            </SelectField>
             <Input value={householdId} onChange={(event) => setHouseholdId(event.target.value)} placeholder="Huishouden zoeken" aria-label="Filter op huishouden" />
             <Button variant="secondary" onClick={() => loadThreads({ showBusy: true })}>Zoeken</Button>
           </div>

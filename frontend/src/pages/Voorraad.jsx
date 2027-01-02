@@ -1,3 +1,4 @@
+import SelectField from '../ui/SelectField.jsx'
 import { locationCapabilities, locationColumnVisible, visibleLocationColumns, purchaseLocationFields } from '../features/onboarding/locationTrackingPolicy.js'
 import TableColumnFilter from '../ui/TableColumnFilter.jsx'
 import { matchesTableFilter } from '../ui/dataTableFilter.js'
@@ -1598,7 +1599,7 @@ export default function Voorraad({ locationTrackingLevel = 'exact' }) {
       const isViewer = String(readStoredAuthContext()?.display_role || '').trim().toLowerCase() === 'viewer'
       return (
         <div style={{ display: 'grid', gap: 4 }}>
-          <select
+          <SelectField
             className="rz-input rz-inline-input"
             value={String(row?.articleGroupId || '')}
             disabled={!row.householdArticleId || isSavingArticleGroup || isViewer}
@@ -1618,7 +1619,7 @@ export default function Voorraad({ locationTrackingLevel = 'exact' }) {
               <option key={option.id} value={option.id}>{option.name}</option>
             ))}
             {isHouseholdAdmin ? <option value="__create_article_group__">+ Nieuwe Artikelgroep toevoegen</option> : null}
-          </select>
+          </SelectField>
         </div>
       )
     }
@@ -1857,19 +1858,19 @@ export default function Voorraad({ locationTrackingLevel = 'exact' }) {
                 {locationTrackingEnabled ? (
                 <label className="rz-input-field">
                   <div className="rz-label">Locatie</div>
-                  <select className="rz-input" value={purchaseForm.location} onChange={(event) => updatePurchaseForm('location', event.target.value)} disabled={locationOptionsEmpty}>
+                  <SelectField className="rz-input" value={purchaseForm.location} onChange={(event) => updatePurchaseForm('location', event.target.value)} disabled={locationOptionsEmpty}>
                     <option value="">{locationOptionsEmpty ? 'Nog geen locaties beschikbaar' : 'Kies een locatie'}</option>
                     {locationOptions.locations.map((option) => <option key={option} value={option}>{option}</option>)}
-                  </select>
+                  </SelectField>
                 </label>
                 ) : null}
                 {sublocationTrackingEnabled ? (
                 <label className="rz-input-field">
                   <div className="rz-label">Sublocatie</div>
-                  <select className="rz-input" value={purchaseForm.sublocation} onChange={(event) => updatePurchaseForm('sublocation', event.target.value)} disabled={locationOptionsEmpty || !purchaseForm.location || purchaseSublocationOptions.length === 0}>
+                  <SelectField className="rz-input" value={purchaseForm.sublocation} onChange={(event) => updatePurchaseForm('sublocation', event.target.value)} disabled={locationOptionsEmpty || !purchaseForm.location || purchaseSublocationOptions.length === 0}>
                     <option value="">{locationOptionsEmpty ? 'Nog geen sublocaties beschikbaar' : 'Kies een sublocatie'}</option>
                     {purchaseSublocationOptions.map((option) => <option key={option} value={option}>{option}</option>)}
-                  </select>
+                  </SelectField>
                 </label>
                 ) : null}
                 <label className="rz-input-field">

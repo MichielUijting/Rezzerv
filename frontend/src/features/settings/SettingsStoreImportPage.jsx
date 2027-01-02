@@ -1,3 +1,4 @@
+import SelectField from '../../ui/SelectField.jsx'
 import { useEffect, useMemo, useState } from 'react'
 import { useBlocker, useNavigate } from 'react-router-dom'
 import AppShell from '../../app/AppShell'
@@ -231,7 +232,7 @@ export default function SettingsStoreImportPage() {
                   </div>
                 </div>
                 <div style={{ minWidth: '240px', display: 'grid', gap: '10px' }}>
-                  <select
+                  <SelectField
                     data-testid="store-import-level-select"
                     value={level}
                     onChange={(event) => {
@@ -243,7 +244,7 @@ export default function SettingsStoreImportPage() {
                     {sortedLevels.map((option) => (
                       <option key={option.value} value={option.value}>{option.label}</option>
                     ))}
-                  </select>
+                  </SelectField>
                   {!canEdit ? (
                     <div className="rz-setting-permission-note">Alleen de beheerder van het huishouden kan dit wijzigen.</div>
                   ) : null}

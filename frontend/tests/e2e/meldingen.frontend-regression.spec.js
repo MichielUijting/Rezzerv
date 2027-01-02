@@ -48,7 +48,7 @@ test.describe('Meldingen frontend-regressie', () => {
 
     await expect(page).toHaveURL(/\/superuser\/meldingen$/)
     await expect(page.getByTestId('platform-support-page')).toBeVisible()
-    await expect(page.getByRole('combobox', { name: 'Filter op status' })).toHaveValue('Open')
+    await expect(page.getByRole('combobox', { name: 'Filter op status' })).toHaveAttribute('data-select-value', 'Open')
     await expect(page.getByText('Alle meldingen', { exact: true })).toBeVisible()
     await expect(page.getByTestId('platform-support-broadcast-form')).toBeVisible()
   })

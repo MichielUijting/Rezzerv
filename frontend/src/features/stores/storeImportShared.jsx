@@ -1,3 +1,4 @@
+import SelectField from '../../ui/SelectField.jsx'
 import { normalizeLocationTrackingLevel } from '../onboarding/locationTrackingPolicy.js'
 import { useEffect, useMemo, useState } from 'react'
 import Button from '../../ui/Button'
@@ -283,7 +284,7 @@ export function StoreArticleSelector({
 
   return (
     <div className="rz-store-article-search" style={articleSearchStyle}>
-      <select
+      <SelectField
         className="rz-input rz-store-select"
         data-store-article-select="true"
         value={selectedArticleId || ''}
@@ -295,7 +296,7 @@ export function StoreArticleSelector({
           <option key={article.id} value={article.id}>{articleLabel(article)}</option>
         ))}
         {showCreateArticleOption ? <option value="__create__">Nieuw artikel aanmaken</option> : null}
-      </select>
+      </SelectField>
       {isCreateModalOpen ? (
         <div className="rz-modal-backdrop" role="presentation">
           <div className="rz-modal-card" data-testid={`store-create-article-modal-${lineId}`} role="dialog" aria-modal="true" aria-labelledby={`store-create-article-title-${lineId}`}>

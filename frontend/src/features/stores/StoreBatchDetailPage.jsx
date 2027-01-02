@@ -1,3 +1,4 @@
+import SelectField from '../../ui/SelectField.jsx'
 import { locationCapabilities, normalizeLocationTrackingLevel, locationColumnVisible } from '../onboarding/locationTrackingPolicy.js'
 import TableColumnFilter from '../../ui/TableColumnFilter.jsx'
 import { isExactTableFilter, matchesTableFilter, tableFilterDisplayValue } from '../../ui/dataTableFilter.js'
@@ -2274,7 +2275,7 @@ export function StoreBatchDetailContent({ batchIdOverride = '', embedded = false
                   }}
                 />
               ) : (
-                <select
+                <SelectField
                   className="rz-input rz-inline-input"
                   value={entry.draft.articleGroupId || ''}
                   disabled={busyLineId === line.id || isProcessingBatch || isViewer}
@@ -2292,7 +2293,7 @@ export function StoreBatchDetailContent({ batchIdOverride = '', embedded = false
                   <option value="">Niet ingedeeld</option>
                   {articleGroupOptions.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
                   {canCreateArticleGroup ? <option value="__add_article_group__">Artikelgroep toevoegen</option> : null}
-                </select>
+                </SelectField>
               )}
             </td>
                     </tr>
@@ -2382,7 +2383,7 @@ export function StoreBatchDetailContent({ batchIdOverride = '', embedded = false
                   </dd></div>
                   {locationTrackingEnabled ? <div className="rz-receipt-line-detail__wide"><dt>{sublocationTrackingEnabled ? "Locatie / sublocatie" : "Locatie"}</dt><dd><button type="button" className="rz-input rz-store-select" data-testid={`receipt-line-location-select-${line.id}`} disabled={lineBusy || isViewer || activeDetailEntry.processingStatus === 'processed'} onClick={() => openLocationPicker(line.id)}>{selectedLocationLabel || 'Kies locatie'}</button></dd></div> : null}
 
-                  <div className="rz-receipt-line-detail__wide"><dt>Artikelgroep</dt><dd><select className="rz-input rz-inline-input" data-testid={`receipt-line-article-group-select-${line.id}`} value={draft.articleGroupId || ''} disabled={lineBusy || isViewer} onChange={(event) => { const nextValue = event.target.value; if (nextValue === '__add_article_group__') { openCreateArticleGroup(line.id); return } persistLineDraft(line, { articleGroupId: nextValue }) }}><option value="">Niet ingedeeld</option>{articleGroupOptions.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}{canCreateArticleGroup ? <option value="__add_article_group__">Artikelgroep toevoegen</option> : null}</select></dd></div>
+                  <div className="rz-receipt-line-detail__wide"><dt>Artikelgroep</dt><dd><SelectField className="rz-input rz-inline-input" data-testid={`receipt-line-article-group-select-${line.id}`} value={draft.articleGroupId || ''} disabled={lineBusy || isViewer} onChange={(event) => { const nextValue = event.target.value; if (nextValue === '__add_article_group__') { openCreateArticleGroup(line.id); return } persistLineDraft(line, { articleGroupId: nextValue }) }}><option value="">Niet ingedeeld</option>{articleGroupOptions.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}{canCreateArticleGroup ? <option value="__add_article_group__">Artikelgroep toevoegen</option> : null}</SelectField></dd></div>
                   <div className="rz-receipt-line-detail__wide"><dt>Barcode / GTIN</dt><dd>
                     <BarcodeIdentityField lineId={line.id} value={barcodeDrafts[line.id] || ''} disabled={lineBusy || isViewer || activeDetailEntry.processingStatus === 'processed'} state={barcodeStates[line.id] || { status: 'idle', message: '' }} onChange={(nextValue) => updateBarcodeDraft(line.id, nextValue)} onValidate={() => validateReceiptLineBarcode(line.id)} showScan={false} />
                     {isMobileViewport && (
@@ -2706,7 +2707,7 @@ export function StoreBatchDetailContent({ batchIdOverride = '', embedded = false
                       {locationCreateMode === 'sublocation' ? (
                         <label className="rz-input-field">
                           <div className="rz-label">Locatie</div>
-                          <select
+                          <SelectField
                             className="rz-input"
                             value={activeLocationSpaceId}
                             onChange={(event) => setActiveLocationSpaceId(event.target.value)}
@@ -2716,7 +2717,7 @@ export function StoreBatchDetailContent({ batchIdOverride = '', embedded = false
                             {spaceLocationOptions(locationOptions).map((option) => (
                               <option key={option.id} value={String(option.id)}>{option.label}</option>
                             ))}
-                          </select>
+                          </SelectField>
                         </label>
                       ) : null}
                       <input

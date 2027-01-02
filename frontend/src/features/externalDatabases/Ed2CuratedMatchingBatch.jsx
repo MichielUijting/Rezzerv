@@ -1,3 +1,4 @@
+import SelectField from '../../ui/SelectField.jsx'
 import { useEffect, useState } from 'react'
 import Button from '../../ui/Button'
 import { fetchJsonWithAuth } from '../../lib/authSession'
@@ -215,13 +216,13 @@ export default function Ed2CuratedMatchingBatch({ onConfirmed, autoOnEntryMode =
       <p>Alleen veilig te beoordelen kandidaten uit de vastgestelde familie.
         Bewaarde barcodes, bestaande koppelingen en andere producten worden niet overschreven.</p>
       <label htmlFor="ed2-curated-anchor">Bestaand, geïdentificeerd Catalogusproduct</label>
-      <select id="ed2-curated-anchor" value={targetId} disabled={loading || saving}
+      <SelectField id="ed2-curated-anchor" value={targetId} disabled={loading || saving}
         onChange={(event) => { setTargetId(event.target.value); setPlan(null) }}>
         <option value="">Kies de juiste gewone verse courgette</option>
         {targets.map((item) => <option key={item.product_id} value={item.product_id}>
           {item.product_name}{item.barcode ? ` — ${item.barcode}` : ''}
         </option>)}
-      </select>
+      </SelectField>
       {targets.length === 0 && !loading ? <p>Er is nog geen bewezen gewone verse courgette in de Catalogus gevonden.</p> : null}
       {loading ? <p>Voorstellen controleren...</p> : null}
       {plan && !loading ? <>

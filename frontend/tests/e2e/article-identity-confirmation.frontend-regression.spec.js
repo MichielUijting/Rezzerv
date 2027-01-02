@@ -1,3 +1,4 @@
+import { chooseInhuisOption } from './helpers/inhuisSelect.js'
 import { test, expect } from '@playwright/test'
 
 test.use({ storageState: { cookies: [], origins: [] } })
@@ -314,8 +315,7 @@ test('Superuser: Risottorijst conflict prompts options, preview is read-only and
   await expect(options).toContainText('Andere EAN/GTIN')
   await expect(page.getByTestId('ed2-catalog-identity-check')).toHaveCount(0)
   expect(writes).toHaveLength(0)
-  await options.getByTestId('ed2-barcode-conflict-options-field-mode')
-    .selectOption('keep_catalog')
+  await chooseInhuisOption(options.getByTestId('ed2-barcode-conflict-options-field-mode'), 'keep_catalog')
   await options.getByRole('button', { name: 'Gevolgen bekijken' }).click()
   const confirm = page.getByTestId('ed2-barcode-conflict-confirm-overlay')
   await expect(confirm).toBeVisible()
@@ -328,8 +328,7 @@ test('Superuser: Risottorijst conflict prompts options, preview is read-only and
   expect(writes).toHaveLength(0)
 
   await page.getByTestId('ed2-barcode-conflict-open').click()
-  await options.getByTestId('ed2-barcode-conflict-options-field-mode')
-    .selectOption('keep_catalog')
+  await chooseInhuisOption(options.getByTestId('ed2-barcode-conflict-options-field-mode'), 'keep_catalog')
   await options.getByRole('button', { name: 'Gevolgen bekijken' }).click()
   await expect(confirm).toBeVisible()
   await confirm.getByRole('button', { name: 'Correctie bevestigen' }).click()
@@ -350,8 +349,7 @@ test('Superuser: Risottorijst conflict prompts options, preview is read-only and
 test('Superuser: unsafe correction is shown as blocking overlay and writes nothing', async ({ page }) => {
   const { writes, previews } = await openRisottoConflict(page, { blocked: true })
   const options = page.getByTestId('ed2-barcode-conflict-options-overlay')
-  await options.getByTestId('ed2-barcode-conflict-options-field-mode')
-    .selectOption('keep_manual')
+  await chooseInhuisOption(options.getByTestId('ed2-barcode-conflict-options-field-mode'), 'keep_manual')
   await options.getByRole('button', { name: 'Gevolgen bekijken' }).click()
   const blocked = page.getByTestId('ed2-barcode-conflict-blocked-overlay')
   await expect(blocked).toBeVisible()
@@ -363,8 +361,7 @@ test('Superuser: unsafe correction is shown as blocking overlay and writes nothi
 test('Superuser: other barcode is only reviewed, never generated from store code', async ({ page }) => {
   const { writes, previews } = await openRisottoConflict(page)
   const options = page.getByTestId('ed2-barcode-conflict-options-overlay')
-  await options.getByTestId('ed2-barcode-conflict-options-field-mode')
-    .selectOption('use_other')
+  await chooseInhuisOption(options.getByTestId('ed2-barcode-conflict-options-field-mode'), 'use_other')
   await options.getByTestId('ed2-barcode-conflict-options-field-new_gtin')
     .fill('8711111111111')
   await options.getByRole('button', { name: 'Gevolgen bekijken' }).click()
@@ -415,8 +412,7 @@ test('WALDK HALF: missing retailer article number does not block an actual GTIN 
   const dialog = page.getByTestId('ed2-barcode-conflict-options-overlay')
   await expect(dialog).toBeVisible()
   await expect(dialog).toContainText('bonartikelnummer: ontbreekt')
-  await dialog.getByTestId('ed2-barcode-conflict-options-field-mode')
-    .selectOption('keep_catalog')
+  await chooseInhuisOption(dialog.getByTestId('ed2-barcode-conflict-options-field-mode'), 'keep_catalog')
   await dialog.getByRole('button', { name: 'Gevolgen bekijken' }).click()
   await expect(page.getByTestId('ed2-barcode-conflict-confirm-overlay')).toBeVisible()
   expect(previews).toEqual([{

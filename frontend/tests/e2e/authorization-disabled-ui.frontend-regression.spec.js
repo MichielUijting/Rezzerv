@@ -1,3 +1,4 @@
+import { chooseInhuisOption } from './helpers/inhuisSelect.js'
 import { test, expect } from '@playwright/test'
 import { attachConsoleErrorCollector, expectNoConsoleErrors } from './helpers/rezzervAssertions.js'
 
@@ -230,7 +231,7 @@ test.describe('Autorisatiegestuurde disabled-state', () => {
     await expect.poll(() => calls.name).toBe(1)
     await dismissSuccessFeedback(page)
 
-    await page.getByTestId('household-role-select-lid@rezzerv.local').selectOption('household.admin')
+    await chooseInhuisOption(page.getByTestId('household-role-select-lid@rezzerv.local'), 'household.admin')
     await expect.poll(() => calls.role).toBe(1)
     await dismissSuccessFeedback(page)
 
@@ -314,7 +315,7 @@ test.describe('Autorisatiegestuurde disabled-state', () => {
     await expect(page.getByRole('button', { name: 'Toevoegen Artikelgroep' })).toBeDisabled()
     await expect(page.getByRole('button', { name: 'Exporteren' })).toBeVisible()
     await expect(page.locator('tbody .rz-inline-input').first()).toBeDisabled()
-    await expect(page.locator('tbody select.rz-inline-input').first()).toBeDisabled()
+    await expect(page.locator('tbody .rz-select-field .rz-inline-input').first()).toBeDisabled()
   })
 
   test('gebruiker kan Locaties inzien en exporteren zonder mutatiebediening', async ({ page }) => {

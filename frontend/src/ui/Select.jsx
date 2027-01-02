@@ -1,13 +1,12 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import './components/select.css'
 
 const MOBILE_SELECT_MEDIA_QUERY = '(max-width: 720px)'
 const SELECT_MAX_VISIBLE_OPTIONS = 5
 const SELECT_OPTION_HEIGHT = 44
 const SELECT_SEARCH_HEIGHT = 44
-const SELECT_GAP = 4
-const SELECT_POPOVER_PADDING = 8
+const SELECT_GAP = 0
+const SELECT_POPOVER_PADDING = 2
 const SELECT_OPTIONS_MAX_HEIGHT = SELECT_MAX_VISIBLE_OPTIONS * SELECT_OPTION_HEIGHT
 const SELECT_DESKTOP_POPOVER_MAX_HEIGHT = SELECT_OPTIONS_MAX_HEIGHT + SELECT_POPOVER_PADDING
 const SELECT_MOBILE_POPOVER_MAX_HEIGHT = SELECT_DESKTOP_POPOVER_MAX_HEIGHT + SELECT_SEARCH_HEIGHT + SELECT_GAP
@@ -42,6 +41,13 @@ function getMenuPosition(trigger, mobileViewport = false) {
   const gap = 4
   const viewportWidth = window.innerWidth
   const viewportHeight = window.innerHeight
+  // The portal is outside any modal; keep it above its own stacking context
+  // without raising ordinary dropdowns over unrelated feedback overlays.
+  let zIndex = 9000
+  for (let ancestor = trigger.parentElement; ancestor && ancestor !== document.body; ancestor = ancestor.parentElement) {
+    const ancestorZIndex = Number(window.getComputedStyle(ancestor).zIndex)
+    if (Number.isFinite(ancestorZIndex) && ancestorZIndex >= zIndex) zIndex = ancestorZIndex + 1
+  }
   const availableBelow = Math.max(0, viewportHeight - rect.bottom - edge - gap)
   const availableAbove = Math.max(0, rect.top - edge - gap)
   const desiredHeight = mobileViewport ? SELECT_MOBILE_POPOVER_MAX_HEIGHT : SELECT_DESKTOP_POPOVER_MAX_HEIGHT
@@ -56,6 +62,7 @@ function getMenuPosition(trigger, mobileViewport = false) {
 
   if (openAbove) {
     return {
+      zIndex,
       left: `${left}px`,
       width: `${width}px`,
       bottom: `${Math.max(edge, viewportHeight - rect.top + gap)}px`,
@@ -64,6 +71,7 @@ function getMenuPosition(trigger, mobileViewport = false) {
   }
 
   return {
+    zIndex,
     left: `${left}px`,
     width: `${width}px`,
     top: `${Math.min(viewportHeight - edge - 44, rect.bottom + gap)}px`,
@@ -82,6 +90,7 @@ export default function Select({
   ariaLabelledby,
   disabled = false,
   dataTestId,
+  triggerProps = {},
 }) {
   const rootRef = useRef(null)
   const triggerRef = useRef(null)
@@ -90,6 +99,7 @@ export default function Select({
   const searchInputRef = useRef(null)
   const generatedId = useId()
   const listboxId = `rz-select-${generatedId.replace(/:/g, '')}`
+  const triggerId = triggerProps.id || `${listboxId}-trigger`
   const normalizedOptions = useMemo(() => normalizeOptions(options), [options])
   const selectedIndex = normalizedOptions.findIndex((option) => option.value === String(value ?? ''))
   const selectedOption = selectedIndex >= 0 ? normalizedOptions[selectedIndex] : normalizedOptions[0]
@@ -186,6 +196,7 @@ export default function Select({
     if (!option || option.disabled) return
     onChange?.(option.value, searchQuery.trim())
     closeMenu()
+    triggerRef.current?.focus()
   }
 
   function handleKeyDown(event) {
@@ -256,6 +267,7 @@ export default function Select({
             value={searchQuery}
             onChange={(event) => setSearchQuery(event.target.value)}
             onKeyDown={(event) => {
+              event.stopPropagation()
               if (event.key === 'Escape') {
                 event.preventDefault()
                 closeMenu()
@@ -284,7 +296,7 @@ export default function Select({
           className="rz-select-listbox"
           role="listbox"
           aria-label={ariaLabel}
-          aria-labelledby={ariaLabelledby}
+          aria-labelledby={ariaLabelledby || (ariaLabel ? undefined : triggerId)}
           aria-activedescendant={activeIndex >= 0 ? `${listboxId}-option-${activeIndex}` : undefined}
           data-testid={dataTestId ? `${dataTestId}-listbox` : undefined}
         >
@@ -298,6 +310,7 @@ export default function Select({
               disabled={option.disabled}
               tabIndex={-1}
               data-select-option-index={index}
+              data-select-option-value={option.value}
               className={[
                 'rz-select-option',
                 index === activeIndex ? 'rz-select-option--active' : '',
@@ -320,13 +333,17 @@ export default function Select({
   return (
     <div ref={rootRef} className={rootClassName} onKeyDown={handleKeyDown}>
       <button
+        {...triggerProps}
+        id={triggerId}
         ref={triggerRef}
         type="button"
         className={triggerClasses}
         disabled={disabled}
+        data-select-value={String(selectedOption?.value ?? '')}
         aria-haspopup="listbox"
         aria-expanded={isOpen}
         aria-controls={listboxId}
+        aria-activedescendant={triggerProps.role === 'combobox' && isOpen && activeIndex >= 0 ? `${listboxId}-option-${activeIndex}` : undefined}
         aria-label={ariaLabel}
         aria-labelledby={ariaLabelledby}
         data-testid={dataTestId}

@@ -1,3 +1,4 @@
+import SelectField from '../../../ui/SelectField.jsx'
 import { locationCapabilities, locationLabelForLevel } from '../../onboarding/locationTrackingPolicy.js'
 import { useEffect, useMemo, useState } from 'react'
 import Button from '../../../ui/Button'
@@ -236,22 +237,22 @@ export default function ArticleLocationsTab({ locationTrackingLevel = 'exact', a
               {selectedRow ? <div className="rz-stock-selected-row-summary" data-testid="article-location-selected-row">Geselecteerd: {locationLabelForLevel(selectedRow.locatie, selectedRow.sublocatie, locationTrackingLevel)} — huidige voorraad {selectedRow.aantal}</div> : null}
               <label className="rz-input-field">
                 <div className="rz-label">Doelruimte</div>
-                <select className="rz-input" value={transferForm.targetSpaceId} onChange={(formEvent) => handleFormChange('targetSpaceId', formEvent.target.value)} disabled={transferBusy || locationsLoading}>
+                <SelectField className="rz-input" value={transferForm.targetSpaceId} onChange={(formEvent) => handleFormChange('targetSpaceId', formEvent.target.value)} disabled={transferBusy || locationsLoading}>
                   <option value="">Kies een doelruimte</option>
                   {spaceOptions.map((space) => (
                     <option key={space.id} value={space.id}>{space.naam}</option>
                   ))}
-                </select>
+                </SelectField>
               </label>
               {sublocationTrackingEnabled ? (
 <label className="rz-input-field">
                 <div className="rz-label">Doelsublocatie</div>
-                <select className="rz-input" value={transferForm.targetSublocationId} onChange={(formEvent) => handleFormChange('targetSublocationId', formEvent.target.value)} disabled={transferBusy || !transferForm.targetSpaceId}>
+                <SelectField className="rz-input" value={transferForm.targetSublocationId} onChange={(formEvent) => handleFormChange('targetSublocationId', formEvent.target.value)} disabled={transferBusy || !transferForm.targetSpaceId}>
                   <option value="">Kies een doelsublocatie</option>
                   {targetSublocationOptions.map((entry) => (
                     <option key={entry.id} value={entry.id}>{entry.naam}</option>
                   ))}
-                </select>
+                </SelectField>
               </label>
 ) : null}
               <Input label="Aantal" type="number" min="0" max={String(transferMaxQuantity)} value={transferForm.quantity} onChange={(formEvent) => handleFormChange('quantity', formEvent.target.value)} disabled={transferBusy} />

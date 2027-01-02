@@ -1,3 +1,4 @@
+import { chooseInhuisOption } from './helpers/inhuisSelect.js'
 import { chromium } from '@playwright/test'
 
 const baseURL = process.env.PLAYWRIGHT_BASE_URL || 'http://127.0.0.1:5174'
@@ -232,10 +233,10 @@ async function verifyAdminRole(browser, role) {
   await automation.waitFor({ state: 'visible' })
   if (await automation.isDisabled()) throw new Error(`${role}: Automatisering is read-only`)
   await assertEditableBlack(page, '.rz-article-automation-select', `${role}: Automatisering`)
-  const currentMode = await automation.inputValue()
+  const currentMode = await automation.getAttribute('data-select-value')
   const nextMode = currentMode === 'always_on' ? 'always_off' : 'always_on'
   const automationResponse = page.waitForResponse((response) => new URL(response.url()).pathname === `/api/household-articles/${articleId}/automation-override` && response.request().method() === 'PUT')
-  await automation.selectOption(nextMode)
+  await chooseInhuisOption(automation, nextMode)
   if (!(await automationResponse).ok()) throw new Error(`${role}: automatisering PUT faalde`)
 
   await activateSubtab(page, 'article-overview-subtab-identity', 'identity', '[data-testid="article-identity-summary"]')
