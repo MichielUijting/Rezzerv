@@ -1,3 +1,4 @@
+import { locationCapabilities } from '../../onboarding/locationTrackingPolicy.js'
 import { useEffect, useMemo, useState } from 'react'
 import { ArticleGlobalSectionToggle, ArticleSectionAccordion } from '../components/ArticleSectionControls'
 import { AUTO_CONSUME_MODES, fetchArticleAutoConsumeMode, getArticleAutoConsumeMode } from '../services/articleAutomationOverrideService'
@@ -249,7 +250,7 @@ function getAutoConsumeModeLabel(mode) {
   return 'Huishoudinstelling volgen'
 }
 
-export default function ArticleAnalyticsTab({ articleData = {} }) {
+export default function ArticleAnalyticsTab({ locationTrackingLevel = 'exact', articleData = {} }) {
   const [period, setPeriod] = useState('month')
   const [householdSettings, setHouseholdSettings] = useState(() => getHouseholdAutomationSettings())
   const [articleMode, setArticleMode] = useState(() => getArticleAutoConsumeMode(articleData?.id))
@@ -356,10 +357,10 @@ export default function ArticleAnalyticsTab({ articleData = {} }) {
       quality: [
         { label: 'Laatste mutatie', value: latestEvent ? formatDateTime(latestEvent.datetime) : '—' },
         { label: 'Laatste bron', value: latestEvent?.source || '—' },
-        { label: 'Aantal locaties', value: String(locations.length) },
+        ...(locationCapabilities(locationTrackingLevel).locationTrackingEnabled ? [{ label: 'Aantal locaties', value: String(locations.length) }] : []),
       ],
     }
-  }, [articleData, articleMode, householdSettings, history, locations, period])
+  }, [articleData, articleMode, householdSettings, history, locations, period, locationTrackingLevel])
 
 
   const canExpandAll = analyticsSectionIds.some((sectionId) => sectionStates[sectionId] === false)

@@ -503,7 +503,7 @@ De centrale authority voor feedback is `AppFeedbackProvider/useAppFeedback`. Sch
 
 
 
-**Bindend PO-besluit 6 november 2026 — applicatiebreed:** status-, succes-, waarschuwing- en foutmeldingen staan nooit als dynamische melding tussen de inhoud van een scherm. Alleen een centrale overlay of de centrale vaste balk onderin is toegestaan. Een **foutmelding** is altijd een centrale, blokkerende melding met expliciete **OK**-knop, ook op mobiel: zij verdwijnt **niet** na een timer, niet bij klikken op de melding en niet bij klikken buiten de overlay. Onderliggende functionele leegstand-, veldlabel- en voortgangsmetadata zijn geen tijdelijke meldingen. Schermen implementeren geen eigen `rz-inline-feedback`-meldingsblokken of fout-dismisstimers.
+**Bindend PO-besluit 6 november 2026 — applicatiebreed:** status-, succes-, waarschuwing- en foutmeldingen staan nooit als dynamische melding tussen de inhoud van een scherm. Alleen een centrale overlay of de centrale vaste balk onderin is toegestaan. Een **foutmelding** is altijd een centrale, blokkerende melding met expliciete **OK**-knop, ook op mobiel: zij verdwijnt **niet** na een timer, niet bij klikken op de melding en niet bij klikken buiten de overlay. Onderliggende functionele leegstand-, veldlabel- en voortgangsmetadata zijn geen tijdelijke meldingen. Bij een mislukte Bijna-op-laadactie blijft de foutmelding uitsluitend de centrale OK-overlay; de lijst zelf toont de functionele status ‘Bijna-op-lijst niet beschikbaar’ met de actie ‘Opnieuw proberen’, nooit een succesvol leeg resultaat. Dit geldt gelijk op desktop en mobiel. Schermen implementeren geen eigen `rz-inline-feedback`-meldingsblokken of fout-dismisstimers.
 
 **Bindend PO-besluit 5 december 2026 — applicatiebreed:** ook passieve waarschuwingen blijven net als fouten zichtbaar tot expliciet OK, op desktop en mobiel. Geen timer, buitenklik, navigatiecleanup of automatische voortgang-/succesmelding mag een onbevestigde waarschuwing of fout verwijderen. Afzonderlijke vervolgwaarschuwingen en fouten worden in volgorde aangeboden. Interactieve bevestigingen behouden hun bestaande expliciete acties; tijdelijke succes- en informatiemeldingen behouden het bestaande patroon.
 
@@ -552,6 +552,7 @@ Op desktop mag het bestaande centrale onderste-balkpatroon blijven gelden:
 ## Zoeken, invoer en filters
 
 - zoek- en filtervelden hebben dezelfde visuele familie;
+- In alle desktop- en mobiele tabellen gebruikt een filterbare kolom met één tot en met tien verschillende waarden een dropdown via de centrale `TableColumnFilter` en bestaande `Select`. De opties komen uit de volledige relevante, ongefilterde tabeldataset, nooit uit uitsluitend een pagina of een al gefilterde lijst. Bij meer dan tien waarden blijft het tekstfilter beschikbaar. Een keuze filtert exact; wissen herstelt alle waarden. De dropdown toont de afzonderlijke keuze **Leeg** direct na Filter (filter wissen) ook wanneer er geen lege cel is (het resultaat mag dan nul rijen zijn). De extra keuze telt alleen mee voor de drempel als er werkelijk lege waarden voorkomen. Alle lege representaties (null, ontbrekende waarde, lege tekst of alleen witruimte) tellen gezamenlijk als één van de maximaal tien verschillende waarden. De keuze Leeg toont uitsluitend lege cellen; Filter wist de selectie en toont alle rijen. De tekstwaarde 'Leeg' blijft afzonderlijk herkenbaar als 'Leeg (tekstwaarde)'. Bij serverpaginering is een volledige, geautoriseerde waardenverzameling nodig; tot die bewezen is blijft het bestaande filter actief. Rijselectie en niet-filterbare actie-/bewerkingskolommen veranderen niet.
 - tekst is `14px`;
 - gebruikerszichtbare dropdowns gebruiken de centrale Inhuis-`Select`-component; native browser/OS-`<select>`-popups zijn voor deze schermen niet toegestaan omdat hun geopende optielijst de Inhuis-typografie niet betrouwbaar volgt;
 - de centrale Inhuis-`Select` gebruikt voor veldwaarde én alle opties in de geopende lijst exact `14px`, gelijk aan de veldlabels;
@@ -670,6 +671,8 @@ Voor **Voorraad desktop** geldt hetzelfde zichtbare maximum van **10 inhoudelijk
 - leesbaarheid en contrast gaan voor decoratieve transparantie.
 
 ## Dropdowns en keuzelijsten
+
+- De geopende keuzelijst is een platte tabel met witte rijen, één dun Inhuis-tabelraster tussen de opties en één buitenrand. Geen losse afgeronde optieknoppen of slagschaduwen. Dezelfde gedeelde stijl geldt ook voor de keuzelijsten in zoekoverlays.
 
 - alle gebruikerszichtbare keuzelijsten gebruiken de centrale `Select`; er worden geen schermspecifieke korte/lange dropdownvarianten gemaakt;
 - op mobiel bestaat de gesloten dropdown uit één veld met de huidige selectie of placeholder plus pijl; bij openen verschijnt altijd hetzelfde overlaypaneel;
@@ -1117,7 +1120,7 @@ Op alle mobiele lijst- en instellingenschermen met een detailroute wordt de voll
 
 ### Voorraad-hoofdscherm en Kassa-volgorde — 6 oktober 2026
 
-- Het hoofdscherm **Voorraad** toont naast artikelnaam en aantal uitsluitend de gebruikte metadata **Brick**, **Productfamilie**, **Locatie** en **Sublocatie**. Lege locatievelden worden niet als placeholdermetadata getoond.
+- Het hoofdscherm **Voorraad** toont naast artikelnaam en aantal uitsluitend de gebruikte metadata **Brick**, **Productfamilie**, **Locatie** en **Sublocatie**. Op desktop en mobiel bepaalt de huishoudelijke locatiemodus (`none`, `global`, `exact`) centraal de zichtbare velden: geen locaties, alleen hoofdlocaties, of hoofd- en sublocaties. Deze regel geldt ook voor filters, sortering, detailvelden, aankoop, Uitpakken, Bijna op en locatiegebonden exports; de bestaande opgeslagen historische gegevens blijven behouden. Kolommen worden op sleutel geselecteerd, nooit op fysieke kolompositie. Lege locatievelden worden niet als placeholdermetadata getoond.
 - **GPC-groep/Class**, Artikelgroep en een tweede productnaam worden niet meer als extra metadata in het Voorraad-hoofdscherm getoond; zij blijven waar van toepassing beschikbaar in detail- of beheercontext.
 - De open bonnen in **Kassa** worden op aankoopdatum oplopend weergegeven: de oudste bon staat bovenaan. Bij gelijke of ontbrekende aankoopdatum is aanmaaktijd de stabiele vervolgsortering.
 

@@ -1,3 +1,4 @@
+import { chooseInhuisOption, openInhuisSelect } from './helpers/inhuisSelect.js'
 import { test, expect } from '@playwright/test'
 import { attachConsoleErrorCollector, expectNoConsoleErrors } from './helpers/rezzervAssertions.js'
 
@@ -100,7 +101,7 @@ test.describe('Autorisaties frontend-regressie', () => {
     await expect(page.getByLabel('Voorraad wijzigen voor Gebruiker: toegestaan')).toBeChecked()
     await expect(authorizationPage.getByText('admin@rezzerv.local')).toHaveCount(0)
     await expect(authorizationPage.getByText('inventory.view')).toHaveCount(0)
-    await expect(authorizationPage.locator('select')).toHaveCount(0)
+    await expect(authorizationPage.getByRole('combobox')).toHaveCount(0)
     await expectNoConsoleErrors(consoleErrors)
   })
 
@@ -187,18 +188,18 @@ test.describe('Autorisaties frontend-regressie', () => {
     await page.goto('/instellingen/huishouden')
     await expect(page.getByTestId('household-settings-page')).toBeVisible()
     await expect(page.getByText('Rechten voor leden')).toHaveCount(0)
-    await expect(page.getByLabel('Rol lid@rezzerv.local')).toHaveValue('household.advanced_member')
-    await expect(page.getByLabel('Rol lid@rezzerv.local').locator('option')).toHaveText([
+    await expect(page.getByLabel('Rol lid@rezzerv.local')).toHaveAttribute('data-select-value', 'household.advanced_member')
+    await expect((await openInhuisSelect(page.getByLabel('Rol lid@rezzerv.local'))).getByRole('option')).toHaveText([
       'Beheerder (bestaande rol)',
       'Gebruiker',
       'Beheerder',
     ])
 
-    await page.getByLabel('Rol lid@rezzerv.local').selectOption('household.member')
+    await chooseInhuisOption(page.getByLabel('Rol lid@rezzerv.local'), 'household.member')
     const roleFeedback = page.getByTestId('app-feedback-success')
     await expect(roleFeedback).toContainText('De rol van lid@rezzerv.local is gewijzigd naar Gebruiker.')
     await roleFeedback.getByRole('button', { name: 'OK' }).click()
-    await expect(page.getByLabel('Rol lid@rezzerv.local')).toHaveValue('household.member')
+    await expect(page.getByLabel('Rol lid@rezzerv.local')).toHaveAttribute('data-select-value', 'household.member')
 
     await page.getByTestId('household-name-input').fill('Molenstraat 19 Driel bijgewerkt')
     await page.getByTestId('household-name-save').click()

@@ -1,0 +1,62 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import { buildTableFilterOptions, isExactTableFilter, matchesTableFilter, tableFilterDisplayValue, tableFilterOptionLabel } from '../src/ui/dataTableFilter.js'
+
+const options = (values) => buildTableFilterOptions(values, (value) => value)
+assert.equal(options(null), null, 'unknown server-side cardinality')
+assert.equal(options([]), null, 'no data yet')
+assert.deepEqual(options(['Lidl']).map(({ label }) => label), ['Leeg', 'Lidl'])
+assert.equal(matchesTableFilter('Lidl', options(['Lidl'])[0].value), false)
+assert.equal(matchesTableFilter(null, options(['Lidl'])[0].value), true)
+const emptyOptions = options([null, undefined, '', '  ', '\t', []])
+assert.equal(emptyOptions.length, 1, 'all empty representations count as one')
+assert.equal(emptyOptions[0].label, 'Leeg')
+const emptyChoice = emptyOptions[0].value
+assert.equal(isExactTableFilter(emptyChoice), true)
+assert.equal(tableFilterOptionLabel(emptyChoice), 'Leeg')
+assert.equal(tableFilterDisplayValue(emptyChoice), '=leeg', 'retain exact filter if UI switches to text')
+for (const value of [null, undefined, '', '  ', '\t', []]) {
+  assert.equal(matchesTableFilter(value, emptyChoice), true)
+}
+for (const value of [0, false, '0', 'Leeg', 'Lidl', '=leeg']) {
+  assert.equal(matchesTableFilter(value, emptyChoice), false)
+}
+assert.equal(matchesTableFilter('Lidl', ''), true, 'clear filter is not the empty filter')
+const tenWithEmpty = options([...Array.from({ length: 9 }, (_, i) => i), null, '', ' '])
+assert.equal(tenWithEmpty.length, 10)
+assert.equal(tenWithEmpty[0].label, 'Leeg', 'empty option is offered first')
+assert.equal(options([...Array.from({ length: 10 }, (_, i) => i), null]), null, 'empty counts toward 10')
+const literalLeegOptions = options([null, 'Leeg'])
+assert.deepEqual(literalLeegOptions.map(({ label }) => label), ['Leeg', 'Leeg (tekstwaarde)'])
+assert.equal(matchesTableFilter('Leeg', literalLeegOptions[1].value), true)
+assert.equal(matchesTableFilter(null, literalLeegOptions[1].value), false)
+assert.equal(options(Array.from({ length: 10 }, (_, i) => i)).length, 11)
+assert.equal(options(Array.from({ length: 11 }, (_, i) => i)), null)
+assert.equal(options(Array.from({ length: 600 }, (_, i) => i % 3)).length, 4)
+assert.equal(options(['Lidl', ' LIDL ', 'lidl']).length, 2)
+assert.deepEqual(options([1, 10, 2]).map(({ label }) => label), ['Leeg', '1', '2', '10'])
+const choices = options(['Gekoppeld', 'Niet gekoppeld', null, '', 0, false, '=leeg'])
+assert.equal(choices.length, 6)
+const exact = choices.find((option) => option.label === 'Gekoppeld').value
+assert.equal(isExactTableFilter(exact), true)
+assert.equal(tableFilterDisplayValue(exact), 'Gekoppeld')
+assert.equal(matchesTableFilter('Gekoppeld', exact), true)
+assert.equal(matchesTableFilter('Niet gekoppeld', exact), false)
+assert.equal(matchesTableFilter('Niet gekoppeld', 'Gekoppeld'), true)
+assert.equal(matchesTableFilter('', '=leeg'), true)
+assert.equal(matchesTableFilter('=leeg', choices.find((option) => option.label === '=leeg').value), true)
+assert.equal(matchesTableFilter('', choices.find((option) => option.label === '=leeg').value), false)
+assert.equal(matchesTableFilter(0, choices.find((option) => option.label === '0').value), true)
+assert.equal(matchesTableFilter(false, choices.find((option) => option.label === 'false').value), true)
+assert.equal(matchesTableFilter(10, options([1, 10]).find((option) => option.label === '1').value), false)
+const table = fs.readFileSync(new URL('../src/ui/DataTable.jsx', import.meta.url), 'utf8')
+assert.match(table, /rows=\{serverSide \? null : data\}/)
+assert.match(table, /<TableColumnFilter/)
+assert.match(table, /optionValues=\{serverSide \? filterValues\?\.\[column\.key\] \?\? null : undefined\}/)
+assert.match(filterSource(), /buildTableFilterOptions\(optionValues, \(item\) => item\)/)
+function filterSource() { return fs.readFileSync(new URL('../src/ui/TableColumnFilter.jsx', import.meta.url), 'utf8') }
+const filter = fs.readFileSync(new URL('../src/ui/TableColumnFilter.jsx', import.meta.url), 'utf8')
+assert.match(filter, /import Select from '\.\/Select\.jsx'/)
+assert.match(filter, /<Select/)
+assert.match(filter, /<input/)
+console.log('TABLE_COLUMN_FILTER_CONTRACT_GREEN')

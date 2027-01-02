@@ -747,13 +747,14 @@ test.describe('Uitpakken frontend-regressie', () => {
 
     const inlineCreate = page.getByTestId(`mobile-unpack-add-location-${lineId}`);
     await expect(inlineCreate).toBeVisible();
-    await expect(inlineCreate).toContainText('Nieuwe locatie / sublocatie');
+    // Global location tracking exposes locations but never sublocations.
+    await expect(inlineCreate).toHaveText('+ Nieuwe locatie');
 
     await inlineCreate.click();
 
-    await expect(page.getByRole('dialog', { name: 'Locatie / sublocatie kiezen' })).toBeVisible();
+    await expect(page.getByRole('dialog', { name: 'Locatie kiezen', exact: true })).toBeVisible();
     await expect(page.getByTestId('receipt-location-create-space')).toBeVisible();
-    await expect(page.getByTestId('receipt-location-create-sublocation')).toBeVisible();
+    await expect(page.getByTestId('receipt-location-create-sublocation')).toHaveCount(0);
 
     await page.getByTestId('receipt-location-create-space').click();
     await page.getByTestId('receipt-location-create-name').fill('Garage');

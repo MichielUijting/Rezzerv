@@ -25,9 +25,19 @@ assert.match(page, /const needsFullInventory =/)
 assert.match(page, /if \(!serverPaged \|\| !needsFullInventory\) return undefined/)
 assert.match(page, /fetchInventoryRows\(\)/)
 assert.match(page, /setServerPaged\(false\)/)
-assert.match(page, /handleFilterChange\("brick", e\.target\.value\)/)
-assert.match(page, /handleFilterChange\("productfamilie", e\.target\.value\)/)
+assert.match(page, /visibleLocationColumns\(inventoryColumns, locationTrackingLevel\)/)
+assert.match(page, /editableColumns\.map\(column =>/)
+assert.match(page, /getValue=\{row => row\[column\.key\]\}/)
+assert.match(page, /handleFilterChange\(column\.key, value\)/)
+assert.match(page, /key: "brick"/)
+assert.match(page, /key: "productfamilie"/)
+assert.match(page, /colSpan=\{inventoryTableColumns\.length\}/)
 assert.match(page, /reloadInventoryRows = async/)
+// Full facet lookup does not block the first page and is reused for full-list filtering.
+assert.match(page, /if \(!firstPageSettled \|\| !serverPaged\) return undefined/)
+assert.match(page, /const readCompleteFilterRows = \(\) =>/)
+assert.match(page, /rows=\{serverPaged \? completeFilterRows : sourceRows\}/)
+assert.match(page, /if \(!completeFilterRequest\.current\)/)
 
 // The SQL pages before loading the physical positions. Count and both queries
 // must remain scoped to the authenticated household, with positive stock.
@@ -69,3 +79,18 @@ assert.equal(idRows.find(row => row.inventoryId === 'orphan').canOpenDetails, fa
 assert.equal(idRows.find(row => row.inventoryId === 'orphan').canInlineEditAantal, false)
 
 console.log('DESKTOP_VOORRAAD_FIRST_PAGE_CONTRACT_GREEN')
+
+// Regression for the PO report: inserting Brick and Productfamilie must never
+// hide Aantal instead of Sublocatie. Locationless erases no underlying data.
+const { visibleLocationColumns, locationCapabilities, householdLocationTrackingLevel, purchaseLocationFields, locationLabelForLevel } = await import('../src/features/onboarding/locationTrackingPolicy.js')
+const ordered = ['select', 'huishoudnaam', 'brick', 'productfamilie', 'aantal', 'locatie', 'sublocatie'].map(key => ({ key }))
+assert.deepEqual(visibleLocationColumns(ordered, 'none').map(c => c.key), ['select', 'huishoudnaam', 'brick', 'productfamilie', 'aantal'])
+assert.deepEqual(visibleLocationColumns(ordered, 'global').map(c => c.key), ['select', 'huishoudnaam', 'brick', 'productfamilie', 'aantal', 'locatie'])
+assert.deepEqual(visibleLocationColumns(ordered, 'exact'), ordered)
+assert.deepEqual(locationCapabilities('none'), { level: 'none', locationTrackingEnabled: false, sublocationTrackingEnabled: false })
+assert.equal(householdLocationTrackingLevel({ product_configuration: { location_tracking_level: 'none' } }, { context_type: 'regular' }), 'none')
+assert.deepEqual(purchaseLocationFields({ location: 'Keuken', sublocation: 'Kast' }, 'none', ['Kast']), { space_name: null, sublocation_name: null })
+assert.deepEqual(purchaseLocationFields({ location: 'Keuken', sublocation: 'Kast' }, 'global', ['Kast']), { space_name: 'Keuken', sublocation_name: null })
+assert.throws(() => purchaseLocationFields({ location: 'Keuken' }, 'exact', ['Kast']), /Sublocatie is verplicht/)
+assert.equal(locationLabelForLevel('Keuken', 'Kast', 'global'), 'Keuken')
+assert.equal(locationLabelForLevel('Keuken', 'Kast', 'none'), '—')

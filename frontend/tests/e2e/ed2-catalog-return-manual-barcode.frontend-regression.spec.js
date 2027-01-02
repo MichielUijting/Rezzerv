@@ -1,3 +1,9 @@
+import { chooseInhuisOption } from './helpers/inhuisSelect.js'
+
+async function chooseColumnValue(scope, page, label, value) {
+  await scope.getByRole('button', { name: label, exact: true }).click()
+  await page.getByRole('option', { name: value, exact: true }).click()
+}
 import { test, expect } from '@playwright/test'
 import { buildArticleRelationshipGraph } from '../../src/features/externalDatabases/articleRelationshipModel.js'
 
@@ -83,7 +89,7 @@ test('ED2 toont alleen drie statustellers bij actieve tabel- en statusfilters', 
   await expect(counters).toContainText('Niet gekoppeld: 1')
   await expect(counters).toContainText('Classificatie ontbreekt: 0')
   await expect(counters).toContainText('Gekoppeld: 0')
-  await page.getByRole('textbox', { name: 'Filter op Artikel' }).fill('Scharrelei')
+  await chooseColumnValue(page, page, 'Filter op Artikel', 'Scharrelei M/L')
   await expect(counters.locator('button')).toHaveCount(3)
   const unlinked = counters.getByRole('button', { name: 'Niet gekoppeld: 1' })
   await unlinked.click()
@@ -92,9 +98,43 @@ test('ED2 toont alleen drie statustellers bij actieve tabel- en statusfilters', 
   await unlinked.click()
   await expect(unlinked).toHaveAttribute('aria-pressed', 'false')
   await expect(counters.locator('button')).toHaveCount(3)
-  await expect(page.getByRole('textbox', { name: 'Filter op Artikel' })).toHaveValue('Scharrelei')
+  await expect(page.getByRole('button', { name: 'Filter op Artikel', exact: true })).toContainText('Scharrelei M/L')
   await expect(page.getByTestId('external-databases-2-table')).toContainText('Scharrelei M/L')
 })
+
+for (const mobile of [false, true]) {
+  test(`ED2 Winkelketen: platte filterdropdown en Leeg, ${mobile ? 'mobiel' : 'desktop'}`, async ({ page }) => {
+    if (mobile) await page.setViewportSize({ width: 390, height: 844 })
+    const article = {
+      id: 'receipt-table-line:empty-retailer-choice', receipt_line_text: 'Testartikel voor dropdown',
+      retailer_code: 'jumbo', retailer: 'Jumbo', receipt_article_number: '533',
+      article_code: '8712345678906', link_status: 'unlinked',
+    }
+    await page.route('**/api/**', (route) => bootstrap(route, [article], [], () => route.fulfill({ json: {} })))
+    await page.goto('/externe-databases-2')
+    await page.getByTestId('classification-work-monitor').getByRole('button', { name: 'Identificeren' }).click()
+    const table = page.getByTestId('external-databases-2-table')
+    await expect(table).toContainText('Testartikel voor dropdown')
+    const filter = table.getByRole('button', { name: 'Filter op Winkelketen', exact: true })
+    await filter.click()
+    const listbox = page.getByRole('listbox', { name: 'Filter op Winkelketen' })
+    const empty = listbox.getByRole('option', { name: 'Leeg', exact: true })
+    await expect(empty).toBeVisible()
+    await expect(listbox.locator('..')).toHaveCSS('box-shadow', 'none')
+    await expect(empty).toHaveCSS('box-shadow', 'none')
+    await expect(empty).toHaveCSS('border-radius', '0px')
+    await expect(empty).toHaveCSS('border-bottom-width', '1px')
+    if (mobile) {
+      await page.getByRole('searchbox', { name: 'Zoek in Filter op Winkelketen' }).fill('geen-resultaat')
+      await expect(empty).toBeVisible()
+    }
+    await empty.click()
+    await expect(table).not.toContainText('Testartikel voor dropdown')
+    await filter.click()
+    await page.getByRole('option', { name: 'Filter', exact: true }).click()
+    await expect(table).toContainText('Testartikel voor dropdown')
+  })
+}
 
 test('ED2 bewaart een vroeg globaal filter totdat ook artikelen buiten de preview beschikbaar zijn', async ({ page }) => {
   const rows = Array.from({ length: 11 }, (_, i) => ({
@@ -273,18 +313,18 @@ test('Catalogusidentificatie blijft bij OFF-storing mogelijk en behoudt het best
   const table = page.getByTestId('external-databases-2-table')
   // Global filtering must wait for the full overview in these interaction tests.
   await expect(page.getByRole('button', { name: 'Niet gekoppeld: 1', exact: true })).toBeVisible()
-  await page.getByRole('textbox', { name: 'Filter op Artikel' }).fill('SIMON')
+  await chooseColumnValue(page, page, 'Filter op Artikel', 'SIMON LEVELT')
   await table.locator('tbody tr', { hasText: 'SIMON LEVELT' }).dblclick()
   await page.getByTestId('ed2-manual-barcode-input').fill('8711138357776')
   await page.getByTestId('ed2-manual-barcode-save').click()
   await page.getByRole('alertdialog').getByRole('button', { name: 'OK' }).click()
   await expect(page.getByTestId('app-feedback-success')).toContainText('Barcode opgeslagen en gekoppeld aan het bestaande Catalogusproduct.')
-  await expect(page.getByRole('textbox', { name: 'Filter op Artikel' })).toHaveValue('SIMON')
+  await expect(page.getByRole('button', { name: 'Filter op Artikel', exact: true })).toContainText('SIMON LEVELT')
   await expect(table.locator('thead')).toContainText('Art./Barcode')
   await expect(table.locator('tbody tr', { hasText: 'SIMON LEVELT' }).locator('td').nth(4)).toHaveText('8711138357776')
   await expect(page.getByRole('button', { name: 'Niet gekoppeld: 1' })).toBeVisible()
   await page.reload()
-  await expect(page.getByRole('textbox', { name: 'Filter op Artikel' })).toHaveValue('SIMON')
+  await expect(page.getByRole('button', { name: 'Filter op Artikel', exact: true })).toContainText('SIMON LEVELT')
   await expect(table.locator('tbody tr', { hasText: 'SIMON LEVELT' }).locator('td').nth(4)).toHaveText('8711138357776')
   expect(offSearchCalls).toBe(0) // Barcode-opslag blijft OFF-onafhankelijk.
 })
@@ -546,7 +586,7 @@ test('Courgette-identificatie zonder barcode vraagt bevestiging, geel wordt afzo
   const family = page.getByRole('region', { name: 'Courgettefamilie koppelen zonder barcode' })
   await expect(family).toBeVisible()
   expect(posts).toHaveLength(0)
-  await family.getByLabel('Bestaand Catalogusproduct').selectOption('b'.repeat(64))
+  await chooseInhuisOption(family.getByLabel('Bestaand Catalogusproduct'), 'b'.repeat(64))
   await family.getByRole('button', { name: 'Bonartikel koppelen' }).click()
   await expect(page.getByTestId('ed2-curated-family-confirm')).toContainText('Courgette groen')
   expect(posts).toHaveLength(0)
@@ -556,7 +596,7 @@ test('Courgette-identificatie zonder barcode vraagt bevestiging, geel wordt afzo
 
   await table.locator('tbody tr', { hasText: 'Courgette geel' }).click()
   const yellow = page.getByRole('region', { name: 'Courgettefamilie koppelen zonder barcode' })
-  await yellow.getByLabel('Bestaand Catalogusproduct').selectOption('a'.repeat(64))
+  await chooseInhuisOption(yellow.getByLabel('Bestaand Catalogusproduct'), 'a'.repeat(64))
   await yellow.getByRole('button', { name: 'Variant als synoniem bevestigen' }).click()
   await page.getByTestId('ed2-curated-family-confirm').getByRole('button', { name: 'Bevestigen' }).click()
   await expect.poll(() => posts.length).toBe(2)
@@ -637,7 +677,7 @@ test('ED2: zes courgettes in één gecontroleerde batch, zonder fictieve barcode
   const batch = page.getByRole('region', { name: 'Gecontroleerde matching van productfamilies' })
   await batch.getByRole('button', { name: 'Familie-uitzonderingen beoordelen' }).click()
   expect(autoRequests).toEqual(['POST'])
-  await batch.getByLabel('Bestaand, geïdentificeerd Catalogusproduct').selectOption('gp-ah')
+  await chooseInhuisOption(batch.getByLabel('Bestaand, geïdentificeerd Catalogusproduct'), 'gp-ah')
   await expect(batch).toContainText('6 voorgesteld')
   await expect(batch.getByRole('checkbox')).toHaveCount(6)
   await expect(batch.getByRole('checkbox', { checked: true })).toHaveCount(6)
@@ -822,7 +862,7 @@ test('AH HV MELK: geblokkeerde varianten hebben per bonartikel een blijvende uit
   const table = page.getByTestId('external-databases-2-table')
   // Global filtering must wait for the full overview in these interaction tests.
   await expect(page.getByRole('button', { name: 'Niet gekoppeld: 4', exact: true })).toBeVisible()
-  await page.getByRole('textbox', { name: 'Filter op Artikel', exact: true }).fill('HV MELK')
+  await chooseColumnValue(page, page, 'Filter op Artikel', 'AH HV MELK')
   await expect(table.locator('.rz-ed2-match-review-reason')).toHaveCount(2)
   await expect(table).toContainText('geen willekeurige barcode')
   await expect(table).toContainText('8710400058519')

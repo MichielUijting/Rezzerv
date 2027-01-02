@@ -10,6 +10,7 @@ import csv
 from io import StringIO
 
 from sqlalchemy import bindparam, text
+from app.services.table_column_filter import sql_column_values, sql_filter_condition
 
 from app.services.article_workqueue_service import (
     CLASSIFICATION_SQL, project_classification_tasks,
@@ -88,18 +89,12 @@ def _filter_sql(filters: dict[str, str]) -> tuple[str, dict]:
     conditions = ["LOWER(COALESCE(gp.status, '')) <> 'deleted'"]
     params = {}
     for key in _FILTER_KEYS:
-        value = str(filters.get(key) or "").strip().lower()
-        if not value:
-            continue
-        expression = _EXPRESSIONS[key]
-        if value == "=leeg":
-            conditions.append(f"NULLIF(TRIM({expression}), '') IS NULL")
-        elif value == "=nietleeg":
-            conditions.append(f"NULLIF(TRIM({expression}), '') IS NOT NULL")
-        else:
-            safe = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-            conditions.append(f"LOWER({expression}) LIKE :filter_{key} ESCAPE '\\'")
-            params[f"filter_{key}"] = f"%{safe}%"
+        condition, bound = sql_filter_condition(
+            _EXPRESSIONS[key], key, filters.get(key), escape_like=True,
+        )
+        if condition:
+            conditions.append(condition)
+            params.update(bound)
     return " AND ".join(conditions), params
 
 
@@ -151,6 +146,7 @@ def load_server_classification_page(
     conn, *, offset: int = 0, limit: int = PAGE_SIZE,
     sort_key: str = "name", direction: str = "asc",
     filters: dict[str, str] | None = None,
+    include_filter_values: bool = False,
 ) -> dict:
     if not 1 <= limit <= PAGE_SIZE:
         raise ValueError("Maximaal acht artikelen per pagina.")
@@ -162,6 +158,9 @@ def load_server_classification_page(
     items, tasks = _project_ids(conn, ids)
     return {
         "items": items, "tasks": tasks, "total": total,
+        **({"filter_values": sql_column_values(
+            conn, "FROM global_products gp WHERE LOWER(COALESCE(gp.status, '')) <> 'deleted'", _EXPRESSIONS,
+        )} if include_filter_values else {}),
         "offset": offset, "limit": limit,
         "task_count_scope": "page", "product_count_scope": "filtered",
     }

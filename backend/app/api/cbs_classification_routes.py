@@ -202,10 +202,11 @@ def classification_workqueue_server_page(
     limit: int = Query(default=8, ge=1, le=8),
     sort: Literal["name", "gtin", "gpc_status", "cbs_status"] = "name",
     direction: Literal["asc", "desc"] = "asc",
-    name: str = Query(default="", max_length=120),
-    gtin: str = Query(default="", max_length=120),
-    gpc_status: str = Query(default="", max_length=120),
-    cbs_status: str = Query(default="", max_length=120),
+    name: str = Query(default="", max_length=600),
+    gtin: str = Query(default="", max_length=600),
+    gpc_status: str = Query(default="", max_length=600),
+    cbs_status: str = Query(default="", max_length=600),
+    include_filter_values: bool = Query(default=False),
 ):
     """Eight complete canonical products; search/sort/count apply to all products."""
     _actor("platform.external_products.view")
@@ -213,6 +214,7 @@ def classification_workqueue_server_page(
         return load_server_classification_page(
             conn, offset=offset, limit=limit, sort_key=sort, direction=direction,
             filters=_catalog_filters(name, gtin, gpc_status, cbs_status),
+            include_filter_values=include_filter_values is True,
         )
 
 
@@ -228,10 +230,10 @@ def classification_workqueue_server_summary():
 def classification_workqueue_server_filtered_ids(
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=1000, ge=1, le=1000),
-    name: str = Query(default="", max_length=120),
-    gtin: str = Query(default="", max_length=120),
-    gpc_status: str = Query(default="", max_length=120),
-    cbs_status: str = Query(default="", max_length=120),
+    name: str = Query(default="", max_length=600),
+    gtin: str = Query(default="", max_length=600),
+    gpc_status: str = Query(default="", max_length=600),
+    cbs_status: str = Query(default="", max_length=600),
 ):
     """IDs only, fetched on explicit 'all rows in table' selection."""
     _actor("platform.external_products.view")

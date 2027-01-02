@@ -1,3 +1,4 @@
+import { chooseInhuisOption } from './helpers/inhuisSelect.js'
 import { test, expect } from '@playwright/test'
 
 test.use({ storageState: { cookies: [], origins: [] } })
@@ -327,13 +328,13 @@ test('Twee verschillende classificaties tonen artikelcodes naast elkaar en verei
     '011420', '011410', 'Melkproducten', 'Overige zuivel']) {
     await expect(comparison).toContainText(label)
   }
-  await dialog.getByTestId('article-synonyms-classification-choice-field-choice_0_GPC').selectOption('a')
+  await chooseInhuisOption(dialog.getByTestId('article-synonyms-classification-choice-field-choice_0_GPC'), 'a')
   expect(posts).toHaveLength(0)
   await dialog.getByRole('button', { name: 'Keuze bevestigen en koppelen' }).click()
   await expect(dialog.getByTestId('article-synonyms-classification-choice-action-error'))
     .toContainText('Vul cbs')
   expect(posts).toHaveLength(0)
-  await dialog.getByTestId('article-synonyms-classification-choice-field-choice_0_CBS').selectOption('b')
+  await chooseInhuisOption(dialog.getByTestId('article-synonyms-classification-choice-field-choice_0_CBS'), 'b')
   await dialog.getByRole('button', { name: 'Keuze bevestigen en koppelen' }).click()
   await expect(dialog).toHaveCount(0)
   expect(posts).toHaveLength(1)

@@ -1,3 +1,4 @@
+import { chooseInhuisOption } from './helpers/inhuisSelect.js'
 import { chromium } from '@playwright/test'
 
 const baseURL = process.env.PLAYWRIGHT_BASE_URL || 'http://127.0.0.1:5174'
@@ -262,10 +263,10 @@ async function verifyMutableRole(browser, role) {
   const automation = page.locator('.rz-article-automation-select')
   await automation.waitFor({ state: 'visible' })
   if (await automation.isDisabled()) throw new Error(`${role}: automatisering is ten onrechte disabled`)
-  const beforeMode = await automation.inputValue()
+  const beforeMode = await automation.getAttribute('data-select-value')
   const nextMode = beforeMode === 'always_on' ? 'always_off' : 'always_on'
   const automationResponsePromise = page.waitForResponse((response) => new URL(response.url()).pathname === `/api/household-articles/${articleId}/automation-override` && response.request().method() === 'PUT')
-  await automation.selectOption(nextMode)
+  await chooseInhuisOption(automation, nextMode)
   if (!(await automationResponsePromise).ok()) throw new Error(`${role}: automation PUT faalde`)
 
   await activateNativeSubtab(page, 'article-overview-subtab-identity', 'Identiteit')

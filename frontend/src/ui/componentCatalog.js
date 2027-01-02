@@ -24,6 +24,14 @@ export const APPROVED_UI_COMPONENTS = Object.freeze([
     contractTests: ['tests/inhuis-select.contract.mjs', 'tests/ui-component-reuse.contract.mjs'],
   },
   {
+    id: 'select-field',
+    source: 'src/ui/SelectField.jsx',
+    publicApi: 'SelectField',
+    purpose: 'Adapter voor bestaande gecontroleerde formulierkeuzes met JSX-opties, via de canonieke Select.',
+    reuseRule: 'Gebruik SelectField alleen als JSX-opties en de bestaande value/onChange-interface nodig zijn; alle weergave en interactie blijven bij Select. Geen native select of tweede dropdownimplementatie.',
+    contractTests: ['tests/inhuis-select.contract.mjs', 'tests/ui-component-reuse.contract.mjs'],
+  },
+  {
     id: 'search-candidate-list',
     source: 'src/ui/SearchCandidateList.jsx',
     publicApi: 'SearchCandidateList',
@@ -62,6 +70,14 @@ export const APPROVED_UI_COMPONENTS = Object.freeze([
     purpose: 'Datagedreven tabel met canonieke tabelinteractie.',
     reuseRule: 'Gebruik DataTable waar bestaande tabelinteractie nodig is; geen parallel tabelraamwerk maken.',
     contractTests: ['tests/ui-component-reuse.contract.mjs'],
+  },
+  {
+    id: 'table-column-filter',
+    source: 'src/ui/TableColumnFilter.jsx',
+    publicApi: 'TableColumnFilter',
+    purpose: 'Adaptief kolomfilter: maximaal tien verschillende kolomwaarden via Select, anders tekstfilter.',
+    reuseRule: 'Gebruik voor desktop en mobiel TableColumnFilter met de volledige ongefilterde dataset of geautoriseerde serverfacetten; Leeg is een afzonderlijke waarde en een dropdownkeuze filtert exact.',
+    contractTests: ['tests/table-column-filter.contract.mjs', 'tests/ui-component-reuse.contract.mjs'],
   },
   {
     id: 'mobile-pagination',

@@ -1,3 +1,6 @@
+import SelectField from '../../ui/SelectField.jsx'
+import TableColumnFilter from '../../ui/TableColumnFilter.jsx'
+import { matchesTableFilter } from '../../ui/dataTableFilter.js'
 import { useEffect, useMemo, useState } from 'react'
 import Pagination from '../../ui/Pagination.jsx'
 import AppShell from '../../app/AppShell'
@@ -95,10 +98,10 @@ function BulkAssignModal({ open, groups, onClose, onSave, busy }) {
     <div className="rz-modal-backdrop" role="presentation">
       <div className="rz-modal-card" role="dialog" aria-modal="true">
         <h3 className="rz-modal-title">Toewijzen aan Artikelgroep</h3>
-        <select className="rz-input" value={groupId} onChange={(event) => setGroupId(event.target.value)}>
+        <SelectField className="rz-input" value={groupId} onChange={(event) => setGroupId(event.target.value)}>
           <option value="">{UNASSIGNED_LABEL}</option>
           {groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
-        </select>
+        </SelectField>
         <div className="rz-modal-actions">
           <Button type="button" variant="secondary" onClick={onClose} disabled={busy}>Annuleren</Button>
           <Button type="button" onClick={() => onSave(groupId)} disabled={busy}>Opslaan</Button>
@@ -175,23 +178,24 @@ export default function SettingsArticleGroupsPage() {
     return result
   }, {}), [articles])
   const filteredGroups = useMemo(
-    () => sortedGroups.filter((group) => String(group.name || '').toLowerCase().includes(groupFilter.toLowerCase())),
+    () => sortedGroups.filter((group) => matchesTableFilter(group.name, groupFilter)),
     [sortedGroups, groupFilter],
   )
+  const articleFilterRows = useMemo(() => selectedGroupId
+    ? articles.filter((article) => String(article.article_group_id || '') === String(selectedGroupId))
+    : articles, [articles, selectedGroupId])
+  const getArticleGroupName = (article) => article.article_group_id
+    ? String(groups.find((group) => String(group.id) === String(article.article_group_id))?.name || '')
+    : UNASSIGNED_LABEL
   const visibleArticles = useMemo(() => {
-    const base = selectedGroupId
-      ? articles.filter((article) => String(article.article_group_id || '') === String(selectedGroupId))
-      : articles
-    return [...base]
+    return [...articleFilterRows]
       .sort((a, b) => String(a.article_name || '').localeCompare(String(b.article_name || ''), 'nl'))
       .filter((article) => {
-        const groupName = article.article_group_id
-          ? String(groups.find((group) => String(group.id) === String(article.article_group_id))?.name || '')
-          : UNASSIGNED_LABEL
-        return String(article.article_name || '').toLowerCase().includes(articleFilter.toLowerCase())
-          && groupName.toLowerCase().includes(articleGroupFilter.toLowerCase())
+        const groupName = getArticleGroupName(article)
+        return matchesTableFilter(article.article_name, articleFilter)
+          && matchesTableFilter(groupName, articleGroupFilter)
       })
-  }, [articles, groups, selectedGroupId, articleFilter, articleGroupFilter])
+  }, [articleFilterRows, groups, articleFilter, articleGroupFilter])
 
   const groupPageCount = Math.max(1, Math.ceil(filteredGroups.length / 10))
   const articlePageCount = Math.max(1, Math.ceil(visibleArticles.length / 10))
@@ -408,7 +412,7 @@ export default function SettingsArticleGroupsPage() {
                 </tr>
                 <tr className="rz-table-filters">
                   <th />
-                  <th><input className="rz-input rz-inline-input" value={groupFilter} onChange={(event) => setGroupFilter(event.target.value)} placeholder="Filter" /></th>
+                  <th><TableColumnFilter rows={sortedGroups} getValue={(group) => group.name} value={groupFilter} onChange={setGroupFilter} ariaLabel="Filter op artikelgroep" /></th>
                   <th />
                   <th />
                 </tr>
@@ -457,8 +461,8 @@ export default function SettingsArticleGroupsPage() {
                 </tr>
                 <tr className="rz-table-filters">
                   <th />
-                  <th><input className="rz-input rz-inline-input" value={articleFilter} onChange={(event) => setArticleFilter(event.target.value)} placeholder="Filter" /></th>
-                  <th><input className="rz-input rz-inline-input" value={articleGroupFilter} onChange={(event) => setArticleGroupFilter(event.target.value)} placeholder="Filter" /></th>
+                  <th><TableColumnFilter rows={articleFilterRows} getValue={(article) => article.article_name} value={articleFilter} onChange={setArticleFilter} ariaLabel="Filter op huishoudartikel" /></th>
+                  <th><TableColumnFilter rows={articleFilterRows} getValue={getArticleGroupName} value={articleGroupFilter} onChange={setArticleGroupFilter} ariaLabel="Filter op gekoppelde artikelgroep" /></th>
                   <th />
                 </tr>
               </thead>
@@ -467,7 +471,7 @@ export default function SettingsArticleGroupsPage() {
                   <tr key={article.id} className={selectedArticleIds.includes(String(article.id)) ? 'rz-row-selected' : ''}>
                     <td><input type="checkbox" style={greenCheckboxStyle} checked={selectedArticleIds.includes(String(article.id))} disabled={!canManage} onChange={() => setSelectedArticleIds((current) => current.includes(String(article.id)) ? current.filter((id) => id !== String(article.id)) : [...current, String(article.id)])} /></td>
                     <td>{article.article_name || 'Onbekend artikel'}</td>
-                    <td><select className="rz-input rz-inline-input" value={article.article_group_id || ''} onChange={(event) => changeArticleGroup(article.id, event.target.value)} disabled={!canManage || saving}><option value="">{UNASSIGNED_LABEL}</option>{sortedGroups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</select></td>
+                    <td><SelectField className="rz-input rz-inline-input" value={article.article_group_id || ''} onChange={(event) => changeArticleGroup(article.id, event.target.value)} disabled={!canManage || saving}><option value="">{UNASSIGNED_LABEL}</option>{sortedGroups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</SelectField></td>
                     <td style={{ textAlign: 'center' }}><input type="checkbox" style={greenCheckboxStyle} checked={normalizeHandling(defaults[String(article.id)]) === DIRECT_CONSUMPTION} disabled={!mayManageDefaults || saving} onChange={(event) => setArticleHandling(article.id, event.target.checked)} aria-label={`Directe consumptie ${article.article_name || 'huishoudartikel'}`} /></td>
                   </tr>
                 ))}

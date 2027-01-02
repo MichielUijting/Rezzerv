@@ -1,3 +1,4 @@
+import { locationCapabilities } from '../../onboarding/locationTrackingPolicy.js'
 import { useMemo } from "react"
 import { getOriginalPurchaseWeight, getSourceMassDescription } from "../lib/articleHistoryPresentation.js"
 
@@ -42,7 +43,7 @@ function formatNote(entry) {
   return normalize(entry?.note)
 }
 
-export default function ArticleHistoryTab({ articleData = {}, isLoading = false, loadError = '' }) {
+export default function ArticleHistoryTab({ locationTrackingLevel = 'exact', articleData = {}, isLoading = false, loadError = '' }) {
   const historyEntries = useMemo(() => {
     const items = Array.isArray(articleData.history) ? articleData.history : []
     return [...items].sort((a, b) => new Date(b.datetime || 0) - new Date(a.datetime || 0))
@@ -82,10 +83,12 @@ export default function ArticleHistoryTab({ articleData = {}, isLoading = false,
               </div>
 
               <div className="rz-history-card-meta">
+                {locationCapabilities(locationTrackingLevel).locationTrackingEnabled ? (
                 <div className="rz-history-meta-row">
                   <span className="rz-history-meta-label">Locatie</span>
-                  <span className="rz-history-meta-value">{normalize(entry.location)}</span>
+                  <span className="rz-history-meta-value">{normalize(locationTrackingLevel === 'global' ? String(entry.location || '').split(' / ')[0] : entry.location)}</span>
                 </div>
+                ) : null}
                 <div className="rz-history-meta-row">
                   <span className="rz-history-meta-label">Bron</span>
                   <span className={`rz-history-meta-value ${entry.source === 'auto_repurchase' ? 'rz-history-meta-value--auto' : ''}`}>{formatSource(entry.source)}</span>

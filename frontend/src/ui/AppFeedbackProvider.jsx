@@ -1,3 +1,4 @@
+import SelectField from './SelectField.jsx'
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import Button from './Button'
 import { acknowledgeFeedback, feedbackDismissMode, isTransientFeedback, requiresFeedbackAcknowledgement, selectNextFeedback, transientFeedbackDuration } from './feedbackPolicy.js'
@@ -447,7 +448,7 @@ function AppFeedbackDialog({
                   {field.required ? ' *' : ''}
                 </span>
                 {field.type === 'select' ? (
-                  <select
+                  <SelectField
                     className="rz-input"
                     value={fieldValues[field.name] ?? ''}
                     required={field.required}
@@ -461,7 +462,7 @@ function AppFeedbackDialog({
                     {field.options.map((option) => (
                       <option key={option.value} value={option.value}>{option.label}</option>
                     ))}
-                  </select>
+                  </SelectField>
                 ) : (
                   <input
                     className="rz-input"

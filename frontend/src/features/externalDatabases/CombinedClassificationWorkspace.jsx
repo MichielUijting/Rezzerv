@@ -150,6 +150,7 @@ function ConsumableClassification({ product }) {
 
 export default function CombinedClassificationWorkspace({ initialProductId = '' }) {
   const [products, setProducts] = useState([])
+  const [filterValues, setFilterValues] = useState(null)
   const [selectedId, setSelectedId] = useState(initialProductId)
   const [selectedIds, setSelectedIds] = useState([])
   const [filters, setFilters] = useState({})
@@ -201,6 +202,7 @@ export default function CombinedClassificationWorkspace({ initialProductId = '' 
     const query = new URLSearchParams({
       limit: String(PAGE_SIZE), offset: String((page - 1) * PAGE_SIZE),
       sort: sortState.key || 'name', direction: sortState.direction || 'asc',
+      include_filter_values: String(page === 1 || !filterValues),
     })
     FILTER_KEYS.forEach((key) => {
       if (String(filters[key] || '').trim()) query.set(key, String(filters[key]).trim())
@@ -234,6 +236,7 @@ export default function CombinedClassificationWorkspace({ initialProductId = '' 
           return
         }
         setProducts(data.items)
+        if (data.filter_values) setFilterValues(data.filter_values)
         setFilteredTotal(total)
         setKnownPageIds((current) => ({
           key: filterKey,
@@ -394,6 +397,7 @@ export default function CombinedClassificationWorkspace({ initialProductId = '' 
       dataTestId="combined-classification-articles"
       columns={tableColumns} data={loading || error ? [] : products}
       serverSide
+      filterValues={filterValues}
       getRowKey={(item) => item.id}
       pageSize={PAGE_SIZE} pagination={false}
       filterState={filters} onFilterChange={updateFilter}

@@ -71,11 +71,6 @@
   opacity: 1;
 }
 
-.rz-header-household-select option {
-  background-color: #fff;
-  color: #134b2e;
-}
-
 .rz-header-household-select:focus-visible {
   outline: 2px solid #fff;
   outline-offset: 2px;

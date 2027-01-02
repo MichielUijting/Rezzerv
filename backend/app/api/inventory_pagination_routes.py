@@ -6,6 +6,8 @@ one article together. The original unpaged preview endpoint is unchanged.
 """
 from __future__ import annotations
 
+from app.services.table_column_filter import matches_column_filter
+
 import logging
 import unicodedata
 from time import perf_counter
@@ -136,7 +138,8 @@ def _fast_mobile_page(conn, household_id, *, page, page_size, location_tracking_
         "source_rows": selected_rows,
         "total": total,
         "inventory_total": total,
-        "location_options": sorted((value for value in locations if value), key=_fold),
+        "location_options": sorted(locations, key=_fold),
+        "location_filter_values": sorted(locations, key=_fold) + ([None] if location_tracking_enabled and any(not group.get("location_count") for group in group_index) else []),
         "article_group_options": sorted(article_groups, key=_fold),
         "page": page,
         "page_size": page_size,
@@ -201,6 +204,7 @@ def _group_rows(rows, gpc_map=None):
 def _project_page(
     rows, *, page=1, page_size=10, query="", location_filter="",
     group_filter="", sort_key="name-asc", location_tracking_enabled=True, gpc_map=None,
+    sublocation_tracking_enabled=True,
 ):
     groups = _group_rows(rows, gpc_map=gpc_map)
     locations = sorted(
@@ -212,9 +216,9 @@ def _project_page(
     q = _fold(query)
     subset = []
     for item in groups:
-        if location_tracking_enabled and location_filter and item["location"] != location_filter:
+        if location_tracking_enabled and not matches_column_filter(None if item["location"] == "Geen locatie" else item["location"], location_filter):
             continue
-        if group_filter and item["article_group"] != group_filter:
+        if not matches_column_filter(item["article_group"], group_filter):
             continue
         if q:
             searchable = [
@@ -222,7 +226,9 @@ def _project_page(
                 item["gpc_brick"], item["gpc_class"], item["gpc_family"],
             ]
             if location_tracking_enabled:
-                searchable.extend((item["location"], item["sublocation"]))
+                searchable.append(item["location"])
+                if sublocation_tracking_enabled:
+                    searchable.append(item["sublocation"])
             if not any(q in _fold(v) for v in searchable):
                 continue
         subset.append(item)
@@ -244,6 +250,7 @@ def _project_page(
         "total": len(subset),
         "inventory_total": len(groups),
         "location_options": locations,
+        "location_filter_values": locations + ([None] if location_tracking_enabled and any(item["location"] == "Geen locatie" for item in groups) else []),
         "article_group_options": article_groups,
         "page": page,
         "page_size": page_size,
@@ -259,6 +266,7 @@ def mobile_inventory_page(
     group_filter: str = Query(default="", max_length=200),
     sort_key: str = Query(default="name-asc", pattern="^(name-asc|name-desc|location)$"),
     location_tracking_enabled: bool = Query(default=True),
+    sublocation_tracking_enabled: bool = Query(default=True),
     authorization: str | None = Header(default=None),
 ):
     from app import main as legacy
@@ -301,7 +309,7 @@ def mobile_inventory_page(
                 rows, page=page, page_size=page_size, query=query,
                 location_filter=location_filter, group_filter=group_filter,
                 sort_key=sort_key, location_tracking_enabled=location_tracking_enabled,
-                gpc_map=gpc_all,
+                sublocation_tracking_enabled=sublocation_tracking_enabled, gpc_map=gpc_all,
             )
             selected_rows = model.pop("source_rows")
             stock_rows_fetched = len(rows)

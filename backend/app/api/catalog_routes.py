@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from app.services.table_column_filter import sql_column_values, sql_filter_condition
+
 import base64
 import binascii
 import logging
@@ -607,10 +609,10 @@ def _catalog_where(
         "article_classification": article_classification,
     }
     for key, raw_value in filters.items():
-        value = (raw_value if isinstance(raw_value, str) else "").strip().lower()
-        if value:
-            conditions.append(f"LOWER({expressions[key]}) LIKE :{key}")
-            params[key] = f"%{value}%"
+        condition, bound = sql_filter_condition(expressions[key], key, raw_value)
+        if condition:
+            conditions.append(condition)
+            params.update(bound)
     # Free text search across all visible catalog attributes, not just name.
     # Explicit per-column filters above continue to work independently.
     normalized_search = (search if isinstance(search, str) else "").strip().lower()
@@ -627,22 +629,11 @@ def _catalog_where(
             for key in searchable_keys
         ) + ")")
         params["search"] = f"%{normalized_search}%"
-    household_value = (
-        household_article_count if isinstance(household_article_count, str) else ""
-    ).strip()
-    if household_value:
-        conditions.append(
-            f"CAST({expressions['household_article_count']} AS TEXT) LIKE :household_article_count"
-        )
-        params["household_article_count"] = f"%{household_value}%"
-    linked_value = (
-        linked_store_count if isinstance(linked_store_count, str) else ""
-    ).strip()
-    if linked_value:
-        conditions.append(
-            f"CAST({expressions['linked_store_count']} AS TEXT) LIKE :linked_store_count"
-        )
-        params["linked_store_count"] = f"%{linked_value}%"
+    for key, raw_value in (("household_article_count", household_article_count), ("linked_store_count", linked_store_count)):
+        condition, bound = sql_filter_condition(expressions[key], key, raw_value)
+        if condition:
+            conditions.append(condition)
+            params.update(bound)
     return ("WHERE " + " AND ".join(conditions)) if conditions else "", params
 
 
@@ -673,24 +664,25 @@ def _catalog_row(global_product_id: str) -> dict[str, Any] | None:
 
 @router.get("")
 def list_catalog(
-    name: str = Query(default="", max_length=200),
+    name: str = Query(default="", max_length=600),
     search: str = Query(default="", max_length=200),
-    brand: str = Query(default="", max_length=200),
-    primary_gtin: str = Query(default="", max_length=200),
+    brand: str = Query(default="", max_length=600),
+    primary_gtin: str = Query(default="", max_length=600),
     catalog_kind: str = Query(default="", max_length=50),
-    product_type: str = Query(default="", max_length=200),
+    product_type: str = Query(default="", max_length=600),
     gpc_brick_code: str = Query(default="", max_length=50),
-    gpc_brick_name: str = Query(default="", max_length=200),
-    gpc_class: str = Query(default="", max_length=200),
-    gpc_family: str = Query(default="", max_length=200),
+    gpc_brick_name: str = Query(default="", max_length=600),
+    gpc_class: str = Query(default="", max_length=600),
+    gpc_family: str = Query(default="", max_length=600),
     source: str = Query(default="", max_length=200),
     household_article_count: str = Query(default="", max_length=50),
     linked_store_count: str = Query(default="", max_length=50),
-    article_classification: str = Query(default="", max_length=200),
+    article_classification: str = Query(default="", max_length=600),
     sort_by: str = Query(default="name", max_length=50),
     sort_direction: str = Query(default="asc", pattern="^(asc|desc)$"),
     limit: int = Query(default=10, ge=1, le=2000),
     offset: int = Query(default=0, ge=0),
+    include_filter_values: bool = Query(default=False),
 ):
     started = perf_counter()
     if "global_products" not in _tables():
@@ -748,6 +740,14 @@ def list_catalog(
             dict(row)
             for row in conn.execute(text(page_sql), page_params).mappings().all()
         ]
+        filter_values = sql_column_values(
+            conn, f"FROM global_products gp {' '.join(joins)} WHERE ({expressions['catalog_visible']})",
+            {key: expressions[key] for key in (
+                "name", "brand", "primary_gtin", "catalog_kind", "product_type",
+                "gpc_brick_code", "gpc_brick_name", "gpc_class_name", "gpc_family_name",
+                "household_article_count", "linked_store_count", "article_classification",
+            )},
+        ) if include_filter_values is True else None
     page_done = perf_counter()
     if page_done - started >= 0.5:
         logging.getLogger("uvicorn.error").info(
@@ -760,6 +760,7 @@ def list_catalog(
         "total": total,
         "limit": normalized_limit,
         "offset": normalized_offset,
+        **({"filter_values": filter_values} if filter_values is not None else {}),
     }
 
 

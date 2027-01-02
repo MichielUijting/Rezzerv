@@ -112,13 +112,6 @@ async function fetchInventoryPreview(articleId) {
   return Array.isArray(data?.rows) ? data.rows : []
 }
 
-async function fetchArticleLocationTrackingLevel() {
-  const response = await fetchJsonWithAuth('/api/onboarding')
-  if (!response.ok) return 'none'
-  const data = await response.json().catch(() => ({}))
-  return String(data?.product_configuration?.location_tracking_level || 'none').trim().toLowerCase()
-}
-
 async function fetchArticleHistory(articleId, articleName = '') {
   const trimmedArticleId = String(articleId || '').trim()
   if (trimmedArticleId && !trimmedArticleId.startsWith('article::') && !trimmedArticleId.startsWith('live::')) {
@@ -269,7 +262,7 @@ function ArticleDetailState({ title, message }) {
   )
 }
 
-export default function ArticlePage() {
+export default function ArticlePage({ locationTrackingLevel = 'none' }) {
   const { articleId } = useParams()
   const [searchParams] = useSearchParams()
   const { showFeedback } = useAppFeedback()
@@ -289,7 +282,6 @@ export default function ArticlePage() {
   const householdDetails = !canonicalRoute || String(loadedHouseholdDetails?.article_id || loadedHouseholdDetails?.id || '') === String(articleId)
     ? loadedHouseholdDetails : null
   const analysisKey = `${articleId}:${inventoryRefreshVersion}`
-  const [locationTrackingLevel, setLocationTrackingLevel] = useState('none')
 
   useEffect(() => {
     function handleAutomationChange() {
@@ -302,20 +294,6 @@ export default function ArticlePage() {
     return () => {
       window.removeEventListener('rezzerv-household-automation-updated', handleAutomationChange)
       window.removeEventListener('rezzerv-article-auto-consume-overrides-updated', handleAutomationChange)
-    }
-  }, [])
-
-  useEffect(() => {
-    let cancelled = false
-    fetchArticleLocationTrackingLevel()
-      .then((value) => {
-        if (!cancelled) setLocationTrackingLevel(value)
-      })
-      .catch(() => {
-        if (!cancelled) setLocationTrackingLevel('none')
-      })
-    return () => {
-      cancelled = true
     }
   }, [])
 
@@ -507,18 +485,18 @@ export default function ArticlePage() {
   }, [searchParams, tabs, activeTab])
 
   const tabContent = {
-    Overzicht: articleData ? <ArticleOverviewSubtabs articleData={articleData} visibilityMap={visibilityMap} visibilityLoading={visibilityLoading} visibilityError={visibilityError} onDetailsSaved={(details) => { setHouseholdDetails((current) => ({ ...(current || {}), ...(details || {}) })); refreshArticleLiveData() }} /> : null,
-    Voorraad: articleData ? <ArticleStockTab articleData={articleData} onInventoryChanged={refreshArticleLiveData} /> : null,
-    Locaties: articleData ? <ArticleLocationsTab articleData={articleData} onInventoryChanged={refreshArticleLiveData} /> : null,
-    Historie: articleData ? <ArticleHistoryTab articleData={articleData} isLoading={historyLoading} loadError={historyLoadError} /> : null,
+    Overzicht: articleData ? <ArticleOverviewSubtabs locationTrackingLevel={locationTrackingLevel} articleData={articleData} visibilityMap={visibilityMap} visibilityLoading={visibilityLoading} visibilityError={visibilityError} onDetailsSaved={(details) => { setHouseholdDetails((current) => ({ ...(current || {}), ...(details || {}) })); refreshArticleLiveData() }} /> : null,
+    Voorraad: articleData ? <ArticleStockTab locationTrackingLevel={locationTrackingLevel} articleData={articleData} onInventoryChanged={refreshArticleLiveData} /> : null,
+    Locaties: articleData ? <ArticleLocationsTab locationTrackingLevel={locationTrackingLevel} articleData={articleData} onInventoryChanged={refreshArticleLiveData} /> : null,
+    Historie: articleData ? <ArticleHistoryTab locationTrackingLevel={locationTrackingLevel} articleData={articleData} isLoading={historyLoading} loadError={historyLoadError} /> : null,
     Analyse: articleData ? (
       !canonicalRoute
-        ? <ArticleAnalyticsSubtabs articleData={articleData} automationVersion={automationVersion} />
+        ? <ArticleAnalyticsSubtabs locationTrackingLevel={locationTrackingLevel} articleData={articleData} automationVersion={automationVersion} />
         : analysisResult?.key !== analysisKey
           ? <ArticleDetailState title="Analyse laden" message={<progress aria-label="Artikelanalyse laden" style={{ width: '100%', accentColor: 'var(--color-ui-primary)' }} />} />
           : analysisResult.error
             ? <ArticleDetailState title="Analyse niet beschikbaar" message={analysisResult.error} />
-            : <ArticleAnalyticsSubtabs articleData={{ ...articleData, ...analysisResult.details, history: mapLiveHistoryRows(analysisResult.details?.events || []) }} automationVersion={automationVersion} />
+            : <ArticleAnalyticsSubtabs locationTrackingLevel={locationTrackingLevel} articleData={{ ...articleData, ...analysisResult.details, history: mapLiveHistoryRows(analysisResult.details?.events || []) }} automationVersion={automationVersion} />
     ) : null,
   }
 

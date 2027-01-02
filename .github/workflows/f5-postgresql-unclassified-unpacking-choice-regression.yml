@@ -63,7 +63,8 @@ jobs:
             exit 1
           fi
           grep -F '<option value="">Niet ingedeeld</option>' "$ui"
-          grep -F "selectOption('')" "$spec"
+          grep -F "await chooseInhuisOption(groupSelect, '')" "$spec"
+          grep -F "getByRole('option', { name: 'Niet ingedeeld', exact: true })" "$spec"
           grep -F "Verwerk alleen complete regels" "$spec"
           grep -F "processMode: 'ready_only'" "$spec"
           echo 'F5_09_READY_ONLY_BROWSER_CONTRACT_GUARD_GREEN'

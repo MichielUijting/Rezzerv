@@ -86,7 +86,8 @@ export default function Table({
 
   const handleKeyDown = useCallback((event) => {
     const element = event.currentTarget
-    if (!element) return
+    // A table's scrolling shortcuts must never consume a filter control's keys.
+    if (!element || event.target !== element) return
 
     switch (event.key) {
       case "ArrowDown":

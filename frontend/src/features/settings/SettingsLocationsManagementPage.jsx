@@ -1,3 +1,4 @@
+import SelectField from '../../ui/SelectField.jsx'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useBlocker, useLocation, useNavigate } from 'react-router-dom'
 import './settingsLocationsMobile.css'
@@ -398,15 +399,9 @@ export default function SettingsLocationsManagementPage({ sublocationsEnabled = 
       key: 'active',
       header: 'Actief',
       width: 140,
-      renderFilter: ({ value, onChange, placement }) => placement === 'filter' ? (
-        <select className="rz-input rz-inline-input" aria-label="Filter op actief" value={value || ''} onChange={(event) => onChange(event.target.value)}>
-          <option value="">Alle</option>
-          <option value="ja">Actief</option>
-          <option value="nee">Inactief</option>
-        </select>
-      ) : null,
       filterable: true,
-      filterPredicate: (row, value) => !value || (value === 'ja' ? Boolean(locationDrafts[String(row.id)]?.active ?? row.active) : !Boolean(locationDrafts[String(row.id)]?.active ?? row.active)),
+      filterLabel: 'Filter op actief',
+      getFilterValue: (row) => Boolean(locationDrafts[String(row.id)]?.active ?? row.active) ? 'Actief' : 'Inactief',
     },
     sublocationsEnabled ? { key: 'sublocation_count', header: 'Aantal sublocaties', width: 180, filterable: true, filterLabel: 'Filter op aantal sublocaties' } : null,
   ].filter(Boolean), [allLocationsSelected, locations, selectedLocationIds, locationDrafts, sublocationsEnabled])
@@ -437,15 +432,9 @@ export default function SettingsLocationsManagementPage({ sublocationsEnabled = 
       key: 'active',
       header: 'Actief',
       width: 140,
-      renderFilter: ({ value, onChange, placement }) => placement === 'filter' ? (
-        <select className="rz-input rz-inline-input" aria-label="Filter sublocaties op actief" value={value || ''} onChange={(event) => onChange(event.target.value)}>
-          <option value="">Alle</option>
-          <option value="ja">Actief</option>
-          <option value="nee">Inactief</option>
-        </select>
-      ) : null,
       filterable: true,
-      filterPredicate: (row, value) => !value || (value === 'ja' ? Boolean(sublocationDrafts[String(row.id)]?.active ?? row.active) : !Boolean(sublocationDrafts[String(row.id)]?.active ?? row.active)),
+      filterLabel: 'Filter op actief',
+      getFilterValue: (row) => Boolean(sublocationDrafts[String(row.id)]?.active ?? row.active) ? 'Actief' : 'Inactief',
     },
   ], [allVisibleSublocationsSelected, visibleSublocations, selectedSublocationIds, sublocationDrafts])
 
@@ -546,10 +535,10 @@ export default function SettingsLocationsManagementPage({ sublocationsEnabled = 
                 </div>
                 {isAdmin ? <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }} data-testid="new-sublocation-row">
                   <label htmlFor="new-sublocation-parent" style={{ fontWeight: 600, whiteSpace: 'nowrap' }}>Nieuwe sublocatie</label>
-                  <select id="new-sublocation-parent" className="rz-input" aria-label="Hoofdlocatie voor nieuwe sublocatie" value={newSublocationParentId || selectedLocationId} onChange={(event) => { setNewSublocationParentId(event.target.value); setSelectedLocationId(event.target.value) }}>
+                  <SelectField id="new-sublocation-parent" className="rz-input" aria-label="Hoofdlocatie voor nieuwe sublocatie" value={newSublocationParentId || selectedLocationId} onChange={(event) => { setNewSublocationParentId(event.target.value); setSelectedLocationId(event.target.value) }}>
                     <option value="">Kies hoofdlocatie</option>
                     {[...locations].sort((a, b) => String(a.naam || '').localeCompare(String(b.naam || ''), 'nl')).map((item) => <option key={item.id} value={String(item.id)}>{item.naam}</option>)}
-                  </select>
+                  </SelectField>
                   <input className="rz-input" style={{ width: 240 }} aria-label="Naam nieuwe sublocatie" value={newSublocationName} onChange={(event) => setNewSublocationName(event.target.value)} placeholder="Bijvoorbeeld: Kast 1" />
                   <Button type="button" disabled={isSaving || locations.length === 0} onClick={addSublocation}>Toevoegen</Button>
                 </div> : null}

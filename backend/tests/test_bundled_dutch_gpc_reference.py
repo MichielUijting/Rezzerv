@@ -15,10 +15,10 @@ def test_bundled_dutch_gpc_reference_is_complete_and_contains_product_families()
 
     assert payload["source"] == "GS1 GPC Browser"
     assert payload["language_code"] == "nl"
-    assert payload["publication_version"] == "v20260520"
-    assert payload["brick_count"] == 5318
-    assert len(rows) == 5318
-    assert len({row["gpc_brick_code"] for row in rows}) == 5318
+    assert payload["publication_version"] == "v20261130"
+    assert payload["brick_count"] == 5328
+    assert len(rows) == 5328
+    assert len({row["gpc_brick_code"] for row in rows}) == 5328
 
     required = {
         "gpc_brick_code",
@@ -92,9 +92,9 @@ def test_bundled_dutch_gpc_reference_can_seed_empty_runtime_table():
 
             result = ensure_bundled_dutch_gpc_reference(conn)
 
-            assert result["expected"] == 5318
-            assert result["loaded"] == 5318
-            assert result["source_version"] == "v20260520"
+            assert result["expected"] == 5328
+            assert result["loaded"] == 5328
+            assert result["source_version"] == "v20261130"
 
             count = conn.execute(text("""
                 SELECT COUNT(*)
@@ -102,7 +102,7 @@ def test_bundled_dutch_gpc_reference_can_seed_empty_runtime_table():
                 WHERE language_code = 'nl'
                   AND trim(COALESCE(gpc_family_name, '')) <> ''
             """)).scalar_one()
-            assert count == 5318
+            assert count == 5328
 
             banana = conn.execute(text("""
                 SELECT gpc_brick_name, gpc_family_name

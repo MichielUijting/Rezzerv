@@ -1,3 +1,5 @@
+import TableColumnFilter from '../../ui/TableColumnFilter.jsx'
+import { matchesTableFilter } from '../../ui/dataTableFilter.js'
 import { useEffect, useMemo, useState } from 'react'
 import Pagination from '../../ui/Pagination.jsx'
 import { Navigate } from 'react-router-dom'
@@ -10,7 +12,7 @@ import { useAppFeedback } from '../../ui/AppFeedbackProvider.jsx'
 import { fetchJsonWithAuth, isHouseholdAdminFromContext, readStoredAuthContext } from '../../lib/authSession'
 
 const initialForm = { naam: '', active: true }
-const initialFilters = { naam: '', actiefJa: false, actiefNee: false, sublocaties: '' }
+const initialFilters = { naam: '', actief: '', sublocaties: '' }
 const spacesTableColumns = [
   { key: 'select', width: 48 },
   { key: 'ruimte', width: 380 },
@@ -123,11 +125,10 @@ export default function SettingsSpacesPage() {
 
   const filteredItems = useMemo(() => {
     return sortedItems.filter((item) => {
-      const naamOk = !filters.naam || String(item?.naam || '').toLowerCase().includes(filters.naam.toLowerCase())
+      const naamOk = matchesTableFilter(item?.naam, filters.naam)
       const actief = Boolean(item?.active)
-      const actiefFilterAan = Boolean(filters.actiefJa) !== Boolean(filters.actiefNee)
-      const actiefOk = !actiefFilterAan || (filters.actiefJa ? actief : !actief)
-      const sublocatiesOk = !filters.sublocaties || String(Number(item?.sublocation_count || 0)).includes(filters.sublocaties)
+      const actiefOk = matchesTableFilter(actief ? 'Ja' : 'Nee', filters.actief)
+      const sublocatiesOk = matchesTableFilter(Number(item?.sublocation_count || 0), filters.sublocaties)
       return naamOk && actiefOk && sublocatiesOk
     })
   }, [sortedItems, filters])
@@ -331,46 +332,11 @@ export default function SettingsSpacesPage() {
                 <tr className="rz-table-filters">
                   <th />
                   <th>
-                    <input
-                      className="rz-input rz-inline-input"
-                      value={filters.naam}
-                      onChange={(event) => setFilters((current) => ({ ...current, naam: event.target.value }))}
-                      placeholder="Filter"
-                      aria-label="Filter op ruimte"
-                    />
+                    <TableColumnFilter rows={items} getValue={(item) => item.naam} value={filters.naam} onChange={(value) => setFilters((current) => ({ ...current, naam: value }))} ariaLabel="Filter op ruimte" />
                   </th>
-                  <th className="rz-num">
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, justifyContent: 'center', minHeight: 20, width: '100%' }}>
-                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12 }}>
-                        <input
-                          type="checkbox"
-                          style={{ accentColor: 'var(--color-ui-primary)', width: 16, height: 16 }}
-                          checked={filters.actiefJa}
-                          onChange={(event) => setFilters((current) => ({ ...current, actiefJa: event.target.checked }))}
-                          aria-label="Filter actief"
-                        />
-                        Ja
-                      </label>
-                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12 }}>
-                        <input
-                          type="checkbox"
-                          style={{ accentColor: 'var(--color-ui-primary)', width: 16, height: 16 }}
-                          checked={filters.actiefNee}
-                          onChange={(event) => setFilters((current) => ({ ...current, actiefNee: event.target.checked }))}
-                          aria-label="Filter inactief"
-                        />
-                        Nee
-                      </label>
-                    </div>
-                  </th>
+                  <th className="rz-num"><TableColumnFilter rows={items} getValue={(item) => item.active ? 'Ja' : 'Nee'} value={filters.actief} onChange={(value) => setFilters((current) => ({ ...current, actief: value }))} ariaLabel="Filter op actief" /></th>
                   <th>
-                    <input
-                      className="rz-input rz-inline-input"
-                      value={filters.sublocaties}
-                      onChange={(event) => setFilters((current) => ({ ...current, sublocaties: event.target.value }))}
-                      placeholder="Filter"
-                      aria-label="Filter op aantal sublocaties"
-                    />
+                    <TableColumnFilter rows={items} getValue={(item) => Number(item.sublocation_count || 0)} value={filters.sublocaties} onChange={(value) => setFilters((current) => ({ ...current, sublocaties: value }))} ariaLabel="Filter op aantal sublocaties" />
                   </th>
                 </tr>
               </thead>

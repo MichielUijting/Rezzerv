@@ -1,3 +1,4 @@
+import SelectField from '../../ui/SelectField.jsx'
 import { useEffect, useMemo, useState } from 'react'
 import { useBlocker } from 'react-router-dom'
 import AppShell from '../../app/AppShell'
@@ -218,7 +219,7 @@ export default function SettingsAlmostOutPage() {
 
               <label className="rz-input-field">
                 <div className="rz-label">Regel prioriteit</div>
-                <select
+                <SelectField
                   className="rz-input"
                   value={policyMode}
                   onChange={(event) => {
@@ -230,7 +231,7 @@ export default function SettingsAlmostOutPage() {
                   {ALMOST_OUT_POLICY_OPTIONS.map((option) => (
                     <option key={option.value} value={option.value}>{option.label}</option>
                   ))}
-                </select>
+                </SelectField>
               </label>
             </div>
 

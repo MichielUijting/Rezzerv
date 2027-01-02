@@ -1,14 +1,7 @@
 import { sortOptionObjects } from '../../ui/sorting'
 
-export const LOCATION_NONE = 'none'
-export const LOCATION_GLOBAL = 'global'
-export const LOCATION_EXACT = 'exact'
-
-function normalizeLocationTrackingLevel(value) {
-  const normalized = String(value || '').trim().toLowerCase()
-  if ([LOCATION_NONE, LOCATION_GLOBAL, LOCATION_EXACT].includes(normalized)) return normalized
-  return LOCATION_EXACT
-}
+import { LOCATION_NONE, LOCATION_GLOBAL, LOCATION_EXACT, normalizeLocationTrackingLevel } from '../onboarding/locationTrackingPolicy.js'
+export { LOCATION_NONE, LOCATION_GLOBAL, LOCATION_EXACT }
 
 export function buildSelectableLocationIds(locationOptions) {
   return new Set(
@@ -24,7 +17,7 @@ export function isLocationSelectionValid(
   locationId,
   selectableLocationIds,
 ) {
-  const level = normalizeLocationTrackingLevel(locationTrackingLevel)
+  const level = normalizeLocationTrackingLevel(locationTrackingLevel, LOCATION_EXACT)
   if (level === LOCATION_NONE) return true
 
   const normalizedLocationId = String(locationId || '').trim()
@@ -37,7 +30,7 @@ export function buildActiveLocationOptions(
   sublocationsData,
   locationTrackingLevel = LOCATION_EXACT,
 ) {
-  const level = normalizeLocationTrackingLevel(locationTrackingLevel)
+  const level = normalizeLocationTrackingLevel(locationTrackingLevel, LOCATION_EXACT)
   if (level === LOCATION_NONE) return []
 
   const activeSpaces = Array.isArray(spacesData?.items)

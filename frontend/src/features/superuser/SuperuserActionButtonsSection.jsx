@@ -1,3 +1,4 @@
+import SelectField from '../../ui/SelectField.jsx'
 import { useEffect, useState } from 'react'
 import { useAppFeedback } from '../../ui/AppFeedbackProvider.jsx'
 import Button from '../../ui/Button.jsx'
@@ -200,7 +201,7 @@ export default function SuperuserActionButtonsSection() {
         <p style={{ margin: 0 }}>
           Bij Ja staan op mobiel altijd Winkelen, Kassa, Uitpakken en Voorraad direct in de actiebalk. Alle overige beschikbare acties staan onder Meer.
         </p>
-        <select
+        <SelectField
           id="mobile-action-bar-locked"
           value={actionBarLocked ? 'yes' : 'no'}
           disabled={loading || savingActionBarLocked}
@@ -208,7 +209,7 @@ export default function SuperuserActionButtonsSection() {
         >
           <option value="yes">Ja</option>
           <option value="no">Nee</option>
-        </select>
+        </SelectField>
         <div>{savingActionBarLocked ? 'Actiebalkinstelling opslaan…' : ('Actiebalk vastzetten: ' + (actionBarLocked ? 'Ja' : 'Nee'))}</div>
       </div>
 

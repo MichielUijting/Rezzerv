@@ -1,3 +1,5 @@
+import TableColumnFilter from '../../ui/TableColumnFilter.jsx'
+import { matchesTableFilter } from '../../ui/dataTableFilter.js'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import AppShell from '../../app/AppShell'
@@ -17,6 +19,7 @@ import './mobileReceipts.css'
 
 export default function ReceiptsPage() {
   const [batches, setBatches] = useState([])
+  const [filterValues, setFilterValues] = useState(null)
   const [page, setPage] = useState(1)
   const [total, setTotal] = useState(0)
   const [refreshVersion, setRefreshVersion] = useState(0)
@@ -72,6 +75,7 @@ export default function ReceiptsPage() {
         }
         lastHouseholdId.current = householdId
         setBatches(Array.isArray(unpackData?.items) ? unpackData.items : [])
+        setFilterValues(unpackData?.filter_values || null)
         setTotal(Number(unpackData?.total || 0))
       } catch (err) {
         if (!cancelled) {
@@ -104,10 +108,10 @@ export default function ReceiptsPage() {
       }))
 
     const filtered = enriched
-      .filter((item) => String(item.providerName || '').toLowerCase().includes(filters.winkel.trim().toLowerCase()))
-      .filter((item) => String(item.dateLabel || '').toLowerCase().includes(filters.datum.trim().toLowerCase()))
-      .filter((item) => String(item.totalLines).includes(filters.regels.trim()))
-      .filter((item) => String(item.statusLabel || '').toLowerCase().includes(filters.status.trim().toLowerCase()))
+      .filter((item) => matchesTableFilter(item.providerName, filters.winkel))
+      .filter((item) => matchesTableFilter(item.dateLabel, filters.datum))
+      .filter((item) => matchesTableFilter(item.totalLines, filters.regels))
+      .filter((item) => matchesTableFilter(item.statusLabel, filters.status))
 
     return sortItems(filtered, tableSort, {
       winkel: (item) => item.providerName || '',
@@ -316,11 +320,11 @@ export default function ReceiptsPage() {
         <main className="rz-mobile-inventory-content rz-mobile-unpack-content">
           <div className="rz-mobile-inventory-toolbar">
             <div className="rz-mobile-inventory-search">
-              <input className="rz-input" value={filters.winkel} onChange={(event) => handleFilterChange('winkel', event.target.value)} placeholder="Zoek winkel" aria-label="Zoek winkel" />
+              <TableColumnFilter className="rz-input" optionValues={filterValues?.winkel ?? null} value={filters.winkel} onChange={(value) => handleFilterChange('winkel', value)} placeholder="Zoek winkel" ariaLabel="Zoek winkel" />
             </div>
             <div className="rz-mobile-unpack-filter-strip">
-              <input className="rz-input" value={filters.datum} onChange={(event) => handleFilterChange('datum', event.target.value)} placeholder="Datum" aria-label="Filter op datum" />
-              <input className="rz-input" value={filters.status} onChange={(event) => handleFilterChange('status', event.target.value)} placeholder="Status" aria-label="Filter op status" />
+              <TableColumnFilter className="rz-input" optionValues={filterValues?.datum ?? null} value={filters.datum} onChange={(value) => handleFilterChange('datum', value)} placeholder="Datum" ariaLabel="Filter op datum" />
+              <TableColumnFilter className="rz-input" optionValues={filterValues?.status ?? null} value={filters.status} onChange={(value) => handleFilterChange('status', value)} placeholder="Status" ariaLabel="Filter op status" />
             </div>
           </div>
 
@@ -430,40 +434,16 @@ export default function ReceiptsPage() {
               <tr className="rz-table-filters">
                 <th />
                 <th>
-                  <input
-                    className="rz-input rz-inline-input"
-                    value={filters.winkel}
-                    onChange={(event) => handleFilterChange('winkel', event.target.value)}
-                    placeholder="Filter"
-                    aria-label="Filter op winkel"
-                  />
+                  <TableColumnFilter optionValues={filterValues?.winkel ?? null} value={filters.winkel} onChange={(value) => handleFilterChange('winkel', value)} ariaLabel="Filter op winkel" />
                 </th>
                 <th>
-                  <input
-                    className="rz-input rz-inline-input"
-                    value={filters.datum}
-                    onChange={(event) => handleFilterChange('datum', event.target.value)}
-                    placeholder="Filter"
-                    aria-label="Filter op datum"
-                  />
+                  <TableColumnFilter optionValues={filterValues?.datum ?? null} value={filters.datum} onChange={(value) => handleFilterChange('datum', value)} ariaLabel="Filter op datum" />
                 </th>
                 <th>
-                  <input
-                    className="rz-input rz-inline-input"
-                    value={filters.regels}
-                    onChange={(event) => handleFilterChange('regels', event.target.value)}
-                    placeholder="Filter"
-                    aria-label="Filter op artikelen"
-                  />
+                  <TableColumnFilter optionValues={filterValues?.regels ?? null} value={filters.regels} onChange={(value) => handleFilterChange('regels', value)} ariaLabel="Filter op artikelen" />
                 </th>
                 <th>
-                  <input
-                    className="rz-input rz-inline-input"
-                    value={filters.status}
-                    onChange={(event) => handleFilterChange('status', event.target.value)}
-                    placeholder="Filter"
-                    aria-label="Filter op status"
-                  />
+                  <TableColumnFilter optionValues={filterValues?.status ?? null} value={filters.status} onChange={(value) => handleFilterChange('status', value)} ariaLabel="Filter op status" />
                 </th>
               </tr>
             </thead>

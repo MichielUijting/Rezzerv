@@ -1,3 +1,4 @@
+import SelectField from '../../ui/SelectField.jsx'
 import { useEffect, useMemo, useState } from 'react'
 import { Navigate, useLocation } from 'react-router-dom'
 import { useMobileAppViewport } from '../../app/mobileViewport.js'
@@ -191,9 +192,9 @@ export default function HouseholdSupportPage() {
         <Card>
           <div className="rz-support-toolbar">
             <div><h2>Mijn meldingen</h2><p aria-live="polite" className="rz-support-refresh">{refreshLabel}</p></div>
-            <select value={status} onChange={(event) => setStatus(event.target.value)} aria-label="Filter op status">
+            <SelectField value={status} onChange={(event) => setStatus(event.target.value)} aria-label="Filter op status">
               {STATUSES.map((value) => <option key={value || 'all'} value={value}>{value || 'Alle statussen'}</option>)}
-            </select>
+            </SelectField>
           </div>
           <p>Je ziet uitsluitend meldingen die je zelf vanuit het actieve huishouden hebt verzonden.</p>
           {!busy && !threads.length ? <p>Geen meldingen gevonden.</p> : null}

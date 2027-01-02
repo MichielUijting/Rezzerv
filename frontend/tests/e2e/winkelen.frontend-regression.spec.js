@@ -189,9 +189,10 @@ test.describe('Boodschappen frontend-regressie', () => {
       await expect(header.locator('.rz-sort-indicator')).toHaveClass(/is-active/);
     }
 
-    await expect(page.getByLabel('Filter gekocht')).toHaveAttribute('type', 'checkbox');
+    // With no articles there are no distinct values to choose yet.
+    await expect(table.getByRole('textbox', { name: 'Filter gekocht', exact: true })).toBeVisible();
     const filterControls = table.locator('thead tr:nth-child(2) .rz-input');
-    await expect(filterControls).toHaveCount(3);
+    await expect(filterControls).toHaveCount(4);
     for (let index = 0; index < await filterControls.count(); index += 1) {
       const metrics = await filterControls.nth(index).evaluate((element) => {
         const style = window.getComputedStyle(element);
@@ -265,6 +266,13 @@ test.describe('Boodschappen frontend-regressie', () => {
     await expect(page.getByLabel('Omvang Melk')).toHaveValue('2 × 1,5 liter');
     await expect(page.getByLabel('Opmerking Melk')).toHaveValue('Halfvol');
     await expect(page.getByLabel('Gekocht Melk')).toBeChecked();
+    const boughtFilter = table.getByRole('button', { name: 'Filter gekocht', exact: true });
+    await expect(boughtFilter).toHaveAttribute('aria-haspopup', 'listbox');
+    await boughtFilter.click();
+    await page.getByRole('option', { name: 'Ja', exact: true }).click();
+    await expect(table.getByLabel('Gekocht Melk')).toBeVisible();
+    await boughtFilter.click();
+    await page.getByRole('option', { name: 'Filter', exact: true }).click();
 
     await expect(shoppingPage.getByRole('button', { name: 'Verwijderen' })).toBeDisabled();
     await expect(shoppingPage.getByRole('button', { name: 'Exporteren' })).toBeDisabled();

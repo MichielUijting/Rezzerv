@@ -2,6 +2,29 @@ import { test, expect } from '@playwright/test';
 import { mergeIncomingFormStatePreservingDirtyFields } from '../../src/features/articles/lib/householdSettingsFormState.js';
 import { attachConsoleErrorCollector } from './helpers/rezzervAssertions.js';
 
+async function mockRegularArticleSession(page) {
+  await page.route('**/api/session', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        user: { id: 'test-admin@rezzerv.local', email: 'test-admin@rezzerv.local' },
+        user_id: 'test-admin@rezzerv.local',
+        email: 'test-admin@rezzerv.local',
+        active_household_id: '0',
+        active_household_name: 'Systeemhuishouden',
+        context_type: 'regular',
+        role: 'owner',
+        display_role: 'owner',
+        permissions: {},
+        supported_permissions: [],
+        is_frontteam: false,
+        is_platform_superuser: false,
+      }),
+    });
+  });
+}
+
 test.describe('Artikeldetail frontend-regressie', () => {
   test('Late huishoudinstellingen overschrijven geen velden die de gebruiker al heeft gewijzigd', () => {
     const dirtyFields = new Set();
@@ -70,6 +93,9 @@ test.describe('Artikeldetail frontend-regressie', () => {
     let inventoryShouldFail = false;
     let releaseInitialInventory;
     const initialInventoryGate = new Promise((resolve) => { releaseInitialInventory = resolve; });
+
+    // Location settings apply to a regular household, not the system context.
+    await mockRegularArticleSession(page);
 
     await page.route('**/api/onboarding', async (route) => {
       await route.fulfill({
@@ -297,26 +323,7 @@ test.describe('Artikeldetail frontend-regressie', () => {
     let releaseInitialMobileInventory;
     const initialMobileInventoryGate = new Promise((resolve) => { releaseInitialMobileInventory = resolve; });
 
-    await page.route('**/api/session', async (route) => {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          user: { id: 'test-admin@rezzerv.local', email: 'test-admin@rezzerv.local' },
-          user_id: 'test-admin@rezzerv.local',
-          email: 'test-admin@rezzerv.local',
-          active_household_id: '0',
-          active_household_name: 'Systeemhuishouden',
-          context_type: 'regular',
-          role: 'owner',
-          display_role: 'owner',
-          permissions: {},
-          supported_permissions: [],
-          is_frontteam: false,
-          is_platform_superuser: false,
-        }),
-      });
-    });
+    await mockRegularArticleSession(page);
 
     await page.route('**/api/onboarding', async (route) => {
       await route.fulfill({

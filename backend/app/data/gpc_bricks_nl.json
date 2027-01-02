@@ -1,8 +1,8 @@
 {
   "source": "GS1 GPC Browser",
   "language_code": "nl",
-  "publication_version": "v20260520",
-  "brick_count": 5318,
+  "publication_version": "v20261130",
+  "brick_count": 5328,
   "bricks": [
     {
       "gpc_brick_code": "10000002",
@@ -1126,7 +1126,7 @@
     },
     {
       "gpc_brick_code": "10000217",
-      "gpc_brick_name": "Jam/Marmelade (Houdbaar)",
+      "gpc_brick_name": "Jams/Marmalades/Fruit Spreads (Shelf Stable)",
       "gpc_class_code": "50192400",
       "gpc_class_name": "Zoet Smeerbeleg",
       "gpc_family_code": "50190000",
@@ -3376,7 +3376,7 @@
     },
     {
       "gpc_brick_code": "10000548",
-      "gpc_brick_name": "Opladers",
+      "gpc_brick_name": "Chargers",
       "gpc_class_code": "78021100",
       "gpc_class_name": "Batterijen/Opladers",
       "gpc_family_code": "78020000",
@@ -3426,7 +3426,7 @@
     },
     {
       "gpc_brick_code": "10000555",
-      "gpc_brick_name": "Kaarsen",
+      "gpc_brick_name": "Candles",
       "gpc_class_code": "75030100",
       "gpc_class_name": "Decoraties",
       "gpc_family_code": "75030000",
@@ -6786,7 +6786,7 @@
     },
     {
       "gpc_brick_code": "10001097",
-      "gpc_brick_name": "Bagage/Tassen/Paraplu's - Accessoires",
+      "gpc_brick_name": "Personal Carrier/Umbrellas Accessories",
       "gpc_class_code": "64010200",
       "gpc_class_name": "Persoonlijke Koffers/Tassen/Accessoires",
       "gpc_family_code": "64010000",
@@ -12746,7 +12746,7 @@
     },
     {
       "gpc_brick_code": "10002028",
-      "gpc_brick_name": "Huishoudelijke Stofzuigers",
+      "gpc_brick_name": "Household Vacuum Cleaners",
       "gpc_class_code": "72020400",
       "gpc_class_name": "Schoonmaakapparatuur",
       "gpc_family_code": "72020000",
@@ -13386,7 +13386,7 @@
     },
     {
       "gpc_brick_code": "10002149",
-      "gpc_brick_name": "Taart/Gebak Decoratiematerialen/Accessoires (Niet-Eetbaar)",
+      "gpc_brick_name": "Cake/Pastry Decorations/Accessories (Non Edible)",
       "gpc_class_code": "73040900",
       "gpc_class_name": "Presentatie Accessoires voor Levensmiddelen/Dranken",
       "gpc_family_code": "73040000",
@@ -14066,7 +14066,7 @@
     },
     {
       "gpc_brick_code": "10002233",
-      "gpc_brick_name": "Vazen",
+      "gpc_brick_name": "Vases",
       "gpc_class_code": "75030100",
       "gpc_class_name": "Decoraties",
       "gpc_family_code": "75030000",
@@ -14196,7 +14196,7 @@
     },
     {
       "gpc_brick_code": "10002249",
-      "gpc_brick_name": "Kandelaars/Accessoires",
+      "gpc_brick_name": "Candle Accessories",
       "gpc_class_code": "75030100",
       "gpc_class_name": "Decoraties",
       "gpc_family_code": "75030000",
@@ -18816,9 +18816,9 @@
     },
     {
       "gpc_brick_code": "10003313",
-      "gpc_brick_name": "Plantenbakken/Bloempotten - Leeg",
-      "gpc_class_code": "81010300",
-      "gpc_class_name": "Meubilair/Inrichting voor Tuin",
+      "gpc_brick_name": "Plant Holders/Pots",
+      "gpc_class_code": "81011800",
+      "gpc_class_name": "Tuin - Accessoires voor Bloemen en Planten",
       "gpc_family_code": "81010000",
       "gpc_family_name": "Tuinbenodigdheden",
       "gpc_segment_code": "81000000",
@@ -21535,16 +21535,6 @@
       "gpc_segment_name": "Gereedschappen/Apparatuur"
     },
     {
-      "gpc_brick_code": "10003813",
-      "gpc_brick_name": "Huis Textiel - Assortimenten",
-      "gpc_class_code": "75020300",
-      "gpc_class_name": "Huis Textiel - Assortimenten",
-      "gpc_family_code": "75020000",
-      "gpc_family_name": "Huishoudelijke-/kantoorinrichting",
-      "gpc_segment_code": "75000000",
-      "gpc_segment_name": "Huis/Kantoor Meubilair/Inrichting"
-    },
-    {
       "gpc_brick_code": "10003814",
       "gpc_brick_name": "Huis/Kantoor - Assortimenten",
       "gpc_class_code": "75010500",
@@ -21747,12 +21737,12 @@
     {
       "gpc_brick_code": "10003854",
       "gpc_brick_name": "Plantenbakken/Bloempotten - Gevuld",
-      "gpc_class_code": "81011800",
-      "gpc_class_name": "Tuin - Accessoires voor Bloemen en Planten",
-      "gpc_family_code": "81010000",
-      "gpc_family_name": "Tuinbenodigdheden",
-      "gpc_segment_code": "81000000",
-      "gpc_segment_name": "Tuinbenodigdheden"
+      "gpc_class_code": "93060100",
+      "gpc_class_name": "Planten - Assortimenten",
+      "gpc_family_code": "93060000",
+      "gpc_family_name": "Planten - Assortimenten",
+      "gpc_segment_code": "93000000",
+      "gpc_segment_name": "Sierteelt"
     },
     {
       "gpc_brick_code": "10003859",
@@ -24078,7 +24068,7 @@
       "gpc_brick_code": "10005211",
       "gpc_brick_name": "Generatoren",
       "gpc_class_code": "78021200",
-      "gpc_class_name": "Elektriciteitsopwekking",
+      "gpc_class_name": "Energy Generation and Storage Systems",
       "gpc_family_code": "78020000",
       "gpc_family_name": "Elektrische Verbinding/Verdeling/Batterijen",
       "gpc_segment_code": "78000000",
@@ -25986,7 +25976,7 @@
     },
     {
       "gpc_brick_code": "10005496",
-      "gpc_brick_name": "Adapters (Elektrisch)",
+      "gpc_brick_name": "Adaptors (Electrical)",
       "gpc_class_code": "78020600",
       "gpc_class_name": "Elektrische Verdeling",
       "gpc_family_code": "78020000",
@@ -27326,7 +27316,7 @@
     },
     {
       "gpc_brick_code": "10005754",
-      "gpc_brick_name": "Computerkabels",
+      "gpc_brick_name": "Computer Cables",
       "gpc_class_code": "78040300",
       "gpc_class_name": "Elektrische Kabels",
       "gpc_family_code": "78040000",
@@ -28498,7 +28488,7 @@
       "gpc_brick_code": "10005875",
       "gpc_brick_name": "Zonne-energie Set",
       "gpc_class_code": "78021200",
-      "gpc_class_name": "Elektriciteitsopwekking",
+      "gpc_class_name": "Energy Generation and Storage Systems",
       "gpc_family_code": "78020000",
       "gpc_family_name": "Elektrische Verbinding/Verdeling/Batterijen",
       "gpc_segment_code": "78000000",
@@ -36786,7 +36776,7 @@
     },
     {
       "gpc_brick_code": "10006837",
-      "gpc_brick_name": "Jam/Marmelade/Fruitbeleg (Beperkt Houdbaar)",
+      "gpc_brick_name": "Jams/Marmalades/Fruit Spreads (Perishable)",
       "gpc_class_code": "50192400",
       "gpc_class_name": "Zoet Smeerbeleg",
       "gpc_family_code": "50190000",
@@ -44126,7 +44116,7 @@
     },
     {
       "gpc_brick_code": "10007585",
-      "gpc_brick_name": "Schoonmaakdiensten",
+      "gpc_brick_name": "General Cleaning Services",
       "gpc_class_code": "95030100",
       "gpc_class_name": "Schoonmaakdiensten",
       "gpc_family_code": "95030000",
@@ -47577,8 +47567,8 @@
     {
       "gpc_brick_code": "10007934",
       "gpc_brick_name": "Plantenbakken/Bloempotten - Onderdelen/Accessoires",
-      "gpc_class_code": "81010300",
-      "gpc_class_name": "Meubilair/Inrichting voor Tuin",
+      "gpc_class_code": "81011800",
+      "gpc_class_name": "Tuin - Accessoires voor Bloemen en Planten",
       "gpc_family_code": "81010000",
       "gpc_family_name": "Tuinbenodigdheden",
       "gpc_segment_code": "81000000",
@@ -49406,7 +49396,7 @@
     },
     {
       "gpc_brick_code": "10008138",
-      "gpc_brick_name": "Kruimeldief",
+      "gpc_brick_name": "Handheld Vacuum Cleaner",
       "gpc_class_code": "72020400",
       "gpc_class_name": "Schoonmaakapparatuur",
       "gpc_family_code": "72020000",
@@ -51898,7 +51888,7 @@
       "gpc_brick_code": "10008389",
       "gpc_brick_name": "Zonnepanelen",
       "gpc_class_code": "78021200",
-      "gpc_class_name": "Elektriciteitsopwekking",
+      "gpc_class_name": "Energy Generation and Storage Systems",
       "gpc_family_code": "78020000",
       "gpc_family_name": "Elektrische Verbinding/Verdeling/Batterijen",
       "gpc_segment_code": "78000000",
@@ -51908,7 +51898,7 @@
       "gpc_brick_code": "10008390",
       "gpc_brick_name": "Omvormers",
       "gpc_class_code": "78021200",
-      "gpc_class_name": "Elektriciteitsopwekking",
+      "gpc_class_name": "Energy Generation and Storage Systems",
       "gpc_family_code": "78020000",
       "gpc_family_name": "Elektrische Verbinding/Verdeling/Batterijen",
       "gpc_segment_code": "78000000",
@@ -51918,7 +51908,7 @@
       "gpc_brick_code": "10008391",
       "gpc_brick_name": "Laad-/spanningsregelaars",
       "gpc_class_code": "78021200",
-      "gpc_class_name": "Elektriciteitsopwekking",
+      "gpc_class_name": "Energy Generation and Storage Systems",
       "gpc_family_code": "78020000",
       "gpc_family_name": "Elektrische Verbinding/Verdeling/Batterijen",
       "gpc_segment_code": "78000000",
@@ -51928,7 +51918,7 @@
       "gpc_brick_code": "10008392",
       "gpc_brick_name": "Windturbines",
       "gpc_class_code": "78021200",
-      "gpc_class_name": "Elektriciteitsopwekking",
+      "gpc_class_name": "Energy Generation and Storage Systems",
       "gpc_family_code": "78020000",
       "gpc_family_name": "Elektrische Verbinding/Verdeling/Batterijen",
       "gpc_segment_code": "78000000",
@@ -51938,7 +51928,7 @@
       "gpc_brick_code": "10008393",
       "gpc_brick_name": "Waterturbines",
       "gpc_class_code": "78021200",
-      "gpc_class_name": "Elektriciteitsopwekking",
+      "gpc_class_name": "Energy Generation and Storage Systems",
       "gpc_family_code": "78020000",
       "gpc_family_name": "Elektrische Verbinding/Verdeling/Batterijen",
       "gpc_segment_code": "78000000",
@@ -51948,7 +51938,7 @@
       "gpc_brick_code": "10008394",
       "gpc_brick_name": "Stroomgeneratorset",
       "gpc_class_code": "78021200",
-      "gpc_class_name": "Elektriciteitsopwekking",
+      "gpc_class_name": "Energy Generation and Storage Systems",
       "gpc_family_code": "78020000",
       "gpc_family_name": "Elektrische Verbinding/Verdeling/Batterijen",
       "gpc_segment_code": "78000000",
@@ -51958,7 +51948,7 @@
       "gpc_brick_code": "10008395",
       "gpc_brick_name": "elektrische stroomopwekking accessoires/fittingen",
       "gpc_class_code": "78021200",
-      "gpc_class_name": "Elektriciteitsopwekking",
+      "gpc_class_name": "Energy Generation and Storage Systems",
       "gpc_family_code": "78020000",
       "gpc_family_name": "Elektrische Verbinding/Verdeling/Batterijen",
       "gpc_segment_code": "78000000",
@@ -53173,6 +53163,116 @@
       "gpc_family_name": "Huis/Kantoor Meubilair",
       "gpc_segment_code": "75000000",
       "gpc_segment_name": "Huis/Kantoor Meubilair/Inrichting"
+    },
+    {
+      "gpc_brick_code": "10008521",
+      "gpc_brick_name": "Smart Glasses/Augmented Reality Glasses",
+      "gpc_class_code": "66010300",
+      "gpc_class_name": "Toestellen voor Mobiele Communicatie/Diensten",
+      "gpc_family_code": "66010000",
+      "gpc_family_name": "Communicatie",
+      "gpc_segment_code": "66000000",
+      "gpc_segment_name": "Communicatie"
+    },
+    {
+      "gpc_brick_code": "10008522",
+      "gpc_brick_name": "Garment Steamer",
+      "gpc_class_code": "47200300",
+      "gpc_class_name": "Was- en strijkhulpmiddelen",
+      "gpc_family_code": "47200000",
+      "gpc_family_name": "Schoonmaak-/Hygiënemiddelen - Benodigdheden",
+      "gpc_segment_code": "47000000",
+      "gpc_segment_name": "Schoonmaak-/Hygiënemiddelen"
+    },
+    {
+      "gpc_brick_code": "10008523",
+      "gpc_brick_name": "Candle Snuffer",
+      "gpc_class_code": "75030100",
+      "gpc_class_name": "Decoraties",
+      "gpc_family_code": "75030000",
+      "gpc_family_name": "Decoratieve Accessoires",
+      "gpc_segment_code": "75000000",
+      "gpc_segment_name": "Huis/Kantoor Meubilair/Inrichting"
+    },
+    {
+      "gpc_brick_code": "10008524",
+      "gpc_brick_name": "Candle Holders",
+      "gpc_class_code": "75030100",
+      "gpc_class_name": "Decoraties",
+      "gpc_family_code": "75030000",
+      "gpc_family_name": "Decoratieve Accessoires",
+      "gpc_segment_code": "75000000",
+      "gpc_segment_name": "Huis/Kantoor Meubilair/Inrichting"
+    },
+    {
+      "gpc_brick_code": "10008525",
+      "gpc_brick_name": "Nuts (food garnish)",
+      "gpc_class_code": "50360100",
+      "gpc_class_name": "Verse Garnering van Voedsel",
+      "gpc_family_code": "50360000",
+      "gpc_family_name": "Verse Garnering van Voedsel",
+      "gpc_segment_code": "50000000",
+      "gpc_segment_name": "Levensmiddelen/Dranken"
+    },
+    {
+      "gpc_brick_code": "10008526",
+      "gpc_brick_name": "Fruit (food garnish)",
+      "gpc_class_code": "50360100",
+      "gpc_class_name": "Verse Garnering van Voedsel",
+      "gpc_family_code": "50360000",
+      "gpc_family_name": "Verse Garnering van Voedsel",
+      "gpc_segment_code": "50000000",
+      "gpc_segment_name": "Levensmiddelen/Dranken"
+    },
+    {
+      "gpc_brick_code": "10008527",
+      "gpc_brick_name": "Food/Beverage Warmers/Coolers (Powered)",
+      "gpc_class_code": "73050600",
+      "gpc_class_name": "Serveergerei (Niet Wegwerp)",
+      "gpc_family_code": "73050000",
+      "gpc_family_name": "Tafelgerei",
+      "gpc_segment_code": "73000000",
+      "gpc_segment_name": "Keukengerei en Tafelgerei"
+    },
+    {
+      "gpc_brick_code": "10008528",
+      "gpc_brick_name": "Specialist Cleaning Services",
+      "gpc_class_code": "95030100",
+      "gpc_class_name": "Schoonmaakdiensten",
+      "gpc_family_code": "95030000",
+      "gpc_family_name": "Schoonmaakdiensten",
+      "gpc_segment_code": "95000000",
+      "gpc_segment_name": "Diensten/Verkoopautomaten"
+    },
+    {
+      "gpc_brick_code": "10008529",
+      "gpc_brick_name": "Heavy Duty Support Cabinets",
+      "gpc_class_code": "75010100",
+      "gpc_class_name": "Huis/Kantoor Kasten/Vitrines",
+      "gpc_family_code": "75010000",
+      "gpc_family_name": "Huis/Kantoor Meubilair",
+      "gpc_segment_code": "75000000",
+      "gpc_segment_name": "Huis/Kantoor Meubilair/Inrichting"
+    },
+    {
+      "gpc_brick_code": "10008530",
+      "gpc_brick_name": "Stationary Battery Energy Storage Systems",
+      "gpc_class_code": "78021200",
+      "gpc_class_name": "Energy Generation and Storage Systems",
+      "gpc_family_code": "78020000",
+      "gpc_family_name": "Elektrische Verbinding/Verdeling/Batterijen",
+      "gpc_segment_code": "78000000",
+      "gpc_segment_name": "Elektrische Benodigdheden"
+    },
+    {
+      "gpc_brick_code": "10008531",
+      "gpc_brick_name": "Power Banks",
+      "gpc_class_code": "78021100",
+      "gpc_class_name": "Batterijen/Opladers",
+      "gpc_family_code": "78020000",
+      "gpc_family_name": "Elektrische Verbinding/Verdeling/Batterijen",
+      "gpc_segment_code": "78000000",
+      "gpc_segment_name": "Elektrische Benodigdheden"
     },
     {
       "gpc_brick_code": "99999999",

@@ -286,3 +286,23 @@ table.rz-table{
   clear: both;
   margin-top: 24px;
 }
+
+/* Canonical Select in a compact filter row; same alignment as the column. */
+.rz-table .rz-table-column-filter {
+  width: 100%;
+  min-width: 0;
+}
+.rz-table .rz-table-column-filter .rz-select-trigger {
+  width: 100%;
+  min-width: 0;
+  min-height: 24px;
+  padding-block: 0;
+}
+.rz-table .rz-table-filters th.rz-num .rz-table-column-filter .rz-select-value {
+  text-align: right;
+}
+@media (max-width: 720px) {
+  .rz-table .rz-table-column-filter .rz-select-trigger {
+    min-height: 44px;
+  }
+}

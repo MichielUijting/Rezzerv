@@ -4,16 +4,16 @@ function csvCell(value) {
   return '"' + String(value ?? '').replaceAll('"', '""') + '"'
 }
 
-export function exportAlmostOutRows(rows) {
+export function exportAlmostOutRows(rows, locationTrackingEnabled = true) {
   if (!rows.length) return
-  const columns = ['Huishoudartikel', 'Product', 'Huidig', 'Minimum', 'Te kopen', 'Locatie']
+  const columns = ['Huishoudartikel', 'Product', 'Huidig', 'Minimum', 'Te kopen', ...(locationTrackingEnabled ? ['Locatie'] : [])]
   const values = rows.map((row) => [
     row.householdName || row.primaryName || '',
     row.productName || '',
     row.currentQuantity ?? 0,
     row.minStock ?? 0,
     row.amountToBuy ?? 0,
-    row.location || '',
+    ...(locationTrackingEnabled ? [row.location || ''] : []),
   ])
   const csv = '\uFEFF' + [columns, ...values].map((line) => line.map(csvCell).join(';')).join('\r\n')
   const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }))

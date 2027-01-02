@@ -1,3 +1,4 @@
+import SelectField from '../../ui/SelectField.jsx'
 import React from 'react'
 import { useAppFeedback } from '../../ui/AppFeedbackProvider.jsx'
 import Header from '../../ui/Header.jsx'
@@ -105,7 +106,7 @@ export default function PlatformLogsPage() {
             </p>
 
             <label htmlFor="platform-logs-level">Logniveau</label>
-            <select
+            <SelectField
               id="platform-logs-level"
               data-testid="platform-logs-level"
               value={level}
@@ -115,7 +116,7 @@ export default function PlatformLogsPage() {
               {levels.map((candidate) => (
                 <option key={candidate} value={candidate}>{candidate}</option>
               ))}
-            </select>
+            </SelectField>
 
             {loading ? <p data-testid="platform-logs-loading">Nieuwe logs laden…</p> : null}
 

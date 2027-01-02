@@ -1,3 +1,4 @@
+import SelectField from '../../ui/SelectField.jsx'
 import { useEffect, useMemo, useState } from 'react'
 import { useBlocker } from 'react-router-dom'
 import AppShell from '../../app/AppShell'
@@ -147,7 +148,7 @@ export default function SettingsHouseholdAutomationPage() {
             </div>
             <label className="rz-article-automation-field" style={{ minWidth: '340px' }}>
               <span className="rz-article-automation-label">Strategie</span>
-              <select
+              <SelectField
                 className="rz-article-automation-select"
                 data-testid="household-automation-toggle"
                 value={mode}
@@ -159,7 +160,7 @@ export default function SettingsHouseholdAutomationPage() {
                 {automationOptions.map((option) => (
                   <option key={option.value} value={option.value}>{option.label}</option>
                 ))}
-              </select>
+              </SelectField>
             </label>
           </div>
 

@@ -1,3 +1,4 @@
+import { chooseInhuisOption, openInhuisSelect } from './helpers/inhuisSelect.js'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { test, expect } from '@playwright/test'
 
@@ -43,7 +44,7 @@ async function registerLocationsOnHousehold(page, accountEmail, accountPassword,
   // Keep this existing receipt/inventory authority's global-location scenario.
   await page.goto('/instellingen/mogelijkheden')
   await expect(page.getByTestId('settings-capabilities-page')).toBeVisible()
-  await page.getByTestId('workflow-location-level').selectOption('global')
+  await chooseInhuisOption(page.getByTestId('workflow-location-level'), 'global')
   const workflowResponsePromise = page.waitForResponse((response) => (
     new URL(response.url()).pathname === '/api/onboarding/workflow-preferences'
     && response.request().method() === 'PUT'
@@ -225,8 +226,8 @@ async function processOnePhysicalLine(page, batchId, batchBefore, locationName) 
 
   const groupSelect = page.getByTestId(`receipt-line-article-group-select-${lineId}`)
   await expect(groupSelect).toBeVisible({ timeout: 30_000 })
-  await expect(groupSelect.locator('option[value=""]')).toHaveText('Niet ingedeeld')
-  await groupSelect.selectOption('')
+  await expect((await openInhuisSelect(groupSelect)).getByRole('option', { name: 'Niet ingedeeld', exact: true })).toBeVisible()
+  await chooseInhuisOption(groupSelect, '')
 
   const targetLocationId = await assignLocationToLine(page, lineId, locationName)
   expect(targetLocationId).not.toBe('')

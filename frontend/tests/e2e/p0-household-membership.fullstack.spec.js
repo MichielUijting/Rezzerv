@@ -1,3 +1,4 @@
+import { chooseInhuisOption, openInhuisSelect } from './helpers/inhuisSelect.js'
 import { createHash } from 'node:crypto'
 import { writeFileSync } from 'node:fs'
 import { test, expect } from '@playwright/test'
@@ -84,7 +85,7 @@ async function switchHouseholdAndWait(page, switcher, label, expectedHouseholdId
 
   await Promise.all([
     switchResponsePromise,
-    switcher.selectOption({ label }),
+    chooseInhuisOption(switcher, { label }),
   ])
   await expect(page).toHaveURL(/\/home$/)
 
@@ -94,7 +95,7 @@ async function switchHouseholdAndWait(page, switcher, label, expectedHouseholdId
     const session = await response.json()
     return String(session?.active_household_id || '')
   }, { timeout: 12_000 }).toBe(expectedId)
-  await expect(page.getByTestId('household-switcher')).toHaveValue(expectedId)
+  await expect(page.getByTestId('household-switcher')).toHaveAttribute('data-select-value', expectedId)
 }
 
 test('L4-02 admin invite -> accept -> permissions -> household switch -> isolation', async ({ browser, request }, testInfo) => {
@@ -210,7 +211,7 @@ test('L4-02 admin invite -> accept -> permissions -> household switch -> isolati
 
     const switcherInAdminHousehold = memberPage.getByTestId('household-switcher')
     await expect(switcherInAdminHousehold).toBeVisible()
-    await expect(switcherInAdminHousehold.locator('option')).toHaveCount(2)
+    await expect((await openInhuisSelect(switcherInAdminHousehold)).getByRole('option')).toHaveCount(2)
     await switchHouseholdAndWait(
       memberPage,
       switcherInAdminHousehold,

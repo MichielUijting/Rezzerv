@@ -1,3 +1,4 @@
+import { chooseInhuisOption, openInhuisSelect } from './helpers/inhuisSelect.js'
 import { test, expect } from '@playwright/test'
 
 function uniqueEmail(prefix) {
@@ -55,6 +56,30 @@ async function registerAndComplete(page, { prefix, useCase, profile, householdNa
     household_usage_mode: 'alone',
   })
   return state
+}
+
+async function assertStockLocationPresentation(page, level) {
+  await page.goto('/voorraad')
+  const table = page.getByTestId('inventory-table')
+  await expect(table).toBeVisible()
+  await expect(page.locator('.rz-inventory-presentation')).toHaveAttribute('data-location-tracking-level', level)
+  await expect(table.getByLabel('Filter op aantal')).toBeVisible()
+  for (const [label, enabled] of [['locatie', level !== 'none'], ['sublocatie', level === 'exact']]) {
+    const filter = table.getByLabel('Filter op ' + label, { exact: true })
+    if (enabled) await expect(filter).toBeVisible()
+    else await expect(filter).toHaveCount(0)
+  }
+  const viewport = page.viewportSize()
+  if (viewport) {
+    await page.setViewportSize({ width: 390, height: 844 })
+    try {
+      const mobile = page.getByTestId('mobile-inventory-page')
+      await expect(mobile).toHaveAttribute('data-location-tracking-level', level)
+      await expect(mobile.getByTestId('mobile-inventory-location-filter')).toHaveCount(level === 'none' ? 0 : 1)
+    } finally {
+      await page.setViewportSize(viewport)
+    }
+  }
 }
 
 async function dismissFeedback(page) {
@@ -129,6 +154,7 @@ test('Wat Inhuis global locations keep the full standard management UX without s
     },
   }, testInfo.retry)
 
+  await assertStockLocationPresentation(page, 'global')
   await page.goto('/instellingen')
   await expect(page.getByTestId('settings-page')).toHaveAttribute('data-settings-mode', 'dynamic')
   await expect(page.getByTestId('settings-tile-locations')).toBeVisible()
@@ -248,6 +274,7 @@ test('Quick Start onboarding asks for no locations and preserves Wat Inhuis defa
   expect(onboarding.product_configuration.location_tracking_level).toBe('none')
 
   await page.getByTestId('onboarding-stores-later').click()
+  await assertStockLocationPresentation(page, 'none')
   await page.goto('/instellingen')
   await expect(page.getByTestId('settings-page')).toHaveAttribute('data-settings-mode', 'dynamic')
   await expect(page.getByTestId('settings-active-profile')).toContainText('Wat Inhuis')
@@ -266,6 +293,7 @@ test('Waar Inhuis exact locations keep full main-location and sublocation manage
     },
   }, testInfo.retry)
 
+  await assertStockLocationPresentation(page, 'exact')
   await page.goto('/instellingen')
   await expect(page.getByTestId('settings-tile-locations')).toBeVisible()
   await page.getByTestId('settings-tile-locations').click()
@@ -288,7 +316,7 @@ test('Waar Inhuis exact locations keep full main-location and sublocation manage
   await expect(page.getByTestId('sublocations-heading')).toHaveText('Sublocaties van Woning exact')
 
   const newSublocationRow = page.getByTestId('new-sublocation-row')
-  await newSublocationRow.getByLabel('Hoofdlocatie voor nieuwe sublocatie').selectOption({ label: 'Woning exact' })
+  await chooseInhuisOption(newSublocationRow.getByLabel('Hoofdlocatie voor nieuwe sublocatie'), { label: 'Woning exact' })
   await newSublocationRow.getByLabel('Naam nieuwe sublocatie').fill('Kast 1')
   await newSublocationRow.getByRole('button', { name: 'Toevoegen' }).click()
   await dismissFeedback(page)
@@ -376,11 +404,12 @@ for (const width of [390, 1280]) {
     })
     await page.goto('/instellingen/bijna-op-voorspelling')
     const policy = page.getByTestId('almost-out-policy-mode')
-    await expect(policy.locator('option')).toHaveCount(2)
-    await expect(policy.locator('option[value="override_fallback_to_stock"]')).toHaveCount(0)
+    const policyOptions = await openInhuisSelect(policy)
+    await expect(policyOptions.getByRole('option')).toHaveCount(2)
+    await expect(policyOptions.locator('[data-select-option-value="override_fallback_to_stock"]')).toHaveCount(0)
     await page.getByTestId('almost-out-prediction-enabled').check()
     await page.getByTestId('almost-out-shopping-days').fill('3')
-    await policy.selectOption('override')
+    await chooseInhuisOption(policy, 'override')
     await page.getByTestId('almost-out-settings-save').click()
     await expect(page.getByTestId('app-feedback-error')).toContainText('De instellingen zijn niet opgeslagen.')
     await page.getByTestId('app-feedback-error').getByRole('button', { name: 'OK', exact: true }).click()
@@ -405,6 +434,7 @@ for (const width of [390, 1280]) {
     }
     const writes = []
     let almostOutReads = 0
+    let failAlmostOutRead = false
     await page.route('**/api/**', route => {
       const request = route.request()
       const path = new URL(request.url()).pathname
@@ -426,6 +456,7 @@ for (const width of [390, 1280]) {
       }
       if (path === '/api/households/horizon-household/almost-out') {
         almostOutReads += 1
+        if (failAlmostOutRead) return route.fulfill({ status: 503, json: { detail: 'Tijdelijke laadfout' } })
         return route.fulfill({ json: { items: [] } })
       }
       const responses = {
@@ -480,5 +511,15 @@ for (const width of [390, 1280]) {
     await page.reload()
     await expect(page.getByTestId('almost-out-prediction-term')).toContainText('12 dagen')
     await expect(page.getByTestId('almost-out-prediction-edit')).toHaveCount(0)
+    // A failed request is not a successful empty result; retry must restore it.
+    failAlmostOutRead = true
+    await page.reload()
+    await expect(page.getByTestId('almost-out-load-error')).toBeVisible()
+    await expect(page.getByText('Er zijn op dit moment geen artikelen die aangevuld moeten worden.')).toHaveCount(0)
+    await dismissFeedback(page)
+    failAlmostOutRead = false
+    await page.getByTestId('almost-out-load-error').getByRole('button', { name: 'Opnieuw proberen' }).click()
+    await expect(page.getByText('Er zijn op dit moment geen artikelen die aangevuld moeten worden.')).toBeVisible()
+    await expect(page.getByTestId('almost-out-load-error')).toHaveCount(0)
   })
 }

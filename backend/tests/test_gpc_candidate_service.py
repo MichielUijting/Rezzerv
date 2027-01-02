@@ -690,3 +690,32 @@ def test_specific_off_food_tags_survive_ancestor_filter(monkeypatch):
     result = service.rank_gpc_candidates(rows,bundle)
     assert result and result[0]['brick_code'] == '10006104'
     assert all(r['brick_code'] != '10006563' for r in result)
+
+
+def test_prepared_gpc_index_preserves_exhaustive_ranking_and_reuses_all_bricks(monkeypatch):
+    from app.services.automatic_product_type_service import official_bricks
+
+    # Use the complete official reference, not a narrow fixture that can't
+    # exercise shared Class, Family and Segment evidence or compound matching.
+    candidates = [
+        {
+            **{key.removeprefix('gpc_').replace('_name', '_description'): value
+               for key, value in row.items()},
+            'reference_source': 'gs1_gpc_nl',
+        }
+        for row in official_bricks().values()
+    ]
+    prepared = service.prepare_gpc_candidates(candidates)
+    assert len(prepared.rows) == len(candidates)
+    signals = [
+        service.build_product_signals({'product_name': name})
+        for name in ('kipfiletblokjes', 'Afwasmiddel geconc.', 'rauwe ongebrande amandelen', 'qzxvzzzz')
+    ]
+    actual = [service.rank_gpc_candidates(prepared, signal) for signal in signals]
+    assert len(list(prepared.matching_rows(signals[-1]['signals']))) == 0
+    assert actual[-1] == []
+
+    # Removing only the index must give exactly the same ordered payloads.
+    monkeypatch.setattr(service.PreparedGpcCandidates, 'matching_rows', lambda self, _: iter(self.rows))
+    exhaustive = [service.rank_gpc_candidates(prepared, signal) for signal in signals]
+    assert actual == exhaustive

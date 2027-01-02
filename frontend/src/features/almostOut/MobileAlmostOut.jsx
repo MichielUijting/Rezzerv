@@ -1,3 +1,6 @@
+import AlmostOutLoadError from './AlmostOutLoadError.jsx'
+import TableColumnFilter from '../../ui/TableColumnFilter.jsx'
+import { matchesTableFilter } from '../../ui/dataTableFilter.js'
 import { useEffect, useMemo, useState } from 'react'
 import MobileModuleHeader from '../../ui/MobileModuleHeader.jsx'
 import Button from '../../ui/Button'
@@ -31,7 +34,7 @@ async function resolveHouseholdId() {
   return resolvedHouseholdId
 }
 
-async function loadMobileAlmostOut() {
+async function loadMobileAlmostOut(level) {
   const householdId = await resolveHouseholdId()
   const response = await fetchJsonWithAuth(
     `/api/households/${encodeURIComponent(householdId)}/almost-out`,
@@ -41,10 +44,10 @@ async function loadMobileAlmostOut() {
   if (!response.ok) {
     throw new Error(data?.detail || 'Bijna-op-artikelen konden niet worden geladen')
   }
-  return buildMobileAlmostOutRows(Array.isArray(data?.items) ? data.items : [])
+  return buildMobileAlmostOutRows(Array.isArray(data?.items) ? data.items : [], level)
 }
 
-export default function MobileAlmostOut({ locationTrackingEnabled = true }) {
+export default function MobileAlmostOut({ locationTrackingEnabled = true, locationTrackingLevel = locationTrackingEnabled ? 'exact' : 'none' }) {
   const [rows, setRows] = useState([])
   const [detailRow, setDetailRow] = useState(null)
   const [selectedIds, setSelectedIds] = useState([])
@@ -60,9 +63,11 @@ export default function MobileAlmostOut({ locationTrackingEnabled = true }) {
     setIsLoading(true)
     setError('')
     try {
-      setRows(await loadMobileAlmostOut())
+      setRows(await loadMobileAlmostOut(locationTrackingLevel))
     } catch (err) {
       setRows([])
+      setSelectedIds([])
+      setDetailRow(null)
       const message = String(err?.message || 'Bijna-op-artikelen konden niet worden geladen')
       setError(message)
       showFeedback({ variant: 'error', message })
@@ -77,7 +82,7 @@ export default function MobileAlmostOut({ locationTrackingEnabled = true }) {
       return
     }
     reload()
-  }, [])
+  }, [locationTrackingLevel])
 
   useEffect(() => {
     if (locationTrackingEnabled) return
@@ -94,7 +99,7 @@ export default function MobileAlmostOut({ locationTrackingEnabled = true }) {
   const filteredRows = useMemo(() => {
     const needle = normalizeAlmostOutText(query)
     const nextRows = rows.filter((row) => {
-      if (locationTrackingEnabled && locationFilter && row.location !== locationFilter) return false
+      if (locationTrackingEnabled && !matchesTableFilter(row.location === '—' ? '' : row.location, locationFilter)) return false
       if (!needle) return true
       const searchableValues = [row.householdName, row.primaryName, row.productName, row.packaging, row.gpcBrickName, row.gpcClassName, row.gpcFamilyName]
       if (locationTrackingEnabled) searchableValues.push(row.location)
@@ -135,7 +140,7 @@ export default function MobileAlmostOut({ locationTrackingEnabled = true }) {
 
   async function handleBulkAction(action) {
     if (bulkBusy || (action !== 'restore' && !selectedRows.length)) return
-    if (action === 'export') return exportAlmostOutRows(selectedRows)
+    if (action === 'export') return exportAlmostOutRows(selectedRows, locationTrackingEnabled)
     if (action === 'hide' && !window.confirm(`Verwijder ${selectedRows.length} melding(en) uit Bijna op? De voorraad blijft bewaard. Verborgen meldingen zijn herstelbaar.`)) return
     setBulkBusy(true)
     setError('')
@@ -146,7 +151,7 @@ export default function MobileAlmostOut({ locationTrackingEnabled = true }) {
       } else {
         if (action === 'hide') await hideAlmostOutRows(selectedRows)
         else await restoreAlmostOutRows()
-        setRows(await loadMobileAlmostOut())
+        setRows(await loadMobileAlmostOut(locationTrackingLevel))
         setSelectedIds([])
         showFeedback({ variant: 'success', message: action === 'hide' ? 'Meldingen verborgen, voorraad behouden.' : 'Verwijderingen ongedaan gemaakt.' })
       }
@@ -158,7 +163,7 @@ export default function MobileAlmostOut({ locationTrackingEnabled = true }) {
       // Reconcile the view also when part of a batch transfer succeeded.
       if (action === 'shopping') {
         try {
-          setRows(await loadMobileAlmostOut())
+          setRows(await loadMobileAlmostOut(locationTrackingLevel))
           setSelectedIds([])
         } catch {
           // Preserve the actionable transfer error.
@@ -213,15 +218,7 @@ export default function MobileAlmostOut({ locationTrackingEnabled = true }) {
             <div className="rz-mobile-inventory-filter-grid rz-mobile-inventory-filter-grid--single">
               <div className="rz-mobile-inventory-field" data-testid="mobile-almost-out-location-filter">
                 <span id="mobile-almost-out-location-label" className="rz-mobile-inventory-label">Locatie</span>
-                <Select
-                  ariaLabelledby="mobile-almost-out-location-label"
-                  value={locationFilter}
-                  onChange={setLocationFilter}
-                  options={[
-                    { value: '', label: 'Alle locaties' },
-                    ...locationOptions.map((option) => ({ value: option, label: option })),
-                  ]}
-                />
+                <TableColumnFilter rows={rows} getValue={(row) => row.location === '—' ? '' : row.location} ariaLabel="Locatie" placeholder="Alle locaties" value={locationFilter} onChange={setLocationFilter} className="rz-input" />
               </div>
             </div>
           ) : null}
@@ -249,9 +246,11 @@ export default function MobileAlmostOut({ locationTrackingEnabled = true }) {
           </div>
         </section>
 
-        <div className="rz-mobile-inventory-summary" aria-live="polite">
-          {isLoading && rows.length === 0 ? 'Bijna-op-artikelen laden…' : `${filteredRows.length} van ${rows.length} artikelen`}
-        </div>
+        {error ? <AlmostOutLoadError onRetry={reload} /> : (
+          <div className="rz-mobile-inventory-summary" aria-live="polite">
+            {isLoading && rows.length === 0 ? 'Bijna-op-artikelen laden…' : `${filteredRows.length} van ${rows.length} artikelen`}
+          </div>
+        )}
 
 
         {!error && !isLoading && filteredRows.length === 0 ? (

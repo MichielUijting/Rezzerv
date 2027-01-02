@@ -179,9 +179,10 @@ test.describe('Uitpakken zonder locaties', () => {
     const lineRow = page.getByTestId(`receipt-line-${lineId}`);
     const receiptLinesTable = page.getByTestId('receipt-lines-table');
     await expect(lineRow).toBeVisible();
-    await expect(page.getByTestId('receipt-bulk-location-button')).toBeHidden();
-    await expect(receiptLinesTable.locator('th[aria-label="Locatie sorteren"]')).toBeHidden();
-    await expect(receiptLinesTable.locator('select[aria-label="Filter op locatie"]')).toBeHidden();
+    await expect(page.getByTestId('receipt-bulk-location-button')).toHaveCount(0);
+    await expect(receiptLinesTable.locator('th[aria-label="Locatie sorteren"]')).toHaveCount(0);
+    await expect(receiptLinesTable.locator('th[aria-label="Aantal sorteren"]')).toBeVisible();
+    await expect(receiptLinesTable.getByLabel('Filter op locatie')).toHaveCount(0);
 
     const lineSelection = page.getByTestId(`receipt-line-select-${lineId}`);
     await lineSelection.check();

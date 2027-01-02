@@ -1,3 +1,4 @@
+import TableColumnFilter from '../../ui/TableColumnFilter.jsx'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import AppShell from '../../app/AppShell'
@@ -1977,6 +1978,7 @@ export default function KassaPage({ scannerProvider = 'inhuis' }) {
   const [householdId, setHouseholdId] = useState('')
   const [currentUserDisplayRole, setCurrentUserDisplayRole] = useState('viewer')
   const [receipts, setReceipts] = useState([])
+  const [inboxFilterValues, setInboxFilterValues] = useState(null)
   const [filters, setFilters] = useState(DEFAULT_RECEIPT_FILTERS)
   const [isLoading, setIsLoading] = useState(true)
   const [isUploading, setIsUploading] = useState(false)
@@ -2311,6 +2313,7 @@ export default function KassaPage({ scannerProvider = 'inhuis' }) {
     if (inboxHouseholdRef.current && inboxHouseholdRef.current !== String(nextHouseholdId)) {
       // Never retain a prior household's selection or opened receipt.
       setReceipts([])
+      setInboxFilterValues(null)
       setInboxTotal(0)
       setInboxSummary({ 'Controle nodig': 0, Gecontroleerd: 0 })
       setSelectedReceiptIds([])
@@ -2342,6 +2345,7 @@ export default function KassaPage({ scannerProvider = 'inhuis' }) {
           setInboxPage(focusedPage)
         }
         setReceipts(items)
+        setInboxFilterValues(list?.filter_values || null)
         setInboxTotal(Number(list?.total || 0))
         setInboxSummary({
           'Controle nodig': Number(list?.counts?.['Controle nodig'] || 0),
@@ -3650,40 +3654,16 @@ export default function KassaPage({ scannerProvider = 'inhuis' }) {
                   <tr className="rz-table-filters">
                     <th />
                     <th>
-                      <input
-                        className="rz-input rz-inline-input"
-                        value={inboxTableFilters.store}
-                        onChange={(event) => handleFilterChange('store', event.target.value)}
-                        placeholder="Filter"
-                        aria-label="Filter op winkel"
-                      />
+                      <TableColumnFilter optionValues={inboxFilterValues?.store ?? null} value={inboxTableFilters.store} onChange={(value) => handleFilterChange('store', value)} ariaLabel="Filter op winkel" />
                     </th>
                     <th>
-                      <input
-                        className="rz-input rz-inline-input"
-                        value={inboxTableFilters.date}
-                        onChange={(event) => handleFilterChange('date', event.target.value)}
-                        placeholder="Filter"
-                        aria-label="Filter op datum"
-                      />
+                      <TableColumnFilter optionValues={inboxFilterValues?.date ?? null} value={inboxTableFilters.date} onChange={(value) => handleFilterChange('date', value)} ariaLabel="Filter op datum" />
                     </th>
                     <th>
-                      <input
-                        className="rz-input rz-inline-input"
-                        value={inboxTableFilters.total}
-                        onChange={(event) => handleFilterChange('total', event.target.value)}
-                        placeholder="Filter"
-                        aria-label="Filter op totaal"
-                      />
+                      <TableColumnFilter optionValues={inboxFilterValues?.total ?? null} value={inboxTableFilters.total} onChange={(value) => handleFilterChange('total', value)} ariaLabel="Filter op totaal" />
                     </th>
                     <th>
-                      <input
-                        className="rz-input rz-inline-input"
-                        value={inboxTableFilters.items}
-                        onChange={(event) => handleFilterChange('items', event.target.value)}
-                        placeholder="Filter"
-                        aria-label="Filter op artikelen"
-                      />
+                      <TableColumnFilter optionValues={inboxFilterValues?.items ?? null} value={inboxTableFilters.items} onChange={(value) => handleFilterChange('items', value)} ariaLabel="Filter op artikelen" />
                     </th>
                   </tr>
                 </thead>

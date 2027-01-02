@@ -1,3 +1,4 @@
+import SelectField from '../../ui/SelectField.jsx'
 import { useEffect, useMemo, useState } from 'react'
 import AppShell from '../../app/AppShell'
 import { useAppFeedback } from '../../ui/AppFeedbackProvider.jsx'
@@ -264,10 +265,10 @@ export default function SettingsCapabilitiesPage() {
               {questions.inventoryLevel && (
                 <label style={{ display: 'grid', gap: 6 }}>
                   <span style={{ fontWeight: 600 }}>Hoe wil je bijhouden wat Inhuis is?</span>
-                  <select value={form.inventoryLevel} onChange={(event) => setForm((current) => ({ ...current, inventoryLevel: event.target.value }))} data-testid="capability-wat-inventory-level">
+                  <SelectField value={form.inventoryLevel} onChange={(event) => setForm((current) => ({ ...current, inventoryLevel: event.target.value }))} data-testid="capability-wat-inventory-level">
                     <option value="presence">Alleen aanwezigheid</option>
                     <option value="quantity">Aantallen</option>
-                  </select>
+                  </SelectField>
                 </label>
               )}
               {questions.globalLocations && checkbox('Ook hoofdlocaties bijhouden', form.globalLocations, (value) => setForm((current) => ({ ...current, globalLocations: value })), 'capability-wat-global-locations')}
@@ -301,10 +302,10 @@ export default function SettingsCapabilitiesPage() {
                       <div style={{ fontWeight: 600, marginTop: 4 }}>Sublocaties verfijnen (optioneel)</div>
                       {form.sublocations.map((item, index) => (
                         <div key={index} style={{ display: 'grid', gridTemplateColumns: 'minmax(140px, 1fr) minmax(160px, 1fr)', gap: 10 }}>
-                          <select value={item.space_name} onChange={(event) => updateSublocation(index, { space_name: event.target.value })}>
+                          <SelectField value={item.space_name} onChange={(event) => updateSublocation(index, { space_name: event.target.value })}>
                             <option value="">Kies hoofdlocatie</option>
                             {availableParentNames.map((name) => <option key={name} value={name}>{name}</option>)}
-                          </select>
+                          </SelectField>
                           <input value={item.name} onChange={(event) => updateSublocation(index, { name: event.target.value })} placeholder="Bijvoorbeeld: Voorraadkast" />
                         </div>
                       ))}
@@ -373,7 +374,7 @@ export default function SettingsCapabilitiesPage() {
               </p>
               <label style={{ display: 'grid', gap: 6 }}>
                 <span>Voorraadlocaties gebruiken</span>
-                <select
+                <SelectField
                   value={workflowLocation}
                   onChange={(event) => {
                     const nextLocation = event.target.value
@@ -385,7 +386,7 @@ export default function SettingsCapabilitiesPage() {
                   <option value="none">Nee, geen locaties</option>
                   <option value="global">Ja, alleen hoofdlocaties</option>
                   <option value="exact">Ja, hoofd- en sublocaties</option>
-                </select>
+                </SelectField>
               </label>
               {checkbox(
                 'Uitpakken gebruiken',

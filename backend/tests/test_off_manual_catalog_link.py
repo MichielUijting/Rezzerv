@@ -494,14 +494,16 @@ def test_unlinked_overview_uses_the_same_stable_retailer_and_receipt_identity():
     overview_code = inspect.getsource(overview._source_articles)
     writer_code = inspect.getsource(writer._receipt_table_identity)
     off_code = inspect.getsource(off._resolve_receipt_table_line)
-    assert "COALESCE(NULLIF(rt.store_chain, ''), rt.store_name, '')" in overview_code
+    # Verify both the shared SQL expression and its actual projection.
+    assert "COALESCE(NULLIF(rt.store_chain, ''), rt.store_name, '')" == overview._RECEIPT_RETAILER
+    assert "{_RECEIPT_RETAILER} AS retailer_code" in overview_code
+    assert "{_RECEIPT_LABEL} AS receipt_line_text" in overview_code
     import re
     expected = "NULLIF(rtl.corrected_raw_label, ''), NULLIF(rtl.normalized_label, ''), NULLIF(rtl.raw_label, '')"
     normalized_expected = re.sub(r"\s+", "", expected)
-    for route_code in (overview_code, writer_code, off_code):
+    for route_code in (overview._RECEIPT_LABEL, writer_code, off_code):
         assert normalized_expected in re.sub(r"\s+", "", route_code)
     assert "store_chain" in writer_code
-    assert "store_chain" in overview_code
 
 
 

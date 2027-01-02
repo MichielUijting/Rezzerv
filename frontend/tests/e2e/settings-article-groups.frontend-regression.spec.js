@@ -1,3 +1,9 @@
+import { chooseInhuisOption } from './helpers/inhuisSelect.js'
+
+async function chooseColumnValue(scope, page, label, value) {
+  await scope.getByRole('button', { name: label, exact: true }).click()
+  await page.getByRole('option', { name: value, exact: true }).click()
+}
 import { test, expect } from '@playwright/test';
 import {
   attachConsoleErrorCollector,
@@ -112,11 +118,10 @@ test.describe('Instellingen Artikelgroepen frontend-regressie', () => {
     await expect(page.getByTestId('article-groups-read-only')).toHaveCount(0);
     await expect(page.getByText(universalArticleName, { exact: true })).toBeVisible();
 
-    const filterFields = pageRoot.locator('input[placeholder="Filter"]');
-    const articleFilter = filterFields.nth(1);
-    await articleFilter.fill('dijon');
-    await expect(page.getByText(universalArticleName, { exact: true })).toBeVisible();
-    await articleFilter.fill('');
+    await chooseColumnValue(pageRoot, page, 'Filter op huishoudartikel', universalArticleName);
+    // The chosen value now appears in both the filter trigger and the data row.
+    await expect(pageRoot.getByRole('cell', { name: universalArticleName, exact: true })).toBeVisible();
+    await chooseColumnValue(pageRoot, page, 'Filter op huishoudartikel', 'Filter');
 
     const articleRow = pageRoot.locator('tbody tr').filter({
       hasText: universalArticleName,
@@ -131,7 +136,7 @@ test.describe('Instellingen Artikelgroepen frontend-regressie', () => {
       hasText: 'Toewijzen aan Artikelgroep',
     });
     await expect(assignDialog).toBeVisible();
-    await assignDialog.locator('select').selectOption('group-sauzen');
+    await chooseInhuisOption(assignDialog.getByRole('combobox'), 'group-sauzen');
     await assignDialog.getByRole('button', {
       name: 'Opslaan',
       exact: true,
@@ -144,7 +149,7 @@ test.describe('Instellingen Artikelgroepen frontend-regressie', () => {
     await expect(page.getByText('Geselecteerde huishoudartikelen bijgewerkt.', {
       exact: true,
     })).toBeVisible();
-    await expect(articleRow.locator('select')).toHaveValue('group-sauzen');
+    await expect(articleRow.getByRole('combobox')).toHaveAttribute('data-select-value', 'group-sauzen');
 
     await expectNoConsoleErrors(consoleErrors);
   });

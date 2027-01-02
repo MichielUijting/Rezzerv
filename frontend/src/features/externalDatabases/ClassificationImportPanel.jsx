@@ -1,3 +1,4 @@
+import SelectField from '../../ui/SelectField.jsx'
 import { useCallback, useMemo, useState } from 'react'
 import Button from '../../ui/Button'
 import DataTable from '../../ui/DataTable'
@@ -330,12 +331,12 @@ export default function ClassificationImportPanel({ onApplied = () => {} }) {
       </p>
       <div className="rz-classification-import-actions">
         <label>Zoeken <input value={search} onChange={(event) => setSearch(event.target.value)} /></label>
-        <label>Weergave <select value={filter} onChange={(event) => setFilter(event.target.value)}>
+        <label>Weergave <SelectField value={filter} onChange={(event) => setFilter(event.target.value)}>
           <option value="all">Nieuw en afwijkend</option>
           <option value="new">Nieuwe classificaties</option>
           <option value="different">Afwijkend van bestaande</option>
           <option value="problems">Blokkades</option>
-        </select></label>
+        </SelectField></label>
         <span>{selected.length} rijen geselecteerd · {selectedCodes} codes (maximaal {MAX_ROWS_PER_BATCH} artikelen per verwerking)</span>
       </div>
       <div className="rz-classification-import-select-actions">

@@ -1,3 +1,4 @@
+import SelectField from '../../ui/SelectField.jsx'
 import { useEffect, useMemo, useState } from 'react'
 import AppShell from '../../app/AppShell'
 import Card from '../../ui/Card'
@@ -397,7 +398,7 @@ export default function SettingsHouseholdPage() {
                             <label className="rz-household-form-field" style={{ minWidth: '180px' }}>
                               <span className="rz-label">Rol</span>
                               {isAdmin ? (
-                                <select
+                                <SelectField
                                   className="rz-input rz-household-select"
                                   value={currentRoleKey}
                                   onChange={(event) => handleRoleChange(member, event.target.value)}
@@ -406,7 +407,7 @@ export default function SettingsHouseholdPage() {
                                   aria-label={`Rol ${member.email}`}
                                 >
                                   {roleOptions.map((role) => <option key={role.role_key} value={role.role_key}>{displayRoleOptionLabel(role)}</option>)}
-                                </select>
+                                </SelectField>
                               ) : (
                                 <span data-testid={`household-role-label-${member.email}`} className="rz-household-role-readonly">
                                   {String(member.display_role || '').toLowerCase() === 'admin' ? 'Beheerder' : 'Gebruiker'}
